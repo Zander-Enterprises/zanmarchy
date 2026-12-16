@@ -1,0 +1,5 @@
+#!/bin/bash
+
+# Record the theme in the dotfiles so other machines can apply the same one:
+#   omarchy theme set "$(cat ~/.config/omarchy/theme)"
+printf '%s\n' "$1" >"$HOME/.config/omarchy/theme"

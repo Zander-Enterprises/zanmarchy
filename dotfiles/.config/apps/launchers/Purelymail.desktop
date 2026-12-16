@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=Purelymail
+Comment=Purelymail
+Exec=omarchy-launch-webapp "https://inbox.purelymail.com/"
+Terminal=false
+Type=Application
+Icon=purelymail
+StartupNotify=true

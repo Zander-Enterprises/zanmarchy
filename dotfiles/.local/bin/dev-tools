@@ -1,0 +1,109 @@
+#!/bin/bash
+# Installs the toolchains Syrinx and Terra build with, at the exact versions their repos pin. Safe to re-run.
+#
+#   dev-tools          install what's missing
+#   dev-tools status   show what's installed
+#
+# Everything here is per user (~/.cargo, ~/.rustup, ~/.local) except the Arch
+# packages, which `omarchy pkg add` installs only when missing (sudo asks then).
+
+set -euo pipefail
+
+RUST_VERSION="1.97.1"   # Syrinx (.github/actions/setup-rust) and Terra (rust/rust-toolchain.toml)
+RUST_DEFAULT="1.99.1"   # The default everywhere else; Terra's rust-toolchain.toml still selects RUST_VERSION
+GODOT_VERSION="4.7.2"   # Terra (godot-game/project.godot, terra/engine/godot_version)
+GODOT_DIR="$HOME/.local/share/godot/$GODOT_VERSION"
+GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+GODOT_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+
+# Syrinx on Linux: WebKitGTK pages, GTK 3, libsoup 3, WebKit's bubblewrap sandbox, a C toolchain for -sys crates,
+# and the GStreamer plugins WebKit plays audio/video through (autoaudiosink is in -good; -libav adds H.264 etc.)
+SYSTEM_PACKAGES=(base-devel clang pkgconf gtk3 libsoup3 webkit2gtk-4.1 bubblewrap unzip gst-plugins-good gst-plugins-bad gst-libav)
+
+# Install the Arch packages that are missing
+install_system_packages() {
+  local missing=()
+  for pkg in "${SYSTEM_PACKAGES[@]}"; do
+    pacman -Q "$pkg" &>/dev/null || missing+=("$pkg")
+  done
+  [[ ${#missing[@]} -eq 0 ]] && return
+  echo "Installing system packages: ${missing[*]}"
+  omarchy pkg add "${missing[@]}"
+}
+
+# Install rustup per user, the pinned toolchain, and RUST_DEFAULT as the default
+install_rust() {
+  if [[ ! -x $HOME/.cargo/bin/rustup ]]; then
+    echo "Installing rustup"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+      sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+  fi
+  "$HOME/.cargo/bin/rustup" toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
+  "$HOME/.cargo/bin/rustup" toolchain install "$RUST_DEFAULT" --profile minimal --component rustfmt,clippy
+  "$HOME/.cargo/bin/rustup" default "$RUST_DEFAULT"
+  link_rust_proxies
+}
+
+# Link rustup's proxies into ~/.local/bin, which is on PATH even in `bash -c` shells that skip .bashrc
+link_rust_proxies() {
+  mkdir -p "$HOME/.local/bin"
+  for tool in cargo cargo-clippy cargo-fmt clippy-driver rustc rustdoc rustfmt rustup; do
+    [[ -x $HOME/.cargo/bin/$tool ]] && ln -sfn "$HOME/.cargo/bin/$tool" "$HOME/.local/bin/$tool"
+  done
+}
+
+# Put ~/.cargo/bin on PATH for every shell, interactive or not (agents run non-interactive shells)
+add_cargo_to_path() {
+  local line='[[ -r ~/.cargo/env ]] && . ~/.cargo/env'
+  grep -qxF "$line" "$HOME/.bashrc" 2>/dev/null && return
+  # Insert above the "not interactive" return so Codex/Claude shells see cargo too
+  local tmp
+  tmp=$(mktemp)
+  awk -v line="$line" '
+    !done && index($0, "[[ $- != *i* ]] && return") == 1 {
+      print "# Rust (rustup, per user), added by dev-tools"; print line; print ""; done = 1
+    }
+    { print }
+    END { if (!done) { print ""; print "# Rust (rustup, per user), added by dev-tools"; print line } }
+  ' "$HOME/.bashrc" >"$tmp"
+  cat "$tmp" >"$HOME/.bashrc"
+  rm -f "$tmp"
+}
+
+# Download the official Godot build, check it against Godot's published SHA-512, link it as `godot`
+install_godot() {
+  if [[ ! -x $GODOT_DIR/godot ]]; then
+    echo "Installing Godot $GODOT_VERSION"
+    local tmp
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' RETURN
+    curl -fsSL -o "$tmp/$GODOT_ZIP" "$GODOT_URL/$GODOT_ZIP"
+    curl -fsSL -o "$tmp/SHA512-SUMS.txt" "$GODOT_URL/SHA512-SUMS.txt"
+    (cd "$tmp" && grep " $GODOT_ZIP\$" SHA512-SUMS.txt | sha512sum -c -)
+    unzip -q "$tmp/$GODOT_ZIP" -d "$tmp/unpacked"
+    mkdir -p "$GODOT_DIR"
+    install -m 0755 "$tmp/unpacked/Godot_v${GODOT_VERSION}-stable_linux.x86_64" "$GODOT_DIR/godot"
+  fi
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$GODOT_DIR/godot" "$HOME/.local/bin/godot"
+}
+
+show_status() {
+  for pkg in "${SYSTEM_PACKAGES[@]}"; do
+    pacman -Q "$pkg" 2>/dev/null || echo "$pkg: missing"
+  done
+  "$HOME/.cargo/bin/rustc" --version 2>/dev/null || echo "rust: missing"
+  "$HOME/.local/bin/godot" --version 2>/dev/null || echo "godot: missing"
+}
+
+case "${1:-install}" in
+  status) show_status ;;
+  install)
+    install_system_packages
+    install_rust
+    add_cargo_to_path
+    install_godot
+    show_status
+    ;;
+  *) echo "Usage: dev-tools [install|status]" >&2; exit 2 ;;
+esac

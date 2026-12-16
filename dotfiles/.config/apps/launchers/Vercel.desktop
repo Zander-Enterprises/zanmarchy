@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=Vercel
+Comment=Vercel
+Exec=omarchy-launch-webapp "https://vercel.com/"
+Terminal=false
+Type=Application
+Icon=vercel
+StartupNotify=true

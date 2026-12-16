@@ -1,0 +1,41 @@
+# Hardware-specific packages: apps-sync never records, installs or removes these,
+# so each machine keeps the kernel, drivers and firmware Omarchy picked for it.
+# Shell glob patterns, one per line.
+
+# Kernel, boot
+linux
+linux-*
+*-headers
+*-ucode
+limine*
+grub
+efibootmgr
+mkinitcpio
+kernel-modules-hook
+
+# Filesystem tools (depend on how the disk was formatted)
+btrfs-progs
+
+# Firmware and drivers
+*firmware*
+*-dkms
+nvidia*
+lib32-nvidia*
+libva-*
+vulkan-*
+intel-*
+vpl-gpu-rt
+thermald
+xf86-video-*
+
+# Laptop/vendor specific
+asusctl
+rog-control-center
+supergfxctl
+dell-*
+tuxedo-*
+surface-*
+iptsd
+framework-*
+qmk-hid
+lsp-plugins-lv2

@@ -1,0 +1,58 @@
+#!/bin/bash
+
+# Super+W / Super+Q: close the focused window, and if that was the app's last
+# window, end the whole app, so nothing keeps running where you can't see it
+# (e.g. a command still running in a terminal you closed).
+#
+# Every app the desktop launches runs in its own systemd scope (app-*.scope);
+# stopping it ends all of the app's processes. Never touches anything else
+# (the desktop, services). Leaves the app alone while:
+#   - the window is still open (e.g. you cancelled a "save changes?" prompt)
+#   - the app has another window open
+#   - it's installing packages (killing pacman halfway can break the system);
+#     a notification says so
+
+set -uo pipefail
+
+window=$(hyprctl activewindow -j 2>/dev/null) || exit 0
+address=$(jq -r '.address // empty' <<<"$window")
+pid=$(jq -r '.pid // 0' <<<"$window")
+[[ -n $address ]] || exit 0
+
+scope_of() { sed -n 's|^0::.*/||p' "/proc/$1/cgroup" 2>/dev/null; }
+
+unit="" cgroup=""
+if ((pid > 0)); then
+  unit=$(scope_of "$pid")
+  cgroup=$(sed -n 's|^0::||p' "/proc/$pid/cgroup" 2>/dev/null)
+fi
+
+hyprctl eval 'hl.dispatch(hl.dsp.window.close())' >/dev/null
+
+[[ $unit == app-*.scope ]] || exit 0
+
+window_open() { hyprctl clients -j | jq -e --arg a "$address" 'any(.[]; .address == $a)' >/dev/null; }
+
+# Give the app up to 10 seconds to close its window.
+for _ in $(seq 50); do
+  window_open || break
+  sleep 0.2
+done
+window_open && exit 0
+
+for other in $(hyprctl clients -j | jq -r '.[].pid'); do
+  [[ $(scope_of "$other") == "$unit" ]] && exit 0
+done
+
+procs="/sys/fs/cgroup$cgroup/cgroup.procs"
+if [[ -n $cgroup && -r $procs ]]; then
+  while read -r p; do
+    if [[ $(cat "/proc/$p/comm" 2>/dev/null) == pacman ]]; then
+      notify-send -u critical "Still installing packages" \
+        "The window is closed, but its package install keeps running so the system isn't left half-updated."
+      exit 0
+    fi
+  done <"$procs"
+fi
+
+systemctl --user stop "$unit" 2>/dev/null || true

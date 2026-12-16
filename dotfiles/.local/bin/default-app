@@ -1,0 +1,163 @@
+#!/bin/bash
+
+# Launch, set, and install the default apps listed in ~/.config/default-apps/apps.conf.
+#
+#   default-app                       show each default and whether it's installed
+#   default-app apply [role...]       make the listed apps the system defaults
+#   default-app launch <role> [args]  launch a default, offering to install it if missing
+#   default-app install <role...>     confirm, then install with sudo and set as default
+#   default-app install-missing       install every default that isn't installed yet
+
+manifest="${DEFAULT_APPS_CONF:-$HOME/.config/default-apps/apps.conf}"
+self=$(realpath "$0")
+
+trim() {
+  local value=$1
+  value="${value#"${value%%[![:space:]]*}"}"
+  printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
+# Reads one manifest row into role/name/package/source/setter/launch/desktop/mime.
+load() {
+  local line fields
+  while IFS= read -r line; do
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    IFS='|' read -r -a fields <<<"$line"
+    [[ $(trim "${fields[0]}") == "$1" ]] || continue
+    role=$1
+    name=$(trim "${fields[1]}")
+    package=$(trim "${fields[2]}")
+    source=$(trim "${fields[3]}")
+    setter=$(trim "${fields[4]}")
+    launch=$(trim "${fields[5]}")
+    desktop=$(trim "${fields[6]}")
+    mime=$(trim "${fields[7]}")
+    return 0
+  done <"$manifest"
+
+  echo "Unknown default app: $1 (see $manifest)" >&2
+  return 1
+}
+
+roles() {
+  sed -n 's/^[[:space:]]*\([^#[:space:]|][^|[:space:]]*\)[[:space:]]*|.*/\1/p' "$manifest"
+}
+
+installed() {
+  local packages
+  read -r -a packages <<<"$package"
+  pacman -Q -- "${packages[@]}" &>/dev/null
+}
+
+apply_role() {
+  load "$1" || return 1
+
+  if ! installed; then
+    echo "Skipping $name: $package isn't installed (default-app install $role)"
+    return 0
+  fi
+
+  if [[ $setter != "mime" ]]; then
+    read -r -a setter_cmd <<<"$setter"
+    "${setter_cmd[@]}" >/dev/null || echo "Could not set $name as the default $role" >&2
+  fi
+
+  if [[ -n $mime ]]; then
+    read -r -a mime_types <<<"$mime"
+    xdg-mime default "$desktop" "${mime_types[@]}"
+  fi
+
+  echo "$name is the default $role"
+}
+
+status() {
+  local r
+  printf '%-10s %-18s %-24s %s\n' ROLE APP PACKAGE STATUS
+  for r in $(roles); do
+    load "$r"
+    installed && state="installed" || state="missing"
+    printf '%-10s %-18s %-24s %s\n' "$role" "$name" "$package" "$state"
+  done
+}
+
+# Interactive: asks first, then installs from the package repos. sudo prompts for
+# the user's password; nothing is installed without a yes.
+install_roles() {
+  local r missing=() names=() repo_pkgs=() aur_pkgs=()
+
+  for r in "$@"; do
+    load "$r" || return 1
+    installed && continue
+    missing+=("$role")
+    names+=("$name")
+    read -r -a packages <<<"$package"
+    [[ $source == "aur" ]] && aur_pkgs+=("${packages[@]}") || repo_pkgs+=("${packages[@]}")
+  done
+
+  ((${#missing[@]})) || return 0
+
+  local list
+  list=$(printf '%s, ' "${names[@]}")
+  if ! gum confirm "Default $( ((${#missing[@]} == 1)) && echo app || echo apps) not installed: ${list%, }. Install now?"; then
+    return 130
+  fi
+
+  if ((${#repo_pkgs[@]})); then
+    omarchy-pkg-add "${repo_pkgs[@]}" || return 1
+  fi
+  if ((${#aur_pkgs[@]})); then
+    omarchy-pkg-aur-add "${aur_pkgs[@]}" || return 1
+  fi
+
+  for r in "${missing[@]}"; do
+    apply_role "$r"
+  done
+}
+
+launch_role() {
+  load "$1" || return 1
+  shift
+
+  if installed; then
+    read -r -a launch_cmd <<<"$launch"
+    if [[ ${launch_cmd[0]} == omarchy-launch-* ]]; then
+      exec "${launch_cmd[@]}" "$@"
+    fi
+    exec setsid uwsm-app -- "${launch_cmd[@]}" "$@"
+  fi
+
+  # From a terminal, ask right here. From a keybinding or menu there's no
+  # terminal to ask in, so open a floating one and launch once it's installed.
+  if [[ -t 0 && -t 1 ]]; then
+    install_roles "$role" && launch_role "$role" "$@"
+  else
+    local args
+    printf -v args ' %q' "$self" launch "$role" "$@"
+    exec omarchy-launch-floating-terminal-with-presentation \
+      "$(printf '%q' "$self") install $(printf '%q' "$role") && (setsid${args} >/dev/null 2>&1 &)"
+  fi
+}
+
+case "${1:-status}" in
+status) status ;;
+apply)
+  shift
+  (($#)) || set -- $(roles)
+  for r in "$@"; do apply_role "$r"; done
+  ;;
+launch)
+  shift
+  [[ -n ${1:-} ]] || { echo "Usage: default-app launch <role> [args...]" >&2; exit 1; }
+  launch_role "$@"
+  ;;
+install)
+  shift
+  (($#)) || { echo "Usage: default-app install <role...>" >&2; exit 1; }
+  install_roles "$@"
+  ;;
+install-missing) install_roles $(roles) ;;
+*)
+  sed -n '3,9s/^# \{0,1\}//p' "$self"
+  exit 1
+  ;;
+esac

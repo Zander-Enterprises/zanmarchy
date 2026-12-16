@@ -1,0 +1,278 @@
+#!/bin/bash
+
+# Turn on Secure Boot with your own keys, keeping Windows bootable.
+#
+#   sudo security/bin/setup-secure-boot prepare   1. before the BIOS visit: make keys, sign Limine
+#   sudo security/bin/setup-secure-boot enroll    2. after clearing the BIOS keys: hand the firmware your keys
+#   sudo security/bin/setup-secure-boot status    any time: what's signed, what the firmware trusts
+#
+# How the chain works once it's on:
+#   firmware → Limine (signed with your key) → limine.conf (its checksum is
+#   built into the signed Limine) → Omarchy's unified kernel images in
+#   /boot/EFI/Linux (signed with your key, checked by the firmware; their
+#   checksums are also in limine.conf). Change any link and the PC refuses to
+#   boot it, so nobody can swap in a boot file that steals your disk passphrase.
+#   limine-update and sbctl's mkinitcpio/pacman hooks re-sign after updates.
+#
+# Windows keeps booting because Microsoft's keys are enrolled alongside yours
+# (they also sign the graphics card's firmware). Every step asks first and is
+# safe to re-run. Full walkthrough: docs/runbooks/secure-boot-bitlocker.md
+#
+# If the PC won't boot Linux afterwards: BIOS → Boot → Secure Boot → OS Type
+# "Other OS" turns it back off; then run `status` and tell me what it says.
+
+set -euo pipefail
+
+LIMINE_DEFAULTS=/etc/default/limine
+LIMINE_EFI=/boot/EFI/limine/limine_x64.efi
+BACKUP_DIR=/var/lib/zempire/boot-backup
+
+if ((EUID != 0)); then
+  echo "Run with sudo: sudo $0 $*" >&2
+  exit 1
+fi
+if [[ ! -d /sys/firmware/efi ]]; then
+  echo "This PC booted in legacy BIOS mode; Secure Boot needs UEFI." >&2
+  exit 1
+fi
+
+confirm() {
+  local answer
+  read -rp "$1 [y/N] " answer
+  [[ $answer == [yY]* ]]
+}
+
+# One-byte UEFI variables (the first 4 bytes are attributes): 1 = on.
+efi_var() {
+  od -An -t u1 -j4 -N1 "/sys/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" 2>/dev/null | tr -d ' '
+}
+
+# sbctl verify, without colours. Each EFI file on /boot is one line:
+#   "✓ /boot/EFI/limine/limine_x64.efi is signed" or "✗ ... is not signed"
+# (with SBCTL_UNICODE=0 the marks are [+]/[-]; only the words are matched).
+verify_lines() {
+  sbctl verify 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g'
+}
+
+limine_signed() {
+  verify_lines | grep -qiF "$LIMINE_EFI is signed"
+}
+
+# Omarchy boots Linux as unified kernel images (UKIs) in /boot/EFI/Linux,
+# chainloaded with Limine's "protocol: efi": the FIRMWARE checks their
+# signature, so an unsigned one won't start once Secure Boot is on.
+unsigned_ukis() {
+  verify_lines | grep -i '/EFI/Linux/.* is not signed$' | sed 's|^[^/]*||; s| is not signed$||' || true
+}
+
+# The firmware entry this boot came from. Limine's fallback copy
+# (/boot/EFI/BOOT/BOOTX64.EFI) is never signed (limine-update re-copies it
+# unsigned), so booting through it stops working under Secure Boot.
+boot_entry() {
+  local current
+  current=$(efibootmgr 2>/dev/null | sed -n 's/^BootCurrent: *//p')
+  [[ -n $current ]] && efibootmgr -v 2>/dev/null | grep -i "^Boot$current" || true
+}
+
+check_boot_path() {
+  local entry
+  if ! command -v efibootmgr >/dev/null; then
+    echo "Can't tell which boot entry the PC uses (efibootmgr isn't installed)."
+    return 1
+  fi
+  entry=$(boot_entry)
+  echo "This boot came from: ${entry:-unknown}"
+  grep -qi 'limine_x64\.efi' <<<"$entry"
+}
+
+firmware_state() {
+  echo "Secure Boot: $([[ $(efi_var SecureBoot) == 1 ]] && echo on || echo off)"
+  echo "Setup Mode:  $([[ $(efi_var SetupMode) == 1 ]] && echo "yes (firmware will accept new keys)" || echo no)"
+}
+
+prepare() {
+  firmware_state
+  echo
+
+  # Check everything this step needs before changing anything.
+  local missing=()
+  [[ -f $LIMINE_DEFAULTS ]] || missing+=("$LIMINE_DEFAULTS (limine-entry-tool's settings)")
+  [[ -f /boot/limine.conf ]] || missing+=("/boot/limine.conf")
+  [[ -f $LIMINE_EFI ]] || missing+=("$LIMINE_EFI (Limine itself)")
+  command -v limine-update >/dev/null || missing+=("the limine-update command (limine-mkinitcpio-hook)")
+  if ((${#missing[@]})); then
+    echo "Not changing anything: this PC doesn't look like the Limine setup this script expects. Missing:" >&2
+    printf '  - %s\n' "${missing[@]}" >&2
+    exit 1
+  fi
+
+  echo "This will:"
+  command -v sbctl >/dev/null || echo "  - install sbctl (the standard Secure Boot key tool)"
+  [[ -d /var/lib/sbctl/keys ]] || echo "  - create your Secure Boot keys in /var/lib/sbctl (on the encrypted disk, root only)"
+  echo "  - back up limine.conf, $LIMINE_DEFAULTS and Limine to $BACKUP_DIR/"
+  echo "  - set ENABLE_ENROLL_LIMINE_CONFIG=yes in $LIMINE_DEFAULTS (Limine refuses an edited limine.conf)"
+  echo "  - rebuild the boot entries (limine-update), then sign Limine with your key"
+  echo "Nothing changes in the BIOS or on the Windows partitions."
+  echo
+  confirm "Proceed?" || exit 1
+
+  pacman -S --needed --noconfirm sbctl
+  if [[ ! -d /var/lib/sbctl/keys ]]; then
+    sbctl create-keys
+  fi
+
+  # Back up before the first change; stop if the backup fails. --parents keeps
+  # the full paths, so restoring is `cp -a <backup>/* /` (see the runbook).
+  local backup
+  backup=$BACKUP_DIR/$(date +%Y%m%dT%H%M%S)
+  install -d -m 0700 "$backup"
+  cp -a --parents /boot/limine.conf "$LIMINE_EFI" "$LIMINE_DEFAULTS" "$backup/"
+  if [[ -f /boot/EFI/BOOT/BOOTX64.EFI ]]; then
+    cp -a --parents /boot/EFI/BOOT/BOOTX64.EFI "$backup/"
+  fi
+  echo "Backed up the current boot files to $backup"
+
+  # Uncomment/replace an existing setting, or add one.
+  # Matches "ENABLE_...=no", "#ENABLE_...=yes" and "# ENABLE_...=\"yes\"".
+  if grep -Eq '^[[:space:]]*#?[[:space:]]*ENABLE_ENROLL_LIMINE_CONFIG=' "$LIMINE_DEFAULTS"; then
+    sed -Ei 's/^[[:space:]]*#?[[:space:]]*ENABLE_ENROLL_LIMINE_CONFIG=.*/ENABLE_ENROLL_LIMINE_CONFIG=yes/' "$LIMINE_DEFAULTS"
+  else
+    printf '\n# Added by Zempire setup-secure-boot: Limine refuses an edited limine.conf\nENABLE_ENROLL_LIMINE_CONFIG=yes\n' >>"$LIMINE_DEFAULTS"
+  fi
+
+  # Rebuilds limine.conf with checksums of every kernel and initramfs, builds
+  # the config's checksum into Limine and signs it (limine-entry-tool does the
+  # signing whenever sbctl has keys). Pacman hooks repeat this on every update.
+  limine-update
+
+  # Also record Limine in sbctl's list, so sbctl's own pacman hook re-signs it.
+  sbctl sign -s "$LIMINE_EFI"
+
+  # Any other limine.conf would be read without the checksum protection.
+  local extra
+  extra=$(find /boot -name limine.conf ! -path /boot/limine.conf 2>/dev/null || true)
+  if [[ -n $extra ]]; then
+    echo
+    echo "Warning: other Limine configs found; they aren't protected. Tell me before the BIOS step:"
+    sed 's/^/  /' <<<"$extra"
+  fi
+
+  echo
+  verify_lines | grep -i -e limine -e '/EFI/Linux/' || true
+
+  local problems=0 ukis
+  if ! limine_signed; then
+    echo "Problem: $LIMINE_EFI isn't signed." >&2
+    problems=1
+  fi
+  ukis=$(unsigned_ukis)
+  if [[ -n $ukis ]]; then
+    echo "Problem: these Linux boot images aren't signed, so they won't start under Secure Boot:" >&2
+    sed 's/^/  /' <<<"$ukis" >&2
+    problems=1
+  fi
+  echo
+  if ! check_boot_path; then
+    echo "Problem: this boot didn't come from $LIMINE_EFI. Under Secure Boot only that copy" >&2
+    echo "of Limine is signed; the fallback (EFI/BOOT/BOOTX64.EFI) is not." >&2
+    problems=1
+  fi
+  if ((problems)); then
+    echo
+    echo "Don't go into the BIOS yet. Nothing in the firmware has changed; fix the above (or ask) first." >&2
+    exit 1
+  fi
+  cat <<'EOF'
+
+Ready for the BIOS. Next:
+  1. Restart, press Delete for the BIOS, F7 for Advanced Mode.
+  2. Boot → Secure Boot:
+       OS Type: Windows UEFI mode
+       Key Management → Clear Secure Boot Keys (Yes)   (this is "Setup Mode")
+  3. Main/Security → Administrator Password: set one, store it in your password manager.
+  4. F10 to save, boot back into Linux, then run:
+       sudo security/bin/setup-secure-boot enroll
+EOF
+}
+
+enroll() {
+  firmware_state
+  echo
+  if [[ $(efi_var SecureBoot) == 1 ]]; then
+    echo "Secure Boot is already on; nothing to enroll. Run 'status' to check the details."
+    exit 0
+  fi
+  if [[ $(efi_var SetupMode) != 1 ]]; then
+    echo "The firmware isn't in Setup Mode, so it won't accept new keys."
+    echo "  - Already ran 'enroll'? Then this is expected: restart and Secure Boot turns on."
+    echo "  - Otherwise, in the BIOS: Boot → Secure Boot → Key Management → Clear Secure Boot Keys,"
+    echo "    save, then re-run this."
+    exit 1
+  fi
+  if ! command -v sbctl >/dev/null || [[ ! -d /var/lib/sbctl/keys ]]; then
+    echo "sbctl or its keys are missing. Run 'prepare' first." >&2
+    exit 1
+  fi
+  # Re-check what 'prepare' checked: after enrolling, anything unsigned on the
+  # boot path stops Linux from starting.
+  if ! limine_signed; then
+    echo "Limine ($LIMINE_EFI) isn't signed. Run 'prepare' first." >&2
+    exit 1
+  fi
+  local ukis
+  ukis=$(unsigned_ukis)
+  if [[ -n $ukis ]]; then
+    echo "These Linux boot images aren't signed and won't start under Secure Boot:" >&2
+    sed 's/^/  /' <<<"$ukis" >&2
+    echo "Run 'prepare' again (it rebuilds and signs them), or ask." >&2
+    exit 1
+  fi
+  if ! check_boot_path; then
+    echo "This boot didn't come through $LIMINE_EFI (the only signed copy of Limine)." >&2
+    echo "Not enrolling: Linux might not start afterwards. Ask before going further." >&2
+    exit 1
+  fi
+  echo
+  echo "This will give the firmware your keys plus Microsoft's (-m), so Windows,"
+  echo "the NVIDIA card's firmware and your signed Limine are all allowed to start."
+  echo
+  confirm "Proceed?" || exit 1
+
+  sbctl enroll-keys -m
+  echo
+  sbctl status
+  cat <<'EOF'
+
+Done. Restart: Secure Boot is now enforced (the BIOS turns it on with OS Type
+"Windows UEFI mode"). Check both systems start:
+  - Linux: run  sudo security/bin/setup-secure-boot status
+  - Windows: Win+R → msinfo32 → "Secure Boot State: On"
+Then turn on BitLocker in Windows (docs/runbooks/secure-boot-bitlocker.md, step 4).
+EOF
+}
+
+status() {
+  firmware_state
+  echo
+  if command -v sbctl >/dev/null; then
+    sbctl status
+    echo
+    sbctl verify
+    echo "(✗ on EFI/Microsoft/* and EFI/BOOT/BOOTX64.EFI is expected: Microsoft signs Windows,"
+    echo " and Limine's fallback copy isn't used. Limine and EFI/Linux/* must be ✓.)"
+  else
+    echo "sbctl isn't installed yet (run 'prepare')."
+  fi
+  echo
+  grep '^ENABLE_ENROLL_LIMINE_CONFIG=' "$LIMINE_DEFAULTS" || echo "ENABLE_ENROLL_LIMINE_CONFIG not set (limine.conf unprotected)"
+}
+
+case ${1:-} in
+  prepare) prepare ;;
+  enroll) enroll ;;
+  status) status ;;
+  *)
+    sed -n '3,7p' "$0" | sed 's/^# \?//'
+    exit 1
+    ;;
+esac

@@ -1,0 +1,150 @@
+#!/bin/bash
+
+# Send this machine's latest audit result to the private zempire-wall repo,
+# signed, and keep watch over everything else in the repo.
+#
+#   security-report [REPORT.json]    default: /var/lib/zempire/latest.json
+#
+# Run as root by zempire-audit.service right after security-audit. Keeps its
+# own clone of zempire-wall in /var/lib/zempire/status and pushes with this
+# machine's deploy key (/etc/zempire/status_key), which can write to
+# zempire-wall and nothing else.
+#
+# Protection against a hacked machine (works on GitHub's free plan):
+#   - Signed reports: this machine signs reports/<host>.json with its key, and
+#     checks every other machine's signature against machines/allowed_signers
+#     (kept outside zempire-wall). A forged report becomes a FAIL here.
+#   - Rewrite detection: this clone remembers the last commit it saw. If GitHub
+#     ever stops containing it (someone force-pushed), the old history is kept
+#     here as refs/witness/<time> and every report from now on carries a FAIL
+#     until you've looked into it and cleared /var/lib/zempire/tamper-alert.
+#
+# Each machine writes only its own reports/<host>.json and .sig. STATUS.md is
+# a convenience overview rebuilt on every report; bin/zempire-wall is the view
+# to trust. Safe to run repeatedly. Does nothing when STATUS_REPO is empty.
+
+set -Eeuo pipefail
+
+SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+
+HOST=$(tr '[:upper:]' '[:lower:]' </proc/sys/kernel/hostname)
+source "$SECURITY_DIR/baseline.conf"
+if [[ -f $SECURITY_DIR/local.conf ]]; then
+  source "$SECURITY_DIR/local.conf"
+fi
+if [[ -f $SECURITY_DIR/machines/$HOST.conf ]]; then
+  source "$SECURITY_DIR/machines/$HOST.conf"
+fi
+source "$SECURITY_DIR/lib/wall.sh"
+CONF_DIR=${ZEMPIRE_CONF_DIR:-$CONF_DIR}
+STATE_DIR=${ZEMPIRE_STATE_DIR:-$STATE_DIR}
+STATUS_REPO=${ZEMPIRE_STATUS_REPO:-$STATUS_REPO}
+
+if [[ -z $STATUS_REPO ]]; then
+  echo "No STATUS_REPO set; the report stays on this machine"
+  exit 0
+fi
+
+report=${1:-$STATE_DIR/latest.json}
+clone=$STATE_DIR/status
+key=$CONF_DIR/status_key
+
+# Any unexpected failure is recorded for the next audit to report.
+trap 'echo "$(date -Iseconds) security-report failed at line $LINENO" >"$STATE_DIR/report-error"' ERR
+
+if ! jq -e .host "$report" &>/dev/null; then
+  echo "No valid audit report at $report" >&2
+  exit 1
+fi
+host=$(jq -r .host "$report")
+
+# Push with this machine's deploy key only, trusting only GitHub's published
+# host keys (the installer fetched them over HTTPS from api.github.com/meta).
+if [[ -f $key ]]; then
+  export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$CONF_DIR/known_hosts"
+fi
+
+git_() {
+  git -C "$clone" -c user.name="zempire-audit ($host)" -c user.email="zempire-audit@$host" \
+    -c commit.gpgsign=false "$@"
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+final=$work/report.json
+
+# add_result STATUS ID MESSAGE: append a finding to this run's report.
+add_result() {
+  jq --arg s "$1" --arg id "$2" --arg m "$3" \
+    '.results += [{status: $s, section: "Zempire Wall", id: $id, message: $m, hint: ""}]
+     | .summary[$s] = ((.summary[$s] // 0) + 1)' "$final" >"$final.new"
+  mv "$final.new" "$final"
+}
+
+if [[ ! -d $clone/.git ]]; then
+  git clone --quiet "$STATUS_REPO" "$clone"
+fi
+
+# Another machine may push at the same moment; if our push is rejected, start
+# again from GitHub's latest copy.
+for attempt in 1 2 3; do
+  cp "$report" "$final"
+  git_ fetch --quiet origin
+
+  # Has anyone rewritten history since we last looked? (Before anything else
+  # touches the clone, so the old commits are still here to keep.)
+  if rewrite=$(check_history "$clone"); then
+    :
+  else
+    echo "$(date -Iseconds) $rewrite" >>"$STATE_DIR/tamper-alert"
+    # The audit already ran this cycle; it reads tamper-alert from tomorrow on.
+    add_result FAIL history-rewritten "$rewrite"
+    echo "WARNING: $rewrite" >&2
+  fi
+
+  # This clone exists only to carry reports, so it always starts from GitHub's copy.
+  git_ checkout --quiet -B main origin/main
+  git_ reset --quiet --hard origin/main
+
+  # Check every other machine's report.
+  for file in "$clone"/reports/*.json; do
+    [[ -f $file ]] || continue
+    other=$(basename "$file" .json)
+    [[ $other == "$host" ]] && continue
+    case $(report_signature "$clone" "$other") in
+      FORGED) add_result FAIL "forged-report-$other" "Report for $other on zempire-wall is NOT signed by $other's key (tampered)" ;;
+      UNSIGNED) add_result WARN "unsigned-report-$other" "Report for $other on zempire-wall is unsigned" ;;
+      UNKNOWN) add_result WARN "unknown-machine-$other" "Report for $other on zempire-wall, but $other isn't in machines/allowed_signers" ;;
+    esac
+  done
+
+  # Our report, signed with this machine's key.
+  mkdir -p "$clone/reports"
+  cp "$final" "$clone/reports/$host.json"
+  rm -f "$clone/reports/$host.json.sig"
+  if [[ -f $key ]]; then
+    ssh-keygen -q -Y sign -f "$key" -n "$SIGN_NAMESPACE" "$clone/reports/$host.json"
+  fi
+  build_status "$clone" >"$clone/STATUS.md"
+
+  git_ add reports STATUS.md
+  if git_ diff --cached --quiet; then
+    remember_history "$clone" "$(git_ rev-parse origin/main)"
+    echo "Report unchanged; nothing to push"
+    rm -f "$STATE_DIR/report-error"
+    exit 0
+  fi
+  git_ commit --quiet -m "$host: $(jq -r '"\(.summary.FAIL // 0) fail, \(.summary.WARN // 0) warn, \(.summary.PASS // 0) pass"' "$final")"
+
+  if git_ push --quiet origin HEAD:main; then
+    remember_history "$clone" "$(git_ rev-parse HEAD)"
+    rm -f "$STATE_DIR/report-error"
+    echo "Reported $host to $STATUS_REPO"
+    exit 0
+  fi
+  sleep $((attempt * 10))
+done
+
+echo "$(date -Iseconds) couldn't push the report after 3 attempts" >"$STATE_DIR/report-error"
+echo "Couldn't push the report after 3 attempts" >&2
+exit 1

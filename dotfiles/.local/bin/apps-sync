@@ -1,0 +1,165 @@
+#!/bin/bash
+
+# Keep this machine's apps in line with the list in ~/.config/apps.
+#
+#   apps-sync          show what apply would install and remove
+#   apps-sync save     record this machine's apps: packages, AUR packages, web apps, TUIs
+#   apps-sync apply    install what's missing and remove what isn't listed (asks first)
+#
+# Packages matching a pattern in ~/.config/apps/ignore (kernel, drivers, firmware,
+# bootloader) depend on the hardware, so they are never recorded, installed or removed.
+
+set -euo pipefail
+
+dir="${APPS_DIR:-$HOME/.config/apps}"
+desktop_dir="$HOME/.local/share/applications"
+icon_dir="$HOME/.local/share/icons/hicolor/256x256/apps"
+export PATH="/usr/share/omarchy/bin:$PATH"
+
+# Launchers made by omarchy-webapp-install and omarchy-tui-install. Other .desktop
+# files in ~/.local/share/applications (wine, overrides) are left alone.
+launcher_exec='^Exec=.*(omarchy-launch-webapp|omarchy-webapp-handler|--app-id=TUI\.)'
+
+mapfile -t ignore < <(sed 's/#.*//; s/[[:space:]]//g; /^$/d' "$dir/ignore" 2>/dev/null)
+
+# Drops hardware-specific package names read from stdin.
+keep() {
+  local pkg pattern
+  while read -r pkg; do
+    for pattern in "${ignore[@]}"; do
+      [[ $pkg == $pattern ]] && continue 2
+    done
+    echo "$pkg"
+  done
+}
+
+listed() {
+  sed 's/#.*//; s/[[:space:]]//g; /^$/d' "$dir/$1" 2>/dev/null | keep | sort -u
+}
+
+# Names (without .desktop) of the web app and TUI launchers in a directory.
+launchers() {
+  local file
+  for file in "$1"/*.desktop; do
+    if [[ -f $file ]] && grep -qE "$launcher_exec" "$file"; then
+      basename "$file" .desktop
+    fi
+  done | sort
+}
+
+plan() {
+  local installed explicit wanted
+  installed=$(pacman -Qq | sort)
+  explicit=$(pacman -Qqe | keep | sort)
+  wanted=$(sort -u <(listed packages) <(listed aur))
+
+  mapfile -t add_repo < <(comm -23 <(listed packages) <(echo "$installed"))
+  mapfile -t add_aur < <(comm -23 <(listed aur) <(echo "$installed"))
+  mapfile -t remove_pkgs < <(comm -23 <(echo "$explicit") <(echo "$wanted"))
+  mapfile -t add_launchers < <(comm -23 <(launchers "$dir/launchers") <(launchers "$desktop_dir"))
+  mapfile -t remove_launchers < <(comm -13 <(launchers "$dir/launchers") <(launchers "$desktop_dir"))
+}
+
+show() {
+  local title=$1
+  shift
+  (($#)) || return 0
+  echo "$title ($#):"
+  printf '  %s\n' "$@"
+}
+
+status() {
+  plan
+  show "Install from repos" "${add_repo[@]}"
+  show "Install from AUR" "${add_aur[@]}"
+  show "Add web apps/TUIs" "${add_launchers[@]}"
+  show "Remove packages" "${remove_pkgs[@]}"
+  show "Remove web apps/TUIs" "${remove_launchers[@]}"
+  ((${#add_repo[@]} + ${#add_aur[@]} + ${#add_launchers[@]} + ${#remove_pkgs[@]} + ${#remove_launchers[@]}))
+}
+
+save() {
+  local name names icon
+  {
+    echo "# Repo packages, written by apps-sync save. Edit freely; apply installs these."
+    pacman -Qqen | keep
+  } >"$dir/packages"
+  {
+    echo "# AUR packages, written by apps-sync save. Edit freely; apply installs these."
+    pacman -Qqem | keep
+  } >"$dir/aur"
+
+  rm -rf "$dir/launchers"
+  mkdir -p "$dir/launchers/icons"
+  mapfile -t names < <(launchers "$desktop_dir")
+  for name in "${names[@]}"; do
+    cp "$desktop_dir/$name.desktop" "$dir/launchers/"
+    icon=$(sed -n 's/^Icon=//p' "$desktop_dir/$name.desktop" | head -n1)
+    if [[ -f $icon_dir/$icon.png ]]; then
+      cp "$icon_dir/$icon.png" "$dir/launchers/icons/"
+    fi
+  done
+
+  echo "Saved $(listed packages | wc -l) packages, $(listed aur | wc -l) AUR packages and $(launchers "$dir/launchers" | wc -l) web apps/TUIs to $dir"
+}
+
+remove_launcher() {
+  local file="$desktop_dir/$1.desktop" icon
+  icon=$(sed -n 's/^Icon=//p' "$file" | head -n1)
+  rm -f "$file"
+  if [[ -n $icon ]]; then
+    rm -f "$icon_dir/$icon.png"
+  fi
+}
+
+apply() {
+  local name orphans
+
+  if ! status; then
+    echo "Apps already match $dir"
+    return 0
+  fi
+  echo
+  gum confirm "Apply these changes? Removed packages are uninstalled with sudo." || return 130
+
+  if ((${#add_repo[@]})); then
+    omarchy-pkg-add "${add_repo[@]}"
+  fi
+  if ((${#add_aur[@]})); then
+    omarchy-pkg-aur-add "${add_aur[@]}"
+  fi
+
+  # Unlisted packages become dependencies, and only the ones nothing else needs
+  # are removed, so a listed app never loses something it depends on.
+  if ((${#remove_pkgs[@]})); then
+    sudo pacman -D --asdeps -- "${remove_pkgs[@]}" >/dev/null
+    mapfile -t orphans < <(comm -12 <(printf '%s\n' "${remove_pkgs[@]}" | sort) <(pacman -Qqdt | sort))
+    if ((${#orphans[@]})); then
+      sudo pacman -Rns --noconfirm -- "${orphans[@]}"
+    fi
+    if ((${#orphans[@]} < ${#remove_pkgs[@]})); then
+      echo "Kept as dependencies of listed apps: $(comm -23 <(printf '%s\n' "${remove_pkgs[@]}" | sort) <(printf '%s\n' "${orphans[@]}" | sort) | paste -sd ' ')"
+    fi
+  fi
+
+  mkdir -p "$desktop_dir" "$icon_dir"
+  cp "$dir"/launchers/*.desktop "$desktop_dir/" 2>/dev/null || true
+  cp "$dir"/launchers/icons/* "$icon_dir/" 2>/dev/null || true
+  for name in "${remove_launchers[@]}"; do
+    remove_launcher "$name"
+  done
+  update-desktop-database "$desktop_dir" &>/dev/null || true
+  gtk-update-icon-cache "$HOME/.local/share/icons/hicolor" &>/dev/null || true
+
+  echo "Apps now match $dir"
+}
+
+case "${1:-status}" in
+status) status || true ;;
+save) save ;;
+apply) apply ;;
+*)
+  sed -n '3,7s/^# \{0,1\}//p' "$0"
+  exit 1
+  ;;
+esac

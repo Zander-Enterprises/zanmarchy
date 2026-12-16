@@ -1,0 +1,183 @@
+#!/bin/bash
+# Keep this machine able to log in even if ~/dotfiles is moved, deleted or broken.
+#
+# The Hyprland config is a symlink into ~/dotfiles, and Hyprland crashes at
+# login when that link leads nowhere. Everything this installs is a real copy
+# outside the repo, so it still works when the repo is gone.
+#
+#   login-guard install    copy the guard out of the repo and turn it on
+#   login-guard status     what it would use, and whether login is safe
+#   login-guard pre-login  repair; systemd runs it right before Hyprland starts
+#   login-guard watch      repair links + save a known-good copy; runs every minute
+
+set -uo pipefail
+
+DOT="$HOME/dotfiles"
+HYPR="$HOME/.config/hypr"
+LIB="$HOME/.local/lib/login-guard"
+UNITS="$HOME/.config/systemd/user"
+STATE="$HOME/.local/state/login-guard"
+GOOD="$STATE/last-good"
+STOCK="${OMARCHY_PATH:-/usr/share/omarchy}/config/hypr"
+
+say() { echo "login-guard: $*"; }
+
+# Remember something to tell the user once there is a desktop to show it on.
+tell() {
+  say "$*"
+  echo "$*" >>"$STATE/notice"
+}
+
+is_repo() { [[ -d $1/.git && -f $1/install.sh && -s $1/.config/hypr/hyprland.lua ]]; }
+
+on_fallback() { [[ -L $DOT && $(readlink "$DOT") == "$GOOD" ]]; }
+
+# Where ~/dotfiles went: the same directory (its inode survives a move), else
+# the only clone near the top of the home folder. Never one in the trash.
+find_repo() {
+  local id dir found=()
+  id=$(cat "$STATE/repo-id" 2>/dev/null)
+  while IFS= read -r -d '' dir; do
+    dir=${dir%/.git}
+    is_repo "$dir" || continue
+    [[ -n $id && $(stat -c %d:%i "$dir") == "$id" ]] && { echo "$dir"; return; }
+    found+=("$dir")
+  done < <(timeout 4 find "$HOME" -maxdepth 4 \( -path "$HOME/.*" -o -name node_modules \) -prune -o -name .git -type d -print0 2>/dev/null)
+  ((${#found[@]} == 1)) && echo "${found[0]}"
+}
+
+point_dotfiles_at() { ln -s "$1" "$DOT.login-guard" && mv -T "$DOT.login-guard" "$DOT"; }
+
+# Make ~/dotfiles lead somewhere. Only ever replaces a link, never a real folder.
+fix_dotfiles() {
+  local repo
+  if [[ -e $DOT ]] && ! on_fallback; then return; fi
+  if [[ -e $DOT && ! -L $DOT ]]; then return; fi
+  # Not a dotfiles machine: no config leads there.
+  [[ $(readlink "$HYPR") == *dotfiles/* ]] || return
+
+  repo=$(find_repo)
+  if [[ -n $repo ]]; then
+    point_dotfiles_at "$repo" && tell "~/dotfiles was missing. It is at $repo now, so I linked ~/dotfiles to it."
+  elif [[ -d $GOOD ]] && ! on_fallback; then
+    point_dotfiles_at "$GOOD" && tell "~/dotfiles is gone and I can't find it. Using the last good copy; changes to it won't be kept."
+  fi
+}
+
+# Make sure Hyprland has a config to load. Adds missing files, never overwrites.
+fix_hypr() {
+  local dir src name
+  dir=$(readlink -m "$HYPR")
+  for src in "$GOOD/.config/hypr" "$STOCK"; do [[ -s $src/hyprland.lua ]] && break; done
+  [[ -s $src/hyprland.lua ]] || return
+
+  if [[ ! -s $dir/hyprland.lua ]]; then
+    mkdir -p "$dir" || return
+    [[ -e $dir/hyprland.lua ]] && mv "$dir/hyprland.lua" "$dir/hyprland.lua.bak.$(date +%s)"
+    cp -rn "$src/." "$dir/"
+    tell "hyprland.lua was missing or empty. Restored it from $src."
+  fi
+  # Files it requires: one missing stops everything after it from loading.
+  while read -r name; do
+    [[ -e $dir/$name.lua ]] && continue
+    for src in "$GOOD/.config/hypr" "$STOCK"; do
+      [[ -f $src/$name.lua ]] && cp "$src/$name.lua" "$dir/" && tell "hypr/$name.lua was missing. Restored it from $src." && break
+    done
+  done < <(grep -oP '^\s*require\("hypr\.\K\w+' "$dir/hyprland.lua")
+}
+
+# Copy the config that is running without errors right now.
+save_good() {
+  local errors
+  [[ -d $DOT ]] && ! on_fallback && [[ -s $HYPR/hyprland.lua && $(readlink -f "$HYPR") == "$(readlink -f "$DOT")"/* ]] || return 0
+  stat -Lc %d:%i "$DOT" >"$STATE/repo-id"
+  errors=$(timeout 5 hyprctl -i 0 configerrors 2>/dev/null) || return 0
+  [[ -z ${errors//[[:space:]]/} || $errors == *"no errors"* ]] || return 0
+  if [[ -d $GOOD ]] && diff -rq --no-dereference "$DOT/.config" "$GOOD/.config" >/dev/null &&
+    diff -rq --no-dereference "$DOT/.local" "$GOOD/.local" >/dev/null; then return 0; fi
+
+  rm -rf "$GOOD.new"
+  mkdir -p "$GOOD.new"
+  cp -a "$DOT/.config" "$DOT/.local" "$GOOD.new/" || return 1
+  [[ -s $GOOD.new/.config/hypr/hyprland.lua ]] || return 1
+  if [[ -d $GOOD ]]; then
+    rm -rf "$GOOD.old"
+    mv -T "$GOOD" "$GOOD.old"
+  fi
+  mv -T "$GOOD.new" "$GOOD"
+}
+
+show_notice() {
+  [[ -s $STATE/notice ]] || return 0
+  timeout 5 notify-send -u critical -a "Login guard" "Your dotfiles needed repair" "$(tail -n 3 "$STATE/notice")" 2>/dev/null && rm -f "$STATE/notice"
+}
+
+write_units() {
+  mkdir -p "$UNITS/wayland-wm@.service.d" || return
+  # The leading "-" means a guard that fails or is missing can't block a login.
+  cat >"$UNITS/wayland-wm@.service.d/10-login-guard.conf" <<UNIT
+[Service]
+ExecStartPre=-/usr/bin/timeout 8 %h/.local/lib/login-guard/login-guard pre-login
+UNIT
+  cat >"$UNITS/login-guard.service" <<UNIT
+[Unit]
+Description=Keep the login config safe
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/lib/login-guard/login-guard watch
+UNIT
+  cat >"$UNITS/login-guard.timer" <<UNIT
+[Unit]
+Description=Keep the login config safe, every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
+mkdir -p -m 700 "$STATE"
+exec 9>"$STATE/lock"
+flock -w 3 9 || exit 0
+# Power lost while swapping copies.
+[[ -d $GOOD || ! -d $GOOD.old ]] || mv -T "$GOOD.old" "$GOOD"
+
+case "${1:-status}" in
+  install)
+    mkdir -p "$LIB"
+    cp "$(readlink -f "${BASH_SOURCE[0]}")" "$LIB/login-guard.new"
+    chmod 755 "$LIB/login-guard.new"
+    mv "$LIB/login-guard.new" "$LIB/login-guard"
+    # Real files, never links into the repo.
+    rm -f "$UNITS/login-guard.service" "$UNITS/login-guard.timer" "$UNITS/wayland-wm@.service.d/10-login-guard.conf"
+    write_units || exit 1
+    systemctl --user daemon-reload
+    systemctl --user enable -q --now login-guard.timer
+    save_good
+    say "installed"
+    ;;
+  pre-login)
+    fix_dotfiles
+    fix_hypr
+    ;;
+  watch)
+    fix_dotfiles
+    save_good
+    show_notice
+    ;;
+  status)
+    echo "dotfiles   $(readlink -f "$DOT" 2>/dev/null || echo MISSING)$(on_fallback && echo "  (fallback copy)")"
+    echo "hyprland   $([[ -s $HYPR/hyprland.lua ]] && echo ok || echo MISSING)"
+    echo "good copy  $([[ -s $GOOD/.config/hypr/hyprland.lua ]] && date -r "$GOOD/.config/hypr/hyprland.lua" '+yes (config from %F %T)' || echo none yet)"
+    echo "installed  $([[ -x $LIB/login-guard && -f $UNITS/wayland-wm@.service.d/10-login-guard.conf ]] && echo yes || echo NO)"
+    echo "up to date $(cmp -s "$(readlink -f "${BASH_SOURCE[0]}")" "$LIB/login-guard" && echo yes || echo "NO, run: login-guard install")"
+    ;;
+  *)
+    sed -n '8,11s/^# \{0,1\}//p' "$0"
+    exit 1
+    ;;
+esac

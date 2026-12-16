@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=Claude Web
+Comment=Claude Web
+Exec=omarchy-launch-webapp "https://claude.ai/"
+Terminal=false
+Type=Application
+Icon=claude-web
+StartupNotify=true

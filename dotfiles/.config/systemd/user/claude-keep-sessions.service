@@ -1,0 +1,6 @@
+[Unit]
+Description=Pin all Claude Code background sessions
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -lc "exec claude-keep-sessions"

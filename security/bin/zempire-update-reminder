@@ -1,0 +1,23 @@
+#!/bin/bash
+
+# Weekly update reminder, run by zempire-update.timer in your desktop session.
+# If updates are waiting, shows a notification; clicking it runs omarchy-update
+# in a terminal. Installs nothing by itself.
+
+set -euo pipefail
+
+export PATH="/usr/share/omarchy/bin:$PATH"
+
+# checkupdates exits 2 when there's nothing to update.
+pending=$(checkupdates 2>/dev/null || true)
+count=$(grep -c . <<<"$pending" || true)
+((count)) || exit 0
+
+kernel=""
+if grep -q '^linux' <<<"$pending"; then
+  kernel=" (includes a kernel update)"
+fi
+
+omarchy-notification-send -u critical -g 󰚰 "Weekly updates: $count ready$kernel" \
+  "Click to update now" \
+  --exec omarchy-launch-floating-terminal-with-presentation omarchy-update

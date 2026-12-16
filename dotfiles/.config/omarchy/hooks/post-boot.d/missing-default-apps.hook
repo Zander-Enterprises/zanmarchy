@@ -1,0 +1,13 @@
+#!/bin/bash
+
+set -e
+
+# On a fresh machine the default apps in ~/.config/default-apps/apps.conf may not
+# be installed yet. Offer to install them all at once instead of one keypress at a time.
+missing=$(~/.local/bin/default-app | awk '$NF == "missing" { print $1 }' | paste -sd ' ')
+
+if [[ -n $missing ]]; then
+  omarchy-notification-send -u critical -g 󰏔 "Default apps not installed" \
+    "Click to install: $missing" \
+    --exec "omarchy-launch-floating-terminal-with-presentation $HOME/.local/bin/default-app install-missing"
+fi

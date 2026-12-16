@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Keep Claude Code background sessions alive until they are removed with `claude rm`.
+
+Pins every background session (same as pressing Ctrl+T in `claude agents`) so the
+supervisor never stops it for being idle. With --respawn, also restarts pinned
+sessions that were stopped, e.g. by a reboot.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+JOBS = os.path.expanduser("~/.claude/jobs")
+PINS = os.path.join(JOBS, "pins.json")
+LOCK = PINS + ".lock"  # proper-lockfile convention, shared with Claude Code
+STALE_SECONDS = 5
+
+
+def acquire_lock():
+    for _ in range(50):
+        try:
+            os.mkdir(LOCK)
+            return True
+        except FileExistsError:
+            try:
+                if time.time() - os.stat(LOCK).st_mtime > STALE_SECONDS:
+                    os.rmdir(LOCK)
+                    continue
+            except FileNotFoundError:
+                continue
+            time.sleep(0.1)
+    return False
+
+
+def session_ids():
+    ids = {}
+    for name in os.listdir(JOBS):
+        state_file = os.path.join(JOBS, name, "state.json")
+        if os.path.isfile(state_file):
+            try:
+                with open(state_file) as f:
+                    ids[name] = json.load(f).get("state")
+            except (OSError, ValueError):
+                ids[name] = None
+    return ids
+
+
+def pin_all():
+    sessions = session_ids()
+    if not acquire_lock():
+        return sessions
+    try:
+        try:
+            with open(PINS) as f:
+                pins = set(x for x in json.load(f) if isinstance(x, str))
+        except (OSError, ValueError):
+            pins = set()
+        wanted = pins & set(os.listdir(JOBS)) | set(sessions)
+        if wanted != pins:
+            tmp = PINS + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(sorted(wanted), f, indent=2)
+            os.replace(tmp, PINS)
+    finally:
+        os.rmdir(LOCK)
+    return sessions
+
+
+def main():
+    if not os.path.isdir(JOBS):
+        return
+    sessions = pin_all()
+    if "--respawn" in sys.argv:
+        for sid, state in sessions.items():
+            if state in ("stopped", "failed"):
+                subprocess.run(["claude", "respawn", sid], timeout=60)
+
+
+if __name__ == "__main__":
+    main()

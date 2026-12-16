@@ -1,0 +1,122 @@
+#!/bin/bash
+
+# Set up your YubiKey as an SSH key for GitHub (logging in and signing).
+#
+#   security/bin/setup-yubikey      run as your normal user, with the YubiKey plugged in
+#
+# What it does (asks before each step, safe to re-run):
+#   1. sets a FIDO2 PIN on the YubiKey if it has none
+#   2. creates a key that lives on the YubiKey: ~/.ssh/id_ed25519_sk is only
+#      a pointer to it, useless without the YubiKey. Using it takes a touch;
+#      the PIN is needed to create it or fetch it onto another machine (add
+#      -O verify-required below to also ask for the PIN on every use)
+#      (on a second machine it fetches the same key instead of making a new one)
+#   3. adds it to GitHub as a login key and as a signing key
+#
+# It doesn't switch on commit signing; that's decided separately.
+
+set -euo pipefail
+
+KEY=$HOME/.ssh/id_ed25519_sk
+# The name the key is stored under on the YubiKey, so another machine can fetch it.
+APPLICATION=ssh:zempire
+TITLE="YubiKey (zempire)"
+
+confirm() {
+  local answer
+  read -rp "$1 [y/N] " answer
+  [[ $answer == [yY]* ]]
+}
+
+if ((EUID == 0)); then
+  echo "Run this as your normal user, not with sudo (the key goes in your ~/.ssh)." >&2
+  exit 1
+fi
+missing=()
+command -v fido2-token >/dev/null || missing+=("fido2-token (package libfido2)")
+command -v ykman >/dev/null || missing+=("ykman (package yubikey-manager)")
+command -v ssh-keygen >/dev/null || missing+=("ssh-keygen (package openssh)")
+command -v gh >/dev/null || missing+=("gh (GitHub CLI)")
+if ((${#missing[@]})); then
+  echo "Missing tools, nothing changed:" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+if ! gh auth status -h github.com &>/dev/null; then
+  echo "gh isn't logged in to GitHub. Run 'gh auth login' first, then re-run this." >&2
+  exit 1
+fi
+
+# Lines look like "/dev/hidraw4: vendor=0x1050, ..." (NFC/PC-SC paths contain colons too).
+device=$(fido2-token -L 2>/dev/null | head -1 | sed 's/: vendor=.*//')
+if [[ -z $device ]]; then
+  echo "No YubiKey found. Plug it in (and touch it if it blinks), then re-run." >&2
+  exit 1
+fi
+echo "YubiKey found: $device"
+
+# --- 1. PIN ------------------------------------------------------------------------
+# Keys stored on the YubiKey need a PIN. "clientPin" in the options means one is set.
+
+if fido2-token -I "$device" 2>/dev/null | grep -q 'options:.*[^o]clientPin'; then
+  echo "FIDO2 PIN: set"
+else
+  echo
+  echo "The YubiKey has no FIDO2 PIN yet. It's needed to create the key and to fetch it"
+  echo "onto another machine. 8 wrong tries lock FIDO2 until it's reset, which wipes its keys."
+  confirm "Set a PIN now (at least 6 characters, store it in your password manager)?" || exit 1
+  ykman fido access change-pin
+fi
+
+# --- 2. The key ---------------------------------------------------------------------
+
+install -d -m 700 "$HOME/.ssh"
+if [[ -f $KEY.pub ]]; then
+  echo "Key: $KEY.pub already exists"
+else
+  echo
+  if confirm "Did you already create this key on another machine (fetch it instead)?"; then
+    tmp=$(mktemp -d)
+    echo "Enter the PIN and touch the YubiKey. When asked for a passphrase, press Enter twice."
+    (cd "$tmp" && ssh-keygen -K)
+    if [[ ! -f $tmp/id_ed25519_sk_rk_${APPLICATION#ssh:} ]]; then
+      echo "The YubiKey has no key named $APPLICATION. Re-run and answer 'n' to create it." >&2
+      rm -rf "$tmp"
+      exit 1
+    fi
+    mv "$tmp/id_ed25519_sk_rk_${APPLICATION#ssh:}" "$KEY"
+    mv "$tmp/id_ed25519_sk_rk_${APPLICATION#ssh:}.pub" "$KEY.pub"
+    rm -rf "$tmp"
+  else
+    echo "Creating the key: enter the PIN, touch the YubiKey when it blinks."
+    echo "When asked for a passphrase, press Enter twice: the file is only a pointer."
+    ssh-keygen -t ed25519-sk -O resident -O "application=$APPLICATION" -C "yubikey" -f "$KEY"
+  fi
+  chmod 600 "$KEY"
+fi
+
+# --- 3. GitHub ----------------------------------------------------------------------
+
+blob=$(cut -d' ' -f1,2 "$KEY.pub")
+echo
+if ! gh api --paginate user/keys --jq '.[].key' &>/dev/null || ! gh api --paginate user/ssh_signing_keys --jq '.[].key' &>/dev/null; then
+  echo "Your gh login needs permission to add SSH keys. A browser window opens to approve it."
+  confirm "Continue?" || exit 1
+  gh auth refresh -h github.com -s admin:public_key,admin:ssh_signing_key
+fi
+
+if gh api --paginate user/keys --jq '.[].key' | grep -qxF "$blob"; then
+  echo "GitHub login key: already added"
+elif confirm "Add it to GitHub as a login key?"; then
+  gh ssh-key add "$KEY.pub" --type authentication -t "$TITLE"
+fi
+
+if gh api --paginate user/ssh_signing_keys --jq '.[].key' | grep -qxF "$blob"; then
+  echo "GitHub signing key: already added"
+elif confirm "Add it to GitHub as a signing key (commits show \"Verified\")?"; then
+  gh ssh-key add "$KEY.pub" --type signing -t "$TITLE"
+fi
+
+echo
+echo "Done. Your YubiKey's public key (safe to share):"
+echo "  $(cat "$KEY.pub")"

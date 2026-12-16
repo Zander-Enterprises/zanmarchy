@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=GDrive
+Comment=GDrive
+Exec=omarchy-launch-webapp "https://drive.google.com/drive/my-drive"
+Terminal=false
+Type=Application
+Icon=gdrive
+StartupNotify=true

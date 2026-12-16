@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Weekly update-safety check for an Omarchy PC.
+
+REPORT ONLY: never installs, upgrades, holds or reboots anything. It reads
+pending updates (checkupdates uses its own temporary database copy, so the
+real pacman database is untouched), judges whether `omarchy update` is safe,
+writes a Markdown report and shows a desktop notification.
+
+Report: ~/.local/state/update-safety/latest.md (dated copies alongside).
+Run by hand: update-safety-check   (add --no-notify to skip the notification)
+"""
+
+import datetime as dt
+import email.utils
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+STATE = Path.home() / ".local/state/update-safety"
+KEEP_REPORTS = 12
+NEWS_DAYS = 30
+CHECKUP_DB = Path(os.environ.get("TMPDIR", "/tmp")) / f"checkup-db-{os.getuid()}"
+
+# Packages whose updates can break boot, login or the desktop.
+RISKY = [
+    (r"linux-omarchy.*", "kernel"),
+    (r"linux(-headers)?", "kernel"),
+    (r"(lib32-)?nvidia.*|(lib32-)?opencl-nvidia", "NVIDIA driver"),
+    (r"(lib32-)?mesa", "graphics stack"),
+    (r"hyprland|aquamarine", "compositor"),
+    (r"sddm", "login manager"),
+    (r"uwsm", "session manager"),
+    (r"pam", "login authentication"),
+    (r"systemd(-libs|-sysvcompat)?", "init system"),
+    (r"qt6-base", "Qt (shell, SDDM theme)"),
+    (r"quickshell", "Omarchy shell"),
+    (r"dkms", "module builder"),
+    (r"glibc", "C library"),
+]
+# NVIDIA packages that must all move to the same driver version together.
+NVIDIA_CORE = {
+    "nvidia-open-dkms", "nvidia-dkms", "nvidia-utils", "lib32-nvidia-utils",
+    "opencl-nvidia", "lib32-opencl-nvidia", "nvidia-settings",
+}
+KERNEL = "linux-omarchy"
+STOP = {"the", "and", "for", "update", "updates", "new", "now", "with", "requires", "manual", "intervention", "arch", "linux", "package", "packages", "news"}
+NOTE_WORDS = re.compile(r"manual|intervention|action required|breaking|nvidia|kernel|reboot|sddm|login", re.I)
+
+
+def run(cmd, timeout=180):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 99, "", str(e)
+
+
+def fetch(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "update-safety-check"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def pkgver(v):
+    """'1:7.3.6-15' -> '7.3.6'"""
+    v = v.split(":", 1)[-1]
+    return v.rsplit("-", 1)[0]
+
+
+def series(v):
+    """Kernel series: '1:7.3.6-15' -> '7.3'"""
+    parts = re.findall(r"\d+", pkgver(v))
+    return ".".join(parts[:2])
+
+
+def major(v):
+    return pkgver(v).split(".")[0]
+
+
+def parse_updates(text):
+    ups = {}
+    for line in text.splitlines():
+        m = re.match(r"^(\S+)\s+(\S+)\s+->\s+(\S+)", line.strip())
+        if m:
+            ups[m.group(1)] = (m.group(2), m.group(3))
+    return ups
+
+
+def ignored_pkgs():
+    held = []
+    try:
+        for line in Path("/etc/pacman.conf").read_text().splitlines():
+            m = re.match(r"^\s*IgnorePkg\s*=\s*(.*)", line)
+            if m:
+                held += m.group(1).split()
+    except OSError:
+        pass
+    return held
+
+
+def sync_version(name):
+    """Newest version of a package in the checkupdates sync copy, per repo."""
+    rc, out, _ = run(["pacman", "-Si", "--dbpath", str(CHECKUP_DB), name], 30)
+    found = {}
+    repo = None
+    for line in out.splitlines():
+        if line.startswith("Repository"):
+            repo = line.split(":", 1)[1].strip()
+        elif line.startswith("Version") and repo:
+            found[repo] = line.split(":", 1)[1].strip()
+    return found
+
+
+def arch_news():
+    items = []
+    root = ET.fromstring(fetch("https://archlinux.org/feeds/news/"))
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=NEWS_DAYS)
+    for it in root.iter("item"):
+        when = email.utils.parsedate_to_datetime(it.findtext("pubDate"))
+        if when >= cutoff:
+            items.append((when.date().isoformat(), it.findtext("title"), it.findtext("link")))
+    return items
+
+
+def omarchy_notes(version):
+    tag = "v" + pkgver(version)
+    data = json.loads(fetch(f"https://api.github.com/repos/omacom/omarchy/releases/tags/{tag}"))
+    lines = [l.strip(" -*\t") for l in (data.get("body") or "").splitlines()]
+    hits = [l for l in lines if l and NOTE_WORDS.search(l)]
+    return data.get("html_url", ""), hits
+
+
+def main():
+    notify = "--no-notify" not in sys.argv
+    host = socket.gethostname()
+    now = dt.datetime.now()
+    out = []          # report lines
+    reasons = []      # why the verdict is what it is
+    holds = []        # packages to hold back
+    wait = []         # blockers
+    checks = []       # things to check before rebooting
+
+    rc, repo_txt, err = run(["checkupdates", "--nocolor"])
+    if rc not in (0, 2):
+        wait.append(f"could not list repo updates (checkupdates exit {rc}: {err.strip()[:200]})")
+    repo = parse_updates(repo_txt)
+
+    aur = {}
+    if run(["pacman", "-Qqm"])[1].strip():
+        arc, aur_txt, aerr = run(["yay", "-Qua"], 120)
+        aur = parse_updates(aur_txt)
+        if arc not in (0, 1):
+            reasons.append(f"AUR check failed (yay exit {arc}); AUR updates unknown")
+
+    installed = set(run(["pacman", "-Qq"])[1].split())
+    held_now = ignored_pkgs()
+    updating_now = Path("/var/lib/pacman/db.lck").exists()
+    if updating_now:
+        wait.append("pacman is running right now (db.lck exists); an update may be in progress")
+
+    allups = {**repo, **aur}
+
+    # --- risky packages ---------------------------------------------------
+    risky = []
+    for name, (old, new) in sorted(allups.items()):
+        for pat, why in RISKY:
+            if re.fullmatch(pat, name) and not name.startswith("linux-firmware"):
+                risky.append((name, old, new, why))
+                break
+
+    # --- kernel vs NVIDIA DKMS ----------------------------------------------
+    nv_inst = sorted(NVIDIA_CORE & installed)
+    dkms_nv = [p for p in nv_inst if p.endswith("-dkms")]
+    kup = allups.get(KERNEL)
+    nv_pending = {p: allups[p] for p in nv_inst if p in allups}
+    kn = []  # kernel/NVIDIA findings
+    if dkms_nv:
+        cur_k = run(["pacman", "-Q", KERNEL])[1].split()
+        cur_k = cur_k[1] if len(cur_k) == 2 else "?"
+        cur_nv = run(["pacman", "-Q", dkms_nv[0]])[1].split()[1]
+        new_k = kup[1] if kup else cur_k
+        new_nv = nv_pending[dkms_nv[0]][1] if dkms_nv[0] in nv_pending else cur_nv
+        kn.append(f"Kernel {KERNEL}: {pkgver(cur_k)} -> {pkgver(new_k)}" + ("" if kup else " (no update)"))
+        kn.append(f"NVIDIA {dkms_nv[0]}: {pkgver(cur_nv)} -> {pkgver(new_nv)}" + ("" if dkms_nv[0] in nv_pending else " (no update)"))
+
+        # All NVIDIA packages must land on one driver version.
+        if nv_pending:
+            targets = {pkgver(new) for _, new in nv_pending.values()}
+            missing = [p for p in nv_inst if p not in nv_pending]
+            if len(targets) > 1 or missing:
+                wait.append("NVIDIA packages are out of step: "
+                            + ", ".join(f"{p} -> {pkgver(n)}" for p, (_, n) in nv_pending.items())
+                            + (f"; not updating: {', '.join(missing)}" if missing else "")
+                            + ". Wait for the repo to finish syncing.")
+
+        k_series_change = kup and series(kup[0]) != series(kup[1])
+        if kup and not nv_pending:
+            if k_series_change:
+                holds += [p for p in (KERNEL, KERNEL + "-headers") if p in allups]
+                kn.append(f"MISMATCH: new kernel series {series(kup[1])} without an NVIDIA bump. "
+                          f"DKMS would have to build NVIDIA {pkgver(cur_nv)} against it; that is what breaks login.")
+            else:
+                kn.append("Kernel patch bump without NVIDIA bump: DKMS rebuilds the same driver (routine).")
+                checks.append(f"`dkms status` shows nvidia built for {pkgver(kup[1])}")
+        elif nv_pending and not kup:
+            if major(cur_nv) != major(new_nv):
+                kn.append(f"NVIDIA major bump ({major(cur_nv)} -> {major(new_nv)}) without a kernel bump: "
+                          f"new driver builds against the current kernel {pkgver(cur_k)}.")
+            else:
+                kn.append("NVIDIA bump without kernel bump: new driver builds against the current kernel (routine).")
+            checks.append(f"`dkms status` shows nvidia {pkgver(new_nv)} built for {pkgver(cur_k)}")
+        elif kup and nv_pending:
+            kn.append("Kernel and NVIDIA move together (matched).")
+            checks.append(f"`dkms status` shows nvidia {pkgver(new_nv)} built for {pkgver(kup[1])}")
+
+        # Evidence: has Arch itself shipped this kernel series with this driver branch?
+        if kup and k_series_change:
+            arch_linux = sync_version("linux").get("core")
+            arch_nv = sync_version("nvidia-open")
+            if arch_linux:
+                arch_ok = series(arch_linux) == series(new_k) or \
+                    [int(x) for x in series(arch_linux).split(".")] > [int(x) for x in series(new_k).split(".")]
+                nv_majors = {major(v) for v in arch_nv.values()}
+                kn.append(f"Evidence: Arch core `linux` is {pkgver(arch_linux)}; prebuilt nvidia-open: "
+                          + ", ".join(f"{r} {pkgver(v)}" for r, v in arch_nv.items()))
+                if not arch_ok:
+                    kn.append(f"Arch has not shipped kernel {series(new_k)} yet; Omarchy is ahead of Arch here.")
+                    if nv_pending:
+                        reasons.append("Omarchy's kernel is ahead of Arch's; NVIDIA support for it is unproven")
+                elif major(new_nv) not in nv_majors:
+                    kn.append(f"Arch ships {series(arch_linux)} with NVIDIA {'/'.join(sorted(nv_majors))}, "
+                              f"not {major(new_nv)}.")
+    elif kup:
+        kn.append(f"No NVIDIA DKMS driver here; kernel {pkgver(kup[0])} -> {pkgver(kup[1])} has no DKMS risk.")
+
+    # --- news ------------------------------------------------------------
+    news_lines = []
+    try:
+        for date, title, link in arch_news():
+            words = set(re.findall(r"[a-z0-9][a-z0-9+._-]{2,}", title.lower())) - STOP
+            hit = sorted(w for w in words if w in allups or (w in installed and "manual" in title.lower()))
+            tag = ""
+            if hit:
+                tag = f" **affects: {', '.join(hit)}**"
+                wait.append(f"Arch news {date} \"{title}\" touches {', '.join(hit)}; read it first")
+            news_lines.append(f"- {date} [{title}]({link}){tag}")
+        if not news_lines:
+            news_lines.append(f"- nothing in the last {NEWS_DAYS} days")
+    except Exception as e:  # network is optional
+        news_lines.append(f"- could not fetch Arch news ({e})")
+
+    omarchy_lines = []
+    if "omarchy" in allups:
+        try:
+            url, hits = omarchy_notes(allups["omarchy"][1])
+            omarchy_lines.append(f"Omarchy {pkgver(allups['omarchy'][1])} release notes: {url}")
+            omarchy_lines += [f"- {h}" for h in hits[:10]] or ["- no manual-step keywords found"]
+            if any(re.search(r"manual|action required|breaking", h, re.I) for h in hits):
+                reasons.append(f"read the Omarchy {pkgver(allups['omarchy'][1])} notes first (manual steps mentioned)")
+        except Exception as e:
+            omarchy_lines.append(f"Could not fetch Omarchy release notes for {allups['omarchy'][1]} ({e})")
+
+    # --- verdict ---------------------------------------------------------
+    if wait:
+        verdict = "WAIT"
+    elif not allups:
+        verdict = "UP TO DATE"
+    elif holds:
+        verdict = "SAFE WITH HOLDS"
+    else:
+        verdict = "SAFE"
+
+    summary = {
+        "WAIT": "Do not run `omarchy update` yet.",
+        "UP TO DATE": "Nothing to install.",
+        "SAFE WITH HOLDS": f"Safe to run `omarchy update` while holding: {' '.join(holds)}.",
+        "SAFE": "Safe to run `omarchy update`.",
+    }[verdict]
+
+    out.append(f"# Update safety: {host} — {verdict}")
+    out.append(f"_{now:%Y-%m-%d %H:%M} · report only, nothing was installed_\n")
+    out.append(f"**{summary}**\n")
+    for w in wait:
+        out.append(f"- WAIT: {w}")
+    for r in reasons:
+        out.append(f"- Note: {r}")
+    if holds:
+        out.append("\nHow to hold: add this line under `[options]` in `/etc/pacman.conf`, run "
+                   "`omarchy update`, then remove the line once the matching NVIDIA driver arrives:\n")
+        out.append(f"    IgnorePkg = {' '.join(holds)}\n")
+    if checks:
+        out.append("\nBefore rebooting after the update, check: " + "; ".join(checks)
+                   + ". If the module did not build, do not reboot.")
+    if held_now:
+        out.append(f"\nCurrently held in pacman.conf (IgnorePkg): {' '.join(held_now)}")
+
+    out.append(f"\n## Kernel and NVIDIA\n")
+    out += [f"- {k}" for k in kn] or ["- no kernel or NVIDIA changes"]
+
+    out.append(f"\n## Risky updates ({len(risky)})\n")
+    out += [f"- {n} {pkgver(o)} -> {pkgver(nw)} ({why})" for n, o, nw, why in risky] or ["- none"]
+
+    out.append("\n## Arch news\n")
+    out += news_lines
+    if omarchy_lines:
+        out.append("\n## Omarchy\n")
+        out += omarchy_lines
+
+    out.append(f"\n## All pending updates: {len(repo)} repo, {len(aur)} AUR\n")
+    out += [f"    {n} {o} -> {nw}" for n, (o, nw) in sorted(repo.items())]
+    if aur:
+        out.append("\nAUR:\n")
+        out += [f"    {n} {o} -> {nw}" for n, (o, nw) in sorted(aur.items())]
+
+    text = "\n".join(out) + "\n"
+    STATE.mkdir(parents=True, exist_ok=True)
+    dated = STATE / f"{now:%Y-%m-%d}.md"
+    dated.write_text(text)
+    (STATE / "latest.md").write_text(text)
+    for old in sorted(STATE.glob("20*.md"))[:-KEEP_REPORTS]:
+        old.unlink()
+    print(text)
+
+    if notify:
+        body = summary
+        if wait:
+            body += "\n" + wait[0]
+        elif holds:
+            body += "\nKernel/NVIDIA mismatch."
+        body += f"\n{len(allups)} updates, {len(risky)} risky.\nDetails: ~/.local/state/update-safety/latest.md"
+        urgency = "critical" if verdict == "WAIT" else "normal"
+        run(["notify-send", "-u", urgency, "-a", "Update check", f"Update check: {verdict}", body], 15)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Zempire security audit
+
+[Timer]
+OnBootSec=10min
+OnCalendar=daily
+RandomizedDelaySec=1h
+# Catch up on a missed run if the machine was off.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

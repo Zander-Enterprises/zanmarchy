@@ -1,0 +1,46 @@
+#!/bin/bash
+# Check the emergency launcher's logic with stand-ins for the shell and the
+# terminal. Shows nothing, presses no keys, changes nothing outside a temp folder.
+
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failed=0
+check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
+
+for file in "$REPO"/stability/bin/{emergency-launcher,shell-watchdog,login-guard} "$REPO"/stability/install \
+  "$REPO"/dotfiles/install.sh "$REPO"/security/{bin/*,checks/*.sh,lib/*.sh}; do
+  bash -n "$file" || failed=1
+done
+luac -p "$REPO/stability/hypr/super-space.lua" || failed=1
+
+# Opens only when the shell doesn't answer, and only one at a time.
+mkdir -p "$work"/{bin,run}
+printf '#!/bin/bash\necho opened >>"%s/opened"\nsleep 0.6\n' "$work" >"$work/bin/foot"
+shell_is() { printf '#!/bin/bash\n%s\n' "$1" >"$work/bin/omarchy-shell"; chmod +x "$work"/bin/*; }
+key() { OMARCHY_PATH=$work XDG_RUNTIME_DIR=$work/run "$REPO/stability/bin/emergency-launcher" if-frozen; }
+opened() { cat "$work/opened" 2>/dev/null | wc -l; }
+
+shell_is 'exit 0'
+key
+check "shell answers: stays closed" 0 "$(opened)"
+shell_is 'sleep 0.2; exit 1'
+key & key & key & wait
+check "shell frozen, key pressed 3 times: opens once" 1 "$(opened)"
+key
+check "opens again after it was closed" 2 "$(opened)"
+
+# The app list.
+mkdir -p "$work"/{user,system}/applications/sub
+entry() { printf '[Desktop Entry]\nType=Application\nName=%s\n%s\n[Desktop Action x]\nName=Wrong\n' "$2" "${3:-}" >"$work/$1"; }
+entry user/applications/a.desktop "My A"
+entry system/applications/a.desktop "System A"
+entry user/applications/hidden.desktop Gone "Hidden=true"
+entry system/applications/hidden.desktop "Should stay gone"
+entry "system/applications/With Space.desktop" "With Space"
+entry system/applications/sub/b.desktop "In a folder"
+entry system/applications/gnome.desktop "Gnome only" "OnlyShowIn=GNOME;"
+names=$(XDG_DATA_HOME=$work/user XDG_DATA_DIRS=$work/system "$REPO/stability/bin/emergency-launcher" list | cut -f1 | paste -sd,)
+check "app list" "In a folder,My A,With Space" "$names"
+exit $failed

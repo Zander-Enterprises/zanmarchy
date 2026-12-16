@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=Github PRs
+Comment=Github PRs
+Exec=omarchy-launch-webapp "https://github.com/pulls/inbox"
+Terminal=false
+Type=Application
+Icon=github-prs
+StartupNotify=true

@@ -1,0 +1,166 @@
+#!/bin/bash
+# Track whether Claude Code or Codex is in the middle of a turn, so the idle
+# service (omarchy plugin zan.idle) keeps the screensaver up instead of
+# blanking the display or suspending while an agent is working.
+#
+#   agent-activity start <agent>   hook: a turn started / is still running
+#   agent-activity stop <agent>    hook: the turn ended
+#   agent-activity busy            exit 0 if any agent is working, 1 if not
+#   agent-activity status          list the agents that are working
+#   agent-activity install         register the hooks in Claude Code and Codex
+#
+# install.sh runs `agent-activity install` (~/.claude/settings.json and
+# ~/.codex/hooks.json + its trust entries in ~/.codex/config.toml). Each working session leaves a marker holding the
+# agent's pid and start time; a marker whose process is gone (crash, kill)
+# counts as not working and is removed.
+
+set -uo pipefail
+
+DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}/agent-activity"
+STALE_SECONDS=$((45 * 60))
+
+# Hook input is JSON on stdin; pull session_id out of it.
+session_id() {
+  local input=""
+  [[ -t 0 ]] || input=$(timeout 2 cat 2>/dev/null)
+  local id
+  id=$(jq -r '.session_id // .thread_id // empty' <<<"$input" 2>/dev/null)
+  echo "${id:-unknown}"
+}
+
+start_time() {
+  # Field 22 of /proc/<pid>/stat (after the "(comm)" field, which may hold spaces).
+  local stat
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  stat=${stat##*) }
+  awk '{print $20}' <<<"$stat"
+}
+
+# The agent process that ran this hook: the nearest ancestor named like it.
+agent_pid() {
+  local agent=$1 pid=$PPID comm stat
+  while [[ $pid -gt 1 ]]; do
+    comm=$(cat "/proc/$pid/comm" 2>/dev/null) || break
+    [[ $comm == "$agent"* ]] && { echo "$pid"; return; }
+    stat=$(cat "/proc/$pid/stat" 2>/dev/null) || break
+    stat=${stat##*) }
+    pid=$(awk '{print $2}' <<<"$stat")
+  done
+  echo "$PPID"
+}
+
+marker_alive() {
+  local file=$1 pid start
+  read -r pid start <"$file" 2>/dev/null || return 1
+  [[ -n $pid && -d /proc/$pid ]] || return 1
+  [[ $(start_time "$pid") == "$start" ]] || return 1
+  # Every tool call / model request refreshes the marker. One untouched for
+  # this long means the turn ended without a Stop hook (API error, etc.).
+  (( $(date +%s) - $(stat -c %Y "$file") < STALE_SECONDS ))
+}
+
+working() {
+  local file found=1
+  shopt -s nullglob
+  for file in "$DIR"/*; do
+    if marker_alive "$file"; then
+      echo "${file##*/}"
+      found=0
+    else
+      rm -f "$file"
+    fi
+  done
+  return $found
+}
+
+SELF="$HOME/.local/bin/agent-activity"
+
+# Claude Code: merge our hooks into ~/.claude/settings.json (replacing older copies).
+install_claude() {
+  python3 - "$SELF" <<'EOF'
+import json, os, sys
+self_cmd = sys.argv[1]
+path = os.path.expanduser("~/.claude/settings.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+try:
+    settings = json.load(open(path))
+except (OSError, ValueError):
+    settings = {}
+hooks = settings.setdefault("hooks", {})
+for event in list(hooks):
+    groups = [g for g in hooks[event]
+              if not any("agent-activity" in h.get("command", "") for h in g.get("hooks", []))]
+    if groups: hooks[event] = groups
+    else: del hooks[event]
+for event, action in [("UserPromptSubmit", "start"), ("PreToolUse", "start"), ("PostToolUse", "start"),
+                      ("Stop", "stop"), ("SessionEnd", "stop")]:
+    hooks.setdefault(event, []).append(
+        {"hooks": [{"type": "command", "command": f"{self_cmd} {action} claude", "timeout": 5}]})
+json.dump(settings, open(path, "w"), indent=2)
+print(f"Claude Code hooks registered in {path}")
+EOF
+}
+
+# Codex: write ~/.codex/hooks.json, then trust exactly those hooks (Codex
+# skips untrusted hooks; this is what approving them in /hooks does).
+install_codex() {
+  command -v codex >/dev/null || { echo "Codex not installed; skipped its hooks"; return; }
+  local hooks="$HOME/.codex/hooks.json" config="$HOME/.codex/config.toml"
+  mkdir -p "$HOME/.codex"
+  [[ -f $hooks ]] && ! grep -q agent-activity "$hooks" && cp "$hooks" "$hooks.bak.$(date +%s)"
+  jq -n --arg self "$SELF" '
+    def h($a): [{hooks: [{type: "command", command: "\($self) \($a) codex", timeout: 3}]}];
+    {hooks: {PreModelRequest: h("start"), PreToolUse: h("start"), PostToolUse: h("start"),
+             Stop: h("stop"), Interrupt: h("stop"), SessionEnd: h("stop")}}' >"$hooks"
+
+  local listing
+  listing=$({
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"agent-activity","version":"1"}}}' \
+      '{"jsonrpc":"2.0","method":"initialized"}' '{"jsonrpc":"2.0","id":2,"method":"hooks/list","params":{}}'
+    sleep 5
+  } | (cd "$HOME" && timeout 30 codex app-server 2>/dev/null) | grep '"id":2')
+  [[ -n $listing ]] || { echo "Couldn't list Codex hooks; trust them in codex with /hooks"; return; }
+
+  touch "$config"
+  # Drop earlier trust entries for this hooks.json, then trust the current ones.
+  awk -v prefix="[hooks.state.\"$hooks:" '
+    /^\[/ { skip = index($0, prefix) == 1 }
+    !skip' "$config" >"$config.tmp" && mv "$config.tmp" "$config"
+  jq -r --arg src "$hooks" '.result.data[].hooks[] | select(.sourcePath == $src and (.command | contains("agent-activity")))
+    | "\n[hooks.state.\"\(.key)\"]\ntrusted_hash = \"\(.currentHash)\""' <<<"$listing" >>"$config"
+  echo "Codex hooks written to $hooks and trusted in $config"
+}
+
+case "${1:-}" in
+install)
+  install_claude
+  install_codex
+  ;;
+start)
+  agent=${2:?agent name}
+  id=$(session_id)
+  pid=$(agent_pid "$agent")
+  mkdir -p "$DIR"
+  echo "$pid $(start_time "$pid")" >"$DIR/$agent-${id//\//_}"
+  ;;
+stop)
+  agent=${2:?agent name}
+  id=$(session_id)
+  rm -f "$DIR/$agent-${id//\//_}"
+  ;;
+busy)
+  working >/dev/null
+  ;;
+status)
+  working || echo "No agents working"
+  ;;
+*)
+  echo "Usage: agent-activity start|stop <claude|codex> | busy | status | install" >&2
+  exit 2
+  ;;
+esac
+
+# Hooks must never fail the agent's turn.
+exit_code=$?
+[[ ${1:-} == start || ${1:-} == stop ]] && exit 0
+exit $exit_code

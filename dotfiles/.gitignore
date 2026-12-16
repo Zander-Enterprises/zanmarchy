@@ -1,0 +1,9 @@
+# Machine-specific — keep local, don't sync
+.config/hypr/monitors.lua
+
+# Backup files
+*.bak.*
+
+# Omarchy generated/cached dirs
+.config/omarchy/themed/
+.config/omarchy/defaults/

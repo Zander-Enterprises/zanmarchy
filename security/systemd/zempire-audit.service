@@ -1,0 +1,27 @@
+[Unit]
+Description=Zempire security audit (read-only) and report
+Documentation=file:///usr/local/lib/zempire/security/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Runs the root-owned installed copy, never the repo directly.
+ExecStart=/usr/local/lib/zempire/security/bin/security-audit --json /var/lib/zempire/latest.json
+# The audit exits 1 for warnings and 2 for failures; those are results, not errors.
+SuccessExitStatus=1 2
+# Only runs if the audit itself completed.
+ExecStartPost=/usr/local/lib/zempire/security/bin/security-report
+
+# Read-only enforced by the OS: the whole filesystem is read-only to this
+# service except /var/lib/zempire (and its own private /tmp).
+StateDirectory=zempire
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+# Stay out of the way.
+Nice=10
+IOSchedulingClass=idle

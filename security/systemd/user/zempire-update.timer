@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly update reminder
+
+[Timer]
+OnCalendar=Mon 10:00
+# If the machine was off or you weren't logged in, remind at next login.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

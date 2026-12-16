@@ -1,0 +1,11 @@
+[Unit]
+Description=Claude Code session supervisor (keeps background sessions running)
+
+[Service]
+ExecStart=/bin/bash -lc "exec claude daemon run"
+ExecStartPost=/bin/bash -lc "sleep 10; claude-keep-sessions --respawn"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

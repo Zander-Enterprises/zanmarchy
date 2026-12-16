@@ -1,0 +1,13 @@
+#!/bin/bash
+
+# Asks for a search in the Omarchy menu and opens the Google results in the
+# default browser. A query passed as arguments skips the prompt.
+
+set -euo pipefail
+
+query="$*"
+[[ -n $query ]] || query=$(omarchy-menu-input "Search Google") || exit 0
+[[ -n ${query//[[:space:]]/} ]] || exit 0
+
+encoded=$(jq -rn --arg q "$query" '$q | @uri')
+exec omarchy-launch-browser "https://www.google.com/search?q=$encoded"

@@ -1,0 +1,61 @@
+#!/bin/bash
+# Watch for Hyprland config errors and show a clickable notification that
+# opens Claude Code with the errors pre-filled.
+#   hypr-errors-ai          run the watcher (checks now + on every config reload)
+#   hypr-errors-ai --ask    open Claude with the current errors right away
+
+CONFIG="$HOME/.config/hypr/hyprland.lua"
+
+collect_errors() {
+  local errs
+  errs=$(hyprctl configerrors 2>/dev/null | sed '/^[[:space:]]*$/d')
+  # A missing main config is shown in the overlay but not reported by hyprctl
+  if [[ ! -e $CONFIG ]]; then
+    errs="cannot open $CONFIG: No such file or directory"
+    [[ -L $HOME/.config/hypr ]] && errs+=$'\n'"(~/.config/hypr is a symlink to $(readlink "$HOME/.config/hypr"))"
+  fi
+  printf '%s' "$errs"
+}
+
+ask_ai() {
+  local errs="$1"
+  local prompt="My Hyprland config (Omarchy) has errors. Diagnose and fix them:
+
+$errs"
+  cd "$HOME" && setsid -f xdg-terminal-exec claude "$prompt" >/dev/null 2>&1
+}
+
+notify() {
+  local errs="$1"
+  # Clicking the notification selects the "default" action
+  local action
+  action=$(notify-send -u critical -a "Hyprland" -A "default=Fix with AI" \
+    "Hyprland config errors — click to fix with AI" "$errs")
+  [[ $action == default ]] && ask_ai "$errs"
+}
+
+check() {
+  local errs
+  errs=$(collect_errors)
+  [[ -z $errs || $errs == "$last" ]] && { last="$errs"; return; }
+  last="$errs"
+  notify "$errs" &
+}
+
+if [[ $1 == --ask ]]; then
+  errs=$(collect_errors)
+  if [[ -z $errs ]]; then
+    notify-send -a "Hyprland" "No Hyprland config errors"
+  else
+    ask_ai "$errs"
+  fi
+  exit
+fi
+
+last=""
+sleep 2
+check
+socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" |
+  while read -r line; do
+    [[ $line == configreloaded* ]] && { sleep 0.5; check; }
+  done

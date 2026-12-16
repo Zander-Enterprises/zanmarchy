@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=Google
+Comment=Google
+Exec=omarchy-launch-webapp "https://www.google.com/"
+Terminal=false
+Type=Application
+Icon=google
+StartupNotify=true

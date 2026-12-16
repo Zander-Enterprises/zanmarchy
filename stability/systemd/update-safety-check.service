@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly update-safety check (report only, never installs)
+Documentation=file://%h/.local/bin/update-safety-check
+
+[Service]
+Type=oneshot
+# Give the network and the notification daemon time after a wake or login.
+ExecStartPre=/bin/sleep 90
+ExecStart=%h/.local/bin/update-safety-check
+Nice=10
