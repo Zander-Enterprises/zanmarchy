@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep a Corsair keyboard typing when ckb-next loses it
+After=ckb-next-daemon.service systemd-journald.service
+
+[Service]
+ExecStart=/usr/local/bin/keyboard-guard watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

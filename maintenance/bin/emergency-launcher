@@ -1,0 +1,149 @@
+#!/bin/bash
+# A launcher that works while the Omarchy shell is frozen, crashed or starting.
+# It is a terminal (foot) running fzf: nothing here needs the shell.
+#
+#   emergency-launcher if-frozen   open only if the shell doesn't answer (Super+Space runs this)
+#   emergency-launcher open        open now (Super+Ctrl+Alt+Space)
+#   emergency-launcher list        the apps it offers, as NAME<tab>FILE
+#   emergency-launcher install     copy it out of the repo and bind the keys
+
+set -uo pipefail
+
+LIB="$HOME/.local/lib/zanmarchy"
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+WATCHDOG="$HOME/.local/lib/shell-watchdog/shell-watchdog"
+APP_ID=zanmarchy.launcher
+export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+export PATH="$OMARCHY_PATH/bin:$PATH"
+
+shell_answers() { OMARCHY_SHELL_IPC_TIMEOUT=0.7s omarchy-shell shell ping >/dev/null 2>&1; }
+
+# Every app a menu should show. The first folder wins, so a user's own entry
+# (or their hidden copy of one) replaces the system's.
+list_apps() {
+  local dirs dir
+  local -a roots=() files=()
+  IFS=: read -ra dirs <<<"${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+  for dir in "${dirs[@]}"; do
+    dir=${dir%/}/applications
+    [[ -d $dir ]] || continue
+    roots+=("$dir")
+    mapfile -d '' -O "${#files[@]}" -t files < <(find -L "$dir" -name '*.desktop' -type f -print0 2>/dev/null)
+  done
+  ((${#files[@]})) || return 0
+  ROOTS=$(printf '%s\n' "${roots[@]}") awk '
+    BEGIN { n = split(ENVIRON["ROOTS"], root, "\n") }
+    function flush() {
+      if (file != "" && !skip && name != "" && type == "Application") print name "\t" file
+    }
+    FNR == 1 {
+      flush()
+      file = FILENAME; name = type = ""; skip = 0; main = 0
+      id = file
+      for (i = 1; i <= n; i++) if (index(id, root[i] "/") == 1) { id = substr(id, length(root[i]) + 2); break }
+      gsub("/", "-", id)
+      if (seen[id]++) skip = 1
+    }
+    /^\[/ { main = ($0 ~ /^\[Desktop Entry\]/); next }
+    !main { next }
+    /^Name=/ { name = substr($0, 6) }
+    /^Type=/ { type = substr($0, 6) }
+    /^(NoDisplay|Hidden)=true/ { skip = 1 }
+    /^OnlyShowIn=/ && !/Hyprland/ { skip = 1 }
+    /^NotShowIn=.*Hyprland/ { skip = 1 }
+    END { flush() }
+  ' "${files[@]}" | sort -f
+}
+
+# Started by Hyprland rather than from here, so it outlives this window.
+start_app() {
+  local command
+  printf -v command 'uwsm-app -- %q' "$1"
+  if [[ $(hyprctl dispatch "hl.dsp.exec_cmd([==[$command]==])" 2>&1) != ok ]]; then
+    setsid -f gio launch "$1" >/dev/null 2>&1
+  fi
+}
+
+# Over a full-screen window, Hyprland opens new windows without the keyboard.
+take_focus() {
+  hyprctl dispatch 'hl.dsp.focus({ window = "class:^zanmarchy.launcher$" })' >/dev/null 2>&1
+}
+
+pick() {
+  local choice
+  take_focus
+  if ! command -v fzf >/dev/null; then
+    echo "fzf is missing, so here is a shell instead. Type a command to run it."
+    exec bash
+  fi
+  choice=$(
+    {
+      printf 'Terminal\t:terminal\n'
+      printf 'Restart the menu and bar\t:restart\n'
+      list_apps
+    } | fzf --delimiter='\t' --with-nth=1 --layout=reverse --tiebreak=begin,index \
+      --no-multi --prompt='> ' --info=hidden \
+      --header='Emergency launcher: works without the Omarchy menu'
+  ) || return 0
+
+  case ${choice#*$'\t'} in
+    :terminal) exec "${SHELL:-bash}" -l ;;
+    :restart) "$WATCHDOG" recover || { read -rsn1 -p "That didn't work. Press a key."; } ;;
+    *) start_app "${choice#*$'\t'}" ;;
+  esac
+}
+
+open() {
+  # One at a time, however often the key is pressed.
+  exec 9>"${XDG_RUNTIME_DIR:-/run/user/$UID}/zanmarchy-launcher.lock"
+  flock -n 9 || return 0
+
+  if command -v foot >/dev/null; then
+    # Its own config: a broken theme or foot.ini can't stop it.
+    foot --config="$(dirname "$SELF")/launcher-foot.ini" --app-id="$APP_ID" --title=Launcher "$SELF" pick
+  elif command -v alacritty >/dev/null; then
+    alacritty --class "$APP_ID" -e "$SELF" pick
+  elif command -v kitty >/dev/null; then
+    kitty --class "$APP_ID" "$SELF" pick
+  elif command -v ghostty >/dev/null; then
+    ghostty --class="$APP_ID" -e "$SELF" pick
+  else
+    hyprctl notify 3 10000 0 "No terminal is installed for the emergency launcher" >/dev/null
+    return 1
+  fi
+}
+
+install_launcher() {
+  local src hypr="$HOME/.config/hypr/hyprland.lua" file
+  src=$(dirname "$(dirname "$SELF")")
+  if [[ ! -f $src/hypr/super-space.lua ]]; then
+    echo "Run install from the Zanmarchy repo: maintenance/bin/emergency-launcher install" >&2
+    return 1
+  fi
+  luac -p "$src/hypr/super-space.lua" || return 1
+  mkdir -p "$LIB"
+  # Real copies, swapped in whole: moving the repo can't break the key.
+  for file in bin/emergency-launcher bin/launcher-foot.ini hypr/super-space.lua; do
+    install -m "$([[ $file == bin/emergency-launcher ]] && echo 755 || echo 644)" "$src/$file" "$LIB/${file##*/}.new"
+    mv -f "$LIB/${file##*/}.new" "$LIB/${file##*/}"
+  done
+  if [[ -s $hypr ]] && ! grep -q 'zanmarchy/super-space.lua' "$hypr"; then
+    cat >>"$hypr" <<'LUA'
+
+-- Zanmarchy: Super+Space falls back to a launcher that doesn't need the Omarchy
+-- shell. pcall, so a problem in it leaves the normal binding in place.
+pcall(dofile, (os.getenv("HOME") or "") .. "/.local/lib/zanmarchy/super-space.lua")
+LUA
+  fi
+  hyprctl reload >/dev/null 2>&1
+  echo "installed"
+}
+
+case ${1:-} in
+  if-frozen) shell_answers || open ;;
+  open) open ;;
+  pick) pick ;;
+  list) list_apps ;;
+  install) install_launcher ;;
+  *) sed -n '2,8s/^# \{0,1\}//p' "$SELF"; exit 2 ;;
+esac

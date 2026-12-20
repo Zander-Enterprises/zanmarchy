@@ -1,0 +1,115 @@
+#!/bin/bash
+# keyboard-guard: keeps a Corsair keyboard typing when ckb-next loses it.
+#
+# After a wake from sleep, ckb-next-daemon can fail to set the keyboard up again
+# and loop on "Couldn't get bragi device mode. Aborting" while it holds the
+# keyboard, so nothing typed gets through, not even at the lock screen.
+# Unplugging and replugging the keyboard fixes it. This does that in software.
+#
+#   keyboard-guard watch     run by keyboard-guard.service (root)
+#   keyboard-guard replug    re-plug every Corsair USB device now (root)
+#   keyboard-guard status    what it has done
+#   keyboard-guard install   install the root service (asks for sudo)
+#   keyboard-guard remove    remove it (asks for sudo)
+#
+# Steps when the driver fails twice within WINDOW seconds:
+#   1st and 2nd time: re-plug the keyboard, restart the driver.
+#   3rd time within ESCALATE seconds: stop the driver and re-plug, so the kernel
+#   drives the keyboard as a plain one. Typing works; RGB and macros don't until
+#   the next boot or `systemctl start ckb-next-daemon`.
+# If this script fails or isn't running, nothing changes: the desktop is as it
+# was without it.
+
+set -uo pipefail
+
+VENDOR=1b1c                       # Corsair
+UNIT=ckb-next-daemon.service
+PATTERN='\[F\]|Reset failed'      # never logged while the keyboard works
+WINDOW=60
+ESCALATE=600
+LOG=${KEYBOARD_GUARD_LOG:-/var/log/keyboard-guard.log}
+PAUSE=${KEYBOARD_GUARD_PAUSE:-2}
+SETTLE=${KEYBOARD_GUARD_SETTLE:-15}
+SYSFS=${KEYBOARD_GUARD_SYSFS:-/sys/bus/usb/devices}
+
+log() { echo "$(date -Is) $*" | tee -a "$LOG" >&2; }
+
+corsair_devices() {
+  local d
+  for d in "$SYSFS"/*; do
+    [[ -f $d/idVendor && -f $d/authorized ]] || continue
+    [[ $(<"$d/idVendor") == "$VENDOR" ]] && echo "$d"
+  done
+}
+
+replug() {
+  local d found=0
+  for d in $(corsair_devices); do
+    found=1
+    log "re-plugging $(cat "$d/product" 2>/dev/null || echo "$d") ($d)"
+    echo 0 >"$d/authorized" || log "could not unplug $d"
+    sleep "$PAUSE"
+    echo 1 >"$d/authorized" || log "could not plug $d back in"
+  done
+  ((found)) || log "no Corsair USB device found"
+}
+
+recover() {
+  replug
+  sleep 1
+  systemctl restart "$UNIT" || log "restarting $UNIT failed"
+}
+
+fall_back() {
+  log "driver keeps failing: stopping $UNIT so the keyboard works as a plain one"
+  systemctl stop "$UNIT" || log "stopping $UNIT failed"
+  sleep 1
+  replug
+}
+
+watch() {
+  local fails=() actions=() now line quiet_until=0
+  log "watching $UNIT"
+  journalctl -f -n 0 -o cat -u "$UNIT" | while IFS= read -r line; do
+    [[ $line =~ $PATTERN ]] || continue
+    now=$(date +%s)
+    # Lines from before a recovery finished say nothing about whether it worked.
+    ((now < quiet_until)) && continue
+    fails+=("$now")
+    fails=($(for t in "${fails[@]}"; do ((now - t < WINDOW)) && echo "$t"; done))
+    ((${#fails[@]} >= 2)) || continue
+
+    actions=($(for t in "${actions[@]}"; do ((now - t < ESCALATE)) && echo "$t"; done))
+    actions+=("$now")
+    fails=()
+    if ((${#actions[@]} >= 3)); then
+      fall_back
+    else
+      log "driver lost the keyboard (attempt ${#actions[@]}): recovering"
+      recover
+    fi
+    quiet_until=$(( $(date +%s) + SETTLE ))
+  done
+}
+
+case ${1:-} in
+  watch) watch ;;
+  replug) replug ;;
+  status)
+    systemctl is-active keyboard-guard.service 2>/dev/null || true
+    tail -n 20 "$LOG" 2>/dev/null || echo "nothing done yet"
+    ;;
+  install)
+    here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+    sudo install -m755 "$here/keyboard-guard" /usr/local/bin/keyboard-guard
+    sudo install -m644 "$here/../systemd/keyboard-guard.service" /etc/systemd/system/keyboard-guard.service
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now keyboard-guard.service
+    ;;
+  remove)
+    sudo systemctl disable --now keyboard-guard.service
+    sudo rm -f /usr/local/bin/keyboard-guard /etc/systemd/system/keyboard-guard.service
+    sudo systemctl daemon-reload
+    ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

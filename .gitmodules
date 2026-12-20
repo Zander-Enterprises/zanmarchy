@@ -1,4 +1,4 @@
 [submodule "dotfiles/zans-skills"]
-	path = dotfiles/zans-skills
+	path = agents/zans-skills
 	url = https://github.com/ZanderOfficial/zans-skills.git
 	branch = main

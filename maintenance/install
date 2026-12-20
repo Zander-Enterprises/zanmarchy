@@ -1,0 +1,27 @@
+#!/bin/bash
+# Install the stability tools for this user. Safe to re-run; do so after a change.
+# login-guard has its own install step (the installer runs it).
+
+set -euo pipefail
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+export PATH="/usr/share/omarchy/bin:$PATH"
+
+if ! command -v foot >/dev/null || ! command -v fzf >/dev/null; then
+  omarchy pkg add foot fzf
+fi
+
+"$HERE/bin/shell-watchdog" install
+"$HERE/bin/emergency-launcher" install
+
+# Weekly report on whether `omarchy update` is safe. Never installs anything.
+mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
+install -m755 "$HERE/bin/update-safety-check" "$HOME/.local/bin/update-safety-check"
+install -m644 "$HERE"/systemd/update-safety-check.{service,timer} "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable -q --now update-safety-check.timer
+
+# Corsair keyboards on ckb-next: re-plug the keyboard when the driver loses it
+# after sleep. Root service, so this asks for sudo. Only where ckb-next is used.
+if systemctl cat ckb-next-daemon.service >/dev/null 2>&1; then
+  "$HERE/bin/keyboard-guard" install
+fi

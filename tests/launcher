@@ -9,17 +9,17 @@ trap 'rm -rf "$work"' EXIT
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 
-for file in "$REPO"/stability/bin/{emergency-launcher,shell-watchdog,login-guard} "$REPO"/stability/install \
-  "$REPO"/dotfiles/install.sh "$REPO"/security/{bin/*,checks/*.sh,lib/*.sh}; do
+for file in "$REPO"/maintenance/bin/{emergency-launcher,shell-watchdog,login-guard} "$REPO"/maintenance/install \
+  "$REPO"/os/omarchy/legacy-install.sh "$REPO"/rook/security/{bin/*,checks/*.sh,lib/*.sh}; do
   bash -n "$file" || failed=1
 done
-luac -p "$REPO/stability/hypr/super-space.lua" || failed=1
+luac -p "$REPO/maintenance/hypr/super-space.lua" || failed=1
 
 # Opens only when the shell doesn't answer, and only one at a time.
 mkdir -p "$work"/{bin,run}
 printf '#!/bin/bash\necho opened >>"%s/opened"\nsleep 0.6\n' "$work" >"$work/bin/foot"
 shell_is() { printf '#!/bin/bash\n%s\n' "$1" >"$work/bin/omarchy-shell"; chmod +x "$work"/bin/*; }
-key() { OMARCHY_PATH=$work XDG_RUNTIME_DIR=$work/run "$REPO/stability/bin/emergency-launcher" if-frozen; }
+key() { OMARCHY_PATH=$work XDG_RUNTIME_DIR=$work/run "$REPO/maintenance/bin/emergency-launcher" if-frozen; }
 opened() { cat "$work/opened" 2>/dev/null | wc -l; }
 
 shell_is 'exit 0'
@@ -41,6 +41,6 @@ entry system/applications/hidden.desktop "Should stay gone"
 entry "system/applications/With Space.desktop" "With Space"
 entry system/applications/sub/b.desktop "In a folder"
 entry system/applications/gnome.desktop "Gnome only" "OnlyShowIn=GNOME;"
-names=$(XDG_DATA_HOME=$work/user XDG_DATA_DIRS=$work/system "$REPO/stability/bin/emergency-launcher" list | cut -f1 | paste -sd,)
+names=$(XDG_DATA_HOME=$work/user XDG_DATA_DIRS=$work/system "$REPO/maintenance/bin/emergency-launcher" list | cut -f1 | paste -sd,)
 check "app list" "In a folder,My A,With Space" "$names"
 exit $failed

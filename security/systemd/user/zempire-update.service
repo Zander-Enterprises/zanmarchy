@@ -1,8 +1,0 @@
-[Unit]
-Description=Weekly update reminder
-# Desktops only: needs Omarchy's updater and a desktop session to notify.
-ConditionPathExists=/usr/share/omarchy/bin/omarchy-update
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/lib/zempire/security/bin/zempire-update-reminder

@@ -1,7 +1,7 @@
 # About your own machines: never in this repo
-/security/local.conf
-/security/machines/*
-!/security/machines/_template.conf
-/dotfiles/.config/hypr/monitors.lua
+/rook/security/local.conf
+/rook/security/machines/*
+!/rook/security/machines/_template.conf
+/config/hypr/monitors.lua
 __pycache__/
 *.bak.*

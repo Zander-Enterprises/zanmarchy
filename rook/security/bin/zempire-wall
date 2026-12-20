@@ -1,0 +1,50 @@
+#!/bin/bash
+
+# Show the Zempire Wall: every machine's latest security audit, verified here.
+#
+#   zempire-wall
+#
+# This is the view to trust. STATUS.md on GitHub is rebuilt by whichever
+# machine reported last, so a hacked machine could fake it. This re-checks
+# every report's signature against machines/allowed_signers on this machine,
+# shows machines that never reported or went quiet, and remembers the history
+# it has seen: if GitHub's history is ever rewritten it says so and keeps the
+# old copy.
+#
+# Reads zempire-wall with your own GitHub login; keeps its copy in
+# ~/.cache/zempire-wall. Changes nothing else.
+
+set -euo pipefail
+
+SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$SECURITY_DIR/baseline.conf"
+if [[ -f $SECURITY_DIR/local.conf ]]; then
+  source "$SECURITY_DIR/local.conf"
+fi
+source "$SECURITY_DIR/lib/wall.sh"
+STATUS_REPO=${ZEMPIRE_STATUS_REPO:-$STATUS_REPO}
+if [[ -z $STATUS_REPO ]]; then
+  echo "Set STATUS_REPO in rook/security/local.conf to your private report repo first." >&2
+  exit 1
+fi
+
+# git@github.com:Owner/repo.git → https://github.com/Owner/repo.git (your gh login).
+url=$STATUS_REPO
+if [[ $url == git@github.com:* ]]; then
+  url=https://github.com/${url#git@github.com:}
+fi
+clone=${XDG_CACHE_HOME:-$HOME/.cache}/zempire-wall
+
+if [[ ! -d $clone/.git ]]; then
+  git clone --quiet "$url" "$clone"
+fi
+git -C "$clone" fetch --quiet origin
+
+if ! rewrite=$(check_history "$clone"); then
+  printf '\e[31m!! %s\e[0m\n\n' "$rewrite"
+fi
+git -C "$clone" checkout --quiet -B main origin/main
+git -C "$clone" reset --quiet --hard origin/main
+remember_history "$clone" "$(git -C "$clone" rev-parse HEAD)"
+
+build_status "$clone"

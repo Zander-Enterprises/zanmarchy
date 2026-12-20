@@ -1,0 +1,176 @@
+#!/bin/bash
+
+# Install or update the scheduled Zempire security audit on this machine.
+#
+#   sudo rook/security/bin/install-zempire               install, or update after a git pull
+#   sudo rook/security/bin/install-zempire --uninstall   remove the timers and installed copy
+#
+# Shows what it will do and asks before changing anything. Safe to re-run.
+#
+# What it installs:
+#   /usr/local/lib/zempire/      root-owned copy of security/ and the app lists (what the timer runs)
+#   /etc/zempire/                this machine's deploy key for the status repo, GitHub's host keys
+#   /etc/systemd/system/zempire-audit.*   daily audit + report
+#   /etc/systemd/user/zempire-update.*    weekly update reminder, for every user's desktop session
+#
+# The timer runs the installed copy, never this repo directly, so a change
+# pushed to GitHub only reaches root after you've reviewed it and re-run this.
+
+set -euo pipefail
+
+SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+REPO_DIR=$(cd "$SECURITY_DIR/../.." && pwd)
+DEST=/usr/local/lib/zempire
+HOST=$(tr '[:upper:]' '[:lower:]' </proc/sys/kernel/hostname)
+
+source "$SECURITY_DIR/baseline.conf"
+if [[ -f $SECURITY_DIR/local.conf ]]; then
+  source "$SECURITY_DIR/local.conf"
+fi
+if [[ -f $SECURITY_DIR/machines/$HOST.conf ]]; then
+  source "$SECURITY_DIR/machines/$HOST.conf"
+fi
+source "$SECURITY_DIR/lib/wall.sh"
+
+if ((EUID != 0)); then
+  echo "Run with sudo: sudo $0 $*" >&2
+  exit 1
+fi
+
+confirm() {
+  local answer
+  read -rp "$1 [y/N] " answer
+  [[ $answer == [yY]* ]]
+}
+
+uninstall() {
+  echo "This will:"
+  echo "  - stop and remove zempire-audit.timer and zempire-update.timer"
+  echo "  - delete $DEST"
+  echo "It keeps $CONF_DIR (deploy key) and $STATE_DIR (last report, history witness)."
+  confirm "Proceed?" || exit 1
+
+  systemctl disable --now zempire-audit.timer 2>/dev/null || true
+  systemctl --global disable zempire-update.timer 2>/dev/null || true
+  rm -f /etc/systemd/system/zempire-audit.{service,timer} /etc/systemd/user/zempire-update.{service,timer}
+  systemctl daemon-reload
+  rm -rf "$DEST"
+  echo "Removed. To remove the rest: sudo rm -rf $CONF_DIR $STATE_DIR"
+  echo "and delete this machine's deploy key on GitHub (zempire-wall → Settings → Deploy keys)."
+}
+
+if [[ ${1:-} == --uninstall ]]; then
+  uninstall
+  exit 0
+fi
+
+# --- What would be installed ----------------------------------------------------
+
+git_() { git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" "$@"; }
+commit=$(git_ rev-parse --short HEAD)
+uncommitted=$(git_ status --porcelain -- rook/security apps/packages apps/aur apps/ignore)
+
+echo "Installing Zempire security for $HOST from $REPO_DIR (commit $commit)"
+echo
+echo "This will:"
+echo "  - copy rook/security/ and the app lists to $DEST (root-owned, replacing any older copy)"
+if [[ -n $STATUS_REPO ]]; then
+  echo "  - refresh GitHub's SSH host keys in $CONF_DIR/known_hosts (from https://api.github.com/meta)"
+  if [[ ! -f $CONF_DIR/status_key ]]; then
+    echo "  - create this machine's deploy key $CONF_DIR/status_key (for $STATUS_REPO only)"
+  fi
+  echo "  - install and enable zempire-audit.timer (daily read-only audit, report pushed to the status repo)"
+else
+  echo "  - install and enable zempire-audit.timer (daily read-only audit, kept on this machine)"
+fi
+echo "  - install and enable zempire-update.timer for all users (weekly update reminder)"
+if [[ -n $uncommitted ]]; then
+  echo
+  echo "Warning: these files have uncommitted changes and will be installed as they are now:"
+  sed 's/^/    /' <<<"$uncommitted"
+fi
+echo
+confirm "Proceed?" || exit 1
+
+# --- Installed copy ------------------------------------------------------------
+# Built next to the destination, then swapped in, so the timer never sees a
+# half-copied folder.
+
+staging=$(mktemp -d "$DEST.new.XXXXXX")
+mkdir -p "$staging/rook" "$staging/apps"
+cp -r "$SECURITY_DIR" "$staging/rook/security"
+cp "$REPO_DIR"/apps/{packages,aur,ignore} "$staging/apps/"
+echo "$commit${uncommitted:+-uncommitted}" >"$staging/VERSION"
+chown -R root:root "$staging"
+chmod -R u=rwX,go=rX "$staging"
+chmod 0755 "$staging"/rook/security/bin/*
+rm -rf "$DEST"
+mv "$staging" "$DEST"
+echo "Installed $DEST ($(cat "$DEST/VERSION"))"
+
+# --- Deploy key and GitHub host keys ----------------------------------------------
+
+install -d -m 0700 "$CONF_DIR"
+if [[ -n $STATUS_REPO ]]; then
+  keys=$(curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .')
+  if [[ -z $keys ]]; then
+    echo "Couldn't fetch GitHub's host keys" >&2
+    exit 1
+  fi
+  echo "$keys" >"$CONF_DIR/known_hosts"
+
+  if [[ ! -f $CONF_DIR/status_key ]]; then
+    ssh-keygen -q -t ed25519 -N "" -C "zempire-wall@$HOST" -f "$CONF_DIR/status_key"
+    echo "Created deploy key $CONF_DIR/status_key"
+  fi
+fi
+
+# The machine's main user (whoever ran sudo), so the root audit knows whose
+# SSH keys and git config to check. Kept on this machine, never in the repo.
+if [[ -n ${SUDO_USER:-} ]]; then
+  echo "$SUDO_USER" >"$CONF_DIR/primary-user"
+fi
+
+# --- Timers ----------------------------------------------------------------------
+
+install -m 0644 "$SECURITY_DIR"/systemd/zempire-audit.{service,timer} /etc/systemd/system/
+install -d /etc/systemd/user
+install -m 0644 "$SECURITY_DIR"/systemd/user/zempire-update.{service,timer} /etc/systemd/user/
+systemctl daemon-reload
+systemctl enable --now zempire-audit.timer
+systemctl --global enable zempire-update.timer
+
+# Start the reminder in the current desktop session too (otherwise it starts at next login).
+if [[ -n ${SUDO_USER:-} ]]; then
+  systemctl --user -M "$SUDO_USER@" daemon-reload 2>/dev/null &&
+    systemctl --user -M "$SUDO_USER@" start zempire-update.timer 2>/dev/null || true
+fi
+
+# --- Next steps --------------------------------------------------------------------
+
+if [[ -z $STATUS_REPO ]]; then
+  echo
+  echo "Done. Run the first audit now with: sudo systemctl start zempire-audit.service"
+  exit 0
+fi
+
+repo_path=${STATUS_REPO#git@github.com:}
+repo_path=${repo_path%.git}
+cat <<EOF
+
+Done. Two steps left the first time this machine is set up:
+
+1. Give its deploy key write access to zempire-wall. As your normal user, run:
+
+  sudo cat $CONF_DIR/status_key.pub | gh repo deploy-key add /dev/stdin -R $repo_path --allow-write -t $HOST
+
+2. Register its key for report signatures: add this line to
+   rook/security/machines/allowed_signers on every machine:
+
+  $HOST namespaces="$SIGN_NAMESPACE" $(cat "$CONF_DIR/status_key.pub")
+
+Then run the first audit and report now instead of waiting for the timer:
+
+  sudo systemctl start zempire-audit.service
+  journalctl -u zempire-audit.service -n 30
+EOF

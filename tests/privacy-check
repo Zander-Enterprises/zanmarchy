@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Fail if tracked or staged files, or commit metadata, contain private values.
+# Prints only file, line and rule, never the matched text.
+#
+#   tests/privacy-check            check every tracked file
+#   tests/privacy-check --staged   check what is about to be committed (pre-commit)
+#
+# Personal values (names, hosts, accounts) go one regex per line in
+# ${XDG_CONFIG_HOME:-~/.config}/zanmarchy/privacy-denylist, which is never in the repo.
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" || exit 2
+
+denylist="${XDG_CONFIG_HOME:-$HOME/.config}/zanmarchy/privacy-denylist"
+rules=(
+  'email|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+  'tailnet-host|[a-z0-9-]+\.ts\.net'
+  'home-path|/home/[a-z_][a-z0-9_-]*/'
+  'private-ip|\b(10|100|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+(\.[0-9]+)?\b'
+  'private-key|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+)
+if [[ -f $denylist ]]; then
+  while IFS= read -r line; do
+    [[ -z $line || $line == \#* ]] || rules+=("denylist|$line")
+  done <"$denylist"
+fi
+# Placeholders that are fine to ship
+allow='(git@github\.com|example\.(com|org)|noreply|@users\.noreply\.github\.com|/home/user/|/home/[a-z]+/\.\.\.)'
+
+if [[ ${1:-} == --staged ]]; then
+  mapfile -t files < <(git diff --cached --name-only --diff-filter=ACMR)
+  show() { git show ":$1"; }
+else
+  mapfile -t files < <(git ls-files)
+  show() { cat -- "$1"; }
+fi
+
+fail=0
+for f in "${files[@]}"; do
+  [[ $f == tests/privacy-check ]] && continue
+  for r in "${rules[@]}"; do
+    id=${r%%|*}; re=${r#*|}
+    # file names count too
+    if grep -qE -- "$re" <<<"$f"; then echo "$f: filename: $id"; fail=1; fi
+    while IFS=: read -r n _; do
+      echo "$f:$n: $id"; fail=1
+    done < <(show "$f" 2>/dev/null | grep -nIE -- "$re" | grep -vE -- "$allow")
+  done
+done
+
+# Commit metadata (author/committer emails other than a noreply address)
+if [[ ${1:-} != --staged ]] && git rev-parse -q --verify HEAD >/dev/null; then
+  if git log --format='%ae%n%ce' | grep -vE "$allow" | grep -q .; then
+    echo "history: commit-email: a commit uses a non-noreply email"; fail=1
+  fi
+fi
+
+(( fail )) && { echo "privacy-check: FAILED" >&2; exit 1; }
+echo "privacy-check: clean"
