@@ -1,0 +1,179 @@
+#!/bin/bash
+# Check the nested test desktop (tests/desktop/harness). The refusal tests come
+# first and use stand-ins, so they start nothing. Only after they pass does it
+# start the sandbox, and only with a cleared environment. The desktop itself
+# (headless Sway + nested Hyprland) runs last, only with --desktop and only
+# when Sway is installed.
+# Sends no key or click to the desktop it is run from.
+#
+# Runs as PID 1 of a PID namespace of its own (tests/pidns.sh): every signal it
+# sends can reach only what it started, never the desktop. It kills by tracked
+# PID only, never by name or pattern.
+
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+harness=$REPO/tests/desktop/harness
+work=$(/usr/bin/mktemp -d /tmp/zanmarchy-test.XXXXXX) || exit 1
+[[ $work == /tmp/zanmarchy-test.?????? && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'rm -rf -- "${work:?}"' EXIT
+failed=0
+check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
+leftovers() { compgen -G '/tmp/nested-desktop.*' | wc -l; }
+# Processes whose command line names a harness folder (/tmp/nested-desktop.XXXXXX).
+survivors() { pgrep -fc -- 'nested-desktop\.[A-Za-z0-9]{6}(/| |$)'; }
+
+bash -n "$harness" || failed=1
+bash -n "$REPO/tests/desktop/inside" || failed=1
+for file in "$REPO"/tests/desktop/*.py; do
+  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$file" || failed=1
+done
+
+# Stand-ins for everything the harness could start. Each logs that it ran.
+mkdir -p "$work/bin"
+for program in bwrap sway Hyprland hyprctl dbus-daemon python3 mkfifo; do
+  printf '#!/bin/bash\necho %s >>"%s/started"\n' "$program" "$work" >"$work/bin/$program"
+done
+chmod +x "$work"/bin/*
+started() { paste -sd, "$work/started" 2>/dev/null; }
+clean_env=(env -i HOME="$HOME" PATH="$work/bin:/usr/bin" LANG=C.UTF-8)
+before=$(leftovers)
+before_folders=$(compgen -G '/tmp/nested-desktop.??????')
+
+# 1. Refusal: any one inherited variable stops it before anything starts.
+for name in WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_CMD SWAYSOCK I3SOCK \
+  DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS XDG_RUNTIME_DIR XDG_SESSION_ID \
+  XDG_SEAT XDG_VTNR XDG_SESSION_TYPE YDOTOOL_SOCKET DBUS_SYSTEM_BUS_ADDRESS PIPEWIRE_REMOTE \
+  PULSE_SERVER SSH_AUTH_SOCK NIRI_SOCKET; do
+  rm -f "$work/started"
+  "${clean_env[@]}" "$name=" "$harness" run -- true 2>"$work/err"
+  status=$?
+  check "refuses inherited $name (even empty)" "3 /$name/ " "$status /$(grep -o "$name" "$work/err" | head -1)/ $(started)"
+done
+check "refusal created no folder" "$before" "$(leftovers)"
+
+# 2. Run from this very session, variables unchanged. In a graphical session it
+# must refuse; anywhere else, the variables it would refuse are listed as not set.
+rm -f "$work/started"
+session_vars=$(env | grep -cE '^(WAYLAND_DISPLAY|HYPRLAND_INSTANCE_SIGNATURE|DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=')
+if ((session_vars)); then
+  PATH="$work/bin:$PATH" "$harness" run -- true 2>/dev/null
+  check "run from the owner's session as it is: refuses, starts nothing" "3 " "$? $(started)"
+else
+  echo "skip  run from the owner's session: this shell has no session variables"
+fi
+
+# 3. Missing Sway: says what to install, starts nothing.
+mkdir -p "$work/nosway"
+for program in bwrap Hyprland hyprctl dbus-daemon; do cp "$work/bin/$program" "$work/nosway/"; done
+rm -f "$work/started"
+if command -v sway >/dev/null; then
+  echo "skip  missing sway: sway is installed in /usr/bin"
+else
+  env -i HOME="$HOME" PATH="$work/nosway:/usr/bin" "$harness" run -- true 2>"$work/err"
+  status=$?
+  check "no sway: exits 4, names the package, starts nothing" "4 1 " "$status $(grep -c 'pacman -S --needed sway' "$work/err") $(started)"
+fi
+
+# 4. The isolation check itself catches a sandbox that isn't one: run it on the
+# host (reads paths under /dev, /run and /proc; connects to nothing).
+mkdir -p "$work/host/run" "$work/host/home"
+env -i NESTED_DESKTOP_DIR="$work/host" XDG_RUNTIME_DIR="$work/host/run" HOME="$work/host/home" \
+  NESTED_DESKTOP_HOST_UID="$UID" PATH=/usr/bin bash "$REPO/tests/desktop/inside" sandbox-check 2>"$work/err"
+check "isolation check fails outside the sandbox" 7 "$?"
+check "isolation check names the owner's runtime dir" 1 "$(grep -c "/run/user/$UID is visible" "$work/err")"
+env -i NESTED_DESKTOP_DIR="$work/host" XDG_RUNTIME_DIR="$work/host/run" HOME="$work/host/home" \
+  NESTED_DESKTOP_HOST_UID="$UID" PATH=/usr/bin bash "$REPO/tests/desktop/inside" sandbox-check 2>"$work/err" 7</dev/null
+check "isolation check names an inherited fd" 1 "$(grep -c 'inherited fd 7 ' "$work/err")"
+
+# Everything below starts the real sandbox, so stop here if a refusal test failed.
+if ((failed)); then
+  echo "FAIL  refusal tests failed; nothing else was started"
+  exit 1
+fi
+if ! command -v bwrap >/dev/null; then echo "skip  sandbox: bwrap is not installed"; exit $failed; fi
+
+real_env=(env -i HOME="$HOME" PATH=/usr/bin LANG=C.UTF-8)
+# 5. The sandbox, with no compositor in it.
+"${real_env[@]}" "$harness" sandbox-check 2>"$work/err"
+check "sandbox: isolated (no /dev/dri, /dev/input, VT, owner runtime dir, bus or socket)" 0 "$?"
+"${real_env[@]}" "$harness" sandbox-check -- ydotool type x 2>/dev/null
+check "ydotool inside: run fails" 6 "$?"
+"${real_env[@]}" "$harness" sandbox-check -- sh -c 'exec 3<>/dev/uinput' 2>/dev/null
+check "/dev/uinput opened inside: run fails" 6 "$?"
+"${real_env[@]}" "$harness" sandbox-check -- sh -c 'test ! -e /run/user && test ! -S "$HOME/../run/wayland-0"' 2>/dev/null
+check "no owner runtime dir inside" 0 "$?"
+"${real_env[@]}" "$harness" verify-config 2>&1 | grep -q 'config ok'
+check "nested Hyprland config parses" 0 "$?"
+
+# An fd open in the caller (a terminal's Wayland socket, say) is closed before the sandbox.
+echo inherited-secret >"$work/secret"
+"${real_env[@]}" "$harness" sandbox-check -- sh -c 'cat <&7' 7<"$work/secret" >"$work/out" 2>&1
+check "an fd open in the caller can't be read inside" "1 0" "$? $(grep -c inherited-secret "$work/out")"
+
+# What runs inside can't send escape sequences to the terminal (OSC 52 sets the clipboard).
+"${real_env[@]}" "$harness" sandbox-check -- printf 'a\033]52;c;SGk=\007b\302\233c\n' >"$work/out" 2>&1
+check "sandbox output reaches the terminal as plain text" "0 1" \
+  "$(LC_ALL=C grep -c $'[\001-\010\013-\037\177]\|\xc2[\x80-\x9f]' "$work/out") $(grep -c 'a]52;c;SGk=bc' "$work/out")"
+check "nothing inside writes to the terminal directly" 0 "$("${real_env[@]}" "$harness" sandbox-check -- true 2>/dev/null | wc -c)"
+
+check "sandbox runs leave no folder" "$before" "$(leftovers)"
+check "sandbox runs leave no process" "0 0" "$(survivors) $(pidns_others)"
+
+# Stopped with Ctrl+C (INT to its process group), kill, or kill -9: nothing it
+# started is left, the /dev/uinput trap included. $pid is unshare (the harness
+# re-runs itself in its own PID namespace); $init is the harness, that
+# namespace's PID 1. Only these two tracked PIDs are ever signalled.
+for signal in INT TERM KILL; do
+  setsid "${real_env[@]}" "$harness" sandbox-check -- sleep 30 >/dev/null 2>&1 &
+  pid=$!
+  for _ in $(seq 50); do (($(survivors) >= 2)) && break; sleep 0.1; done
+  started_with=$(survivors)
+  init=$(pgrep -o -P "$pid")
+  case $signal in
+    # setsid made $pid its own process group; signal that group only if it is.
+    INT) pid_ok "$pid" && [[ $(ps -o pgid= -p "$pid" | tr -d ' ') == "$pid" ]] && kill -INT -- "-$pid" ;;
+    TERM) pid_ok "$init" && kill -TERM "$init" ;;
+    KILL) pid_ok "$pid" && kill -KILL "$pid" ;;
+  esac
+  wait "$pid" 2>/dev/null
+  # This namespace holds only this test: anything else is something the run left.
+  for _ in $(seq 30); do (($(pidns_others) == 0)) && break; sleep 0.1; done
+  check "stopped with $signal: the trap reader and sandbox were running, none is left" "yes 0" \
+    "$( ((started_with >= 2)) && echo yes) $(pidns_others)"
+  if (($(pidns_others))); then
+    pid_ok "$pid" && kill -KILL "$pid" 2>/dev/null
+    pid_ok "$init" && kill -KILL "$init" 2>/dev/null
+  fi
+  # kill -9 leaves no chance to remove the folder; remove only folders this loop made.
+  for folder in /tmp/nested-desktop.??????; do
+    [[ -d $folder ]] && ! grep -qxF -- "$folder" <<<"$before_folders" && rm -rf -- "${folder:?}"
+  done
+done
+check "signal runs leave no folder" "$before" "$(leftovers)"
+
+# 6. The desktop itself: a headless Sway and a nested Hyprland. Only when asked
+# for with --desktop, so a plain run never starts a compositor on this PC.
+if [[ ${1:-} != --desktop ]]; then
+  echo "skip  nested desktop: not asked for (tests/nested-desktop --desktop starts it)"
+  exit $failed
+fi
+if ! command -v sway >/dev/null; then
+  echo "skip  nested desktop: sway is not installed (owner: sudo pacman -S --needed sway)"
+  exit $failed
+fi
+for round in 1 2; do
+  "${real_env[@]}" "$harness" run -- sh -c \
+    'python3 "$0/type-into-target.py" hello && grep -q "\"text\": \"hello\"" "$NESTED_DESKTOP_DIR/target.json"' \
+    "$REPO/tests/desktop" 2>"$work/err"
+  check "round $round: types into the target through AT-SPI, canary clean" 0 "$?"
+  [[ $round == 1 ]] && grep nested-desktop: "$work/err"
+done
+"${real_env[@]}" "$harness" run -- wtype hello 2>"$work/err"
+check "typing with no target hits the canary: run fails" 5 "$?"
+check "the canary says what hit it" 1 "$(grep -c 'canary: hit: key-press' "$work/err")"
+check "desktop runs leave no folder" "$before" "$(leftovers)"
+check "desktop runs leave no process" "0 0" "$(survivors) $(pidns_others)"
+exit $failed
