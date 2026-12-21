@@ -1,0 +1,16 @@
+# Parallel branches add lines here: one entry per line, new ones at the end.
+[workspace]
+resolver = "3"
+members = [
+  "src-tauri",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[workspace.dependencies]
+serde_json = "1"
+tauri = "2.13"
+tauri-build = "2.8"

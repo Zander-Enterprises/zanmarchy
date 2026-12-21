@@ -1,0 +1,52 @@
+#!/bin/bash
+# The one check for Rook: formatting, clippy, Rust tests, svelte-check, vitest.
+# Runs all five even after a failure, and fails if any of them failed.
+# Installs the locked npm packages first if they are missing or out of date.
+
+set -uo pipefail
+self=$(readlink -f "${BASH_SOURCE[0]}")
+cd "$(dirname "$self")/app" || exit 2
+
+want=v$(<.node-version)
+have=$(node --version 2>/dev/null)
+if [[ $have != "$want" ]]; then
+  # mise fetches the pinned Node (no sudo), as rustup does the pinned Rust.
+  if [[ -z ${ROOK_VERIFY_MISE:-} ]] && command -v mise >/dev/null; then
+    ROOK_VERIFY_MISE=1 exec mise exec "node@${want#v}" -- "$self"
+  fi
+  echo "rook/verify: needs Node $want, found ${have:-none}. See docs/LOCAL-DEV.md" >&2
+  exit 2
+fi
+
+rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+have=$(cargo --version 2>/dev/null)
+if [[ $have != "cargo $rust "* ]]; then
+  echo "rook/verify: needs Rust $rust through rustup, found ${have:-none}. See docs/LOCAL-DEV.md" >&2
+  exit 2
+fi
+
+# npm ci also refuses a package.json that disagrees with the lockfile, so it has
+# to run after a change to either.
+installed=node_modules/.package-lock.json
+if [[ ! $installed -nt package-lock.json || ! $installed -nt package.json ]]; then
+  npm ci || { echo "rook/verify: npm ci failed" >&2; exit 2; }
+fi
+
+failed=()
+check() {
+  local name=$1
+  shift
+  echo "== $name"
+  "$@" || failed+=("$name")
+}
+check "cargo fmt" cargo fmt --all --check
+check "clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+check "cargo test" cargo test --locked --workspace
+check "svelte-check" npm run check
+check "vitest" npm test
+
+if ((${#failed[@]})); then
+  printf 'rook/verify: FAILED: %s\n' "${failed[@]}" >&2
+  exit 1
+fi
+echo "rook/verify: all five checks passed"

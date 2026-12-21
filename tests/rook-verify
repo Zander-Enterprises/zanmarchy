@@ -1,0 +1,68 @@
+#!/bin/bash
+# Check that rook/verify fails when any one of its five checks fails, with
+# stand-ins for node, npm and cargo. Builds nothing.
+
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failed=0
+check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
+
+mkdir -p "$work"/{bin,rook/app}
+cp "$REPO/rook/verify" "$work/rook/"
+cp "$REPO"/rook/app/{.node-version,rust-toolchain.toml,package.json,package-lock.json} "$work/rook/app/"
+node=v$(<"$work/rook/app/.node-version")
+rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$work/rook/app/rust-toolchain.toml")
+
+# Each stand-in records its call and fails when the call starts with $BREAK.
+cat >"$work/bin/stand-in" <<'STUB'
+#!/bin/bash
+call="${0##*/} $*"
+case $call in
+  "node --version") echo "$NODE"; exit ;;
+  "cargo --version") echo "cargo $RUST (stand-in)"; exit ;;
+esac
+echo "$call" >>"$CALLS"
+[[ -z $BREAK || $call != "$BREAK"* ]]
+STUB
+# Runs the command without fetching the pinned Node, so nothing is downloaded.
+printf '#!/bin/bash\nshift 3\nexec "$@"\n' >"$work/bin/mise"
+chmod +x "$work"/bin/*
+for tool in node npm cargo; do ln -s stand-in "$work/bin/$tool"; done
+
+# verify <call to break> [node version] [rust version]
+verify() {
+  : >"$work/calls"
+  CALLS=$work/calls BREAK=$1 NODE=${2:-$node} RUST=${3:-$rust} PATH=$work/bin:$PATH \
+    "$work/rook/verify" >"$work/out" 2>&1
+  echo $?
+}
+
+check "all five pass: passes" 0 "$(verify "")"
+check "installs the locked packages, then runs five checks" 6 "$(wc -l <"$work/calls")"
+for call in "cargo fmt" "cargo clippy" "cargo test" "npm run check" "npm test"; do
+  check "$call fails: fails" 1 "$(verify "$call")"
+  check "$call fails: still runs the rest" 6 "$(wc -l <"$work/calls")"
+done
+
+# With packages already installed, reinstall only when a package file is newer.
+# npm ci is what notices that package.json and the lockfile disagree.
+mkdir "$work/rook/app/node_modules"
+installed=$work/rook/app/node_modules/.package-lock.json
+touch "$installed"
+touch -d "1 hour ago" "$work"/rook/app/package{,-lock}.json
+check "packages up to date: passes" 0 "$(verify "")"
+check "packages up to date: does not reinstall" 5 "$(wc -l <"$work/calls")"
+for file in package.json package-lock.json; do
+  touch -d "1 hour ago" "$work"/rook/app/package{,-lock}.json
+  touch -d "1 hour" "$work/rook/app/$file"
+  check "$file changed and npm ci refuses it: stops" 2 "$(verify "npm ci")"
+done
+
+rm "$installed"
+check "npm ci fails: stops" 2 "$(verify "npm ci")"
+check "wrong Node: stops" 2 "$(verify "" v1.0.0)"
+check "wrong Rust: stops" 2 "$(verify "" "$node" 1.0.0)"
+check "wrong tools: runs no check" 0 "$(wc -l <"$work/calls")"
+exit $failed

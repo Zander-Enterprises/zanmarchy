@@ -6,3 +6,6 @@ subscriptions.
 
 `security/` is the Security Protocol: baseline audit, scanning and detection, response,
 and the local security AI.
+
+`app/` is the app and `verify` is its one check command. To build and run it, see
+[`docs/LOCAL-DEV.md`](../docs/LOCAL-DEV.md).

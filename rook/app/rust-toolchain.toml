@@ -1,0 +1,5 @@
+# disktree, whose scanner Rook will reuse, pins 1.97. Tauri 2.13 needs 1.92.
+[toolchain]
+channel = "1.97.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
