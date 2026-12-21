@@ -253,8 +253,8 @@ engineering. The risk is in what touches login (apply, updates, Super+Space)
 and what depends on others (the CLIs' terms, a scanner, local models on weak
 hardware).
 
-- **Effort (assumed ⚠️, one issue per sitting):** 115 issues, 6 of them
-  decisions and one deferred (MD3): Phase 0 has 2, Phase 1 22, Phase 2 24, Phase 3 10, Phase 4 12,
+- **Effort (assumed ⚠️, one issue per sitting):** 116 issues, 6 of them
+  decisions and one deferred (MD3): Phase 0 has 2, Phase 1 22, Phase 2 24, Phase 3 11, Phase 4 12,
   Phase 5 6, Phase 6 9, Phase 7 6, Phase 8 24.
 - **Running cost:** nothing new per month. Claude and Codex use existing
   subscriptions; models run locally. Disk: each model is several GB,
@@ -273,7 +273,10 @@ hardware).
      Rook backend is built on it, at the context length Rook will use. The
      smallest context that passes is 16k tokens (assumed ⚠️; agents are
      advised to have 64k, finding 18). If it fails, the owner is asked what
-     to do before R7 and S8 start. CU1 does the same for images: if creating
+     to do before R7 starts. S8 does not use the chat model: it has its own,
+     Foundation-Sec-1.1-8B-Instruct on the CPU (P-D21), which OL1 also tests on the laptop
+     before it is pinned; if that is too slow, the owner is asked before S8
+     starts. CU1 does the same for images: if creating
      or editing does not fit, the owner is asked before MD1 or MD2 starts,
      and MD2 is deferred the way MD3 is.
   5. *WebKitGTK misbehaves on Hyprland:* workarounds in docs/LOCAL-DEV.md
@@ -292,7 +295,7 @@ Owner decisions this plan relies on, paraphrased:
 | 5 | sudo and system installs are owner-only | `owner-only` label |
 | 6 | Unify first (brief wave W0), then Rook, then the rest | Sequencing |
 | 7 | Claude and Codex through the owner's subscriptions, not API keys | R15–R17 |
-| 8 | Scanner engine is a candidate; a local security AI that does not run all the time | S5, S8, S10 |
+| 8 | Scanner engine is a candidate; a local security AI that does not run all the time | S5, S8, S10; P-D21, P-D22 |
 | 9 | Install the brief's models; community optimizations for weak hardware | M1–M3, CU1: installed through Ollama and ComfyUI where they fit; video is deferred (MD3) |
 | 10, 19 | ChatGPT designs the look; Claude builds it; Tauri 2 + Svelte/TypeScript | D4, R5; `design` |
 | 11 | Keep Omarchy updates exactly as now, without losing defaults | Phase 5 |
@@ -330,6 +333,8 @@ into the rows below.
 | P-D19 | GitHub pull requests on a Forgejo-first repository (assumed ⚠️, not asked) | Read-only in Rook. An outside contribution is brought into Forgejo with the commands `promote` prints | Merging them on GitHub: it would get commits Forgejo lacks, and `promote` stops on those |
 | P-D12 | install-zempire and apply | Stays a separate, owner-run installer; apply only prints the command | Making it an apply module: apply runs as the user and never uses sudo |
 | P-D20 | Where shared Hyprland settings live (owner, 2026-12-21) | `~/.config/hypr/zanmarchy/`, loaded by `require("hypr.zanmarchy.init")`; Omarchy's bootstrap reloads every `hypr.*` module. `~/.config/zanmarchy` stays the private-values folder on Rook's deny list, and apply installs nothing in it (`docs/apply.md`, option A) | `~/.config/zanmarchy/init.lua` with an exception in Rook's deny list: a hole in a secrets rule every engine and sandbox must copy, and `zanmarchy.*` is not reloaded. `~/.local/state`, `~/.local/lib` or moving the private values: see `docs/apply.md` |
+| P-D21 | The security AI's model (owner, 2026-12-21, from the laptop planning session; to confirm in review) | Cisco Foundation AI's **Foundation-Sec-1.1-8B-Instruct**, from its official Q4_K_M GGUF (`fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF`, one file of 4,920,780,160 bytes, about 4.6 GiB). M2's follow-up ships a Modelfile in `models/` that builds it under a local name. Its `FROM` is the sha256-checked local GGUF. It sets `TEMPLATE` (the GGUF has none; the model uses `<|system|>`/`<|user|>`/`<|assistant|>`), `PARAMETER stop "<|end_of_text|>"`, `PARAMETER num_gpu 0` and `PARAMETER num_ctx 8192`. So it runs on the CPU for any caller and never competes with chat for the 6 GiB GPU. Memory is the weights (about 4.6 GiB) plus the f16 KV cache at 128 KiB per token: about 1 GiB at 8k, against 8 GiB at its full 64k. S8 also sends `num_ctx` and `num_gpu: 0` with each request. Ollama loads the model when there is something to read and unloads it once the answer is written (`keep_alive: 0`). Its licence is the Llama 3.1 Community License for Meta's weights plus Apache 2.0 for Cisco's changes (the model's `NOTICE.md`). Both allow running it on the owner's PCs, and the repository ships no weights | A general model such as the 4B chat model: not trained on security text, and it would share the GPU with chat. The Reasoning variant: it writes a long reasoning trace before each answer, which is slow on a CPU, and its card gives 32,768 tokens of context against Instruct's 64k. The first 8B Instruct (2025): 1.1 replaces it. A bare `hf.co/` pull: no chat template. Ollama tags made by the community: not published by Cisco. Q8_0: 8.5 GB for little gain in reading alerts |
+| P-D22 | Automatic quarantine (owner, 2026-12-21; Zan's answers of the same day in PR #134) | A **confirmed ClamAV match** is quarantined without asking, because quarantine can be undone. This applies to S5's on-demand scans and S6's scheduled scans alike; afterwards the owner is told. Every other action needs the owner's approval. **Confirmed** is an allowlist: a signature from ClamAV's official signed `main`, `daily` or `bytecode` databases, with no `.UNOFFICIAL` suffix and no `Heuristics.`, `PUA.` or `YARA.` prefix. Anything else only raises an alert. Heuristic and PUA matches are never quarantined automatically. Fixed code in S7a does the move, and it works on file descriptors, never a path read twice. It opens the file under the scanned folder with `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)` and `O_NOFOLLOW`, then requires a regular file owned by the owner, with one link, on the quarantine's filesystem. It hashes that descriptor and rescans the same bytes with ClamAV, and checks that `st_ctime` is unchanged. It moves with `renameat2(..., RENAME_NOREPLACE)` and checks the stored inode afterwards. A hard-linked file or one on another filesystem is never moved, because the move would become copy plus unlink, so it gets an alert instead; with the owner's approval it can be locked in place (`fchmod` to 0, old mode recorded, undone by restore). Nothing is ever deleted. S5 takes no path from ClamAV's text: it lists the files itself, refuses names with control characters, and matches output only against exact paths it passed. Root-owned files are refused. Restore never overwrites and never follows a symlink: if the original place is unsafe or taken, it restores into `$XDG_DATA_HOME/rook/restored/`, so the bytes always come back. A restore records the file's hash in the released list, so a later scan alerts on that content instead of quarantining it again. Only S7a's restore writes that list. R6a stops every engine from writing it or the quarantine folder. The security AI cannot start, widen, stop or undo a quarantine: it has no tools, and no code reads its answer to decide anything. ClamAV still does the detecting; the model only reads text | Approving every quarantine (the plan until now): a known-bad file stays usable until the owner looks. Only scans the owner starts: a scheduled scan would leave a known-bad file in place until the owner returns. A denylist of weak signature names: new or third-party families would count as confirmed. Letting the model choose: it reads text an attacker can write. Deleting: it cannot be undone |
 
 ## What exists today
 
@@ -409,8 +414,11 @@ deny list holds for shell tools too. **Engines may read a repository but never
 write its Git side:** a Git directory, a hooks folder or a Git config file.
 Git runs programs named there, so an engine that could write them could make
 Rook's own `git` run its code later, without a card (tried on git 2.56.1: a
-`core.fsmonitor` set in a repository ran on a plain `git status`). R6a's write
-tool refuses these paths and its gate tests them through the shell too, so an
+`core.fsmonitor` set in a repository ran on a plain `git status`). For the
+same reason, engines never write the Security Protocol's records or its
+quarantine (`$XDG_DATA_HOME/rook/security/`, `$XDG_DATA_HOME/rook/quarantine/`):
+the released-hash list there turns off automatic quarantine for a file
+(P-D22). R6a's write tool refuses these paths and its gate tests them through the shell too, so an
 engine that fails is sandboxed or refused, as for the token. Commits are
 therefore made by the owner, in the Git screen or a terminal. In shell tools: every shell or exec call from a cloud
 engine is "ask" in every mode. OpenCode's bash permission is "ask".
@@ -468,7 +476,7 @@ approvals and the model picker (R11, R12), the engine adapters and their token g
 safety tests never wait for the design. Chat, the sidebar and folder
 picker, approvals and the composer (R9b, R10, R11, R12) build on the
 unstyled shell, because chat must not wait for a handoff with no date; R19
-restyles all of them once R5 lands. The other section views (R14, S4, S7,
+restyles all of them once R5 lands. The other section views (R14, S4, S7b,
 S9, M4, AP1, ST2, U5, MD2) are blocked by R5, so each of those is styled
 once.
 
@@ -480,11 +488,25 @@ approvals. The only privileged path is the owner-run `install-zempire`
 (finding 3, P-D12). Scanning uses ClamAV at user level: `clamscan` is never
 given `--move` or `--remove`; enabling `freshclam` and `clamd` and checking
 signature age are owner-run steps. Quarantine moves files into the user's
-own data directory at mode `0400`, never executable. Rook cannot quarantine
-a root-owned file and says so. The security AI explains and recommends
-only. Wall checks signatures only against the root-owned installed copy of
-`allowed_signers`. Machine-private files live in `~/.config/zanmarchy`, not
-in the checkout; the audit refuses to create one as root (S3), and the
+own data directory at mode `0400`, never executable. A confirmed ClamAV
+match is quarantined without asking, by fixed code in S7a. Confirmed means
+an official signed signature, not `Heuristics.*`, `PUA.*`, `YARA.*` or
+`*.UNOFFICIAL`. Both S5's on-demand scans and S6's scheduled scans call that
+code. It works on the open file descriptor, rescans those exact bytes, and
+never moves a hard-linked file or one on another filesystem, so it never
+deletes. Every other quarantine, every restore and every other action waits
+for the owner's approval (P-D22). Rook cannot quarantine a root-owned file
+and says so. Restore never overwrites or follows a link; when the original
+place is unsafe, it restores into `$XDG_DATA_HOME/rook/restored/`. The
+security AI (S8)
+is Foundation-Sec-1.1-8B-Instruct in Ollama, on the CPU only (P-D21). It is
+loaded when there is a new alert, finding or audit result to read, or when
+the owner asks, and unloaded when it has answered. It reads text only:
+alerts, audit results and logs, all treated as untrusted. It has no tools
+and explains and recommends only. Nothing reads its answer to decide
+anything, so it cannot start, widen or stop a quarantine. Wall checks
+signatures only against the root-owned installed copy of `allowed_signers`.
+Machine-private files live in `~/.config/zanmarchy`, not in the checkout; the audit refuses to create one as root (S3), and the
 owner-run installer copies it into the root-owned install, so the root timer
 never reads the home folder (S2).
 
@@ -495,8 +517,12 @@ never reads the home folder (S2).
 | Apply journal and backups | `$XDG_STATE_HOME/zanmarchy/` | 0700 | `zanmarchy` only (one writer) | `zanmarchy`, Rook | no | 3 generations (ST3) | A4, A5 |
 | Machine-private config | `~/.config/zanmarchy/` | 0700 | owner, A7, S3 | apply, audit | no | kept | A7, S3, R6a |
 | Conversations | `$XDG_DATA_HOME/rook/rook.db` | 0600 | Rook | Rook | only what each send previews | until deleted | R3 |
-| Findings and alerts | `$XDG_DATA_HOME/rook/security/` | 0700 | security tools | Rook | no | capped (ST3) | S5, ST3 |
-| Quarantine | `$XDG_DATA_HOME/rook/quarantine/` | 0700, files 0400 | S7 | S7 | no | until the owner decides | S7 |
+| Findings and alerts | `$XDG_DATA_HOME/rook/security/` | 0700 | security tools | Rook | no | capped (ST3) | S5, ST3; engines cannot write it: R6a |
+| Quarantine | `$XDG_DATA_HOME/rook/quarantine/` | 0700, files 0400 | S7a only: on its own for a confirmed ClamAV match from S5 or S6, otherwise after the owner's approval; never S8 or an engine | S7a | no | until the owner decides | S7a; engines cannot write it: R6a |
+| Released hashes (files the owner restored) | `$XDG_DATA_HOME/rook/security/released.json` | 0600 | S7a's restore only | S7a, before an automatic quarantine | no | kept | S7a; engines cannot write it: R6a |
+| Restored files whose original place was unsafe or taken | `$XDG_DATA_HOME/rook/restored/` | 0700 | S7a's restore | owner | no | until the owner moves them | S7a |
+| Security AI answers | `$XDG_DATA_HOME/rook/security/ai/`, each pointing at the finding it explains, never replacing it | 0700 | S8 | Rook (shown as text; nothing acts on it) | no | capped (ST3) | S8; engines cannot write it: R6a |
+| Security AI model | Ollama's model store (the system unit's) | Ollama's | Ollama, when the owner pulls it (OL1, then M2) | Ollama, for S8 only | no | until the owner removes it | OL1, M2, S8 |
 | Audit result (root) | `/var/lib/zempire/latest.json` | 0700 dir | root unit | root | via Wall only, if enrolled | latest | S2 |
 | Audit result (redacted): check id, result, time, one-line summary; no hostnames, keys or file paths | `/var/lib/zempire-public/status.json`, made writable with `ReadWritePaths=` and set by an explicit `chgrp`/`chmod` step | 0640, owner's group | root unit (not the installer, so it never goes stale) | Rook | no | latest | S2, S4 |
 | Wall deploy key | `/etc/zempire/` | root only | installer | root unit | public key only | kept | S2, S9 |
@@ -666,7 +692,7 @@ is 7.
 | 0 Unified repository (done) | — | `README.md` follows decisions 2 and 6 (Z1); the other PCs' work is inventoried or recorded as blocked (Z2) |
 | 1 Apply and the pilot | A1, A2 | On a fake HOME a second apply writes nothing and rollback leaves later edits alone (`tests/apply`); on the laptop (pilot) the owner ran apply, `login-guard status` and `hyprctl configerrors` were clean and a rollback was rehearsed (A16); apps and agents followed (A17). No other PC changed |
 | 2 Rook core | R1–R4, R6a, R6b, R7, R8 | `rook/verify` passes; offline local chat works on the laptop; a denied command stays blocked; for each engine a project session cannot read a sibling folder and a Home session cannot read the Forgejo token; a cancelled cloud send sends nothing (mock test) |
-| 3 Security Protocol | S1 | Rook shows the same audit results as the CLI; a scan of a disposable folder finds the owner-supplied EICAR file; quarantine and restore round-trip on a fixture; the security AI ignores an instruction hidden in a synthetic alert; nothing runs as root except owner-run steps |
+| 3 Security Protocol | S1 | Rook shows the same audit results as the CLI; a scan of a disposable folder finds the owner-supplied EICAR file; on fixtures a confirmed ClamAV signature match is quarantined without asking from an on-demand and from a scheduled scan, a heuristic, PUA, YARA or unofficial match only raises an alert, a file swapped or hard-linked between scan and move is never moved, and restore round-trips without overwriting; the security AI ignores an instruction hidden in a synthetic alert; nothing runs as root except owner-run steps |
 | 4 Models, Apps, Storage, Media | M1, ST1 | A second `models install --all` transfers nothing; benchmarks recorded for the laptop; Storage never deletes a locked item and permanent delete asks separately; one image is created and one edited on the laptop, and both open |
 | 5 Safe updates | U1 | On the laptop one real `omarchy update` through `zanmarchy update` kept every default, staged a conflict as a diff, and the owner rehearsed a snapshot rollback |
 | 6 Shell | SH1 | Both plugins pass `omarchy-plugin-validate` and their model tests; on the laptop Super+Space opens the new menu, the emergency launcher still opens when the shell does not answer (tested without freezing a desktop in use) and `hyprctl configerrors` is clean |
@@ -725,7 +751,7 @@ does not run them.
 | R6b | Rook 6b — OS read sandbox for engines (bubblewrap or landlock, chosen with a reason): each engine sees only its own credential file; codex's inner sandbox still starts | 2 | M | R6a | area:rook, foundation | `src-tauri/src/sandbox/` | W4 |
 | R7 | Rook 7 — OpenCode server backend with Ollama as its provider, at the context length OL1 recorded: pinned install, supervision, per-launch password, permissions set to ask, mock-tested; real token gate | 2 | M | R2, R6a, A12, OL1 | area:rook, foundation | `src-tauri/src/engines/opencode.rs`, `apps/packages` | W4 |
 | R8 | Rook 8 — Single instance and `rook --ask <text>`: a second call reaches the running Rook (tested) | 2 | S | R1 | area:rook, foundation | `src-tauri/src/main.rs` | W2 |
-| OL1 | Rook 0 — Owner starts Ollama and pulls the 4B chat model (`qwen3.5:4b-q4_K_M`); sets `OLLAMA_NO_CLOUD=1` and the context length in the unit's override; done when it answers and makes one tool call through OpenCode at that context (64k, or the largest that leaves the laptop usable, at least 16k), with memory and tokens/s recorded | 2 | S | — | area:rook, owner-only | — | W1 |
+| OL1 | Rook 0 — Owner starts Ollama and pulls the 4B chat model (`qwen3.5:4b-q4_K_M`); sets `OLLAMA_NO_CLOUD=1` and the context length in the unit's override; done when it answers and makes one tool call through OpenCode at that context (64k, or the largest that leaves the laptop usable, at least 16k), with memory and tokens/s recorded; also imports the security AI's model (P-D21) and records its CPU-only speed and memory before it is pinned | 2 | S | — | area:rook, owner-only | — | W1 |
 | R9a | Rook 9a — Chat backend over OpenCode: streaming, stop, retry, model attribution, tested headless | 2 | M | R7, OL1 | area:rook | `src-tauri/src/chat/` | W5 |
 | R9b | Rook 9b — Chat view on the unstyled shell | 2 | M | R9a, R4 | area:rook | `src/lib/chat/` | W6 |
 | R19 | Rook 19 — Restyle every view built on the unstyled shell: chat, sidebar and folder picker, approvals, composer and model picker | 2 | M | R5, R9b, R10, R11, R12 | area:rook, design | `src/lib/chat/`, `src/lib/sidebar/`, `src/lib/approvals/`, `src/lib/composer/` | W8 |
@@ -743,10 +769,11 @@ does not run them.
 | S2 | Security 2 — Owner-run `install-zempire` stays separate from apply and asks, after showing the diff, before replacing allowed_signers (root-owned 0644); machine files install 0640, root with the owner's group; the root unit writes the redacted copy (`ReadWritePaths=`, chgrp/chmod 0640) | 3 | M | S1, S3 | area:security, owner-only | `rook/security/bin/install-zempire`, `rook/security/systemd/` | W3 |
 | S3 | Security 3 — Machine file and allowed_signers move to `~/.config/zanmarchy/security/` (refused as root), never the checkout; Wall opt-in | 3 | S | S1 | area:security, privacy | `rook/security/bin/security-audit` | W2 |
 | S4 | Security 4 — Baseline audit in Rook: the redacted copy, or the user-level audit with root-only checks marked skipped | 3 | M | S1, S2, R5 | area:security, design | `src/lib/security/`, `src-tauri/src/security/` | W4 |
-| S5 | Security 5 — ClamAV on-demand scan of a chosen folder (owner installs clamav and runs freshclam): never `--move` or `--remove`, signature age shown | 3 | M | S1 | area:security, owner-only | `rook/security/scan/` | W2 |
-| S6 | Security 6 — Scheduled quick and full scans as user units; freshclam and clamd activation are owner-run | 3 | M | S5 | area:security, owner-only | `rook/security/systemd/user/` | W4 |
-| S7 | Security 7 — Quarantine and restore in the user's data dir at 0400, approved and reversible; root-owned files are refused with a reason | 3 | M | S5, R5 | area:security, design | `rook/security/respond/`, `src/lib/security/` | W5 |
-| S8 | Security 8 — Security AI: calls Ollama directly with no tools, refuses a non-loopback endpoint or a cloud model (R2's check), treats file and log text as untrusted, only recommends | 3 | M | S5, R2, OL1 | area:security | `rook/security/ai/` | W3 |
+| S5 | Security 5 — ClamAV on-demand scan of a chosen folder (owner installs clamav and runs freshclam): lists the files itself and reads ClamAV's output only for exact paths it passed; never `--move` or `--remove`, signature age shown | 3 | M | S1 | area:security, owner-only | `rook/security/scan/` | W2 |
+| S6 | Security 6 — Scheduled quick and full scans as user units, which pass confirmed signature matches to S7a's quarantine; freshclam and clamd activation are owner-run | 3 | M | S5, S7a | area:security, owner-only | `rook/security/systemd/user/` | W4 |
+| S7a | Security 7a — Quarantine and restore core in `respond/`: automatic for a confirmed ClamAV signature match (P-D22), done on file descriptors, never deletes; restore never overwrites | 3 | M | S5 | area:security | `rook/security/respond/` | W3 |
+| S7b | Security 7b — Quarantine view in Rook: findings and quarantined files, with approval before each quarantine or restore through S7a | 3 | M | S7a, R5 | area:security, design | `src/lib/security/` | W5 |
+| S8 | Security 8 — Security AI: Foundation-Sec-1.1-8B-Instruct through Ollama on the CPU, loaded only when there is something to read and unloaded after (P-D21); calls Ollama directly with no tools, refuses a non-loopback endpoint or a cloud model (R2's check), treats file and log text as untrusted, only recommends | 3 | M | S5, R2, OL1 | area:security | `rook/security/ai/` | W3 |
 | S9 | Security 9 — Wall view in Rook: signatures checked only against the root-owned installed allowed_signers; off until enrolled | 3 | M | S4, S2 | area:security, design | `src/lib/security/wall/` | W6 |
 | S10 | Security 10 — Evaluate PRX-SD as a second engine on disposable files | 3 | S | S5 | area:security | `docs/security/prx-sd.md` | W3 |
 | M1 | Models 1 — Model manifest and lockfile for Ollama and ComfyUI; `zanmarchy models install --all --dry-run`, `status` and `verify` on fixtures, showing what fits this machine; no cloud models accepted | 4 | M | A2 | area:rook, foundation | `models/`, `lib/zanmarchy/models.sh` | W1 |
@@ -828,6 +855,17 @@ does not run them.
   the builder. WebKitGTK and other system packages for R1 are owner-only.
 - **Rook never uses pkexec, sudo or a polkit rule** without a separate
   owner decision (P-D11).
+- **The only automatic response is quarantining a confirmed ClamAV
+  signature match** (P-D22), from an on-demand (S5) or scheduled (S6) scan.
+  Fixed code in S7a does it on the open file descriptor, after rescanning
+  those exact bytes. It refuses root-owned, hard-linked and cross-filesystem
+  files, never deletes, and every quarantine can be restored without
+  overwriting anything. Heuristic, PUA, YARA and unofficial matches,
+  restores and every other action wait for the owner. File names never come
+  from ClamAV's text output. Engines cannot write the quarantine or the
+  released-hash list (R6a). The security AI (S8) has no tools and nothing
+  acts on its answer, so text an attacker writes into a file or log cannot
+  start, widen, stop or undo a quarantine.
 - **A11 never moves, renames or deletes the real `~/dotfiles`**; it reads
   code and logs, or reproduces with a fake HOME or in a VM.
 - **The Git screen** (Phase 8) always asks before a force-push, a discard, a
@@ -872,6 +910,11 @@ does not run them.
 - That disktree's scanner crate builds without its UI framework (ST1).
 - That WebKitGTK runs cleanly on the laptop's Hyprland and GPU (R1).
 - That update smoke checks can run without touching a desktop in use (U4).
+- That Foundation-Sec-1.1-8B-Instruct answers fast enough on the laptop's
+  CPU to be useful at `num_ctx` 8192. No source states a CPU speed for it;
+  OL1 measures it before the model is pinned (P-D21). `num_gpu 0` is
+  documented (Ollama's `docs/api.md`), and Ollama's scheduler then uses no
+  GPU; OL1 confirms it with `ollama ps` ("100% CPU").
 - That `git` and SSH work from Rook as in a terminal, with the owner's agent
   and any prompts; tests cannot show it, only the laptop trial (G24).
 - That the Dev PC and the second desktop hold nothing this plan misses (Z2).
@@ -930,7 +973,7 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | R6b | Rook 6b — OS read sandbox for engines (bubblewrap or landlock, chosen with a reason): each engine sees only its own credential file; codex's inner sandbox still starts | Phase 2 — Rook core | area:rook, foundation, size:M | R6a | W4 | #34 |
 | R7 | Rook 7 — OpenCode server backend with Ollama as its provider, at the context length OL1 recorded: pinned install, supervision, per-launch password, permissions set to ask, mock-tested; real token gate | Phase 2 — Rook core | area:rook, foundation, size:M | R2, R6a, A12, OL1 | W4 | #35 |
 | R8 | Rook 8 — Single instance and `rook --ask <text>`: a second call reaches the running Rook (tested) | Phase 2 — Rook core | area:rook, foundation, size:S | R1 | W2 | #16 |
-| OL1 | Rook 0 — Owner starts Ollama and pulls the 4B chat model (`qwen3.5:4b-q4_K_M`); sets `OLLAMA_NO_CLOUD=1` and the context length in the unit's override; done when it answers and makes one tool call through OpenCode at that context (64k, or the largest that leaves the laptop usable, at least 16k), with memory and tokens/s recorded | Phase 2 — Rook core | area:rook, owner-only, size:S | — | W1 | #8 |
+| OL1 | Rook 0 — Owner starts Ollama and pulls the 4B chat model (`qwen3.5:4b-q4_K_M`); sets `OLLAMA_NO_CLOUD=1` and the context length in the unit's override; done when it answers and makes one tool call through OpenCode at that context (64k, or the largest that leaves the laptop usable, at least 16k), with memory and tokens/s recorded; also imports the security AI's model (P-D21) and records its CPU-only speed and memory before it is pinned | Phase 2 — Rook core | area:rook, owner-only, size:S | — | W1 | #8 |
 | R9a | Rook 9a — Chat backend over OpenCode: streaming, stop, retry, model attribution, tested headless | Phase 2 — Rook core | area:rook, size:M | R7, OL1 | W5 | #50 |
 | R9b | Rook 9b — Chat view on the unstyled shell | Phase 2 — Rook core | area:rook, size:M | R9a, R4 | W6 | #58 |
 | R19 | Rook 19 — Restyle every view built on the unstyled shell: chat, sidebar and folder picker, approvals, composer and model picker | Phase 2 — Rook core | area:rook, design, size:M | R5, R9b, R10, R11, R12 | W8 | #80 |
@@ -948,10 +991,11 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | S2 | Security 2 — Owner-run `install-zempire` stays separate from apply and asks, after showing the diff, before replacing allowed_signers (root-owned 0644); machine files install 0640, root with the owner's group; the root unit writes the redacted copy (`ReadWritePaths=`, chgrp/chmod 0640) | Phase 3 — Security Protocol | area:security, owner-only, size:M | S1, S3 | W3 | #26 |
 | S3 | Security 3 — Machine file and allowed_signers move to `~/.config/zanmarchy/security/` (refused as root), never the checkout; Wall opt-in | Phase 3 — Security Protocol | area:security, privacy, size:S | S1 | W2 | #17 |
 | S4 | Security 4 — Baseline audit in Rook: the redacted copy, or the user-level audit with root-only checks marked skipped | Phase 3 — Security Protocol | area:security, design, size:M | S1, S2, R5 | W4 | #36 |
-| S5 | Security 5 — ClamAV on-demand scan of a chosen folder (owner installs clamav and runs freshclam): never `--move` or `--remove`, signature age shown | Phase 3 — Security Protocol | area:security, owner-only, size:M | S1 | W2 | #18 |
-| S6 | Security 6 — Scheduled quick and full scans as user units; freshclam and clamd activation are owner-run | Phase 3 — Security Protocol | area:security, owner-only, size:M | S5 | W4 | #27 |
-| S7 | Security 7 — Quarantine and restore in the user's data dir at 0400, approved and reversible; root-owned files are refused with a reason | Phase 3 — Security Protocol | area:security, design, size:M | S5, R5 | W5 | #37 |
-| S8 | Security 8 — Security AI: calls Ollama directly with no tools, refuses a non-loopback endpoint or a cloud model (R2's check), treats file and log text as untrusted, only recommends | Phase 3 — Security Protocol | area:security, size:M | S5, R2, OL1 | W3 | #28 |
+| S5 | Security 5 — ClamAV on-demand scan of a chosen folder (owner installs clamav and runs freshclam): lists the files itself and reads ClamAV's output only for exact paths it passed; never `--move` or `--remove`, signature age shown | Phase 3 — Security Protocol | area:security, owner-only, size:M | S1 | W2 | #18 |
+| S6 | Security 6 — Scheduled quick and full scans as user units, which pass confirmed signature matches to S7a's quarantine; freshclam and clamd activation are owner-run | Phase 3 — Security Protocol | area:security, owner-only, size:M | S5, S7a | W4 | #27 |
+| S7a | Security 7a — Quarantine and restore core in `respond/`: automatic for a confirmed ClamAV signature match (P-D22), done on file descriptors, never deletes; restore never overwrites | Phase 3 — Security Protocol | area:security, size:M | S5 | W3 | #135 |
+| S7b | Security 7b — Quarantine view in Rook: findings and quarantined files, with approval before each quarantine or restore through S7a | Phase 3 — Security Protocol | area:security, design, size:M | S7a, R5 | W5 | #37 |
+| S8 | Security 8 — Security AI: Foundation-Sec-1.1-8B-Instruct through Ollama on the CPU, loaded only when there is something to read and unloaded after (P-D21); calls Ollama directly with no tools, refuses a non-loopback endpoint or a cloud model (R2's check), treats file and log text as untrusted, only recommends | Phase 3 — Security Protocol | area:security, size:M | S5, R2, OL1 | W3 | #28 |
 | S9 | Security 9 — Wall view in Rook: signatures checked only against the root-owned installed allowed_signers; off until enrolled | Phase 3 — Security Protocol | area:security, design, size:M | S4, S2 | W6 | #53 |
 | S10 | Security 10 — Evaluate PRX-SD as a second engine on disposable files | Phase 3 — Security Protocol | area:security, size:S | S5 | W3 | #29 |
 | M1 | Models 1 — Model manifest and lockfile for Ollama and ComfyUI; `zanmarchy models install --all --dry-run`, `status` and `verify` on fixtures, showing what fits this machine; no cloud models accepted | Phase 4 — Models, Apps, Storage, Media | area:rook, foundation, size:M | A2 | W1 | #30 |
@@ -1014,6 +1058,28 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 
 ## Iteration log
 
+- **2026-12-21, review of PR #134** — Zan decided that scheduled scans (S6)
+  also quarantine confirmed signature matches on their own, and that
+  `Heuristics.*` and `PUA.*` matches only raise an alert. The review's fixes:
+  - S7 is split into S7a, the `respond/` core blocked only by S5 (new issue
+    #135), and S7b, the view (#37). S6 is now blocked by S7a.
+  - "Confirmed" became an allowlist of official signatures.
+  - S5 never takes a path from ClamAV's text output.
+  - S7a works on file descriptors and refuses hard links and other
+    filesystems, so it never deletes.
+  - Restore never overwrites or follows a link.
+  - Engines cannot write the quarantine or the released-hash list (R6a).
+  - The AI's answers have their own folder.
+  - The model's memory counts the KV cache at `num_ctx` 8192.
+  - M2's follow-up ships a Modelfile that pins the CPU.
+  116 issues.
+- **2026-12-21, security AI model and automatic quarantine** — From the
+  owner's laptop planning session, to confirm in review: the security AI
+  uses Foundation-Sec-1.1-8B-Instruct on the CPU, loaded only when needed
+  (P-D21), and a confirmed ClamAV match is quarantined without asking
+  (P-D22). The model is not in `models/manifest.json` or `lock.json` yet.
+  That follow-up, for M2 (#38), waits for OL1's CPU test and ships the
+  Modelfile with it.
 - **2026-12-21, Hyprland settings location** — The owner chose option A
   (P-D20): shared Hyprland settings live in `~/.config/hypr/zanmarchy/`, so the
   marked line is `require("hypr.zanmarchy.init")` (P-D8, A19) and nothing is
