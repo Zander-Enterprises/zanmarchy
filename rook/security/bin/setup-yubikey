@@ -81,12 +81,12 @@ else
     (cd "$tmp" && ssh-keygen -K)
     if [[ ! -f $tmp/id_ed25519_sk_rk_${APPLICATION#ssh:} ]]; then
       echo "The YubiKey has no key named $APPLICATION. Re-run and answer 'n' to create it." >&2
-      rm -rf "$tmp"
+      rm -rf "${tmp:?}"
       exit 1
     fi
     mv "$tmp/id_ed25519_sk_rk_${APPLICATION#ssh:}" "$KEY"
     mv "$tmp/id_ed25519_sk_rk_${APPLICATION#ssh:}.pub" "$KEY.pub"
-    rm -rf "$tmp"
+    rm -rf "${tmp:?}"
   else
     echo "Creating the key: enter the PIN, touch the YubiKey when it blinks."
     echo "When asked for a passphrase, press Enter twice: the file is only a pointer."

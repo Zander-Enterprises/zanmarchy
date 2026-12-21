@@ -2,10 +2,11 @@
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 work=$(mktemp -d -p /tmp)
+[[ $work == /tmp/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: no [$2] in [$3]"; failed=1; fi; }
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "${work:?}"' EXIT
 fake=$work/fake
 mkdir -p "$fake"/{home,tmp,run}
 # Run from a copy of the checkout, so nothing under /home is bound into the sandbox
@@ -243,7 +244,7 @@ mv "$work/legacy" "$home/text/manifests"
 sed -i "s/$rawsum/$legacy/" "$dir/lock.json"
 zm verify --json
 check "legacy pin ignored when manifests-v2 exists" "1 False wrong_version ok" "$(summary)"
-rm -r "$home/text/manifests-v2"
+rm -r "${home:?}/text/manifests-v2"
 zm verify --json
 check "older Ollama falls back to manifests" "1 True ok ok" "$(summary)"
 exit "$failed"

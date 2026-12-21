@@ -3,7 +3,8 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 work=$(mktemp -d -p /tmp)
-trap 'rm -rf "$work"' EXIT
+[[ $work == /tmp/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'rm -rf "${work:?}"' EXIT
 fake=$work/fake
 mkdir -p "$fake"/{home,tmp,run,bin}
 source "$REPO/tests/checkout.sh"
@@ -20,7 +21,7 @@ done
 for f in .env notes.txt; do
   [[ ! -e $work/scratch-copy/$f ]] && echo "ok    copy leaves out a stray $f" || { echo "FAIL  copy took a stray $f"; exit 1; }
 done
-rm -rf "$work/scratch" "$work/scratch-copy"
+rm -rf "${work:?}/scratch" "${work:?}/scratch-copy"
 copy_checkout "$REPO" "$work/checkout" || exit 1
 REPO=$work/checkout
 sandboxed() {

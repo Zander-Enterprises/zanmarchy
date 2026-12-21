@@ -5,7 +5,8 @@
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+[[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'rm -rf "${work:?}"' EXIT
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 T=$REPO/maintenance/bin/crash-log
@@ -24,7 +25,7 @@ done
 chmod +x "$work"/bin/*
 
 pc() {  # disable backend enabled cmdline
-  rm -rf "$work/sys" "$work/archive"
+  rm -rf "${work:?}/sys" "${work:?}/archive"
   mkdir -p "$work/sys/module/pstore/parameters"
   if [[ $1 != absent ]]; then
     mkdir -p "$work/sys/module/efi_pstore/parameters"
@@ -66,7 +67,7 @@ echo log >"$work/archive/1734900000/dmesg-efi-173490000001001"
 echo log >"$work/archive/1734900000/dmesg-efi-173490000002001"
 check "saved logs are counted" 2 "$(line 'saved logs')"
 check "list shows each record" 2 "$(run list | grep -c dmesg-efi)"
-rm -rf "$work/archive"
+rm -rf "${work:?}/archive"
 check "list with nothing saved" "no crash logs saved" "$(run list)"
 
 cmds=$(run commands)

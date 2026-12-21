@@ -1,0 +1,557 @@
+#!/usr/bin/env python3
+"""Fail on any command that could end, signal, lock or type into more than it means to.
+
+On 2026-12-21 a test ran `pkill -KILL -f "$work"` with $work empty, which
+became `pkill -KILL -f ""` and killed every process the owner had, desktop
+included, twice. This test reads files only; it runs nothing it finds.
+
+It is the second line of defence. The real protection is tests/pidns.sh:
+a test that starts or signals processes runs walled off in PID, mount,
+network and IPC namespaces of its own, where even a kill this test misses
+can't reach the desktop and the desktop's sockets aren't there. No static
+check can see through `eval "$cmd"` or a command built at run time.
+
+It fails on:
+  pattern-kill    pkill/pgrep/pidof whose pattern holds a variable
+  name-kill       pkill, killall, killall5, skill anywhere
+  wide-kill       kill -1, kill 0, a literal group, kill by path, `xargs kill`,
+                  `parallel kill`, kill in a trap with 0 or -1
+  computed-kill   kill whose target comes from `...` or $( ), or kill held in a
+                  variable (k=kill; $k ...)
+  unguarded       kill of a variable not guarded on the same line by
+                  `pid_ok "$x" &&` or `[[ $x =~ ^[1-9][0-9]*$ ]] &&`
+  kill-by-search  a kill fed by pgrep, pidof or ps, outside a namespace
+  kill-in-code    kill run from Python, Rust, Lua, QML or JS, or a native
+                  kill/killpg/pidfd_send_signal/send_signal
+  session         loginctl terminate/kill/lock, systemctl (any order of flags)
+                  stop/kill/restart/exit/isolate/freeze/poweroff/..., disable or
+                  mask --now, start of exit/poweroff/... targets, D-Bus
+                  StopUnit/TerminateUser/..., hyprctl kill or dispatch exit/dpms,
+                  quickshell kill, uwsm stop, omarchy lock/restart, fuser -k,
+                  tmux kill-server, systemd-run, lock screens, shutdown
+  input           wtype, ydotool, dotool, xdotool, hyprctl sendshortcut/pass,
+                  outside a namespace
+  input-device    /dev/uinput, UI_DEV_CREATE, evdev.UInput, writes to
+                  /dev/input or /dev/hidraw, outside a namespace
+  desktop-config  writes to ~/.config/hypr, systemd/user, uwsm or omarchy (by
+                  ~, $HOME or $XDG_CONFIG_HOME), which the live desktop reloads
+  wide-delete     rm -r (also /bin/rm, command rm, env rm, sudo rm) of a path
+                  with a variable not written ${x:?}; find -delete or -exec rm
+                  likewise
+  relative-delete rm -r of *, ./*, . or .. (a failed cd makes it the wrong place)
+  indirect-delete xargs rm, parallel rm, shutil.rmtree, remove_dir_all, rmSync
+  no-pidns        a test that starts, signals or looks up processes without a
+                  top-level pidns_enter or pidns_require before the first one
+  mktemp-stub     a test that defines, aliases or writes a stand-in mktemp
+
+The allowlist pins each exception to one line's text (a hash of it), so a new
+line in an allowed file is checked like any other.
+
+  tests/no-wide-kills           check every tracked or new file
+  tests/no-wide-kills --self    only check that each rule catches its examples
+  tests/no-wide-kills --lines   print path:line:rule:hash for each finding
+"""
+import hashlib
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+SELF = "tests/no-wide-kills"
+
+# (path, rule, hash of the stripped line, why it is allowed). Nothing in tests/
+# may be here for "session". `tests/no-wide-kills --lines` prints the hashes.
+ALLOW = [
+    ("os/omarchy/legacy-install.sh", "name-kill", "a09e043b2a46",
+     "a fixed, anchored pattern for the wallpaper portal, only the owner's processes"),
+    ("os/omarchy/legacy-install.sh", "session", "10a5296df513",
+     "restarts xdg-desktop-portal once, when the owner runs the installer"),
+    ("bin/close-app", "session", "1c4daf69e685",
+     "stops only the app-*.scope of the window just closed, never one holding the desktop"),
+    ("config/omarchy/plugins/zan.idle/Service.qml", "session", "d4ee80d25a75",
+     "the owner's idle lock, run by the shell, never by a test"),
+    ("config/omarchy/plugins/zan.idle/Service.qml", "session", "77243448aad6",
+     "the owner's idle suspend, run by the shell, never by a test"),
+    ("maintenance/bin/shell-watchdog", "session", "095a030fe93e",
+     "only asks pgrep whether omarchy-restart-shell is running"),
+    ("maintenance/bin/shell-watchdog", "session", "ee21f744e809",
+     "re-locks a lock screen that died, so the desktop is never left unlocked"),
+    ("maintenance/bin/shell-watchdog", "session", "df68ae72eff8",
+     "restarts its own service when installed"),
+    ("maintenance/bin/keyboard-guard", "session", "e1c541615d88",
+     "restarts only its own keyboard driver unit after a replug"),
+    ("maintenance/bin/keyboard-guard", "session", "faa287f1a447",
+     "stops only its own keyboard driver unit, so the keyboard works as a plain one"),
+    ("maintenance/bin/keyboard-guard", "session", "c7e5948bee13",
+     "removes its own service when the owner runs remove"),
+    ("config/systemd/user/xdg-desktop-portal.service.d/omarchy-wallpaper.conf", "wide-delete", "02d14ac1c921",
+     "systemd's $$d is the d= set two words before in the same sh -c"),
+    ("rook/app/src-tauri/src/git/run.rs", "kill-in-code", "35982a558f50",
+     "signals only the process group setsid made for one Git call; refuses a group <= 1"),
+    ("rook/app/src-tauri/src/git/run.rs", "kill-in-code", "d887dabd1b23",
+     "a test asks with signal 0 whether a hook still runs; sends nothing"),
+    ("rook/app/src-tauri/src/git/run.rs", "indirect-delete", "ee2b4e397f7b",
+     "a test removes its own sandbox folder under the temp dir"),
+    ("rook/app/src-tauri/src/git/run.rs", "indirect-delete", "722eda3688d3",
+     "a test clears its own uniquely named sandbox folder before use"),
+    ("rook/security/bin/install-zempire", "session", "5fa02338d055",
+     "the uninstaller turns off its own audit timer"),
+    ("rook/security/bin/install-zempire", "wide-delete", "c7272bc51cfb",
+     "text the uninstaller prints for the owner to run, not a command"),
+    ("config/omarchy/hooks/theme-set.d/remember-theme.hook", "desktop-config", "a26a74604cbf",
+     "omarchy's own theme hook records the theme the owner just chose"),
+    ("maintenance/install", "desktop-config", "46fc1143e7bc",
+     "the owner's installer makes the folders for its update-check timer"),
+    ("maintenance/install", "desktop-config", "8184d4e9ee02",
+     "the owner's installer copies its update-check unit as a real file"),
+    ("os/omarchy/legacy-install.sh", "desktop-config", "bb3052ab661d",
+     "the owner's installer keeps this PC's monitor layout from its backup, only when missing"),
+    ("os/omarchy/legacy-install.sh", "desktop-config", "a9288cb7b088",
+     "the owner's installer seeds a missing monitor layout from omarchy's default"),
+    ("tests/keyboard-guard", "computed-kill", "eedebe2b3ff8",
+     "the fake sleep signals its parent, the keyboard-guard this walled test started"),
+    ("tests/pidns.sh", "input-device", "2432323b1044",
+     "the wall checks that /dev/uinput is not the real device; it opens nothing"),
+]
+
+Q = "[\"']"
+KILLWORD = re.compile(r"(?<![\w.$/:-])(?:/usr)?(?:/s?bin/)?kill(?![\w(-])")
+NATIVE_KILL = re.compile(
+    r"\b(killpg|pidfd_send_signal|pthread_kill|send_signal)\s*\(|\b(libc|os|signal|posix|nix::sys::signal)(::|\.)kill\s*\(")
+NAME_KILL = re.compile(r"(?<![\w.$/-])(?:/usr)?(?:/s?bin/)?(pkill|killall5?|skill)\b(?!-)")
+SEARCH_TOOL = re.compile(r"(?<![\w.$/-])(?:/usr)?(?:/s?bin/)?(pkill|pgrep|pidof)\b(?!-)([^;|&)`]*)")
+PIPE_KILL = re.compile(r"\b(xargs|parallel)\b[^;|&]*\bkill\b")
+PIPE_RM = re.compile(r"\b(xargs|parallel)\b[^;|&]*\brm\b")
+ALIAS = re.compile(r"\b\w+=\(?\s*" + Q + r"?(?:/\S*/)?(kill|pkill|killall5?|rm)\b")
+RM = re.compile(r"(?<![\w.$/-])(?:/usr)?(?:/bin/)?rm\s+((?:-\S+\s+)*)([^;&|]*)")
+FIND = re.compile(r"\bfind\b([^;|&]*)(-delete\b|-exec\s+(?:/\S*/)?rm\b)")
+CODE_DELETE = re.compile(r"\bshutil\.rmtree\b|\bremove_dir_all\b|\bos\.removedirs\b|\brmSync\b|\brimraf\b")
+VAR = re.compile(r"\$(\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*|[@*#?$!0-9])")
+GUARDED_VAR = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*:\?[^}]*\}")
+INPUT = re.compile(
+    r"(?<![\w.$/-])(?:/usr)?(?:/bin/)?(wtype|ydotoold?|dotoolc?|xdotool|wlrctl)(?![\w-])"
+    r"|\bhyprctl\b.*\b(sendshortcut|send_shortcut|pass|sendkeystate)\b|hl\.dsp\.(send_shortcut|pass|send_key_state)\b")
+INPUT_DEVICE = re.compile(
+    r"/dev/uinput\b|\bUI_DEV_CREATE\b|\bUI_SET_EVBIT\b|\bevdev\.UInput\b|\bUInput\s*\(|\blibevdev_uinput_create"
+    r"|>>?\s*[\"']?/dev/(input/|hidraw)|\bopen\s*\(\s*[\"']/dev/(input/|hidraw)[^)]*[\"'][wa+]")
+LIVE_CONFIG = r"(?:~|\$\{?HOME\}?|\$XDG_CONFIG_HOME|\$\{XDG_CONFIG_HOME[^}]*\})/(?:\.config/)?(?:hypr|systemd/user|uwsm|omarchy)\b"
+HYPR_WRITE = re.compile(
+    r"(?:>>?\s*|\b(?:tee|cp|mv|ln|install|rsync|touch|mkdir|rm)\b[^;|&]*\s|\bsed\s+(?:-\S+\s+)*-i\S*\s[^;|&]*\s)"
+    r"[\"']?" + LIVE_CONFIG)
+HYPR_CODE_WRITE = re.compile(r"\.config/(?:hypr|systemd/user)\b.*(?:[\"'][wa]\+?[\"']|write_text|write_bytes)")
+SESSION = re.compile(
+    r"\bloginctl\b[^;|&]*\b(terminate-\w+|kill-\w+|lock-\w+|poweroff|reboot|suspend|hibernate|halt)\b"
+    r"|\b(busctl|gdbus|dbus-send|qdbus\d?)\b.*\b(StopUnit|KillUnit|RestartUnit|TryRestartUnit|ReloadOrRestartUnit"
+    r"|FreezeUnit|StartUnit|TerminateUser|TerminateSession|TerminateSeat|KillSession|KillUser|LockSession|LockSessions"
+    r"|PowerOff|Reboot|Halt|Suspend|Hibernate|HybridSleep|KExec|Exit)\b"
+    r"|\b(StopUnit|KillUnit|FreezeUnit|TerminateUser|TerminateSession|KillSession|KillUser|LockSessions?|PowerOff)\s*\("
+    r"|\bhyprctl\b[^;|&]*\bkill\b|\bhyprctl\b.*\bdispatch\b.*\b(exit|dpms|killactive|forcekillactive|killwindow)\b"
+    r"|hl\.dsp\.(exit|dpms|window\.kill)\b"
+    r"|\b(quickshell|qs)\s+(-\S+\s+)*(kill|quit)\b|\buwsm\s+(-\S+\s+)*stop\b|\bomarchy-shell\s+lock\s+lock\b"
+    r"|\bomarchy-(system-(lock|logout|reboot|shutdown|restart)|lock-screen|cmd-(shutdown|reboot|logout)|restart-\w+)\b"
+    r"|\bfuser\b[^;|&]*(\s-\w*k|\s--kill\b)|\btmux\b[^;|&]*\bkill-(server|session)\b|\bsystemd-run\b"
+    r"|(?<![\w.-])(shutdown|poweroff|reboot|halt)\s+(-|now\b)"
+    r"|\bhyprlock\b|\bswaylock\b|\bxdg-screensaver\s+lock\b|\b(vlock|physlock|chvt)\b")
+SYSTEMCTL = re.compile(r"\bsystemctl\b([^;|&)]*)")
+SYSTEMCTL_VERBS = {"stop", "kill", "restart", "try-restart", "reload-or-restart", "try-reload-or-restart",
+                   "condrestart", "isolate", "exit", "freeze", "poweroff", "reboot", "halt", "kexec", "suspend",
+                   "hibernate", "hybrid-sleep", "suspend-then-hibernate", "sleep", "soft-reboot", "rescue",
+                   "emergency", "default", "switch-root"}
+END_TARGETS = re.compile(r"\b(exit|poweroff|reboot|halt|kexec|rescue|emergency|sleep|suspend|hibernate|"
+                         r"shutdown|soft-reboot|hybrid-sleep)\.target\b")
+STARTS = re.compile(
+    r"(?<![&>|<])&(?![&>])|\$!|(?<![\w-])(setsid|nohup|disown|coproc|daemonize|start-stop-daemon|systemd-run"
+    r"|kill|pkill|pgrep|pidof|killall5?)\b")
+TOP_PIDNS = re.compile(r"^(pidns_enter|pidns_require)\b(?!\s*\()")
+MKTEMP_STUB = re.compile(
+    r"\bfor\s+\w+\s+in\b[^;\n]*\bmktemp\b|\bmktemp\s*\(\s*\)|\bfunction\s+mktemp\b|\balias\s+mktemp="
+    r"|(?:>\s*|\b(?:cp|ln|install|tee|mv)\b[^;|&]*\s)[\"']?[^\s\"';|&]*/mktemp\b")
+LOOP_SEARCH = re.compile(
+    r"\bfor\s+(\w+)\s+in\b.*\$\(\s*(pgrep|pidof|ps)\b|\b(pgrep|pidof|ps)\b[^|]*\|\s*while\s+read\s+(?:-\w+\s+)*(\w+)")
+GUARD = r"(?:pid_ok\s+\"?\$\{{?{v}\}}?\"?|\[\[\s*\$\{{?{v}\}}?\s*=~\s*\^\[1-9\]\[0-9\]\*\$\s*\]\])"
+CODE_EXT = (".py", ".rs", ".lua", ".qml", ".js", ".ts", ".mjs", ".c", ".go", ".rb", ".pl")
+
+
+def is_shell(path, text):
+    if path.endswith(CODE_EXT):
+        return False
+    first = text.split("\n", 1)[0]
+    return (path.endswith((".sh", ".hook", ".bash", ".conf", ".service")) or
+            (first.startswith("#!") and re.search(r"\b(ba|z|da)?sh\b", first) is not None) or
+            "shellcheck shell=" in text[:300])
+
+
+def strip_comment(line):
+    """The line without a trailing shell comment (a # after a space, outside quotes)."""
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t;"):
+            return line[:i]
+    return line
+
+
+def code_lines(text, shell):
+    for number, line in enumerate(text.split("\n"), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#",) if shell else ("#", "//", "*", "/*", "--")):
+            continue
+        yield number, line, strip_comment(line) if shell else line
+
+
+def words(args):
+    try:
+        return shlex.split(args, posix=True)
+    except ValueError:
+        return args.split()
+
+
+def search_pattern(args):
+    """The pattern pkill/pgrep/pidof gets: its words that are not options or
+    option arguments. Single-quoted text holds no variable."""
+    takes_arg = set("PuUgGstFOd") | {"-ns", "-nslist", "-signal", "-parent", "-session", "-terminal",
+                                    "-uid", "-euid", "-group", "-pgroup", "-pidfile", "-delimiter"}
+    try:
+        raw = shlex.split(args, posix=False)
+    except ValueError:
+        raw = args.split()
+    out, skip = [], False
+    for w in raw:
+        if skip:
+            skip = False
+            continue
+        if w.startswith((">", "2>", "<", "&>")) or w == "--":
+            continue
+        if w.startswith("--"):
+            skip = w[1:] in takes_arg and "=" not in w
+            continue
+        if w.startswith("-") and len(w) > 1 and not w[1].isdigit():
+            skip = w[-1] in takes_arg
+            continue
+        out.append(w)
+    return " ".join(w for w in out if not w.startswith("'"))
+
+
+def kill_findings(line, start, end_text):
+    """Checks one shell kill: start is where `kill` begins, end_text what follows it."""
+    before = line[:start]
+    if before.rstrip().endswith("="):
+        yield "computed-kill", "kill held in a variable"
+        return
+    if before.endswith("'"):
+        end_text = end_text.split("'", 1)[0]
+    args = re.split(r"[;|&)]", end_text, maxsplit=1)[0]
+    if "`" in args or "$(" in args or "<(" in args:
+        yield "computed-kill", "kill whose target is computed"
+        return
+    if line[start] == "/":
+        yield "wide-kill", "kill by path skips the shell's checks"
+    tokens = [t for t in words(args) if not re.match(r"^(\d?>|<|&>)", t)]
+    if tokens[:1] in (["-l"], ["-L"], ["--list"]):
+        return
+    signal, targets = None, []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t == "--":
+            targets += tokens[i + 1:]
+            break
+        if signal is None and not targets and t in ("-s", "-n", "--signal") and i + 1 < len(tokens):
+            signal = tokens[i + 1]
+            i += 2
+            continue
+        if signal is None and not targets and t.startswith("-") and i + 1 < len(tokens):
+            signal = t[1:]
+            i += 1
+            continue
+        targets.append(t)
+        i += 1
+    if signal in ("0", "s0", "SIG0"):
+        return
+    for t in targets:
+        if t in ("-1", "0", "-0") or re.fullmatch(r"-[0-9]+", t):
+            yield "wide-kill", "kill -1, 0 or a literal group signals more than one process"
+            break
+    names = set()
+    for t in targets:
+        for var in VAR.finditer(t):
+            body = var.group(1).strip("{}")
+            names.add(re.split(r"[^A-Za-z0-9_@*#?$!]", body)[0] or body)
+    segment = re.split(r";|\bthen\b|\bdo\b|\|\|", before)[-1]
+    for name in sorted(names):
+        guard = re.search(GUARD.format(v=re.escape(name)), segment)
+        if not guard or not re.match(r"\s*&&", segment[guard.end():]):
+            yield "unguarded", f"kill of ${name} without pid_ok \"${name}\" && before it"
+
+
+def scan(path, text):
+    """Yields (line, rule, message) for one file."""
+    shell = is_shell(path, text)
+    in_tests = path.startswith("tests/")
+    top = [n for n, line in enumerate(text.split("\n"), 1) if TOP_PIDNS.match(line)]
+    walled = bool(top)
+    loop_var = None
+    for number, raw, line in code_lines(text, shell):
+        for m in SYSTEMCTL.finditer(line):
+            tokens = [t.strip("\"'") for t in words(m.group(1).replace('"', " ").replace("'", " "))]
+            verbs = [t for t in tokens if not t.startswith("-")]
+            if (set(verbs[:1]) & SYSTEMCTL_VERBS or
+                    (verbs[:1] and verbs[0] in ("disable", "mask") and "--now" in tokens) or
+                    (verbs[:1] and verbs[0] in ("start", "restart", "isolate", "reload-or-restart")
+                     and END_TARGETS.search(m.group(1)))):
+                yield number, "session", "systemctl stops, restarts or ends something"
+        if SESSION.search(line):
+            yield number, "session", "ends, locks or restarts the session or a service"
+        if INPUT.search(line) and not walled and (shell or path.endswith(CODE_EXT)):
+            yield number, "input", "sends input outside a walled namespace"
+        if INPUT_DEVICE.search(line) and not walled and (shell or path.endswith(CODE_EXT)):
+            yield number, "input-device", "opens /dev/uinput, makes a uinput device or writes evdev"
+        if HYPR_WRITE.search(line) or (path.endswith(CODE_EXT) and HYPR_CODE_WRITE.search(line)):
+            yield number, "desktop-config", "writes the owner's live Hyprland or user-service config"
+        if NAME_KILL.search(line):
+            yield number, "name-kill", "kills by name or pattern"
+        for m in SEARCH_TOOL.finditer(line):
+            if VAR.search(search_pattern(m.group(2))):
+                yield number, "pattern-kill", f"{m.group(1)} with a variable pattern"
+        if PIPE_KILL.search(line):
+            yield number, "wide-kill", "xargs or parallel kill"
+        if PIPE_RM.search(line) or CODE_DELETE.search(line):
+            yield number, "indirect-delete", "deletes through another tool"
+        if ALIAS.search(line):
+            yield number, "computed-kill", "kill or rm held in a variable"
+        for m in RM.finditer(line):
+            flags, rest = m.group(1), m.group(2)
+            if not re.search(r"(^|\s)-[a-zA-Z]*[rR]|--recursive", flags):
+                continue
+            if not shell and not re.search(r"[\"']\s*$", line[:m.start()]):
+                continue
+            for var in VAR.finditer(rest):
+                if not GUARDED_VAR.fullmatch(var.group(1)):
+                    yield number, "wide-delete", f"rm -r of ${var.group(1)} without ${{x:?}}"
+            if any(re.fullmatch(r"\.?/?\*.*|\.\.?/?|\.\*", t) for t in words(rest)):
+                yield number, "relative-delete", "rm -r of a relative glob or ."
+        for m in FIND.finditer(line):
+            for var in VAR.finditer(m.group(1)):
+                if not GUARDED_VAR.fullmatch(var.group(1)):
+                    yield number, "wide-delete", f"find -delete under ${var.group(1)} without ${{x:?}}"
+        if not shell:
+            if NATIVE_KILL.search(line) or re.search(Q + r"\s*(?:/usr)?(?:/s?bin/)?(kill|pkill|killall5?)\b", line):
+                yield number, "kill-in-code", "kill run from code"
+            continue
+        if not walled:
+            m = LOOP_SEARCH.search(line)
+            if m:
+                loop_var = m.group(1) or m.group(4)
+            if re.search(r"\b(pgrep|pidof|ps)\b", line) and KILLWORD.search(line):
+                yield number, "kill-by-search", "kill fed by pgrep, pidof or ps"
+            elif loop_var and KILLWORD.search(line) and re.search(r"\$\{?" + loop_var + r"\b", line):
+                yield number, "kill-by-search", "kill fed by pgrep, pidof or ps"
+            if re.search(r"\bdone\b", line):
+                loop_var = None
+        for m in KILLWORD.finditer(line):
+            for rule, message in kill_findings(line, m.start(), line[m.end():]):
+                yield number, rule, message
+    if in_tests and shell:
+        if MKTEMP_STUB.search(text):
+            yield 0, "mktemp-stub", "a stand-in mktemp once gave an empty folder name"
+        if path != "tests/pidns.sh":
+            for number, raw, line in code_lines(text, True):
+                if STARTS.search(line) and not (top and top[0] < number):
+                    yield number, "no-pidns", "starts or signals processes before a top-level pidns_enter"
+                    break
+
+
+def line_hash(text):
+    return hashlib.sha256(text.strip().encode()).hexdigest()[:12]
+
+
+def files():
+    out = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                         capture_output=True, check=True).stdout
+    for path in sorted(set(out.decode().split("\0"))):
+        if not path or path == SELF or path.endswith(".md") or path.startswith("docs/"):
+            continue
+        full = os.path.join(REPO, path)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        with open(full, "rb") as f:
+            data = f.read()
+        if b"\0" in data[:4096]:
+            continue
+        yield path, data.decode("utf-8", "replace")
+
+
+SH = "#!/bin/bash\n"
+WALLED = SH + 'source tests/pidns.sh\npidns_enter "$0"\n'
+# Each example must be caught by its rule; GOOD must pass. They are text, never run.
+EXAMPLES = [
+    ("tests/x", "pattern-kill", WALLED + 'pkill -KILL -f -- "$work"\n'),
+    ("bin/x", "pattern-kill", SH + 'pgrep -af "$name" >&2\n'),
+    ("bin/x", "pattern-kill", SH + 'pgrep "$name"\n'),
+    ("bin/x", "name-kill", SH + "killall waybar\n"),
+    ("bin/x", "name-kill", SH + "killall5 -9\n"),
+    ("bin/x", "wide-kill", SH + "kill -9 -1\n"),
+    ("bin/x", "wide-kill", SH + "kill -TERM -- -1\n"),
+    ("bin/x", "wide-kill", SH + "/bin/kill -9 -1\n"),
+    ("bin/x", "wide-kill", SH + "/usr/bin/kill -KILL -- -1\n"),
+    ("bin/x", "wide-kill", SH + "kill -9 '-'1\n"),
+    ("bin/x", "wide-kill", SH + "trap 'kill 0' EXIT\n"),
+    ("bin/x", "wide-kill", SH + "pgrep foo | xargs kill\n"),
+    ("bin/x", "wide-kill", SH + "parallel kill ::: 1 2\n"),
+    ("bin/x", "computed-kill", SH + "kill -9 `echo -1`\n"),
+    ("bin/x", "computed-kill", SH + "kill -9 $(echo -1)\n"),
+    ("bin/x", "computed-kill", SH + "k=kill; $k -9 -1\n"),
+    ("bin/x", "unguarded", SH + 'kill -KILL "$pid"\n'),
+    ("bin/x", "unguarded", SH + 'kill -INT -- "-$group"\n'),
+    ("bin/x", "unguarded", SH + 'kill "$pid"  # pid_ok\n'),
+    ("bin/x", "unguarded", SH + 'pid_ok "$p"; kill -9 "$all"\n'),
+    ("bin/x", "unguarded", SH + 'pid_ok "$p" || kill -9 "$p"\n'),
+    ("bin/x", "kill-by-search", SH + 'for p in $(pgrep -f "$w" -U 1000); do pid_ok "$p" && kill -9 "$p"; done\n'),
+    ("bin/x", "kill-by-search", SH + 'for p in $(ps -u "$USER" -o pid=); do\n  pid_ok "$p" && kill "$p"\ndone\n'),
+    ("bin/x", "kill-by-search", SH + 'pgrep -x foo | while read -r p; do\n  pid_ok "$p" && kill "$p"\ndone\n'),
+    ("bin/x.rs", "kill-in-code", "unsafe { libc::kill(-group, 9) };\n"),
+    ("bin/x.rs", "kill-in-code", "unsafe { libc::killpg(g, 9) };\n"),
+    ("bin/x.rs", "kill-in-code", 'Command::new("kill").arg("-9").arg("-1").status();\n'),
+    ("bin/x.py", "kill-in-code", "os.kill(pid, 9)\n"),
+    ("bin/x.py", "kill-in-code", "subprocess.run(['kill', '-9', '-1'])\n"),
+    ("bin/x.py", "kill-in-code", "subprocess.run('kill -9 -1', shell=True)\n"),
+    ("bin/x.py", "kill-in-code", "signal.pidfd_send_signal(fd, 9)\n"),
+    ("bin/x.lua", "kill-in-code", 'os.execute("kill -9 -1")\n'),
+    ("bin/x.qml", "kill-in-code", 'Process { command: ["kill", "-9", "-1"] }\n'),
+    ("bin/x", "session", SH + "loginctl terminate-session self\n"),
+    ("bin/x", "session", SH + "loginctl terminate-user \"$USER\"\n"),
+    ("bin/x", "session", SH + "hyprctl dispatch exit\n"),
+    ("bin/x", "session", SH + "hyprctl dispatch dpms off\n"),
+    ("bin/x", "session", SH + "hyprctl kill\n"),
+    ("bin/x", "session", SH + "systemctl --user stop graphical-session.target\n"),
+    ("bin/x", "session", SH + "systemctl --user --no-block stop foo.service\n"),
+    ("bin/x", "session", SH + "systemctl stop --user foo.service\n"),
+    ("bin/x", "session", SH + "systemctl --user exit\n"),
+    ("bin/x", "session", SH + "systemctl --user start exit.target\n"),
+    ("bin/x", "session", SH + "systemctl --user disable --now foo.service\n"),
+    ("bin/x", "session", SH + "busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 "
+     "org.freedesktop.systemd1.Manager StopUnit ss foo.service replace\n"),
+    ("bin/x", "session", SH + "gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 "
+     "-m org.freedesktop.login1.Manager.TerminateUser 1000\n"),
+    ("bin/x", "session", SH + "busctl call org.freedesktop.login1 /org/freedesktop/login1 "
+     "org.freedesktop.login1.Manager TerminateSession s 2\n"),
+    ("bin/x", "session", SH + "uwsm stop\n"),
+    ("bin/x", "session", SH + "quickshell kill\n"),
+    ("bin/x", "session", SH + "omarchy-system-lock\n"),
+    ("bin/x", "session", SH + "fuser -k /dev/dri/card0\n"),
+    ("bin/x", "session", SH + "fuser --kill /dev/dri/card0\n"),
+    ("bin/x", "session", SH + "systemd-run --user sleep 30\n"),
+    ("tests/x", "session", WALLED + "systemctl --user restart foo\n"),
+    ("bin/x", "input", SH + "wtype hello\n"),
+    ("bin/x", "input", SH + "ydotool type x\n"),
+    ("bin/x", "input", SH + "echo type x | dotool\n"),
+    ("bin/x", "input", SH + "hyprctl dispatch sendshortcut CTRL, C, activewindow\n"),
+    ("bin/x", "input", SH + "hyprctl dispatch pass class:foo\n"),
+    ("bin/x", "input-device", SH + "exec 3>/dev/uinput\n"),
+    ("bin/x", "input-device", SH + "printf x >/dev/input/event3\n"),
+    ("bin/x.py", "input-device", "ui = evdev.UInput()\n"),
+    ("bin/x.c", "input-device", "ioctl(fd, UI_DEV_CREATE);\n"),
+    ("bin/x.py", "input-device", "open('/dev/hidraw0', 'wb')\n"),
+    ("bin/x", "desktop-config", SH + "echo bind >>~/.config/hypr/hyprland.conf\n"),
+    ("bin/x", "desktop-config", SH + 'cp a.conf "$HOME/.config/hypr/a.conf"\n'),
+    ("bin/x", "desktop-config", SH + "sed -i s/a/b/ ~/.config/hypr/hyprland.conf\n"),
+    ("bin/x", "desktop-config", SH + 'touch "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/x"\n'),
+    ("bin/x.py", "desktop-config", "open(os.path.expanduser('~/.config/hypr/x.conf'), 'w')\n"),
+    ("bin/x", "wide-delete", SH + 'rm -rf "$work"/*\n'),
+    ("bin/x", "wide-delete", SH + "trap 'rm -rf \"$tmp\"' EXIT\n"),
+    ("bin/x", "wide-delete", SH + '/bin/rm -rf "$work"\n'),
+    ("bin/x", "wide-delete", SH + 'command rm -rf "$work"\n'),
+    ("bin/x", "wide-delete", SH + 'env rm -rf "$work"\n'),
+    ("bin/x", "wide-delete", SH + 'find "$work/" -delete\n'),
+    ("bin/x", "wide-delete", SH + 'find "$work" -exec rm -rf {} +\n'),
+    ("bin/x", "relative-delete", SH + 'cd "$work"; rm -rf ./*\n'),
+    ("bin/x", "indirect-delete", SH + 'ls | xargs rm -rf\n'),
+    ("bin/x.py", "indirect-delete", "shutil.rmtree(path)\n"),
+    ("tests/x", "no-pidns", SH + "sleep 30 &\n"),
+    ("tests/x", "no-pidns", SH + "sleep 30 & pid=$!\n"),
+    ("tests/x", "no-pidns", SH + "(sleep 30 &)\n"),
+    ("tests/x", "no-pidns", SH + "setsid true\n"),
+    ("tests/x", "no-pidns", SH + "if false; then\n  pidns_enter \"$0\"\nfi\nsleep 30 &\n"),
+    ("tests/x", "no-pidns", SH + "sleep 30 &\nsource tests/pidns.sh\npidns_enter \"$0\"\n"),
+    ("tests/x", "mktemp-stub", WALLED + "for program in bwrap mktemp; do :; done\n"),
+    ("tests/x", "mktemp-stub", WALLED + "mktemp() { :; }\n"),
+    ("tests/x", "mktemp-stub", WALLED + "printf '#!/bin/sh\\n' >\"$bin/mktemp\"\n"),
+]
+GOOD = ("tests/x", WALLED + 'sleep 1 &\np=$!\ncp a "$fake/home/.config/hypr/a.conf"\ncat ~/.config/hypr/a.conf\n'
+        'pid_ok "$p" && kill "$p"\nkill -0 "$p"\npid_ok "$p" && [[ -d /proc/$p ]] && kill -TERM -- "-$p"\n'
+        '[[ $p =~ ^[1-9][0-9]*$ ]] && ((p > 1)) && kill -KILL "$p"\n'
+        'rm -rf -- "${work:?}" "${work:?}/a"\n'
+        "trap 'rm -rf \"${tmp:?}\"' EXIT\npgrep -fc -- 'fixed pattern'\npgrep -o -P \"$p\"\n"
+        'find "${work:?}" -name x -delete\nwork=$(/usr/bin/mktemp -d)\n'
+        "systemctl --user is-active foo\nsystemctl --user status foo\n"
+        '# pkill -f "$x" in a comment\nkill -l\n')
+
+
+def self_check():
+    failed = 0
+    for path, rule, text in EXAMPLES:
+        found = {r for _, r, _ in scan(path, text)}
+        body = text[len(SH):] if text.startswith(SH) else text
+        shown = body.strip().replace("\n", " / ")
+        if rule in found:
+            print(f"ok    catches {rule}: {shown}")
+        else:
+            print(f"FAIL  misses {rule}: {shown} (found {sorted(found)})")
+            failed = 1
+    # An allowed file gets no pass for a new line.
+    sneaky = SH + 'loginctl terminate-user "$USER"\n'
+    hits = [(r, line_hash(sneaky.split("\n")[n - 1])) for n, r, _ in scan("bin/close-app", sneaky)]
+    if hits and not any(("bin/close-app", r, d) == e[:3] for r, d in hits for e in ALLOW):
+        print("ok    an allowlisted file's new session line is still caught")
+    else:
+        print("FAIL  an allowlisted file lets a new session line through")
+        failed = 1
+    found = list(scan(*GOOD))
+    if found:
+        print(f"FAIL  flags guarded code: {found}")
+        failed = 1
+    else:
+        print("ok    passes guarded kills and deletes, pid_ok, ${x:?}, fixed patterns, status queries")
+    for path, rule, _, _ in ALLOW:
+        if rule == "session" and path.startswith("tests/"):
+            print(f"FAIL  allowlist lets a test end the session: {path}")
+            failed = 1
+    return failed
+
+
+def main():
+    args = sys.argv[1:]
+    failed = self_check()
+    if args == ["--self"]:
+        return failed
+    used = set()
+    count = 0
+    for path, text in files():
+        lines = text.split("\n")
+        for number, rule, message in scan(path, text):
+            digest = line_hash(lines[number - 1]) if number else line_hash("")
+            if args == ["--lines"]:
+                print(f"{path}:{number}:{rule}:{digest}")
+            entry = next((e for e in ALLOW if e[:3] == (path, rule, digest)), None)
+            if entry and not (rule == "session" and path.startswith("tests/")):
+                used.add(entry[:3])
+                continue
+            print(f"FAIL  {path}:{number}: {rule}: {message}")
+            count += 1
+    for path, rule, digest, why in ALLOW:
+        if (path, rule, digest) not in used and os.path.exists(os.path.join(REPO, path)):
+            print(f"FAIL  allowlist entry matches no line: {path} {rule} {digest}")
+            count += 1
+    if count == 0:
+        print("ok    no wide kills, unguarded deletes, session or input commands; process tests are walled in")
+    return 1 if failed or count else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

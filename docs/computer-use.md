@@ -19,9 +19,13 @@ env -i HOME="$HOME" PATH=/usr/bin LANG=C.UTF-8 tests/desktop/harness run -- COMM
 The `env -i` is required. The harness refuses to run when it inherits the
 session's variables (below). It then:
 
-1. re-runs itself as PID 1 of a PID namespace of its own (`tests/pidns.sh`),
-   so it can see and signal only what it started, and everything it started
-   ends with it, even on `kill -9`. It never kills by name or pattern;
+1. re-runs itself walled off (`tests/pidns.sh`): PID 1 of PID, mount, network
+   and IPC namespaces of its own, with the session variables cleared and the
+   owner's runtime dir, buses and sockets hidden, a `/dev` without input,
+   display or tty devices, every host file read-only, and a private `/tmp`
+   and fake HOME. It can see and signal only
+   what it started, everything it started ends with it, even on `kill -9`, and
+   it never kills by name or pattern;
 2. makes its own folder `/tmp/nested-desktop.XXXXXX`, with its own
    `XDG_RUNTIME_DIR`, `HOME` and XDG folders;
 3. starts a sandbox (`bwrap`) with new user, PID, network, IPC and mount
@@ -81,12 +85,13 @@ is already on Omarchy. Without Sway, `run` exits 4 and says so, and
 `tests/nested-desktop` skips the desktop tests. With Sway it still skips them
 unless run as `tests/nested-desktop --desktop`, which the owner decides.
 
-`tests/nested-desktop` runs as PID 1 of its own PID namespace too: on
-2026-12-21 an older version stubbed `mktemp`, `$work` came out empty, and
-`pkill -KILL -f ""` killed every process the owner had. Now the harness uses
-`/usr/bin/mktemp` and checks the folder's exact form, and neither script kills
-by pattern: only PIDs they started, checked with `pid_ok`. `tests/no-wide-kills`
-fails on any return of that pattern.
+`tests/nested-desktop` runs inside the same wall: on 2026-12-21 an older
+version stubbed `mktemp`, `$work` came out empty, and `pkill -KILL -f ""`
+killed every process the owner had. Now the harness uses `/usr/bin/mktemp` and
+checks the folder's exact form, and neither script kills by pattern: only PIDs
+they started, checked with `pid_ok`. The wall is the protection;
+`tests/no-wide-kills` is a second line that fails on the known patterns but
+can't see through `eval` or a command built at run time.
 
 ### What wasn't tested
 

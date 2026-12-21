@@ -4,8 +4,13 @@
 
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# It starts the launcher in the background, so it runs walled off (tests/pidns.sh).
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+[[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'rm -rf "${work:?}"' EXIT
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 

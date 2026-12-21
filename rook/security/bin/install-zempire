@@ -54,7 +54,7 @@ uninstall() {
   systemctl --global disable zempire-update.timer 2>/dev/null || true
   rm -f /etc/systemd/system/zempire-audit.{service,timer} /etc/systemd/user/zempire-update.{service,timer}
   systemctl daemon-reload
-  rm -rf "$DEST"
+  rm -rf "${DEST:?}"
   echo "Removed. To remove the rest: sudo rm -rf $CONF_DIR $STATE_DIR"
   echo "and delete this machine's deploy key on GitHub (zempire-wall → Settings → Deploy keys)."
 }
@@ -104,7 +104,7 @@ echo "$commit${uncommitted:+-uncommitted}" >"$staging/VERSION"
 chown -R root:root "$staging"
 chmod -R u=rwX,go=rX "$staging"
 chmod 0755 "$staging"/rook/security/bin/*
-rm -rf "$DEST"
+rm -rf "${DEST:?}"
 mv "$staging" "$DEST"
 echo "Installed $DEST ($(cat "$DEST/VERSION"))"
 

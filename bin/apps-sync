@@ -136,7 +136,7 @@ save() {
     echo "$aur"
   } >"$dir/aur"
 
-  rm -rf "$dir/launchers"
+  rm -rf "${dir:?}/launchers"
   mkdir -p "$dir/launchers/icons"
   for name in "${names[@]}"; do
     cp "$desktop_dir/$name.desktop" "$dir/launchers/"

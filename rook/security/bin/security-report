@@ -70,7 +70,7 @@ git_() {
 }
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "${work:?}"' EXIT
 final=$work/report.json
 
 # add_result STATUS ID MESSAGE: append a finding to this run's report.

@@ -76,7 +76,7 @@ install_godot() {
     echo "Installing Godot $GODOT_VERSION"
     local tmp
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' RETURN
+    trap 'rm -rf "${tmp:?}"' RETURN
     curl -fsSL -o "$tmp/$GODOT_ZIP" "$GODOT_URL/$GODOT_ZIP"
     curl -fsSL -o "$tmp/SHA512-SUMS.txt" "$GODOT_URL/SHA512-SUMS.txt"
     (cd "$tmp" && grep " $GODOT_ZIP\$" SHA512-SUMS.txt | sha512sum -c -)

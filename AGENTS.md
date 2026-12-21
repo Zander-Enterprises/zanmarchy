@@ -4,8 +4,23 @@
   desktop as it was without it.
 - Never edit `/usr/share/omarchy/`; updates overwrite it.
 - Never test by freezing, locking or sending keys to a desktop someone is using.
-- Run `tests/launcher` and `tests/keyboard-guard` before committing. After a
-  Hyprland change, check `login-guard status` and `hyprctl configerrors`.
+- Nothing may kill, lock, freeze, type into or log out the desktop. A test that
+  starts or signals processes calls `pidns_enter` (`tests/pidns.sh`) at top
+  level first: it then runs walled off, as PID 1 of PID, mount, network and IPC
+  namespaces of its own, with no session variables and the owner's runtime
+  dir, buses and sockets hidden, no `/dev/uinput`, `dri`, `input` or tty
+  devices, every host file read-only (the real HOME included) and a private
+  `/tmp` and fake HOME as the only writable places. So neither a signal nor
+  `hyprctl`, D-Bus, `wtype`, a uinput keyboard nor a write to `~/.config/hypr`
+  can reach the desktop. That wall is the protection. Inside it, kill
+  only PIDs you started, checked with `pid_ok`, never by name or pattern, and
+  write every variable in an `rm -r` path as `${x:?}`.
+- `tests/no-wide-kills` is a second line of defence, not the guard: it catches
+  known patterns (wide kills, session and input commands, unguarded deletes,
+  unwalled tests) but can't see through `eval` or a command built at run time.
+- Run `tests/launcher`, `tests/keyboard-guard` and `tests/no-wide-kills` before
+  committing. After a Hyprland change, check `login-guard status` and
+  `hyprctl configerrors`.
 - Install real files, never links into the checkout.
 - Nothing changes on any PC until the owner says so: build, test on one PC, then roll out.
 - No host names, addresses, keys or account names in new files. `rook/security/`

@@ -8,11 +8,18 @@
 
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# It starts a listener and stops it, so it runs in a PID namespace of its own.
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
 work=$(mktemp -d -p /tmp)
 # Sockets for the self-check and a checkout copy go in /tmp, which the sandbox hides.
 # Nothing is written to the real HOME. Both are removed at the end.
 outside=$(mktemp -d -p /tmp) intmp=$(mktemp -d -p /tmp) listener=''
-trap '[[ -n $listener ]] && kill "$listener" 2>/dev/null; rm -rf "$work" "$outside" "$intmp"' EXIT
+for dir in "$work" "$outside" "$intmp"; do
+  [[ $dir == /tmp/tmp.?* && -d $dir && ! -L $dir ]] || { echo "FAIL  mktemp gave no usable folder: [$dir]"; exit 1; }
+done
+trap 'pid_ok "$listener" && kill "$listener" 2>/dev/null; rm -rf "${work:?}" "${outside:?}" "${intmp:?}"' EXIT
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: no [$2] in [$3]"; failed=1; fi; }
@@ -88,7 +95,9 @@ check "harness: no socket outside is reachable from inside" "shut shut shut " "$
 # The real home is hidden: an entry in it that is not on the way to the checkout or
 # the test's folders can't be seen. Read-only; nothing is written there.
 home_entry=''
-for e in "$HOME"/.bashrc "$HOME"/.* "$HOME"/*; do
+# The owner's real home, not $HOME: the wall gives this test a fake one.
+real_home=$(_pidns_home)
+for e in "$real_home"/.bashrc "$real_home"/.* "$real_home"/*; do
   [[ -e $e && $e != */. && $e != */.. && $REPO/ != "$e"/* && $work/ != "$e"/* ]] && { home_entry=$e; break; }
 done
 if [[ -n $home_entry ]]; then
@@ -100,7 +109,7 @@ check "harness: /run/user is not visible" "hidden" "$(sandboxed sh -c "[ -e /run
 
 # A stand-in repository with its own manifests.
 mkrepo() {
-  rm -rf "$work/repo"
+  rm -rf "${work:?}/repo"
   mkdir -p "$work/repo/config/apply.d" "$work/repo/files/dir/sub"
   cp "$REPO/config/apply.d/never-manage.list" "$work/repo/config/apply.d/"
   echo a >"$work/repo/files/a"; echo b >"$work/repo/files/dir/b"; echo c >"$work/repo/files/dir/sub/c"
@@ -150,7 +159,7 @@ check "installed copy: reads the checkout from ~/.local/state/zanmarchy/repo" "$
 mkrepo
 check "ZANMARCHY_REPO wins" "$work/repo" \
   "$(installed ZANMARCHY_REPO="$work/repo" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["repository"])')"
-rm -rf "$fake/home/.local"
+rm -rf "${fake:?}/home/.local"
 
 # --- manifests
 mkrepo
@@ -207,9 +216,9 @@ for swap in file folder; do
   check "plan: a source $swap swapped for a link is refused" "1 manifest" "$rc $(json 'd["errors"][0]["id"]')"
   has "plan: ... and says why" "$want" "$out"
   check "plan: ... and shows nothing behind it" "" "$(grep -F PRIVATE-V <<<"$out$err")"
-  rm -rf "$work/fake-files"
+  rm -rf "${work:?}/fake-files"
 done
-rm -rf "$fake/home/.config"
+rm -rf "${fake:?}/home/.config"
 mkrepo
 echo changed >"$work/repo/files/a"
 manifest bad "own|files/a|~/x|0644|copy|all"
@@ -391,7 +400,7 @@ printf 'other\n' >"$h/.config/hypr/zanmarchy/init.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: a Lua file it loads can't be written, no line" "leave ~/.config/hypr/zanmarchy/init.lua cant be put in place and the line comes last" \
   "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'\"")"
-rm -r "$h/.config/hypr/zanmarchy"
+rm -r "${h:?}/.config/hypr/zanmarchy"
 mv "$h/.config/hypr" "$h/.config/hypr.real" && ln -s hypr.real "$h/.config/hypr"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: hypr is a link, no line" "leave ~/.config/hypr is a link; apply never writes through one" \
@@ -416,14 +425,14 @@ for d in '~//.ssh/config' '~/.config//zanmarchy/values' '~/./.ssh/config' '~/x/.
   check "plan: refuses $d" "1 manifest" "$rc $(json 'd["errors"][0]["id"]')"
   check "plan: ... and shows nothing of it" "" "$(grep -F -e SECRET-KEY -e PRIVATE-V <<<"$out$err")"
 done
-rm -rf "$h/.config/zanmarchy"
+rm -rf "${h:?}/.config/zanmarchy"
 
 mkdir -p "$work/sys" "$work/sessions-none" "$work/sessions/wayland-sessions"
 touch "$work/sessions/wayland-sessions/hyprland.desktop"
 zm ZANMARCHY_REPO="$work/repo" plan --profile server --json
 check "plan with an unknown profile" "2 usage" "$rc $(json 'd["errors"][0]["id"]')"
 # --- plan: the private folder, overrides, the journal and rendering (review of #130)
-rm -rf "$h/.config" "$h/.local" "$h/.ssh"
+rm -rf "${h:?}/.config" "${h:?}/.local" "${h:?}/.ssh"
 jhash() { printf "$1" | sha256sum | cut -d' ' -f1; }
 journal() { mkdir -p "$h/.local/state/zanmarchy"; printf '%s' "$1" >"$h/.local/state/zanmarchy/journal"; }
 mkdir -p "$h/.config/zanmarchy"; printf 'tok=PRIVATE-V\n' >"$h/.config/zanmarchy/values"
@@ -458,7 +467,7 @@ done
 check "plan: a linked override is refused, not skipped" \
   "leave the machine override ~/.config/zanmarchy/override/.config/p/o can't be used: ~/.config/zanmarchy/override/.config/p/o is a link. Replace it with a plain file or remove it" \
   "$(outcome '~/.config/p/o')"
-rm -rf "$h/.config/zanmarchy/override" "$fake/linked-o"
+rm -rf "${h:?}/.config/zanmarchy/override" "${fake:?}/linked-o"
 ln -s "$work/linked" "$h/.config/zanmarchy/override"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 has "plan: an override below a link is refused" "~/.config/zanmarchy/override is a link" "$(outcome '~/.config/p/o')"
@@ -488,7 +497,7 @@ $(jhash 'x\n')  ~/.config/p/o
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop
 check "plan: lines not understood are counted" "1" "$rc"
 has "plan: ... in the message" "has 2 lines that are not understood" "$out"
-rm -rf "$h/.local"
+rm -rf "${h:?}/.local"
 
 # Rendering: one pass, NUL bytes, an unreadable destination.
 printf 'j=@@k@@\nk=PRIVATE-K\n' >"$h/.config/zanmarchy/values"
@@ -507,7 +516,7 @@ check "plan: a render source with a NUL byte" "leave files/rn holds a NUL byte, 
 check "plan: an unreadable destination" "leave it can't be read, so it is not compared None" "$(outcome '~/.config/p/o') $(field '~/.config/p/o' diff)"
 check "plan: ... and no error on stderr" "" "$err"
 chmod 0644 "$h/.config/p/o"
-rm -rf "$h/.local"
+rm -rf "${h:?}/.local"
 
 # Layer 4 over layer 3: a machine override file beats a profile entry.
 manifest base "own | files/a | ~/.config/q/pa | 0644 | copy | all" "own | files/dir/b | ~/.config/q/pa | 0600 | copy | laptop"
@@ -518,7 +527,7 @@ zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: a machine override beats the profile entry" "~/.config/zanmarchy/override/.config/q/pa True 0600" \
   "$(field '~/.config/q/pa' source) $(field '~/.config/q/pa' private) $(field '~/.config/q/pa' mode)"
 check "plan: ... and its content never shows" "" "$(grep -F PRIVATE-MACHINE <<<"$out$err")"
-rm -rf "$h/.config/zanmarchy/override"
+rm -rf "${h:?}/.config/zanmarchy/override"
 
 # A detected profile (#21's zm_detect_profile on fake hardware): only after the checks,
 # and shown.
@@ -541,7 +550,7 @@ mkdir -p "$h/.ssh"; chmod 000 "$h/.config" "$h/.ssh"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop
 check "plan: refuses with ~/.config and ~/.ssh unreadable, reading nothing" "1 " "$rc $err"
 chmod 0755 "$h/.config" "$h/.ssh"
-rm -rf "$h/.config" "$h/.local" "$h/.ssh"
+rm -rf "${h:?}/.config" "${h:?}/.local" "${h:?}/.ssh"
 
 # --- usage
 zm frobnicate

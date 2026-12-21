@@ -55,4 +55,13 @@ if [[ -n $cgroup && -r $procs ]]; then
   done <"$procs"
 fi
 
+# Never a scope that holds the desktop itself.
+if [[ -n $cgroup && -r $procs ]]; then
+  while read -r p; do
+    case $(cat "/proc/$p/comm" 2>/dev/null) in
+      Hyprland | uwsm | systemd | quickshell | sddm) exit 0 ;;
+    esac
+  done <"$procs"
+fi
+
 systemctl --user stop "$unit" 2>/dev/null || true

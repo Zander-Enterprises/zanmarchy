@@ -815,6 +815,11 @@ fn supervise(
 }
 
 fn signal(group: libc::pid_t, signal: libc::c_int) {
+    // kill(0) is this process's own group and kill(-1) is every process the
+    // user owns: only a real child's group may be signalled.
+    if group <= 1 {
+        return;
+    }
     // SAFETY: kill has no memory effects; a negative pid names the process
     // group that setsid made for this call.
     unsafe { libc::kill(-group, signal) };

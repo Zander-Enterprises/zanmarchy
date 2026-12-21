@@ -63,7 +63,8 @@ recover() {
     say "shell $pid is frozen; replacing it"
     # SIGKILL: anything gentler needs the frozen process to cooperate. The
     # launcher sees the death and starts a new shell.
-    kill -KILL "$pid"
+    # Only one real PID, and only if it is still the shell: never empty, 0 or -1.
+    [[ $pid =~ ^[1-9][0-9]*$ ]] && ((pid > 1)) && [[ $(cat "/proc/$pid/comm" 2>/dev/null) == quickshell ]] && kill -KILL "$pid"
     sleep 1
   else
     say "no shell is running; starting one"

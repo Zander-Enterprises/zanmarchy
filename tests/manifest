@@ -6,7 +6,8 @@
 set -uo pipefail
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 2
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+[[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'rm -rf "${work:?}"' EXIT
 failed=0
 bad() { echo "FAIL  $*"; failed=1; }
 trim() { local v=$1; v=${v#"${v%%[![:space:]]*}"}; printf '%s' "${v%"${v##*[![:space:]]}"}"; }

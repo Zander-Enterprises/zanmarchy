@@ -96,12 +96,12 @@ save_good() {
   if [[ -d $GOOD ]] && diff -rq --no-dereference "$DOT/.config" "$GOOD/.config" >/dev/null &&
     diff -rq --no-dereference "$DOT/.local" "$GOOD/.local" >/dev/null; then return 0; fi
 
-  rm -rf "$GOOD.new"
+  rm -rf "${GOOD:?}.new"
   mkdir -p "$GOOD.new"
   cp -a "$DOT/.config" "$DOT/.local" "$GOOD.new/" || return 1
   [[ -s $GOOD.new/.config/hypr/hyprland.lua ]] || return 1
   if [[ -d $GOOD ]]; then
-    rm -rf "$GOOD.old"
+    rm -rf "${GOOD:?}.old"
     mv -T "$GOOD" "$GOOD.old"
   fi
   mv -T "$GOOD.new" "$GOOD"

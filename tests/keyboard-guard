@@ -4,8 +4,13 @@
 
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# It starts keyboard-guard and signals it mid-replug, so it runs walled off.
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+[[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'rm -rf "${work:?}"' EXIT
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 
@@ -27,7 +32,7 @@ device() {  # folder vendor product
 }
 
 run() {  # journal lines...
-  rm -rf "$work/usb" "$work/systemctl" "$work/log"
+  rm -rf "${work:?}/usb" "${work:?}/systemctl" "${work:?}/log"
   device 3-1 1b1c 1b89
   device 3-2 1b1c 1b3c
   device 1-4 046d c31c
@@ -58,7 +63,7 @@ run "$F" "$F" "$F" "$F" "$F" "$F"
 check "keeps failing: third time falls back to a plain keyboard" \
   "restart ckb-next-daemon.service,restart ckb-next-daemon.service,stop ckb-next-daemon.service" "$(calls)"
 
-rm -rf "$work/usb"; mkdir -p "$work/usb"; : >"$work/log"
+rm -rf "${work:?}/usb"; mkdir -p "$work/usb"; : >"$work/log"
 PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
   "$REPO/maintenance/bin/keyboard-guard" replug 2>/dev/null
 check "no K95 plugged in: says so" 1 "$(grep -c 'no Corsair K95' "$work/log")"
@@ -87,7 +92,7 @@ check "remove: takes all three out" 0 "$(find "$root" -type f | wc -l)"
 check "remove: stops the service first" "disable --now keyboard-guard.service,udevadm control --reload,daemon-reload" "$(calls)"
 
 # status reports the autosuspend setting of each Corsair device.
-rm -rf "$work/usb"; device 3-1 1b1c 1b89; device 1-4 046d c31c
+rm -rf "${work:?}/usb"; device 3-1 1b1c 1b89; device 1-4 046d c31c
 mkdir -p "$work/usb/3-1/power"; echo on >"$work/usb/3-1/power/control"
 st=$(PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log KEYBOARD_GUARD_ROOT=$root \
   "$REPO/maintenance/bin/keyboard-guard" status 2>/dev/null)
@@ -121,7 +126,7 @@ ONSLEEP
   mkdir -p "$work/run/1000"
   python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$work/run/1000/bus"
   replug_once() {  # FIXED_AT
-    rm -rf "$work/usb" "$work/sleeps" "$work/runuser"; : >"$work/log"
+    rm -rf "${work:?}/usb" "${work:?}/sleeps" "${work:?}/runuser"; : >"$work/log"
     device 3-1 1b1c 1b89
     FIXED_AT=$1 PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
       KEYBOARD_GUARD_RUNDIR=$work/run "$REPO/maintenance/bin/keyboard-guard" replug 2>/dev/null
@@ -161,7 +166,7 @@ n=\$(( \$(cat "$work/sleeps" 2>/dev/null || echo 0) + 1 )); echo \$n >"$work/sle
 exit 0
 ONSLEEP
 for sig in TERM INT; do
-  rm -rf "$work/usb" "$work/sleeps"; : >"$work/log"
+  rm -rf "${work:?}/usb" "${work:?}/sleeps"; : >"$work/log"
   device 3-1 1b1c 1b89
   STOP_SIGNAL=$sig PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
     "$REPO/maintenance/bin/keyboard-guard" replug 2>/dev/null

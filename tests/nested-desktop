@@ -54,16 +54,18 @@ for name in WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_
 done
 check "refusal created no folder" "$before" "$(leftovers)"
 
-# 2. Run from this very session, variables unchanged. In a graphical session it
-# must refuse; anywhere else, the variables it would refuse are listed as not set.
+# 2. Run with everything a graphical session sets, as it would be from the
+# owner's terminal. The wall cleared the real values, so this gives the harness
+# fake ones of the same form (the sockets they name aren't there): it must
+# refuse and start nothing, with this test's own environment otherwise intact.
 rm -f "$work/started"
-session_vars=$(env | grep -cE '^(WAYLAND_DISPLAY|HYPRLAND_INSTANCE_SIGNATURE|DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=')
-if ((session_vars)); then
-  PATH="$work/bin:$PATH" "$harness" run -- true 2>/dev/null
-  check "run from the owner's session as it is: refuses, starts nothing" "3 " "$? $(started)"
-else
-  echo "skip  run from the owner's session: this shell has no session variables"
-fi
+uid=$(id -u)
+PATH="$work/bin:$PATH" WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=fake_0_0 DISPLAY=:1 \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" XDG_RUNTIME_DIR="/run/user/$uid" \
+  XDG_SESSION_TYPE=wayland XDG_SESSION_ID=2 XDG_SEAT=seat0 XDG_VTNR=1 \
+  "$harness" run -- true 2>"$work/err"
+check "run with a graphical session's variables: refuses, names them, starts nothing" "3 1 " \
+  "$? $(grep -c 'refused: inherited .*WAYLAND_DISPLAY.*HYPRLAND_INSTANCE_SIGNATURE.*DISPLAY' "$work/err") $(started)"
 
 # 3. Missing Sway: says what to install, starts nothing.
 mkdir -p "$work/nosway"

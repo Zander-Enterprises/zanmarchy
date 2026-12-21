@@ -4,6 +4,7 @@
 maintenance/install   # this PC, this user; safe to re-run
 tests/launcher        # logic tests: no windows, no keypresses
 tests/keyboard-guard  # logic tests: fake USB devices, touches no real one
+tests/no-wide-kills   # static: no wide kills, session commands or unguarded deletes
 tests/crash-log       # logic tests: fake sysfs and systemctl, reads no real pstore
 ```
 
