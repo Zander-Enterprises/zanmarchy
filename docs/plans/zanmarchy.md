@@ -13,7 +13,8 @@ branch: claude/plan-zanmarchy
 > **Status: draft.** This plan is not a source of truth until the owner marks
 > it `active`. Where it disagrees with `README.md` or `AGENTS.md`, those files
 > win until Z1 lands. Phases 0–7 are published as issues #1–#91, Phase 8 as
-> #95–#118 and Phase 9 (computer use) as #136–#144.
+> #95–#118, Phase 9 (computer use) as #136–#144 and Phase 10 (the hub in
+> Rook) as #153–#167.
 
 ## Terms used in this plan
 
@@ -63,6 +64,14 @@ branch: claude/plan-zanmarchy
 - **AT-SPI** is the desktop's accessibility interface. Screen readers use it,
   and through it a program can read and press an app's buttons and fields by
   name.
+- **The hub** is the owner's self-hosted web apps (notes, mail, a Git forge,
+  photos, books, passwords) plus the server's own status, gathered in one
+  place. The **web hub** is the page on the owner's server that shows them in
+  a browser today; Phase 10 brings them into Rook.
+- **Webview** is one embedded browser view. A **child webview** is a second
+  webview placed inside the same Rook window. A **capability** is Tauri's list
+  of which webviews may call which of Rook's commands. **IPC** is the channel a
+  page uses to call those commands.
 
 ## Why this exists
 
@@ -329,6 +338,7 @@ Owner decisions this plan relies on, paraphrased:
 | 23 | Rook Storage is disktree inside Rook, with attribution | ST1–ST3 |
 | 24 | Sublime Text is the default text editor everywhere, in place of Neovim; `nano` without a display; evaluation copy, no licence | A12, A13; P-D25 |
 | 25 | Three stability items: every agent loads the global AGENTS.md whatever the project; the keyboard after wake; a kernel log kept across hard resets | A21, F2, F3; P-D26 |
+| 26 | The server hub's apps live in Rook; the web hub stays for the phone and as a fallback, with Rook's tokens; "connect a server" is opt-in; seven hub apps; only the design's workspace frame; hub apps isolated with no IPC | HB0–HB14; P-D27, P-D28 |
 
 Answers the owner gave on 2026-12-20 to this plan's questions are folded
 into the rows below.
@@ -361,6 +371,9 @@ into the rows below.
 | P-D24 | How Rook reaches the screen | **computer-use-linux** (MIT, Rust, by agent-sh), pinned and built from source. Rook runs it as a child process (P-D10) inside R6b's sandbox and in its own systemd scope. It is reached only through Rook's computer gate (CO3), with its Hyprland background mode on and its uinput pointer, `ydotool`, shell and code tools off. OpenCode plans with a local vision model (P-D5) | Rook's own capture and input code: it would rebuild AT-SPI trees, window targeting and the overlay. Clones that write to `/dev/uinput` or read `/dev/input` (Open Skydive needs the `input` group): global input is how keys reach a game. The RemoteDesktop portal: `xdg-desktop-portal-hyprland` 1.4.1 does not offer it, and a grant reaches every window. Embedding the crate as a library in Rook: the server would then run with Rook's rights, outside the sandbox |
 | P-D25 | Default text editor (owner, 2026-12-21; Zan's answers of the same day in PR #146) | **Sublime Text** (`sublime-text-4`) is the editor wherever there is a display, on every PC, in place of Neovim; **`nano`** is the editor where there is none (SSH, TTY, the headless profile). Nothing under `/usr/share/omarchy` is edited, and every override fails safe: if its file is missing, Omarchy's behaviour comes back. (1) **Omarchy's own choice**: the `editor` row of `apps/default-apps.conf` runs `omarchy-default-editor sublime_text`, which stores `subl` in `~/.local/state/omarchy/defaults/editor`, so `omarchy-launch-editor`, Super+Shift+N, Setup > Config and the Notes extension open Sublime Text. `default-app apply` runs it only when `pacman -Q sublime-text-4` succeeds, because the command otherwise opens a terminal to install the package. (2) **Text-file handlers**: that row points all 28 text types at `sublime_text.desktop` through `xdg-mime`: its own 16 plus the 12 that Omarchy's `default/applications/mimeapps.list` puts on `nvim.desktop` and the row lacked (`text/english`, `text/x-makefile`, `text/x-c++hdr`, `text/x-java`, `text/x-moc`, `text/x-pascal`, `text/x-tcl`, `text/x-tex`, `text/x-c`, `text/x-c++`, `application/xml`, `text/xml`). (3) **`EDITOR` and `VISUAL` in the desktop session**: a Zanmarchy-owned `~/.config/uwsm/env.d/50-zanmarchy-editor` exports both as `subl -w`. uwsm's `prepare-env.sh` sources the user's `env.d` after Omarchy's `10-omarchy` (in `/usr/share/uwsm/env.d`), so it wins without touching `~/.config/uwsm/default`, the user's own file. `-w` waits for the tab to close, which `git commit`, `crontab -e` and `sudoedit` need. (4) **Bash, and logins with no display**: a Zanmarchy-owned `~/.config/bash/zanmarchy/editor.bash`, sourced by one marked line in `~/.bashrc` after Omarchy's `rc` line (the P-D8 pattern), decides there is **no display** when `SSH_CONNECTION` or `SSH_TTY` is set (so `ssh -X` and `-Y`, which set `DISPLAY`, still count as SSH) or when neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. With a display and `subl` present it sets `EDITOR`, `VISUAL` and `SUDO_EDITOR` to `subl -w`, and the no-wait editor to `subl`; with no display and `nano` present it sets all of them to `nano`; otherwise it leaves Omarchy's value. It also covers Omarchy's hard-coded Neovim and the commands that read `$EDITOR`: `n()` is redefined: with arguments it opens them in the no-wait editor; with none it opens the folder in Sublime Text (`subl .`), or, with no display, lists the folder (`ls -A`) and asks for a file name to open in `nano`, opening nothing on an empty answer, because `nano` cannot open a folder. `tds` and `hds` are rewritten at load time from `declare -f`, replacing their literal `nvim .` with `n`, so their pane gets the same behaviour; if the text is not found, the function is left as Omarchy's and `zanmarchy verify` reports it. `tdl` and `hdl` send `$EDITOR .` to a pane, which would block on `subl -w` and fail in `nano`, so the file wraps them to send `n` instead. `eff` (`$EDITOR "$(ff)"`) is redefined to use the no-wait editor, so it returns at once on the desktop as it did before; with no display it opens `nano`, which waits as any terminal editor does. Known limits: a shell keeps the `EDITOR` it started with, so a shell started on the desktop and reached later over SSH (an old tmux pane) opens `git commit` on the desktop and waits there; new tmux panes in a session attached over SSH get the SSH values through tmux's default `update-environment`. Until A13 installs `nano`, a TTY or SSH login keeps Omarchy's `omarchy-launch-editor --inline`, which starts `subl` detached with no display and fails at once instead of hanging. **Packages**: `sublime-text-4` comes from Omarchy's pacman repository and `nano` from Arch's, so both installs need sudo and are owner steps (A13); `nano` is not installed on this PC today. **Licence**: Sublime Text stays on the evaluation copy (owner); it is proprietary, free to evaluate with no time limit, and unregistered copies show a purchase reminder now and then. Neovim is not uninstalled (decision 20) | Keeping Omarchy's `EDITOR="omarchy-launch-editor --inline"`: with Sublime Text chosen it starts `subl` detached and returns at once, so `git commit` sees an unchanged message and aborts. Editing `/usr/share/omarchy`: Omarchy updates overwrite it. Writing `~/.config/uwsm/default`: it is the user's own file. Copying Omarchy's `tds`/`hds` bodies: they would drift from Omarchy's on update. Neovim without a display: the owner chose `nano`. Buying a licence: the owner keeps the evaluation copy |
 | P-D26 | Three stability items (owner, 2026-12-21) | **(1) Global agent rules.** `agents/AGENTS.md` is rendered by A14's module to `~/.config/agents/AGENTS.md` and, as real files, to the file each agent reads on every profile: `~/.claude/CLAUDE.md` (Claude Code), `~/.codex/AGENTS.md` (Codex) and `~/.qwen/QWEN.md` (Qwen Code). Today all three are links into `~/dotfiles/.config/agents/AGENTS.md`; they become real files at the pilot switch-over, never through a link (A4). `zanmarchy doctor` gains `agents-global`, which finds the file each agent really reads (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, a Codex `AGENTS.override.md`, Qwen's `contextFileName`) (also `context.fileName`, used by newer versions) and compares hashes only. The line in `agents/AGENTS.md` that says the file lives in the dotfiles and to edit it there changes in the same change to say where it lives in this repository (A21). **(2) Keyboard after wake.** Install `keyboard-guard` on the PC with the Corsair K95 (`1b1c:1b89`), with a udev rule that sets its `power/control` to `on`; `keyboard-guard install` and `remove` carry the rule (F2). Runtime autosuspend is already off there, so the rule is a pin, not the fix. No restart of ckb-next on every resume: each recovery on 2026-12-17 and 2026-12-20 was the daemon's own reconnect on a later wake, and a restart at resume would race the reconnect that fails; keyboard-guard restarts only once `[F]` lines show, after a software re-plug of the K95 alone. If the keyboard will not switch back on, it retries, logs an error and sends a desktop notification, so it is never left off silently. **(3) Crash logs.** EFI pstore: the kernel has it built in but off (`CONFIG_EFI_VARS_PSTORE_DEFAULT_DISABLE=y`), so a Limine drop-in adds `efi_pstore.pstore_disable=0` and `systemd-pstore.service` is enabled to archive records to `/var/lib/systemd/pstore`. `crash-log` reports and lists, never uses sudo. Making soft and hard lockups panic, so a hang leaves a log too, is an optional owner step, off unless Zan says so (F3). Every sudo step is the owner's, with its undo, and F3's is login-risk | A `link` class pointing the agents at the checkout: the repository rule is real files, and a moved checkout would leave every agent with no rules. Leaving the links into `~/dotfiles`: they break when the dotfiles retire (D2). A unit that restarts ckb-next after every resume: see (2). Only the udev rule: autosuspend is already off, so it alone changes nothing. ramoops: needs `memmap=` memory set aside and keeps it only across a warm reset. pstore-blk: needs a spare partition. `kernel.panic` reboots and `hung_task_panic`: a slow disk or driver would restart the PC and lose work |
+| P-D27 | The hub in Rook (owner, 2026-12-21, relayed from the server PC session) | Zan's five answers: (1) **one app**: the server hub's features live in Rook. The web hub on the server stays as the phone's front end and the fallback, and shares Rook's design tokens (HB13). (2) **The public repository**: the server features are an opt-in **Connect a server** option, off by default. The owner's server details live only in `~/.config/zanmarchy` and must pass `tests/privacy-check` (HB2). (3) **Hub apps** are Notes, Mail, Git, Photos, Books, Passwords and Drives. Terminal, Files and AI, and PDF are dropped; PDF lives in Notes. (4) **Only the design's workspace frame** is used: rail, panes, tabs, palette, lock, and the Drives and Server screens. Each app's content is a plain titled frame showing the real web app, so ChatGPT's mockups of the apps' own screens are not used (HB10). (5) **Security**: opening an app approves viewing it, not giving its scripts Rook's powers. Each hub app is shown in an isolated webview with no IPC and no capabilities. Mail and Photos show outsiders' content (P-D28) | One Rook window per app with no shared frame: the owner asked for one app. Keeping the hub only as a web page: the owner asked for one app. Terminal in Rook: dropped by the owner. Building the apps' own screens natively: answer 4 |
+| P-D28 | How a hub app is isolated (research of 2026-12-21 from Tauri 2.13.1, tauri-runtime-wry 2.14.0, wry 0.58.2 and the Tauri docs; proven only when HB4's test passes ⚠️) | **Each hub app gets its own child webview, never an iframe in Rook's own page.** Its label is `hub-<app>`, chosen by Rook. It has its own data folder (`$XDG_DATA_HOME/rook/hub/<app>/`), so cookies and storage are per app. Navigation is kept to that app's address. No capability names it, and no capability is granted by window. Rook declares an **app ACL manifest**, so none of Rook's own commands runs in a webview that no capability names (HB1). **Fallback**, if child webviews do not work on WebKitGTK under Hyprland: the same isolated webview in a Rook-owned window of its own, per app, with Rook keeping the rail and tabs (HB4 records which one is used). The details and sources are in Design, "The hub in Rook" | An `<iframe>` in Rook's page: on Linux Tauri cannot tell an iframe's call from its page's (Tauri docs, Capabilities; wry sends the page's address with every call). Granting capabilities by window (`"windows": ["main"]`): it covers every webview in that window, hub apps included. A `remote` capability for the server's address: it would give the apps' scripts Rook's commands, which answer 5 rules out. One shared data folder: one app's cookies would be readable by the others' pages on the same site |
+| P-D29 | The server API (the manager's default of 2026-12-21, option 1 of HB0; Zan can override it there) | A small, versioned, read-only API on the server (`/api/v1`): drive and backup status, app health, CPU, memory, disk and GPU. Its one action is **Back up now**, which Rook sends only after an approval card (R11) and with a confirmation that works once. The API process has no rights of its own to start a backup: it writes one request file, and a root-owned unit on the server checks it and starts the existing backup. Rook shows the Server and Drives screens natively from it. Its code lives in this repository under `server/hub-api/`, used only when a server is connected. Rook reaches it over the private network only, with the server address and a token from `~/.config/zanmarchy/hub/`; Rook never stores either anywhere else | Showing the server's own status pages in webviews: no native Server and Drives screens, and no approval card for the one action. Running the backup from the API process with sudo or a polkit rule: a hole in a web service. More actions (restart an app, delete old copies): each would be a write the owner did not ask for |
 
 ## What exists today
 
@@ -385,6 +398,7 @@ layout and symlink installer; it is history, not how Zanmarchy installs.
 | 6 Shell | SH1 plugin scaffold | Taskbar and menu are both plugins installed by apply |
 | 7 Public | P1 clear current findings | A gate that already fails proves nothing |
 | 9 Computer use | CO1 nested test desktop; CO2 pinned, sandboxed server; CO3 computer gate | Nothing may act on a real window before the tests, the sandbox and the gate exist |
+| 10 The hub in Rook | HB1 commands need a capability; HB2 Connect a server, off by default; HB3 the server API contract; HB4 the isolated app view | No hub app is shown before Rook's commands are closed to it, and nothing about a server is read before the owner opts in |
 
 ### Apply (Phase 1)
 
@@ -574,6 +588,9 @@ never reads the home folder (S2).
 | Computer-use frames and push-to-talk audio | memory only | — | computer-use-linux, the microphone while the key is held | the local vision model through Ollama, the local whisper server | no; refused for `claude` and `codex` (P-D23) | until the step is answered | CO2, CO3, CO4 |
 | Computer-use journal (action, target window, gate answer, approvals; no screenshots, typed text masked) | `$XDG_DATA_HOME/rook/computer/` | 0700, files 0600 | Rook's computer gate only; engines cannot write it (R6a) | Rook, owner | no | capped (ST3) | CO3 |
 | Computer-use browser profile (cookies, history, cache; no saved passwords, autofill or sync) | `$XDG_DATA_HOME/rook/computer-browser/`, outside the journal folder so ST3's cap never trims it | 0700 | Chromium, started by Rook (CO5) | that Chromium only; engines cannot read or write it (R6a) | only to the sites a session visits, as with any browser | until the owner clears it from Rook; never capped | CO5, R6a |
+| Server connection (address, API token, app list) | `~/.config/zanmarchy/hub/` | 0700, files 0600 | the owner, through Rook's Connect a server | Rook's backend only; never apply, never an engine (R6a) | to the owner's server only | until the owner disconnects | HB2, R6a |
+| Hub app browsing data (cookies, storage, cache), one folder per app | `$XDG_DATA_HOME/rook/hub/<app>/` | 0700 | that app's webview only | that app's webview only; never Rook's page, another app or an engine (R6a) | only to that app's address | until the owner removes the app or clears it | HB4, R6a |
+| Server API answers (drive, backup and app status) | memory only | — | the server API | Rook's Server and Drives screens, as untrusted text | no; read from the server | until Rook closes | HB6, HB8, HB9 |
 
 ### Updates (Phase 5)
 
@@ -891,6 +908,140 @@ Not planned: computer use for the `claude` or `codex` engines, a wake word,
 work outside Rook's workspace, more than one monitor, and Opensky, Freefall or
 any other clone running beside Rook.
 
+### The hub in Rook (Phase 10)
+
+The owner asked for this on 2026-12-21: the server hub's apps come into Rook
+as one app, and the web hub on the server stays for the phone and as a
+fallback, with the same design tokens (P-D27). The hub apps are **Notes,
+Mail, Git, Photos, Books and Passwords**, each a web app on the owner's
+server, plus **Drives** and **Server**, which Rook draws itself. Terminal,
+Files and AI, and PDF are dropped; PDF lives in Notes.
+
+**Off until the owner connects a server.** Zanmarchy may become public, so
+nothing about the owner's server is in the repository. **Connect a server**
+is a setting that is off by default. With it off, Rook shows no hub section
+at all and reads nothing. With it on, Rook reads the server's address, the
+API token and the app list from `~/.config/zanmarchy/hub/` (0700, files
+0600), which apply never writes and engines can never read (R6a). The repo
+holds only made-up examples, and `tests/privacy-check` stays as on `main`
+(HB2).
+
+**What "opening an app" means.** Opening Mail approves *viewing* Mail. It does
+not give Mail's scripts any of Rook's powers. That matters because Mail and
+Photos show content from outsiders: a hostile e-mail or a shared photo page
+that finds a hole in the web app runs its script inside that app's view. So
+each app is a separate browser view that Rook places in the pane, and that
+view can reach nothing of Rook's.
+
+**What the research found** (2026-12-21; Tauri 2.13.1, tauri-runtime-wry
+2.14.0 and wry 0.58.2, the versions in `rook/app/Cargo.lock`, read from
+their source; and the Tauri docs page "Capabilities"). Nothing was installed
+or run.
+
+| Question | Answer | Source |
+|---|---|---|
+| Child webviews (several webviews in one window) | `Window::add_child` and `WebviewBuilder` exist only with Tauri's `unstable` feature, on desktop | `tauri` `src/window/mod.rs` (`add_child`, `cfg(all(desktop, feature = "unstable"))`), `src/lib.rs` |
+| Do they work on Linux under Wayland? | Yes in this version. With `unstable`, tauri-runtime-wry puts a `gtk::Fixed` container in the window and builds each child with wry's `build_gtk`, which works on X11 and Wayland. wry's own `build_as_child` is X11-only, but Tauri does not use it on Linux. Not yet run on Hyprland ⚠️ | `tauri-runtime-wry` `src/lib.rs` (`WebviewKind::WindowChild` → `build_gtk(fixed)`), `src/window/linux.rs` (`add_webview_container`); wry `src/lib.rs` (`build_as_child`: "Only X11 is supported") |
+| Capability by webview label | A capability lists `windows` and `webviews`, as glob patterns. **A window pattern covers every webview in that window**, whatever `webviews` says. A webview in several capabilities gets all of them merged | `tauri-utils` `src/acl/capability.rs`; `tauri` `src/ipc/authority.rs` (`resolve_access`); Tauri docs, Capabilities |
+| Rook's own commands without a manifest | **Allowed in every local webview without any capability.** Tauri checks the ACL for an app command only when the app declares an app ACL manifest, or when the call comes from a remote address | `tauri` `src/webview/mod.rs` (`on_message`: `plugin_command.is_some() \|\| has_app_acl_manifest \|\| !is_local`); docs: app commands "are allowed to be used by all the windows and webviews" |
+| Remote URLs and the `remote` setting | Every Tauri webview gets the IPC handler and its bridge script, remote pages included. A call from a remote address is refused unless a capability lists that address under `remote`. Rook never writes one | `tauri` `src/manager/webview.rs` (`ipc_handler` set for every webview; init scripts), `src/webview/mod.rs` |
+| What counts as "local" | The `tauri://` app address, anything under `devUrl` or `frontendDist`, or a custom protocol Rook registers. So a hub view that navigated to Rook's own address would count as local | `tauri` `src/webview/mod.rs` (`is_local_url`) |
+| Cross-origin iframes | On Linux a call is labelled with the address of the webview's page, not the frame's (wry reads `webview.uri()`), so Tauri cannot tell an iframe from its page. The bridge script runs only in the main frame, and each call must carry a per-launch key, but that key is the only thing in the way | wry `src/webkitgtk/mod.rs` (`attach_ipc_handler`); `tauri` `src/manager/webview.rs` (`for_main_frame_only: true`); Tauri docs: "On Linux and Android, Tauri is unable to distinguish between requests from an embedded `<iframe>` and the window itself" |
+| Cookies and storage per app | `data_directory` per webview works on Linux: each folder gets its own WebKit context, data manager and cookie file, and so its own web processes. `profile_identifier` and `data_store_identifier` are not supported on Linux. `incognito` gives a context that keeps nothing. Without a folder, every webview shares the app's one data folder | `tauri` `src/webview/mod.rs` (`data_directory`, `profile_identifier`: "Linux / Android: Unsupported"), `src/manager/webview.rs`; tauri-runtime-wry (`WebContextStore` keyed by folder); wry `src/webkitgtk/web_context.rs` |
+| Channel data between webviews | Kept per webview label | `tauri` `src/ipc/channel.rs` |
+
+**The design that follows.** Every rule fails closed: if one is missing, the
+app is not shown.
+
+1. **No iframe of a hub app in Rook's own page, ever.** The panes, tabs and
+   rail are Rook's page; each app is a child webview placed over its pane.
+2. **Rook's commands need a capability** (HB1). Rook declares an app ACL
+   manifest in `build.rs`, so each of its own commands runs only where a
+   capability allows it. The main capability names `"webviews": ["main"]`
+   and no window. A test shows that a webview with any other label, local or
+   remote, reaches no command and no plugin (events included).
+3. **A hub view has no capability.** Its label is `hub-<app>`, set by Rook,
+   and no capability file matches `hub-*`; a test fails the build if one does.
+   No capability has a `remote` entry.
+4. **It stays on its app's address.** `on_navigation` allows only the app's
+   own origin from `~/.config/zanmarchy/hub/`, so a page can never load
+   Rook's address and count as local. Links elsewhere and new windows are
+   refused and offered to the owner's browser after a click. Downloads ask
+   first and go to `~/Downloads`. Camera, microphone, location, notifications
+   and clipboard reading are refused. No devtools in a release build.
+5. **Its own data folder**, `$XDG_DATA_HOME/rook/hub/<app>/` (0700), so Mail
+   cannot read Photos' cookies and the apps never share Rook's own storage.
+   Removing an app from Rook offers to delete its folder.
+6. **Rook speaks to it only by placing, showing, hiding, reloading and closing
+   it.** Rook never runs a script in a hub view, never adds an initialization
+   script, and sends events only to `main` (`emit_to`), never to all.
+7. **What is left.** Tauri still injects its bridge script and per-launch key
+   into a hub view; HB4's test shows the key opens nothing there. The hub view
+   still runs inside Rook's process tree with WebKitGTK's own web-process
+   protections. Whether WebKitGTK's bubblewrap sandbox for web processes is on
+   in the version on the laptop is to check in HB4 ⚠️.
+
+**Fallback.** If child webviews do not render or place correctly in WebKitGTK
+under Hyprland (HB4 tests this in the nested test desktop, CO1), each hub app
+opens in a Rook-owned window of its own, a `WebviewWindow` with the same
+label, data folder and rules. It needs no `unstable` feature, so HB4 turns
+the feature off again if it chooses the fallback: with `unstable` on,
+tauri-runtime-wry builds every window's own webview, `main` included, as a
+child in the `gtk::Fixed` (`src/lib.rs`, where a window is created), so the
+feature changes Rook's main window too, and HB4 checks `main` itself in the
+nested test desktop. Rook keeps the rail, tabs and palette; Hyprland places
+the app window. That is less like
+one app, but just as isolated. The last resort is the owner's browser with a
+separate profile per app. An iframe is never the fallback.
+
+**The server API** (P-D29: the manager's default, which Zan can override in HB0). Rook's Server and Drives
+screens are native, so they need data, not pages. A small API on the server,
+versioned (`/api/v1/...`, with `schema_version` in every answer, like A2's
+envelope), answers read-only questions: drive health and backup status, the
+apps' health, CPU, memory, disk and GPU. Its one action is **Back up now**
+for one backup drive. The API process cannot start a backup itself: it writes
+one request file into a spool folder, and a root-owned systemd path unit on
+the server checks the request and starts the backup that already exists.
+A second request while a copy is running is refused. Rook sends it only after
+an approval card (R11), and the confirmation works once, for that drive. The
+API listens only on the private network and wants the token from
+`~/.config/zanmarchy/hub/`. Everything it returns is shown as untrusted text.
+"Browse old files" from the design is not built: Files is dropped.
+
+**Workspace frame.** The design's frame is used as is: a rail of the apps
+(Alt+1…9), panes that split right and down, a tab strip per pane, the command
+palette, spaces and the lock. Each app pane is a plain titled frame around the
+real web app, with the design's "Opens in a new tab" and "Couldn't load"
+states drawn by Rook outside the webview (P-D27 answer 4). A child webview
+sits on top of Rook's page, so a sheet, menu or the palette hides the hub
+views under it while it is open. **Lock** is a privacy screen, not a
+sign-out (the manager's default; Zan can override it): it hides and unloads
+every hub view and asks for no password of Rook's own, because the desktop
+lock is the protection. Each app's cookies stay in its own data folder, so an
+app is still signed in when it comes back.
+
+**The design** (HB10). The Hub design ZIP of 2026-12-21 (frames h1–h51,
+`hub.css`, assets) is added to `rook/design/hub/` the way #120 added
+Rook's, later and in its own pull request, with the dropped apps taken out.
+It is not imported now. Its tokens equal Rook's (`rook.css`) under `.hub`,
+plus a light theme; HB13 hands the same tokens to the web hub.
+
+**What comes first, and why.**
+
+1. *Closing Rook's commands* (HB1) and *opting in* (HB2): before any hub
+   page is shown, nothing in Rook can be called from it, and nothing is read
+   unless the owner turned it on.
+2. *The contract and the view* (HB3, HB4; HB2 does not wait for HB0): the API's shape on fixtures, and
+   one isolated app in the nested test desktop.
+3. *The screens* (HB6–HB9): the frame and the native Server and Drives
+   screens, on the unstyled shell.
+4. *The one action, the look and a trial* (HB11, HB12, HB14).
+
+Not planned: Terminal, Files and AI, and PDF in Rook; the apps' own screens
+redrawn natively; any server write except Back up now; "Browse old files";
+a `remote` capability for any address; and any change to the web hub that the
+owner does not run on the server.
+
 ## Sequencing
 
 W0 is serial: W0a (A1), then W0b (A2). After it, three tracks run in parallel (P-D1):
@@ -901,7 +1052,7 @@ files never share a wave** (the Touches column). Paths in Touches that start
 with `src/` or `src-tauri/` are inside `rook/app/`; they are proposed, and
 the issue may refine them. **Exception:** append-only registration points
 (the module lists in `src-tauri/src/lib.rs` and `src-tauri/src/git/mod.rs`,
-`docs/rook-git.md` and `docs/computer-use.md`, where each issue adds its own section,
+`docs/rook-git.md`, `docs/computer-use.md` and `docs/rook-hub.md`, where each issue adds its own section, the module list in `src-tauri/src/hub/mod.rs`,
 `rook/app/Cargo.toml`, the navigation
 list in `src/lib/shell/`) are not counted as overlaps; within a wave they
 merge in ID order and the later branch merges `main` first.
@@ -922,11 +1073,12 @@ is 7.
 | 7 Going public | P1 | The release gate passes on the fresh-history export; the clean-user test passes; the owner creates the GitHub repository and runs promote (D8) |
 | 8 Git in Rook | G1, G2, G3, G10 | `rook/verify` passes; in tests, no action pushes to GitHub for a Forgejo-first repository, and none of the actions that always ask runs without a fresh confirmation; no ignored file is overwritten; no engine can reach the Git backend or write a Git directory, hook or Git config; on the laptop the owner commits, pushes and merges a pull request on a disposable Forgejo repository, pushes to a disposable GitHub-only repository after confirming it once, and restores a discarded file from the Trash (G24) |
 | 9 Computer use in Rook | CO1, CO2, CO3 | `rook/verify` passes; in the nested test desktop, every action outside Rook's workspace, with no target window, on a fullscreen or deny-listed window, or into a password field is refused; the stop chord ends a session within one second while Rook is frozen; no test touches the owner's session, `/dev/uinput` or `ydotool`; a `claude` or `codex` session has no computer tools; on the desktop the owner ran CO7's tasks with a local model and nothing outside Rook's workspace changed |
+| 10 The hub in Rook | HB1, HB2, HB3, HB4 | `rook/verify` passes; with Connect a server off, Rook shows no hub and reads nothing in `~/.config/zanmarchy/hub/`; in tests no webview but `main` reaches any of Rook's commands or plugins, a hub view cannot load Rook's own address, and two apps' cookies are kept apart; in the nested test desktop one app shows in its pane, or the fallback window is recorded; the server API's tests pass on fixtures inside the sealed namespace, every write but Back up now is refused, and Back up now needs a fresh confirmation; `tests/privacy-check` prints what it prints on `main`; on the laptop the owner opens each of the six apps and both screens and runs Back up now once (HB14) |
 
 ## Issue breakdown
 
 Phases 0–7 are published (#1–#91), Phase 8 as #95–#118, Phase 9 as
-#136–#144, and A21, F2 and F3 (P-D26) as #149–#151. Forgejo has no sub-issues, so each phase becomes a milestone (`Phase N — Name`) and labels carry the
+#136–#144, A21, F2 and F3 (P-D26) as #149–#151, and Phase 10 as #153–#167. Forgejo has no sub-issues, so each phase becomes a milestone (`Phase N — Name`) and labels carry the
 rest; "Blocked by" goes into each issue body. The labels: `decision`, `design` (UI
 work), `foundation`, `owner-only` (the issue contains an owner step, such as sudo or a rollout; the builder still does the rest),
 `login-risk`, `privacy`, `docs`, `area:apply`, `area:rook`, `area:security`,
@@ -1069,6 +1221,21 @@ does not run them.
 | CO6 | Computer 6 — Computer view: start a task, live status and journal, approval cards in place, and the push-to-talk button | 9 | M | CO4, CO5, R5, R9b, R11 | area:rook, design | `src/lib/computer/` | W9 |
 | CO7 | Computer 7 — Trial on the desktop, then the laptop: fixed tasks on Rook's workspace with local vision models, results recorded | 9 | S | CO6, OL1, R18 | area:rook, owner-only | `docs/computer-use.md` | W10 |
 | CO8 | Models — Add the computer-use model chosen in CO7, and the whisper weights, to the model manifest and lockfile with pinned checksums | 9 | S | CO7, M2 | area:rook | `models/` | W11 |
+| HB0 | Decision — The server API: accept a read-only API with one "Back up now" action, where its code lives, and how Rook reaches it | 10 | S | — | decision, owner-only | — | W1 |
+| HB10 | Design — Add the Hub workspace design to `rook/design/hub/` as #120 did, without the dropped apps or the apps' own screens | 10 | S | — | design, privacy | `rook/design/hub/` | W1 |
+| HB1 | Hub 1 — Rook's commands need a capability: an app ACL manifest, the main capability by webview label, and a test that no other webview reaches a command | 10 | S | R1 | area:rook, foundation | `src-tauri/build.rs`, `src-tauri/capabilities/`, `src-tauri/tests/acl.rs` | W2 |
+| HB2 | Hub 2 — Connect a server: off by default, read from `~/.config/zanmarchy/hub/`, the six web apps, nothing private in the repository | 10 | S | R1 | area:rook, foundation, privacy | `src-tauri/src/hub/config.rs`, `docs/rook-hub.md` | W2 |
+| HB3 | Hub 3 — Server API v1 contract: versioned and read-only, with fixtures, and one "Back up now" action that needs a one-use confirmation | 10 | S | HB0 | area:rook, foundation | `docs/hub-api.md`, `server/hub-api/fixtures/` | W2 |
+| HB13 | Hub 13 — The web hub shares Rook's tokens: one tokens file for the server's web hub, which the owner applies on the server | 10 | S | HB10 | design, owner-only | `rook/design/hub/tokens.css` | W2 |
+| HB4 | Hub 4 — Isolated app view: one webview per hub app with its own label and data folder, no capability, kept to its app's address; tested in the nested test desktop, fallback recorded | 10 | M | HB1, HB2, CO1 | area:rook, foundation | `src-tauri/src/hub/view.rs`, `src-tauri/Cargo.toml`, `tests/hub-view`, `docs/rook-hub.md` | W3 |
+| HB5 | Hub 5 — Server API service: read-only, its one action through a request file that a root-owned unit checks; sealed tests; the owner installs it on the server | 10 | M | HB3 | area:rook, owner-only | `server/hub-api/`, `tests/hub-api` | W3 |
+| HB6 | Hub 6 — Rook's read-only client for the server API: version check, timeouts, answers treated as untrusted, tested on fixtures | 10 | S | HB2, HB3 | area:rook | `src-tauri/src/hub/api.rs` | W3 |
+| HB7 | Hub 7 — Workspace frame on the unstyled shell: rail, panes, tabs, palette, spaces and lock, placing the isolated app views | 10 | M | HB4, R4 | area:rook, design | `src/lib/hub/workspace/`, `src-tauri/src/hub/layout.rs` | W4 |
+| HB8 | Hub 8 — Drives screen, native and read-only: the main SSD and both backup drives, status words first | 10 | M | HB6, R4 | area:rook, design | `src/lib/hub/drives/` | W4 |
+| HB9 | Hub 9 — Server screen, native and read-only: uptime, CPU, memory, disk, GPU and the apps' health | 10 | S | HB6, R4 | area:rook, design | `src/lib/hub/server/` | W4 |
+| HB11 | Hub 11 — "Back up now" from the Drives screen, through an approval card and a one-use confirmation | 10 | S | HB5, HB8, R11 | area:rook, design | `src-tauri/src/hub/api.rs`, `src/lib/hub/drives/` | W7 |
+| HB12 | Hub 12 — Restyle the hub views from the Hub design | 10 | M | R5, HB10, HB7, HB8, HB9, HB11 | area:rook, design | `src/lib/hub/` | W8 |
+| HB14 | Hub 14 — Laptop trial with the owner's server: connect, open each app, read both screens, back up once | 10 | S | HB12, HB5, R18 | area:rook, owner-only | `docs/rook-hub.md` | W9 |
 
 ## Safety
 
@@ -1087,7 +1254,8 @@ does not run them.
 - **sudo and system installs are owner-only** (decision 5): A13, A16, A17,
   OL1, CU1, M2's real run, S2, S5's ClamAV install, S6, U1's re-run of
   install-zempire (an owner step in its body), U3, D2, D8, CO4's whisper
-  install, CO1's Sway install and CO7 hand the owner exact commands, and
+  install, CO1's Sway install, CO7, and HB5's install of the server API
+  and its root-owned unit on the server hand the owner exact commands, and
   so do F2 (keyboard-guard and its udev rule) and F3 (the pstore boot
   parameter and the optional lockup sysctl), each with its undo.
   Packages that need no sudo (cargo, npm, pip in a venv) may be installed by
@@ -1128,6 +1296,17 @@ does not run them.
   send, delete, payment or settings change. A Hyprland stop chord that does
   not go through Rook ends it. Its tests run only in a nested compositor the
   test starts (CO1).
+- **The hub in Rook** (Phase 10) is off until the owner connects a server,
+  and the server's address and token live only in `~/.config/zanmarchy/hub/`.
+  A hub app is never an iframe in Rook's page: it is its own webview with its
+  own data folder, no capability and no address but its app's, and Rook's
+  commands answer only the webview labelled `main` (P-D28). The server API is
+  read-only apart from Back up now, which needs an approval card and a
+  one-use confirmation, and its process has no right to start a backup
+  itself. Its tests run on fixtures inside `tests/pidns.sh`'s wall and never
+  reach the real server; the view's tests run only in the nested test
+  desktop (CO1), never on the live desktop. Nothing changes on the server
+  until the owner runs HB5's and HB13's steps.
 - **No private values in new files** (`AGENTS.md`): every pull request runs
   `tests/privacy-check` and adds no finding.
 - **Nothing goes to GitHub** until the release gate passes on the export
@@ -1150,6 +1329,9 @@ does not run them.
   model, a wake word, acting outside Rook's workspace, more than one monitor,
   global input through `/dev/uinput`, `ydotool` or the RemoteDesktop portal,
   and Opensky, Freefall or any other clone running beside Rook.
+- In the hub (P-D27): Terminal, Files and AI, and PDF; native copies of the
+  apps' own screens; iframes of hub apps; a `remote` capability for any
+  address; any server write but Back up now; "Browse old files".
 - Porting the unmerged custom Tailscale bar plugin, unless Z2 shows that
   Omarchy's own widget lacks something the owner uses (finding 8).
 
@@ -1200,6 +1382,18 @@ does not run them.
   without `-X`. A12's tests cover the bash file in a fake HOME with and
   without `WAYLAND_DISPLAY`, `DISPLAY`, `SSH_CONNECTION` and `SSH_TTY`.
 
+- That child webviews (`unstable`) render and sit in their panes in
+  WebKitGTK under Hyprland, and keep up when panes are dragged (HB4). The
+  source says they use a `gtk::Fixed` that works on Wayland; nobody has run it
+  here. The fallback is one window per app.
+- That Tauri's bridge script and per-launch key, which it injects into every
+  webview, open nothing in a hub view once HB1's app ACL manifest is in
+  (HB1, HB4).
+- That WebKitGTK's web-process sandbox is on in the version on the laptop
+  (HB4).
+- That the six web apps work in WebKitGTK as they do in the owner's browser,
+  sign-in included (HB14).
+
 ## Open threads
 
 For the owner:
@@ -1210,6 +1404,16 @@ For the owner:
 2. **Design handoffs (D4, D6, G22).** When do the Rook, shell and Git screen
    designs arrive, and in what format? Blocks R5, SH3, SH5, G23 and every Rook
    `design` view that waits for R5.
+3. **The server API (HB0).** The manager's default, which Zan can override
+   in HB0: yes to the read-only API with its one action; its code in this
+   repository under `server/hub-api/`, used only when a server is connected;
+   reached over the private network only, with a token in
+   `~/.config/zanmarchy/hub/`. Blocks HB3 and the API work after it; HB2 and
+   the isolation work do not wait for it.
+4. **The lock in Rook (HB7).** The manager's default, which Zan can
+   override: a privacy screen, not a sign-out. It hides and unloads the hub
+   views and asks for no password of Rook's own; the desktop lock is the
+   protection, and each app's cookies stay in its own data folder.
 
 ## Issue map
 
@@ -1219,7 +1423,9 @@ day and published as #95–#118. Phase 9 was added on 2026-12-21 and published
 as #136–#144, in milestone "Phase 9 — Computer use in Rook". The owner has
 not reviewed its breakdown yet. A21, F2 and F3 come from the owner's three
 stability items of 2026-12-21 (decision 25, P-D26) and were published as
-#149–#151. This table is generated from the Issue breakdown, which wins if
+#149–#151. Phase 10, the hub in Rook, was added on 2026-12-21 and published
+as #153–#167 in milestone "Phase 10 — The hub in Rook"; the owner has not
+reviewed its breakdown yet. This table is generated from the Issue breakdown, which wins if
 the two ever differ. "Issue" is filled in the moment each issue is created.
 
 | ID | Title | Milestone | Labels | Blocked by | Wave | Issue |
@@ -1352,8 +1558,52 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | CO6 | Computer 6 — Computer view: start a task, live status and journal, approval cards in place, and the push-to-talk button | Phase 9 — Computer use in Rook | area:rook, design, size:M | CO4, CO5, R5, R9b, R11 | W9 | #142 |
 | CO7 | Computer 7 — Trial on the desktop, then the laptop: fixed tasks on Rook's workspace with local vision models, results recorded | Phase 9 — Computer use in Rook | area:rook, owner-only, size:S | CO6, OL1, R18 | W10 | #143 |
 | CO8 | Models — Add the computer-use model chosen in CO7, and the whisper weights, to the model manifest and lockfile with pinned checksums | Phase 9 — Computer use in Rook | area:rook, size:S | CO7, M2 | W11 | #144 |
+| HB0 | Decision — The server API: accept a read-only API with one "Back up now" action, where its code lives, and how Rook reaches it | Phase 10 — The hub in Rook | decision, owner-only, size:S | — | W1 | #153 |
+| HB10 | Design — Add the Hub workspace design to `rook/design/hub/` as #120 did, without the dropped apps or the apps' own screens | Phase 10 — The hub in Rook | design, privacy, size:S | — | W1 | #154 |
+| HB1 | Hub 1 — Rook's commands need a capability: an app ACL manifest, the main capability by webview label, and a test that no other webview reaches a command | Phase 10 — The hub in Rook | area:rook, foundation, size:S | R1 | W2 | #155 |
+| HB2 | Hub 2 — Connect a server: off by default, read from `~/.config/zanmarchy/hub/`, the six web apps, nothing private in the repository | Phase 10 — The hub in Rook | area:rook, foundation, privacy, size:S | R1 | W2 | #156 |
+| HB3 | Hub 3 — Server API v1 contract: versioned and read-only, with fixtures, and one "Back up now" action that needs a one-use confirmation | Phase 10 — The hub in Rook | area:rook, foundation, size:S | HB0 | W2 | #157 |
+| HB13 | Hub 13 — The web hub shares Rook's tokens: one tokens file for the server's web hub, which the owner applies on the server | Phase 10 — The hub in Rook | design, owner-only, size:S | HB10 | W2 | #158 |
+| HB4 | Hub 4 — Isolated app view: one webview per hub app with its own label and data folder, no capability, kept to its app's address; tested in the nested test desktop, fallback recorded | Phase 10 — The hub in Rook | area:rook, foundation, size:M | HB1, HB2, CO1 | W3 | #159 |
+| HB5 | Hub 5 — Server API service: read-only, its one action through a request file that a root-owned unit checks; sealed tests; the owner installs it on the server | Phase 10 — The hub in Rook | area:rook, owner-only, size:M | HB3 | W3 | #160 |
+| HB6 | Hub 6 — Rook's read-only client for the server API: version check, timeouts, answers treated as untrusted, tested on fixtures | Phase 10 — The hub in Rook | area:rook, size:S | HB2, HB3 | W3 | #161 |
+| HB7 | Hub 7 — Workspace frame on the unstyled shell: rail, panes, tabs, palette, spaces and lock, placing the isolated app views | Phase 10 — The hub in Rook | area:rook, design, size:M | HB4, R4 | W4 | #162 |
+| HB8 | Hub 8 — Drives screen, native and read-only: the main SSD and both backup drives, status words first | Phase 10 — The hub in Rook | area:rook, design, size:M | HB6, R4 | W4 | #163 |
+| HB9 | Hub 9 — Server screen, native and read-only: uptime, CPU, memory, disk, GPU and the apps' health | Phase 10 — The hub in Rook | area:rook, design, size:S | HB6, R4 | W4 | #164 |
+| HB11 | Hub 11 — "Back up now" from the Drives screen, through an approval card and a one-use confirmation | Phase 10 — The hub in Rook | area:rook, design, size:S | HB5, HB8, R11 | W7 | #165 |
+| HB12 | Hub 12 — Restyle the hub views from the Hub design | Phase 10 — The hub in Rook | area:rook, design, size:M | R5, HB10, HB7, HB8, HB9, HB11 | W8 | #166 |
+| HB14 | Hub 14 — Laptop trial with the owner's server: connect, open each app, read both screens, back up once | Phase 10 — The hub in Rook | area:rook, owner-only, size:S | HB12, HB5, R18 | W9 | #167 |
 
 ## Iteration log
+
+- **2026-12-21, review of PR #168** — The review (comment 6710) confirmed
+  the Tauri findings and asked for these, now done:
+  - The manager's defaults, which Zan can override in HB0 (#153), are in
+    P-D29 and Open threads 3 and 4: the read-only API with its code in
+    `server/hub-api/`, private network only with a token in
+    `~/.config/zanmarchy/hub/`; the lock is a privacy screen, not a sign-out.
+  - HB2 (#156) no longer waits for HB0, so the isolation work does not either.
+  - `unstable` also builds `main` as a child webview, so HB4 (#159) checks
+    `main` and turns the feature off if it chooses the fallback. Its fixture
+    pages use their own port, never `devUrl`'s.
+  - HB1 (#155) tests the real ACL from `generate_context!()`, because
+    `mock_context()` has an empty one.
+  - HB2 adds its folder to #24's deny list when #24 lands (W3). HB6 and HB11
+    (#161, #165) run their stand-in API inside `tests/pidns.sh`.
+- **2026-12-21, the hub in Rook (Phase 10)** — Zan decided that the server
+  hub's apps live in Rook, with the web hub kept for the phone and as a
+  fallback (decision 26, P-D27): Connect a server is opt-in and off by
+  default; the apps are Notes, Mail, Git, Photos, Books, Passwords and
+  Drives; only the design's workspace frame is used; each app is isolated
+  with no IPC. Research in Tauri 2.13.1's source settled how (P-D28): child
+  webviews with their own labels and data folders, never iframes, and an app
+  ACL manifest so Rook's commands answer only `main`; the fallback is one
+  window per app. The server API is a suggestion the owner has not decided
+  (P-D29, HB0). Phase 10 adds 15 issues, HB0–HB14 (#153–#167). They reuse
+  R4's shell, R5's tokens, R11's approval cards, R18's install and CO1's
+  nested test desktop. The Hub design is added later by HB10, without the
+  dropped apps; it is not imported here. The council has not reviewed this
+  phase.
 
 - **2026-12-21, stability items** — Zan approved three items (decision 25,
   P-D26). Every agent loads the global AGENTS.md as a real file, checked by
