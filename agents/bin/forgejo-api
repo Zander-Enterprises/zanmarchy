@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Call the Forgejo API with this user's token, without ever printing it.
+#
+#   forgejo-api METHOD PATH [-]      PATH is relative to /api/v1, e.g. repos/OWNER/REPO/pulls
+#   echo '{"name":"x"}' | forgejo-api POST user/repos -
+#
+# Token:   ${XDG_CONFIG_HOME:-~/.config}/forgejo/token  (mode 600, one line)
+# Server:  ${XDG_CONFIG_HOME:-~/.config}/forgejo/url    (e.g. https://host/git), or $FORGEJO_URL
+set -euo pipefail
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/forgejo"
+[[ $# -ge 2 ]] || { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+method=${1^^}; path=${2#/}
+url=${FORGEJO_URL:-$(cat "$conf/url" 2>/dev/null || true)}
+[[ -n $url ]] || { echo "forgejo-api: put the server address in $conf/url" >&2; exit 2; }
+[[ -r $conf/token ]] || { echo "forgejo-api: no token at $conf/token" >&2; exit 2; }
+[[ $(stat -c %a "$conf/token") == 600 ]] || { echo "forgejo-api: $conf/token must be mode 600" >&2; exit 2; }
+
+# Header comes from a file descriptor, so the token never appears in ps or logs.
+args=(-sS -m 30 -X "$method" -H "@/dev/fd/3" -H "Accept: application/json" -w '\n%{http_code}')
+[[ ${3:-} == - ]] && args+=(-H "Content-Type: application/json" --data-binary @-)
+out=$(curl "${args[@]}" "${url%/}/api/v1/$path" 3< <(printf 'Authorization: token %s\n' "$(tr -d '[:space:]' <"$conf/token")"))
+code=${out##*$'\n'}; body=${out%$'\n'*}
+printf '%s\n' "$body"
+[[ $code == 2* ]] || { echo "forgejo-api: HTTP $code" >&2; exit 1; }
