@@ -43,17 +43,28 @@ reference and refuse to run.
 
 ## Order of work
 
-1. **Self-repair**: done on one PC (watchdog, emergency launcher, keyboard guard). Still to do: every PC.
-2. **`zanmarchy apply`**: preview, back up, write real files, verify, roll back.
-3. **Controlled updates**: PCs install only package versions that passed on a test machine.
-4. **Automatic tests**: login, lock/unlock, sleep/wake and Super+Space before an update is approved.
-5. **Automatic rollback**: an update that breaks the desktop returns to the last good snapshot.
-6. **Rook**: the assistant (Tauri 2 + Svelte), with the Security Protocol, Models, Apps, Updates and Storage.
-7. **Shell**: a new Super+Space menu (start menu + command palette) and a top-bar taskbar.
-8. **The unlock freeze**: reproduce it, report it upstream, patch it until it's fixed.
+Phase numbers name milestones. They don't set the build order.
+
+First, unify the repository and build `zanmarchy apply` to install its contents
+as real files. Then work proceeds in parallel on three tracks.
+
+- **Rook** builds out the assistant on the desktop app scaffold (#94).
+- **Shell** adds a Super+Space menu and a taskbar in the top bar.
+- **Updates** can start now that Rook's scaffold exists. Keep Omarchy's
+  normal update process and preserve Zanmarchy's defaults across updates.
+
+Going public is the final milestone.
 
 ## Before this repo goes public
 
-`tests/privacy-check` lists every tracked file that still holds a personal value
-(names, hosts, accounts, home paths). `config/`, `apps/` and `agents/` still do.
-They all have to pass before the repo is published anywhere.
+Before creating any GitHub repository, complete a full privacy scrub. Keep
+per-machine security files out of the repository. The Wall, which shares
+security status across the owner's machines, is opt-in.
+
+Then export the cleaned tree from `main` as a single new commit with no prior
+history. Run the release gate on that export. It must pass before the owner
+creates the GitHub repository.
+
+Removing private values from files leaves them in older commits.
+`tests/privacy-check` only checks history for commit email addresses, so a
+passing result can't rule out private values in earlier versions of files.

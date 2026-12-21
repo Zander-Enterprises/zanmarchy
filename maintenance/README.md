@@ -1,13 +1,13 @@
 # Stability
 
 ```bash
-stability/install     # this PC, this user; safe to re-run
+maintenance/install   # this PC, this user; safe to re-run
 tests/launcher        # logic tests: no windows, no keypresses
 tests/keyboard-guard  # logic tests: fake USB devices, touches no real one
 ```
 
 Everything is installed as real copies outside the repo, so moving the repo or
-switching branches can't take a safeguard away. Re-run `stability/install`
+switching branches can't take a safeguard away. Re-run `maintenance/install`
 after changing anything here.
 
 ## The freeze
