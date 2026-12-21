@@ -1,0 +1,63 @@
+# Never manage, never back up. `zanmarchy` refuses any entry that matches, and
+# never reads, copies, diffs or journals a match. Rules: docs/apply.md
+#
+# "~/..." is that path and everything below it. Anything else is a file or folder
+# name, matched anywhere, ignoring case.
+
+# SSH and GPG keys
+~/.ssh
+~/.gnupg
+
+# Forgejo and other git hosts
+~/.config/forgejo
+~/.config/gh/hosts.yml
+~/.netrc
+
+# Agents
+~/.config/omarchy/agent-local
+~/.local/state/omarchy/agent-accounts
+
+# Login safety: the dotfiles, and login-guard's installed copy, units and state
+~/dotfiles
+*login-guard*
+
+# Keyrings, password stores and browser profiles
+~/.local/share/keyrings
+~/.password-store
+~/.mozilla
+~/.config/mozilla
+~/.config/chromium
+~/.config/google-chrome
+~/.config/google-chrome-beta
+~/.config/google-chrome-unstable
+~/.config/microsoft-edge
+~/.config/microsoft-edge-beta
+~/.config/microsoft-edge-dev
+~/.config/vivaldi
+~/.config/opera
+~/.config/BraveSoftware
+
+# Package, cloud and container logins
+~/.npmrc
+~/.docker/config.json
+~/.aws
+~/.config/gcloud
+~/.config/rclone
+
+# Every other token, by name. Covers the claude, codex, OpenCode, Qwen and Gemini
+# credential files, git's stored passwords and cargo's.
+*token*
+*secret*
+*credential*
+auth.json
+oauth_creds*
+.claude.json*
+.env
+.env.*
+id_rsa*
+id_ed25519*
+id_ecdsa*
+*.key
+*.pem
+*.p12
+*.kdbx

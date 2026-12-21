@@ -1,0 +1,279 @@
+# How `zanmarchy apply` decides what goes where
+
+`zanmarchy apply` will install this repository onto a PC as real files. This page
+defines the manifest it reads, who owns each file, and what it must never touch.
+The command itself is not written yet. Omarchy facts were read from 4.6.1.
+
+## Manifest
+
+One file per module in `config/apply.d/`, so modules can be built in parallel. A
+module's file name uses only `a-z`, `0-9` and `-` (`hypr`, `omarchy`, `private`).
+Any other name, such as [`example.sample`](../config/apply.d/example.sample), is not
+read as a manifest.
+
+One entry per line, six fields separated by `|`. Spaces around a field are dropped,
+spaces inside it are kept. Blank lines and lines starting with `#` are ignored.
+
+| Field | Value |
+|---|---|
+| class | `own`, `seed` or `never` (below) |
+| source | Path from the repository root. Must be a real file tracked by git, not a link, so an ignored private file is never installed. A trailing `/` means every tracked file below it. A source that matches no file is an error |
+| destination | Starts with `~/`, without `..`. For `own` and `seed` it ends in `/` exactly when the source does. For `never`, a trailing `/` covers everything below that folder; without it, that one file |
+| mode | Octal, such as `0644`. For a folder it applies to every file in it; a file that differs gets its own entry as well |
+| method | `copy`, or `render`: replace each `@@name@@` with the value of `name` in `~/.config/zanmarchy/values` (`name=value` lines, never run as code). A missing value skips that file and says so; the rest continues |
+| profiles | `all`, or a comma-separated list of `laptop`, `desktop`, `headless` |
+
+A `never` entry has `-` as source, mode and method.
+
+A malformed line, or any error named here, stops the run before anything is written.
+
+**Overlaps.** These rules hold across all modules, for the entries of one profile:
+
+- An `own` or `seed` entry that would write to a `never` path is an error, folders included.
+- An entry for a file beats an entry for a folder that contains it. So
+  `plugins/x/` at `0644` and `plugins/x/run.sh` at `0755` work together. Between two
+  folders, the deeper one wins.
+- For the same destination, an entry that names a profile beats one for `all`. Any
+  other two entries for the same destination are an error.
+
+**Submodules.** `agents/zans-skills` is a submodule, and git lists only its link by
+default. A folder source inside one is listed with `git ls-files --recurse-submodules`.
+If the submodule isn't checked out at the commit this repository records, that is an
+error, never an empty folder.
+
+**Links.** Apply never writes through a link. It checks every part of the path below
+`~`, the file itself included. If any part is a link, even one that leads nowhere, apply
+skips that file, says so and carries on. A dangling link is not "missing" to `seed`. On a
+PC that still runs from the dotfiles, `~/.config/hypr` leads into that checkout, so
+nothing in it is written until #33 settles how a linked folder becomes a real one.
+
+## Who owns a file
+
+| Class | Meaning |
+|---|---|
+| **Zanmarchy-owned** (`own`) | A whole file Zanmarchy adds. Replaced only while it is still what apply last wrote; otherwise the difference is shown and the file is kept |
+| **Seeded once** (`seed`) | Written if missing, never again |
+| **Never touched** (`never`) | Omarchy, a program or the user owns it. Apply writes nothing there |
+
+An `own` file that already exists but isn't in the journal:
+
+- **Same content and mode:** adopted. Apply journals it without writing, so later
+  versions can update it. Rollback leaves it in place.
+- **Different:** shown and kept. #33 defines how the owner accepts the replacement.
+
+**A file Omarchy seeds is never replaced.** Omarchy's seeds are the files in
+`/usr/share/omarchy/config` and `/etc/skel`; its migrations edit them later. So such
+a file is never `own`.
+
+One edit is allowed: `~/.config/hypr/hyprland.lua` gets one marked line,
+`require("zanmarchy.init")`. (The module name is an
+[open proposal](#proposal-where-shared-hyprland-settings-live).) It is not a manifest
+entry, so no module can add a second edit.
+
+- It ends in the comment `-- zanmarchy:apply`. If a line with that marker exists,
+  apply adds nothing.
+- It goes directly after `require("default.hypr.omarchy")`, so the user's `hypr.*`
+  files load later. If that line is missing, apply changes nothing and says so.
+- **The link rule covers this edit too.** If `~/.config`, `~/.config/hypr` or
+  `hyprland.lua` is a link, the line is not added.
+- **The line comes last.** Apply adds it only when every file it loads is in place:
+  written or adopted by apply, even if the user has edited it since. If one was skipped
+  (a link, a missing `render` value, an unknown file in its place), there is no line.
+  If the line is already there, apply updates none of those files until all can be.
+- Rollback removes the line before the files. If it can't remove the line, it keeps
+  the files. A line that leads nowhere is a Lua error at login.
+
+## Precedence
+
+Low to high; a later layer wins:
+
+1. Omarchy's defaults
+2. Zanmarchy's shared settings
+3. The profile
+4. The machine override in `~/.config/zanmarchy`
+5. The user's own changes, which are never overwritten
+
+For plain Hyprland settings, the later file wins. **Key bindings and gestures don't work
+that way:**
+
+- Two binds on one chord both run. Whoever loads later must replace the earlier one
+  with `o.rebind`: Zanmarchy over Omarchy, the user over Zanmarchy.
+- Hyprland rejects a second gesture on the same fingers and direction. The later file
+  must unset the first one.
+- On a PC whose `~/.config/hypr/*.lua` already hold today's settings, adding the line
+  would double every binding. Apply must not add it there until those files no longer
+  repeat what moved. The plan doesn't say how they are cleaned up; #49 has to settle it.
+
+Where a format can load other files, layers 2 to 4 are loaded in that order. A file
+that can't be layered comes whole from the highest layer that has it; the machine's
+copy is `~/.config/zanmarchy/override/<path below ~>`.
+
+Zanmarchy's `init.lua` loads the Hyprland machine override like this, last. A missing
+file is normal, and a broken one can't stop the user's files from loading. `dofile` reads
+it again on every reload; `require` might not. How the error reaches the user is up to #49.
+
+```lua
+local path = (os.getenv("HOME") or "") .. "/.config/zanmarchy/hypr.lua"
+local file = io.open(path)
+if file then
+  file:close()
+  local ok, err = pcall(dofile, path)
+  if not ok then print("zanmarchy: " .. tostring(err)) end
+end
+```
+
+### Private content outside the private folder
+
+A `render` result or a machine override puts private values in a normal destination. For
+those files:
+
+- `plan` says that the file would change, never what changes, also in `--json`.
+- The journal holds a hash, never content, and there is no backup.
+- So rollback can only remove such a file if apply created it and it is unchanged.
+  Otherwise it keeps the current one and says so.
+- An existing file that apply didn't write is never replaced. The owner moves it first.
+
+The result is a normal file that Rook can read, so keys and tokens never go in `values`
+or an override. Keeping private backups would need its own rule in Rook's deny list; the
+plan doesn't settle that, so there are none for now.
+
+## Includes, by format
+
+| Format | Mechanism | Who wins | Used for |
+|---|---|---|---|
+| Hyprland Lua | `require` | The later line, except for bindings and gestures (above) | The marked line above |
+| git | `[include] path = ...` | The later line; a missing file is ignored (tested) | Credential helper; identity from `~/.config/zanmarchy` (#43) |
+| alacritty | `general.import` | The importing file | Only settings the seed doesn't set |
+| ghostty | `config-file = ?"..."` | The included file, even over later lines | Only settings the user is not expected to change |
+| foot | `include=` in `[main]` | The later line, from upstream's source; not run | Nothing: a missing file is an error (`foot --check-config` exits 230 on 1.28.0), so removing the included file would break the owner's config |
+| mise | Any file in `~/.config/mise/conf.d/`, no include line needed | `config.toml`, so the user (tested) | The tool list |
+| Omarchy `shell.toml` | None, but Omarchy lays it over the theme's own | This file | Seeded |
+| `shell.json`, `omarchy-menu.jsonc`, `hyprland-portals.conf`, `starship.toml`, lazygit, `.conf` files in `hypr/` | None used | | Never touched |
+
+git, alacritty and ghostty need a line in a file Omarchy seeds, and only `hyprland.lua`
+may be edited. So when that file already exists, apply **prints the line for the owner to
+add once**. When it is missing, the seeded copy includes it. Only git needs this today.
+
+Fonts need no include. `omarchy font set` rewrites the font in the alacritty, ghostty
+and foot files and replaces `fontconfig/fonts.conf`, so Zanmarchy uses that command.
+
+## Every file in `config/`
+
+The first matching row counts; `*` also matches `/`. `repo` means the file stays in
+the repository. `tests/manifest` fails if a file has no row or a row matches nothing.
+The class describes the file's own path in `~/.config` unless the note names another.
+
+<!-- classes:start -->
+| File in `config/` | Class | Note |
+|---|---|---|
+| `README.md` | repo | |
+| `apply.d/*` | repo | The manifests |
+| `hypr/hyprland.lua` | never | Omarchy's; gets the one marked line. Its additions move to owned files (#49) |
+| `hypr/*.lua` | never | Omarchy's or the user's path. The content moves to owned files (#49) |
+| `hypr/.luarc.json` | never | Same as Omarchy's |
+| `hypr/hyprsunset.conf` | never | Same as Omarchy's |
+| `hypr/xdph.conf` | never | Same as Omarchy's |
+| `git/config` | seed | Not before the identity leaves it (#43) |
+| `alacritty/alacritty.toml` | seed | Differs from Omarchy's only in the font |
+| `ghostty/config` | seed | Differs from Omarchy's only in the font |
+| `foot/foot.ini` | seed | Differs in the font and `workers` |
+| `lazygit/config.yml` | never | Same as Omarchy's (empty) |
+| `starship.toml` | never | Same as Omarchy's |
+| `mise/config.toml` | own | Installed as `~/.config/mise/conf.d/zanmarchy.toml`; `config.toml` stays the user's |
+| `autostart/megasync.desktop` | own | |
+| `fontconfig/conf.d/*` | own | |
+| `fontconfig/fonts.conf` | seed | `omarchy font set` rewrites it |
+| `systemd/user/*` | own | |
+| `xdg-desktop-portal/hyprland-portals.conf` | never | Omarchy's, and migrations edit it |
+| `xdg-desktop-portal/*` | own | The wallpaper portal |
+| `omarchy/shell.json` | never | The shell rewrites it; see below |
+| `omarchy/shell.toml` | seed | |
+| `omarchy/theme` | seed | `remember-theme.hook` rewrites it (#44) |
+| `omarchy/themes/aether/*` | seed | Managed by the Aether app |
+| `omarchy/branding/boot-logo.png` | never | Leaves the repository in #44 |
+| `omarchy/branding/*` | never | Omarchy's; the screensaver text here is custom |
+| `omarchy/extensions/omarchy-menu.jsonc` | never | Omarchy's; only comments here, so nothing is lost |
+| `omarchy/plugins/*` | own | |
+| `omarchy/hooks/*.sample` | never | Omarchy's |
+| `omarchy/hooks/post-update.d/boot-branding.hook` | never | Leaves the repository in #44 |
+| `omarchy/hooks/post-update.d/*` | never | Older copies of hooks Omarchy installs itself; #44 reviews them |
+| `omarchy/hooks/*` | own | `missing-default-apps` and `remember-theme` |
+<!-- classes:end -->
+
+Shell plugins and hooks live in `config/omarchy/plugins/` and
+`config/omarchy/hooks/`, not in `os/omarchy/`.
+
+### `shell.json` and the idle plugin
+
+Apply never writes `shell.json`. Omarchy's own `omarchy plugin enable <id>` adds a
+plugin to it, and for a clone such as the idle plugin it also turns off the original.
+The command needs a running shell.
+
+So the first time apply installs a plugin, it prints that command as the next step. It
+does not repeat it later: a plugin the user turned off stays off. Until the command is
+run, Omarchy's own idle service keeps working.
+
+### What this leaves for the owner
+
+These parts of the current setup live in files apply may not change, so on a PC where
+Omarchy has already seeded them they need one manual step each:
+
+- The idle times and bar layout in `shell.json`.
+- The font: `omarchy font set "RobotoMono Nerd Font"`.
+- `workers=0` in `foot.ini`, added directly.
+- The include line in the git config.
+- `org.freedesktop.impl.portal.Wallpaper=omarchy` in `hyprland-portals.conf`, for "Set as Background".
+- The custom screensaver text.
+
+## Never manage, never back up
+
+[`config/apply.d/never-manage.list`](../config/apply.d/never-manage.list) covers SSH and
+GPG keys, the Forgejo token, `~/.config/omarchy/agent-local/`, the `claude` and `codex`
+credentials, keyrings, browser profiles and, by name, every other token. It also covers
+`~/dotfiles` and login-guard's installed copy, units and state.
+
+- A match is never read, copied, diffed, backed up or journaled, and an entry that
+  leads to one stops the run.
+- Every destination is checked, each file of a folder entry included. Links need no
+  second check, because apply never follows one.
+- The list can only grow. No profile or machine override removes a line.
+
+`~/.config/zanmarchy` is not on it, because apply creates it (mode `0700`). Apply only
+ever seeds files there, and never backs up, prints or journals their content. What it
+builds from them is covered [above](#private-content-outside-the-private-folder).
+
+## The security installer
+
+`rook/security/bin/install-zempire` stays a separate step the owner runs, because it
+needs sudo. Apply never uses sudo; it only prints the command.
+
+## Proposal: where shared Hyprland settings live
+
+> **Proposal, waiting for the owner's decision.** Nothing here is settled. Until it
+> is, the plan's `require("zanmarchy.init")` stands and #49 should not start.
+
+Omarchy's `bootstrap.lua` looks for modules in `~/.local/state`, then `~/.config`. So
+`zanmarchy.init` leads to `~/.config/zanmarchy/init.lua`, inside the folder for private
+values. Rook may not read that folder, so it could not read or change shared Hyprland
+settings, and shared and private files would sit side by side.
+
+| Option | For | Against |
+|---|---|---|
+| **A. `~/.config/hypr/zanmarchy/`**, line `require("hypr.zanmarchy.init")` | Private folder stays fully closed. Beside the files it belongs with. Omarchy's bootstrap already reloads every `hypr.*` module. `omarchy refresh hyprland` doesn't remove the folder | The agreed line changes. One Omarchy migration has searched all Lua files below `~/.config/hypr` for gestures, so it would see Zanmarchy's too |
+| **B. `~/.config/zanmarchy/`**, with an exception in Rook's deny list | The agreed line stays | A hole in a secrets rule that every engine and sandbox must copy exactly. `zanmarchy.*` is not in the bootstrap's reload list |
+| **C. `~/.local/state/zanmarchy/`** | The agreed line stays | Settings would sit with the apply journal and backups, in a folder meant for state. Same reload gap |
+| **D. `~/.local/lib/zanmarchy/`**, loaded with `dofile` | `super-space.lua` already works this way | The agreed line changes. Not a place anyone looks for settings |
+| **E. Move the private values elsewhere** | The agreed line stays | Changes the README, `tests/privacy-check`, the security files and several issues. Same reload gap |
+
+**Recommendation: A.** With any option, nothing can be installed on a PC where
+`~/.config/hypr` is still a link until #33 turns it into a real folder: `hyprland.lua` is
+behind the same link.
+
+A needs no exception to the secrets rule and reloads with
+Omarchy's own rules. The machine override stays private in `~/.config/zanmarchy` either way.
+
+Checked with plain `lua` and Omarchy's real `bootstrap.lua`: both names lead where this
+says, and within one Lua state only the `hypr.` one loads again. An Omarchy comment says
+Hyprland starts a fresh Lua state on each reload, which would close the reload gap in B,
+C and E. Not tested in a running Hyprland. Today's `login-guard` reads option A's line as
+a file called `zanmarchy.lua`, finds none and carries on; #46 should teach it the folder.

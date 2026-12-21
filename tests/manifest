@@ -1,0 +1,191 @@
+#!/bin/bash
+# Check docs/apply.md against config/: every file has a class, no row is stale, and
+# the sample manifest and never-manage list hold together. Reads this checkout and
+# Omarchy's shipped defaults; writes only to a temp folder.
+
+set -uo pipefail
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 2
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failed=0
+bad() { echo "FAIL  $*"; failed=1; }
+trim() { local v=$1; v=${v#"${v%%[![:space:]]*}"}; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
+
+# Omarchy seeds a file from either place. $1 is the path below ~.
+skel=/etc/skel shipped=/usr/share/omarchy/config
+seeded() { [[ -e $skel/$1 || ($1 == .config/* && -e $shipped/${1#.config/}) ]]; }
+
+# --- the class table
+patterns=() classes=() used=()
+while IFS='|' read -r _ pattern class _; do
+  pattern=$(trim "$pattern") class=$(trim "$class")
+  [[ $pattern == \`*\` ]] || continue
+  pattern=${pattern//\`/}
+  [[ $class =~ ^(own|seed|never|repo)$ ]] || bad "$pattern: unknown class '$class'"
+  patterns+=("$pattern") classes+=("$class") used+=(0)
+done < <(sed -n '/<!-- classes:start -->/,/<!-- classes:end -->/p' docs/apply.md)
+((${#patterns[@]})) || bad "docs/apply.md has no class table"
+
+count=0
+while IFS= read -r -d '' file; do
+  file=${file#config/} hit=
+  for i in "${!patterns[@]}"; do
+    # shellcheck disable=SC2053 # the row is a pattern
+    [[ $file == ${patterns[i]} ]] && { hit=$i; break; }
+  done
+  count=$((count + 1))
+  [[ -n $hit ]] || { bad "config/$file has no class"; continue; }
+  used[hit]=1
+  [[ ${classes[hit]} == own ]] && seeded ".config/$file" && bad "config/$file is 'own', but Omarchy seeds it"
+done < <(git ls-files -z config)
+((count)) || bad "no files found in config/"
+for i in "${!patterns[@]}"; do ((used[i])) || bad "row '${patterns[i]}' matches no file"; done
+
+# --- the never-manage list
+mapfile -t never < <(grep -vE '^[[:space:]]*(#|$)' config/apply.d/never-manage.list)
+off_limits() {
+  local rule path=${1%/} part
+  for rule in "${never[@]}"; do
+    if [[ $rule == '~/'* ]]; then
+      [[ $path == "$rule" || $path == "$rule"/* ]] && return 0
+    else
+      while IFS= read -r part; do
+        # shellcheck disable=SC2053
+        [[ ${part,,} == ${rule,,} ]] && return 0
+      done < <(tr / '\n' <<<"$path")
+    fi
+  done
+  return 1
+}
+# One path per rule that no other rule covers, so removing a rule fails here.
+while IFS= read -r path; do
+  off_limits "$path" || bad "never-manage.list misses $path"
+done <<'PATHS'
+~/.ssh/config
+~/.gnupg/pubring.kbx
+~/.config/forgejo/url
+~/.config/gh/hosts.yml
+~/.netrc
+~/.config/omarchy/agent-local/x
+~/.local/state/omarchy/agent-accounts/x
+~/.claude/.credentials.json
+~/.claude.json
+~/.claude.json.backup
+~/.codex/auth.json
+~/.gemini/oauth_creds.json
+~/dotfiles/x
+~/.local/lib/login-guard/x
+~/.local/state/login-guard/x
+~/.config/systemd/user/login-guard.timer
+~/.config/systemd/user/wayland-wm@.service.d/10-login-guard.conf
+~/.local/share/keyrings/x
+~/.password-store/x
+~/.mozilla/x
+~/.config/mozilla/x
+~/.config/chromium/x
+~/.config/google-chrome/x
+~/.config/google-chrome-beta/x
+~/.config/google-chrome-unstable/x
+~/.config/microsoft-edge/x
+~/.config/microsoft-edge-beta/x
+~/.config/microsoft-edge-dev/x
+~/.config/vivaldi/x
+~/.config/opera/x
+~/.config/BraveSoftware/x
+~/.npmrc
+~/.docker/config.json
+~/.aws/config
+~/.config/gcloud/x
+~/.config/rclone/x
+~/.config/app/API_Token
+~/.config/app/client-secret
+~/.git-credentials
+~/.config/app/.env
+~/.config/app/.env.local
+~/keys/id_rsa.pub
+~/keys/id_ed25519
+~/keys/id_ecdsa
+~/keys/x.key
+~/keys/x.pem
+~/keys/x.p12
+~/keys/x.kdbx
+PATHS
+for path in '~/.config/hypr/hyprland.lua' '~/.claude/CLAUDE.md' '~/.config/git/config'; do
+  off_limits "$path" && bad "never-manage.list blocks $path"
+done
+
+# --- manifest rules. Prints one line per problem, for all entries in the file $1.
+problems() {
+  local line pipes class source dest mode method profiles file key other i
+  local -a field nevers=() dests=()
+  local -A seen=()
+  while IFS= read -r line; do
+    pipes=${line//[!|]/}
+    ((${#pipes} == 5)) || { echo "not six fields: $line"; continue; }
+    IFS='|' read -r -a field <<<"$line"
+    class=$(trim "${field[0]}") source=$(trim "${field[1]}") dest=$(trim "${field[2]}")
+    mode=$(trim "${field[3]}") method=$(trim "${field[4]}") profiles=$(trim "${field[5]:-}")
+    [[ $dest == '~/'?* && /$dest/ != */../* ]] || echo "bad destination: $dest"
+    [[ $profiles =~ ^(all|(laptop|desktop|headless)(,(laptop|desktop|headless))*)$ ]] || echo "bad profiles: $line"
+    for key in ${profiles//,/ }; do
+      [[ -z ${seen[$key $dest]:-} ]] || echo "two entries for $dest"
+      seen[$key $dest]=1
+    done
+    if [[ $class == never ]]; then
+      [[ $source$mode$method == --- ]] || echo "a never entry takes no source, mode or method: $line"
+      nevers+=("$dest")
+      continue
+    fi
+    [[ $class =~ ^(own|seed)$ && $mode =~ ^0[0-7]{3}$ && $method =~ ^(copy|render)$ ]] || echo "bad class, mode or method: $line"
+    if [[ $source == */ && $dest != */ || $source != */ && $dest == */ ]]; then echo "slash mismatch: $line"; continue; fi
+    i=0
+    while IFS= read -r -d '' file; do
+      i=$((i + 1))
+      [[ $source == */ ]] && file=$dest${file#"$source"} || file=$dest
+      dests+=("$file")
+      off_limits "$file" && echo "$file is on the never-manage list"
+      [[ $class == own ]] && seeded "${file#\~/}" && echo "$file is 'own', but Omarchy seeds it"
+    done < <(git ls-files -z -- "$source")
+    ((i)) || echo "$source is not tracked"
+  done < <(grep -vE '^[[:space:]]*(#|$)' "$1")
+  for file in "${dests[@]}"; do
+    for other in "${nevers[@]}"; do
+      [[ $file == "$other" || ($other == */ && $file == "$other"*) ]] && echo "$file is also 'never'"
+    done
+  done
+  return 0
+}
+
+sample=config/apply.d/example.sample
+while IFS= read -r line; do bad "sample: $line"; done < <(problems "$sample")
+for want in own seed never copy render; do
+  grep -qE "^[^#]*\b$want\b *\|" "$sample" || bad "sample shows no '$want'"
+done
+
+# The rules above catch each mistake, with stand-in Omarchy seeds.
+mkdir -p "$work"/skel/.config/a "$work/shipped/b"
+touch "$work/skel/.config/a/f" "$work/shipped/b/f"
+skel=$work/skel shipped=$work/shipped
+r=README.md
+rejects() { # name, expected message, lines
+  printf '%s\n' "${@:3}" >"$work/manifest"
+  [[ $(problems "$work/manifest") == *"$2"* ]] || bad "not caught: $1"
+}
+rejects "duplicate" "two entries" "own|$r|~/x|0644|copy|all" "seed|$r|~/x|0644|copy|all"
+rejects "duplicate in one profile" "two entries" "own|$r|~/x|0644|copy|laptop,desktop" "own|$r|~/x|0644|copy|desktop"
+rejects "own beside never" "also 'never'" "never|-|~/x|-|-|all" "own|$r|~/x|0644|copy|all"
+rejects "own below a never folder" "also 'never'" "own|config/apply.d/|~/x/y/|0644|copy|all" "never|-|~/x/|-|-|all"
+rejects "own on a seed in skel" "Omarchy seeds it" "own|$r|~/.config/a/f|0644|copy|all"
+rejects "own on a shipped seed" "Omarchy seeds it" "own|$r|~/.config/b/f|0644|copy|all"
+rejects "slash mismatch" "slash mismatch" "own|config/hypr/|~/x|0644|copy|all"
+rejects "trailing separator" "not six fields" "own|$r|~/x|0644|copy|all|"
+rejects "missing field" "not six fields" "own|$r|~/x|0644|copy"
+rejects "leaves home" "bad destination" "own|$r|~/../x|0644|copy|all"
+rejects "untracked source" "not tracked" "own|no-such-file|~/x|0644|copy|all"
+rejects "never-manage path" "never-manage list" "own|$r|~/.ssh/config|0644|copy|all"
+printf '%s\n' "own|config/hypr/|~/x/|0644|copy|all" "own|$r|~/x/input.lua|0755|copy|all" \
+  "own|$r|~/y|0644|copy|all" "own|$r|~/y|0644|copy|laptop" "never|-|~/z/|-|-|all" >"$work/manifest"
+[[ -z $(problems "$work/manifest") ]] || bad "allowed overlaps are rejected: $(problems "$work/manifest")"
+
+((failed)) || echo "ok    $count files in config/ classified; sample, never-manage list and manifest rules hold"
+exit $failed

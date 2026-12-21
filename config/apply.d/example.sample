@@ -1,0 +1,20 @@
+# Sample manifest: one line per class and method. The dot in this file's name
+# keeps `zanmarchy` from reading it. Format: docs/apply.md
+#
+# class | source | destination | mode | method | profiles
+
+# own: a whole file Zanmarchy adds and may replace
+own   | config/omarchy/plugins/zan.idle/                      | ~/.config/omarchy/plugins/zan.idle/                      | 0644 | copy | laptop,desktop
+own   | config/omarchy/hooks/theme-set.d/remember-theme.hook  | ~/.config/omarchy/hooks/theme-set.d/remember-theme.hook  | 0755 | copy | laptop,desktop
+own   | config/mise/config.toml                               | ~/.config/mise/conf.d/zanmarchy.toml                     | 0644 | copy | all
+
+# seed: written if missing, never again
+seed  | config/omarchy/theme                                  | ~/.config/omarchy/theme                                  | 0644 | copy | laptop,desktop
+
+# render: @@name@@ comes from ~/.config/zanmarchy/values
+own   | agents/AGENTS.md                                      | ~/.config/agents/AGENTS.md                               | 0644 | render | all
+
+# never: no source, mode or method; any entry that would write here is an error.
+# A trailing / covers the whole folder
+never | -                                                     | ~/.config/omarchy/shell.json                             | -    | -    | all
+never | -                                                     | ~/.config/omarchy/branding/                              | -    | -    | all
