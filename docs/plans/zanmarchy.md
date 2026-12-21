@@ -327,6 +327,7 @@ Owner decisions this plan relies on, paraphrased:
 | 20 | User versus system apps; four apps out of the defaults, not uninstalled | A12, A13 |
 | 21, 22 | Taskbar and Super+Space menu as QML plugins | SH1–SH8 |
 | 23 | Rook Storage is disktree inside Rook, with attribution | ST1–ST3 |
+| 24 | Sublime Text is the default text editor everywhere, in place of Neovim; `nano` without a display; evaluation copy, no licence | A12, A13; P-D25 |
 
 Answers the owner gave on 2026-12-20 to this plan's questions are folded
 into the rows below.
@@ -357,6 +358,7 @@ into the rows below.
 | P-D22 | Automatic quarantine (owner, 2026-12-21; Zan's answers of the same day in PR #134) | A **confirmed ClamAV match** is quarantined without asking, because quarantine can be undone. This applies to S5's on-demand scans and S6's scheduled scans alike; afterwards the owner is told. Every other action needs the owner's approval. **Confirmed** is an allowlist: a signature from ClamAV's official signed `main`, `daily` or `bytecode` databases, with no `.UNOFFICIAL` suffix and no `Heuristics.`, `PUA.` or `YARA.` prefix. Anything else only raises an alert. Heuristic and PUA matches are never quarantined automatically. Fixed code in S7a does the move, and it works on file descriptors, never a path read twice. It opens the file under the scanned folder with `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)` and `O_NOFOLLOW`, then requires a regular file owned by the owner, with one link, on the quarantine's filesystem. It hashes that descriptor and rescans the same bytes with ClamAV, and checks that `st_ctime` is unchanged. It moves with `renameat2(..., RENAME_NOREPLACE)` and checks the stored inode afterwards. A hard-linked file or one on another filesystem is never moved, because the move would become copy plus unlink, so it gets an alert instead; with the owner's approval it can be locked in place (`fchmod` to 0, old mode recorded, undone by restore). Nothing is ever deleted. S5 takes no path from ClamAV's text: it lists the files itself, refuses names with control characters, and matches output only against exact paths it passed. Root-owned files are refused. Restore never overwrites and never follows a symlink: if the original place is unsafe or taken, it restores into `$XDG_DATA_HOME/rook/restored/`, so the bytes always come back. A restore records the file's hash in the released list, so a later scan alerts on that content instead of quarantining it again. Only S7a's restore writes that list. R6a stops every engine from writing it or the quarantine folder. The security AI cannot start, widen, stop or undo a quarantine: it has no tools, and no code reads its answer to decide anything. ClamAV still does the detecting; the model only reads text | Approving every quarantine (the plan until now): a known-bad file stays usable until the owner looks. Only scans the owner starts: a scheduled scan would leave a known-bad file in place until the owner returns. A denylist of weak signature names: new or third-party families would count as confirmed. Letting the model choose: it reads text an attacker can write. Deleting: it cannot be undone |
 | P-D23 | Computer use in Rook (owner, 2026-12-21) | Zan's four answers: (1) **local only**: only Ollama models on the PC see the screen, never Claude, Codex or ChatGPT; (2) **built into Rook**: Rook drives the computer-use-linux MCP server through its own engine and owns stopping, approvals and the overlay; (3) **push-to-talk**, no wake word; (4) it acts **only on its own dedicated workspace** at first, never on games, fullscreen windows or password dialogs. More than one monitor is not needed yet. Zan's answers on #136: the first apps are **a browser with a separate profile, the file manager, a text editor and settings apps**. Deletes and settings changes still need approval. The exact desktop-file IDs are in hard requirement 3. **Chords** (Zan, 2026-12-21): **hold Super+Alt+V to talk** and **Super+Shift+Escape to stop**. Neither is bound by Omarchy's defaults or on the owner's desktop (`hyprctl binds -j`). They replace the first picks on #136, Super+Alt+Space and Super+Escape, which are Omarchy's Apps and System menu binds. No Omarchy bind is replaced, and Omarchy's own dictation (Alt+Space, or hold Right Alt) is left as it is. Assumed ⚠️, not asked: the **desktop goes first** (CO7), because its 16 GB GPU fits an 8–9B vision model and the laptop's 6 GiB does not leave room for one beside a game or chat | Opensky or Freefall running beside Rook: a second app with its own stop, approvals and sign-in. Opensky also reuses the Codex sign-in, which P-D6 forbids. On Hyprland, Freefall can act only through AT-SPI; it cannot click or type at coordinates, because its Wayland input needs the RemoteDesktop portal. A cloud model seeing the screen: answer 1. A wake word: answer 3. Acting on any window: answer 4, and the 2026-12-16 incident (Safety) |
 | P-D24 | How Rook reaches the screen | **computer-use-linux** (MIT, Rust, by agent-sh), pinned and built from source. Rook runs it as a child process (P-D10) inside R6b's sandbox and in its own systemd scope. It is reached only through Rook's computer gate (CO3), with its Hyprland background mode on and its uinput pointer, `ydotool`, shell and code tools off. OpenCode plans with a local vision model (P-D5) | Rook's own capture and input code: it would rebuild AT-SPI trees, window targeting and the overlay. Clones that write to `/dev/uinput` or read `/dev/input` (Open Skydive needs the `input` group): global input is how keys reach a game. The RemoteDesktop portal: `xdg-desktop-portal-hyprland` 1.4.1 does not offer it, and a grant reaches every window. Embedding the crate as a library in Rook: the server would then run with Rook's rights, outside the sandbox |
+| P-D25 | Default text editor (owner, 2026-12-21; Zan's answers of the same day in PR #146) | **Sublime Text** (`sublime-text-4`) is the editor wherever there is a display, on every PC, in place of Neovim; **`nano`** is the editor where there is none (SSH, TTY, the headless profile). Nothing under `/usr/share/omarchy` is edited, and every override fails safe: if its file is missing, Omarchy's behaviour comes back. (1) **Omarchy's own choice**: the `editor` row of `apps/default-apps.conf` runs `omarchy-default-editor sublime_text`, which stores `subl` in `~/.local/state/omarchy/defaults/editor`, so `omarchy-launch-editor`, Super+Shift+N, Setup > Config and the Notes extension open Sublime Text. `default-app apply` runs it only when `pacman -Q sublime-text-4` succeeds, because the command otherwise opens a terminal to install the package. (2) **Text-file handlers**: that row points all 28 text types at `sublime_text.desktop` through `xdg-mime`: its own 16 plus the 12 that Omarchy's `default/applications/mimeapps.list` puts on `nvim.desktop` and the row lacked (`text/english`, `text/x-makefile`, `text/x-c++hdr`, `text/x-java`, `text/x-moc`, `text/x-pascal`, `text/x-tcl`, `text/x-tex`, `text/x-c`, `text/x-c++`, `application/xml`, `text/xml`). (3) **`EDITOR` and `VISUAL` in the desktop session**: a Zanmarchy-owned `~/.config/uwsm/env.d/50-zanmarchy-editor` exports both as `subl -w`. uwsm's `prepare-env.sh` sources the user's `env.d` after Omarchy's `10-omarchy` (in `/usr/share/uwsm/env.d`), so it wins without touching `~/.config/uwsm/default`, the user's own file. `-w` waits for the tab to close, which `git commit`, `crontab -e` and `sudoedit` need. (4) **Bash, and logins with no display**: a Zanmarchy-owned `~/.config/bash/zanmarchy/editor.bash`, sourced by one marked line in `~/.bashrc` after Omarchy's `rc` line (the P-D8 pattern), decides there is **no display** when `SSH_CONNECTION` or `SSH_TTY` is set (so `ssh -X` and `-Y`, which set `DISPLAY`, still count as SSH) or when neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. With a display and `subl` present it sets `EDITOR`, `VISUAL` and `SUDO_EDITOR` to `subl -w`, and the no-wait editor to `subl`; with no display and `nano` present it sets all of them to `nano`; otherwise it leaves Omarchy's value. It also covers Omarchy's hard-coded Neovim and the commands that read `$EDITOR`: `n()` is redefined: with arguments it opens them in the no-wait editor; with none it opens the folder in Sublime Text (`subl .`), or, with no display, lists the folder (`ls -A`) and asks for a file name to open in `nano`, opening nothing on an empty answer, because `nano` cannot open a folder. `tds` and `hds` are rewritten at load time from `declare -f`, replacing their literal `nvim .` with `n`, so their pane gets the same behaviour; if the text is not found, the function is left as Omarchy's and `zanmarchy verify` reports it. `tdl` and `hdl` send `$EDITOR .` to a pane, which would block on `subl -w` and fail in `nano`, so the file wraps them to send `n` instead. `eff` (`$EDITOR "$(ff)"`) is redefined to use the no-wait editor, so it returns at once on the desktop as it did before; with no display it opens `nano`, which waits as any terminal editor does. Known limits: a shell keeps the `EDITOR` it started with, so a shell started on the desktop and reached later over SSH (an old tmux pane) opens `git commit` on the desktop and waits there; new tmux panes in a session attached over SSH get the SSH values through tmux's default `update-environment`. Until A13 installs `nano`, a TTY or SSH login keeps Omarchy's `omarchy-launch-editor --inline`, which starts `subl` detached with no display and fails at once instead of hanging. **Packages**: `sublime-text-4` comes from Omarchy's pacman repository and `nano` from Arch's, so both installs need sudo and are owner steps (A13); `nano` is not installed on this PC today. **Licence**: Sublime Text stays on the evaluation copy (owner); it is proprietary, free to evaluate with no time limit, and unregistered copies show a purchase reminder now and then. Neovim is not uninstalled (decision 20) | Keeping Omarchy's `EDITOR="omarchy-launch-editor --inline"`: with Sublime Text chosen it starts `subl` detached and returns at once, so `git commit` sees an unchanged message and aborts. Editing `/usr/share/omarchy`: Omarchy updates overwrite it. Writing `~/.config/uwsm/default`: it is the user's own file. Copying Omarchy's `tds`/`hds` bodies: they would drift from Omarchy's on update. Neovim without a display: the owner chose `nano`. Buying a licence: the owner keeps the evaluation copy |
 
 ## What exists today
 
@@ -402,7 +404,13 @@ keys, the Forgejo token, `~/.config/omarchy/agent-local/`, the `claude` and
 `codex` credentials and every
 other token. The apps module also installs the `bin/` helpers and the default-apps
 mapping (`apps/default-apps.conf` to `~/.config/default-apps/apps.conf`)
-before the Hyprland files that call them (A12 blocks A19). `bin/apps-sync`
+before the Hyprland files that call them (A12 blocks A19). The default
+text editor is Sublime Text, and `nano` where there is no display (P-D25):
+A12 sets Omarchy's own editor choice and all 28 text-file handlers from that
+mapping, installs a Zanmarchy-owned `~/.config/uwsm/env.d/50-zanmarchy-editor`
+with `EDITOR` and `VISUAL` set to `subl -w`, and a Zanmarchy-owned bash file
+that picks `nano` without a display and covers Omarchy's hard-coded `nvim`
+in `n()`, `tds` and `hds`; A13 installs `sublime-text-4` and `nano`. `bin/apps-sync`
 stays only until A13 replaces it, and F1 first makes it refuse an empty list
 and never remove anything. Apply never uses sudo, so the stability module
 turns `maintenance/install`'s sudo steps into owner commands (A9). Every
@@ -1173,6 +1181,14 @@ does not run them.
   `allow_input_capture` fires in a nested Hyprland while an app blocks
   shortcuts or captures input. The options exist in Hyprland 0.56.2's Lua stubs
   but have not been run (CO5).
+- That the editor overrides work in a real session (P-D25). uwsm's manual
+  and its `prepare-env.sh` source the user's `env.d` after Omarchy's, but
+  nothing was run and it takes a new login to see. Not tried: `subl -w` with
+  `git commit`, `sudoedit` or `crontab -e`; the `tds`/`hds` rewrite and the
+  `tdl`/`hdl` wrappers inside tmux and herdr (whether `herdr pane run`
+  starts an interactive shell where `n` exists); `nano` over SSH, with and
+  without `-X`. A12's tests cover the bash file in a fake HOME with and
+  without `WAYLAND_DISPLAY`, `DISPLAY`, `SSH_CONNECTION` and `SSH_TTY`.
 
 ## Open threads
 
@@ -1324,6 +1340,24 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 
 ## Iteration log
 
+- **2026-12-21, default editor** — Zan decided that Sublime Text is the
+  default text editor everywhere, in place of Neovim (decision 24, P-D25).
+  The work joins A12 (#22): Omarchy's editor choice, the text-file handlers
+  and a uwsm `env.d` file setting `EDITOR` and `VISUAL` to `subl -w`. A13
+  (#47) installs the package. No new issue; 125 issues.
+  Review of PR #146 (comment 6397) and Zan's answers: SSH, TTY and headless
+  logins use `nano`, and Sublime Text stays on the evaluation copy. The
+  fixes: all 28 text types, not 16; bash overrides for Omarchy's hard-coded
+  `nvim` in `n()`, `tds` and `hds`; `tdl` and `hdl` get the editor without
+  `-w`; P-D25 now names the row's `omarchy-default-editor sublime_text` and
+  its `pacman -Q` check; `visudo` left out of the `-w` list, since `sudo`
+  drops `EDITOR` and root cannot open the owner's display. Open thread 3 is
+  answered and removed.
+  Recheck (comment 6405): SSH counts as no display even with `ssh -X`; `n`
+  with no arguments, `tds` and `hds` never run `nano .` (they list the
+  folder and ask for a file); `eff` uses the editor that does not wait; the
+  known limits are written down. Merged `main` (#145); this decision is
+  P-D25, after #145's P-D23 and P-D24.
 - **2026-12-21, review of PR #145** — The review found these, and they are
   fixed:
   - Hyprland 0.56.2 cannot run headless, so CO1 nests Hyprland inside a
