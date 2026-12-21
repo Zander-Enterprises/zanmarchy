@@ -35,6 +35,9 @@ zm() {
   sandboxed env -i "${env[@]}" "$REPO/bin/zanmarchy" "$@" >"$work/out" 2>"$work/err"
   rc=$? out=$(<"$work/out") err=$(<"$work/err")
 }
+source "$REPO/tests/checkout.sh"
+copy_checkout "$REPO" "$work/checkout" || exit 1
+REPO=$work/checkout
 sandboxed() {
   bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /home \
     --ro-bind "$REPO" "$REPO" --ro-bind "$work" "$work" --bind "$fake" "$fake" \
@@ -110,22 +113,22 @@ touch "$work/skel/.config/seeded/f" "$work/shipped/shipped/f"
 manifest() { printf '%s\n' "${@:2}" >"$work/repo/config/apply.d/$1"; }
 json() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1" <<<"$out" 2>&1; }
 
-# --- doctor on this checkout, which has no manifests yet
-before=$(snapshot) status=$(git -C "$REPO" status --porcelain)
-zm doctor
-check "doctor: no manifests is not an error" 0 "$rc"
-has "doctor: says there are no manifests" "no manifests" "$out"
+# --- doctor on this checkout
+before=$(snapshot) status=$(git -C "$work/checkout" status --porcelain)
+zm ZANMARCHY_REPO="$work/checkout" doctor
+check "doctor: succeeds on this checkout" 0 "$rc"
+has "doctor: lists the profiles manifest" "config/apply.d/profiles" "$out"
 has "doctor: reads omarchy-version" "Omarchy 9.9.9" "$out"
 check "doctor: nothing on stderr" "" "$err"
-zm doctor --json
+zm ZANMARCHY_REPO="$work/checkout" doctor --json
 check "doctor --json: exit code" 0 "$rc"
 check "doctor --json: parses, with a schema_version" "1 doctor True" "$(json 'd["schema_version"], d["command"], d["ok"]' | tr -d "(),'")"
 check "doctor --json: the envelope's fields" "command data errors ok schema_version" "$(json '" ".join(sorted(d))')"
 check "doctor --json: the version" "9.9.9" "$(json 'd["data"]["omarchy_version"]')"
 check "doctor: wrote nothing in the fake HOME" "$before" "$(snapshot)"
-check "doctor: changed nothing in the checkout" "$status" "$(git -C "$REPO" status --porcelain)"
+check "doctor: changed nothing in the checkout" "$status" "$(git -C "$work/checkout" status --porcelain)"
 
-zm PATH="$work/broken:/usr/bin" doctor --json
+zm ZANMARCHY_REPO="$work/checkout" PATH="$work/broken:/usr/bin" doctor --json
 check "doctor: no Omarchy version is a warning, not a failure" "0 True warn None" \
   "$(echo "$rc" "$(json 'd["ok"], d["data"]["checks"][1]["status"], d["data"]["omarchy_version"]' | tr -d "(),'")")"
 

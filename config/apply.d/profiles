@@ -1,0 +1,4 @@
+seed | config/omarchy/shell.toml | ~/.config/omarchy/shell.toml | 0644 | copy | laptop,desktop
+seed | config/alacritty/alacritty.toml | ~/.config/alacritty/alacritty.toml | 0644 | copy | laptop,desktop
+seed | config/ghostty/config | ~/.config/ghostty/config | 0644 | copy | laptop,desktop
+seed | config/foot/foot.ini | ~/.config/foot/foot.ini | 0644 | copy | laptop,desktop

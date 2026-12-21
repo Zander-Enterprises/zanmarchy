@@ -1,0 +1,159 @@
+#!/bin/bash
+# Only the fixture tree is writable. Hide the real session and home.
+set -euo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+work=$(mktemp -d -p /tmp)
+trap 'rm -rf "$work"' EXIT
+fake=$work/fake
+mkdir -p "$fake"/{home,tmp,run,bin}
+source "$REPO/tests/checkout.sh"
+# The copy takes tracked files and new files in code folders, never a stray private file.
+mkdir -p "$work/scratch/lib" && git -C "$work/scratch" init -q
+echo tracked >"$work/scratch/README.md" && git -C "$work/scratch" add README.md
+echo new >"$work/scratch/lib/new.sh"
+echo 'TOKEN=secret' >"$work/scratch/.env"
+echo note >"$work/scratch/notes.txt"
+copy_checkout "$work/scratch" "$work/scratch-copy" || { echo "FAIL  copy_checkout on a scratch repo"; exit 1; }
+for f in README.md lib/new.sh; do
+  [[ -f $work/scratch-copy/$f ]] && echo "ok    copy takes $f" || { echo "FAIL  copy misses $f"; exit 1; }
+done
+for f in .env notes.txt; do
+  [[ ! -e $work/scratch-copy/$f ]] && echo "ok    copy leaves out a stray $f" || { echo "FAIL  copy took a stray $f"; exit 1; }
+done
+rm -rf "$work/scratch" "$work/scratch-copy"
+copy_checkout "$REPO" "$work/checkout" || exit 1
+REPO=$work/checkout
+sandboxed() {
+  bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /home \
+    --ro-bind "$REPO" "$REPO" --ro-bind "$work" "$work" --bind "$fake" "$fake" \
+    --unshare-all --die-with-parent "$@"
+}
+
+sandboxed env -i HOME="$fake/home" XDG_CONFIG_HOME="$fake/home/.config" XDG_RUNTIME_DIR="$fake/run" \
+  XDG_DATA_HOME="$fake/home/.local/share" XDG_STATE_HOME="$fake/home/.local/state" XDG_CACHE_HOME="$fake/home/.cache" \
+  TMPDIR="$fake/tmp" PATH="$fake/bin:/usr/bin" ZANMARCHY_SYSFS="$fake/sys" ZANMARCHY_SESSION_DIR="$fake/share" \
+  bash -euo pipefail -s -- "$REPO" "$work" <<'TEST'
+repo=$1 work=$2
+check() {
+  if [[ $2 == "$3" ]]; then echo "ok    $1"
+  else echo "FAIL  $1: expected [$2], got [$3]"; exit 1; fi
+}
+source "$repo/lib/zanmarchy/profile.sh"
+zm() { "$repo/bin/zanmarchy" profile "$@"; }
+for cmd in bash dirname readlink grep mkdir mv rm ln touch chmod iconv python3; do
+  ln -s "$(type -P "$cmd")" "$work/fake/bin/$cmd"
+done
+export PATH=$work/fake/bin
+for helper in omarchy-battery-present omarchy-hw-touchpad omarchy-hw-nvidia; do
+  if type -P "$helper"; then echo "FAIL  unexpected helper: $helper"; exit 1; fi
+done
+sys=$ZANMARCHY_SYSFS/class
+mkdir -p "$sys"/{drm/card0/device,input/input0,power_supply/main} "$XDG_CONFIG_HOME/zanmarchy"
+echo 0x8086 >"$sys/drm/card0/device/vendor"
+echo TouchPad >"$sys/input/input0/name"
+out=$(zm)
+check 'GPU alone is headless' 'Profile: headless' "${out%%$'\n'*}"
+grep -Fq 'GPU: Intel' <<<"$out"
+grep -Fq 'touchpad: yes' <<<"$out"
+
+mkdir "$sys/drm/card0-eDP-1"
+echo disconnected >"$sys/drm/card0-eDP-1/status"
+out=$(zm)
+check 'connector without a session' 'Profile: headless' "${out%%$'\n'*}"
+grep -Fq 'DRM connector: yes' <<<"$out"
+mkdir -p "$ZANMARCHY_SESSION_DIR/wayland-sessions"
+session=$ZANMARCHY_SESSION_DIR/wayland-sessions/test.desktop
+touch "$session"
+out=$(zm)
+check 'disconnected monitor' 'Profile: desktop' "${out%%$'\n'*}"
+echo Battery >"$sys/power_supply/main/type"
+echo Device >"$sys/power_supply/main/scope"
+out=$(zm)
+check 'peripheral battery' 'Profile: desktop' "${out%%$'\n'*}"
+echo System >"$sys/power_supply/main/scope"
+out=$(zm)
+check 'closed lid without helpers' 'Profile: laptop' "${out%%$'\n'*}"
+check 'engine hook detects laptop' laptop "$(zm_detect_profile)"
+override=$XDG_CONFIG_HOME/zanmarchy/profile
+echo headless >"$override"
+check 'engine hook respects override' headless "$(zm_detect_profile)"
+zm --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["schema_version"] == 1 and d["command"] == "profile" and d["ok"]
+assert d["data"]["profile"] == "headless"
+assert any("override" in r and "laptop" in r for r in d["data"]["reasons"])'
+echo 'ok    machine override and JSON reasons'
+echo desktop >>"$override"
+if zm --json; then exit 1; fi
+if zm_detect_profile >"$HOME/out" 2>"$HOME/err"; then exit 1; fi
+[[ ! -s $HOME/out ]]
+grep -Fq 'profile' "$HOME/err"
+echo 'ok    bad override fails CLI and engine hook'
+echo desktop >"$HOME/role"
+rm "$override"
+ln -s "$HOME/role" "$override"
+if zm; then exit 1; fi
+echo 'ok    symlink override rejected'
+rm "$override" "$session"
+mv "$sys/drm/card0-eDP-1" "$HOME/connector"
+out=$(zm)
+check 'no display wins over battery' 'Profile: headless' "${out%%$'\n'*}"
+touch "$session"
+echo 0 >"$sys/power_supply/main/present"
+out=$(zm)
+check 'installed session, absent battery' 'Profile: desktop' "${out%%$'\n'*}"
+for helper in omarchy-battery-present omarchy-hw-touchpad omarchy-hw-nvidia; do
+  printf '#!/bin/bash\necho noise\n' >"$work/fake/bin/$helper"
+  chmod +x "$work/fake/bin/$helper"
+done
+rm "$sys/input/input0/name"
+out=$(zm)
+check 'helpers on PATH' 'Profile: laptop' "${out%%$'\n'*}"
+grep -Fq 'touchpad: yes' <<<"$out"
+grep -Fq 'GPU: NVIDIA' <<<"$out"
+
+# Detection is finished. Git and its subprocesses need the system tools.
+export PATH=$PATH:/usr/bin
+source "$repo/lib/zanmarchy/common.sh"
+shopt -s extglob
+headless_safe() {
+  local file dest profiles
+  for file in "${ZM_FILES[@]}"; do
+    dest=${file#*|}
+    profiles=${ZM_ENTRIES[${file%%|*}]##*|}
+    zm_entry_profiles "$profiles" | grep -qx headless || continue
+    case "$dest/" in
+      '~/.config/'@(hypr|omarchy|quickshell|alacritty|ghostty|foot|kitty|wayland|xdg-desktop-portal|uwsm)/*|\
+      '~/.local/share/'@(applications|wayland|wayland-sessions|xdg-desktop-portal|uwsm)/*)
+        echo "headless selects desktop file: $dest"
+        return 1 ;;
+    esac
+  done
+  return 0
+}
+
+zm_load_never_list "$repo"
+zm_read_manifests "$repo"
+check 'valid manifests' '' "${ZM_ERRORS[*]}"
+[[ ${ZM_ENTRIES[*]} == *config/apply.d/profiles:* ]]
+headless_safe
+echo 'ok    headless excludes desktop files'
+
+fixture=$work/fake/repo
+mkdir -p "$fixture/config/apply.d"
+cp "$repo/config/apply.d/never-manage.list" "$fixture/config/apply.d/"
+touch "$fixture/example"
+echo 'seed | example | ~/.config/example/settings | 0644 | copy | headless' >"$fixture/config/apply.d/example"
+git -C "$fixture" init -q
+git -C "$fixture" add -A
+zm_load_never_list "$fixture"
+zm_read_manifests "$fixture"
+check 'valid fixture' '' "${ZM_ERRORS[*]}"
+headless_safe
+echo 'seed | example | ~/.config/hypr/example.conf | 0644 | copy | headless' >>"$fixture/config/apply.d/example"
+zm_read_manifests "$fixture"
+check "valid Hyprland fixture" "" "${ZM_ERRORS[*]}"
+if headless_safe; then echo 'FAIL  accepted headless Hyprland file'; exit 1; fi
+echo 'ok    rejected headless Hyprland file'
+TEST

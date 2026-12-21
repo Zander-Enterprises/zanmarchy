@@ -12,6 +12,8 @@ if [[ ! -r $lib ]]; then
 fi
 # shellcheck source=../lib/zanmarchy/common.sh
 source "$lib"
+# shellcheck source=../lib/zanmarchy/profile.sh
+source "$here/../lib/zanmarchy/profile.sh"
 
 usage() {
   cat <<'EOF'
@@ -19,6 +21,7 @@ Usage: zanmarchy <command> [--json]
 
 Commands:
   doctor    Check that zanmarchy can run here. Reports; changes nothing.
+  profile   Show the resolved profile and reasons.
   help      Show this help.
 
   plan, apply, verify, rollback, apps, update, models and storage are not
@@ -85,7 +88,7 @@ doctor() {
     elif ((manifests == 0)); then
       checks+=("manifests|ok|no manifests in config/apply.d yet")
     else
-      checks+=("manifests|ok|$entries entries in $manifests manifests")
+      checks+=("manifests|ok|$entries entries in $manifests manifests (${ZM_MANIFESTS[*]})")
     fi
   fi
 
@@ -113,10 +116,14 @@ doctor() {
 
 case $command in
   doctor) doctor ;;
+  profile)
+    ((${#args[@]} == 0)) || usage_error "profile takes no arguments"
+    zm_profile "$json"
+    ;;
   help)
     ((${#args[@]} == 0)) || usage_error "help takes no arguments"
     if ((json)); then
-      zm_envelope help true "{\"commands\":[\"doctor\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
+      zm_envelope help true "{\"commands\":[\"doctor\",\"profile\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
     else
       usage
     fi
