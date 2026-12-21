@@ -1,22 +1,30 @@
 #!/bin/bash
 # Check that rook/verify fails when any one of its five checks fails, with
-# stand-ins for node, npm and cargo. Builds nothing.
+# stand-ins for node, npm, cargo and tests/walled. Builds nothing.
+# It starts rook/verify and the stand-ins, so it runs walled off (tests/pidns.sh).
 
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+
 work=$(mktemp -d)
 [[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
 trap 'rm -rf "${work:?}"' EXIT
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 
-mkdir -p "$work"/{bin,rook/app}
+mkdir -p "$work"/{bin,rook/app,tests}
 cp "$REPO/rook/verify" "$work/rook/"
+cp "$REPO/tests/pidns.sh" "$work/tests/"
 cp "$REPO"/rook/app/{.node-version,rust-toolchain.toml,package.json,package-lock.json} "$work/rook/app/"
+touch -d "1 hour ago" "$work"/rook/app/package{,-lock}.json
 node=v$(<"$work/rook/app/.node-version")
 rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$work/rook/app/rust-toolchain.toml")
 
 # Each stand-in records its call and fails when the call starts with $BREAK.
+# npm ci leaves the installed-packages stamp, as the real one does.
 cat >"$work/bin/stand-in" <<'STUB'
 #!/bin/bash
 call="${0##*/} $*"
@@ -25,11 +33,17 @@ case $call in
   "cargo --version") echo "cargo $RUST (stand-in)"; exit ;;
 esac
 echo "$call" >>"$CALLS"
-[[ -z $BREAK || $call != "$BREAK"* ]]
+[[ -n $BREAK && $call == "$BREAK"* ]] && exit 1
+if [[ $call == "npm ci" ]]; then mkdir -p node_modules && touch node_modules/.package-lock.json; fi
+exit 0
 STUB
 # Runs the command without fetching the pinned Node, so nothing is downloaded.
 printf '#!/bin/bash\nshift 3\nexec "$@"\n' >"$work/bin/mise"
-chmod +x "$work"/bin/*
+# The real tests/walled is proved by `tests/walled --check`; this one records
+# that verify went through it. The test is already walled, so verify's own
+# pidns_require passes.
+printf '#!/bin/bash\necho "walled ${1##*/}" >>"$CALLS"\nZANMARCHY_WALLED=1 exec "$@"\n' >"$work/tests/walled"
+chmod +x "$work"/bin/* "$work/tests/walled"
 for tool in node npm cargo; do ln -s stand-in "$work/bin/$tool"; done
 
 # verify <call to break> [node version] [rust version]
@@ -39,31 +53,49 @@ verify() {
     "$work/rook/verify" >"$work/out" 2>&1
   echo $?
 }
+installed=$work/rook/app/node_modules/.package-lock.json
+fresh() { rm -f "$installed"; }
 
+fresh
 check "all five pass: passes" 0 "$(verify "")"
-check "installs the locked packages, then runs five checks" 6 "$(wc -l <"$work/calls")"
+check "installs, fetches, walls itself, then runs five checks" 8 "$(wc -l <"$work/calls")"
+check "goes through tests/walled after npm ci and cargo fetch" "npm ci|cargo fetch --locked|walled verify" \
+  "$(head -n3 "$work/calls" | paste -sd'|')"
 for call in "cargo fmt" "cargo clippy" "cargo test" "npm run check" "npm test"; do
+  fresh
   check "$call fails: fails" 1 "$(verify "$call")"
-  check "$call fails: still runs the rest" 6 "$(wc -l <"$work/calls")"
+  check "$call fails: still runs the rest" 8 "$(wc -l <"$work/calls")"
 done
 
 # With packages already installed, reinstall only when a package file is newer.
 # npm ci is what notices that package.json and the lockfile disagree.
-mkdir "$work/rook/app/node_modules"
-installed=$work/rook/app/node_modules/.package-lock.json
 touch "$installed"
-touch -d "1 hour ago" "$work"/rook/app/package{,-lock}.json
 check "packages up to date: passes" 0 "$(verify "")"
-check "packages up to date: does not reinstall" 5 "$(wc -l <"$work/calls")"
+check "packages up to date: does not reinstall" 7 "$(wc -l <"$work/calls")"
 for file in package.json package-lock.json; do
   touch -d "1 hour ago" "$work"/rook/app/package{,-lock}.json
   touch -d "1 hour" "$work/rook/app/$file"
   check "$file changed and npm ci refuses it: stops" 2 "$(verify "npm ci")"
 done
+touch -d "1 hour ago" "$work"/rook/app/package{,-lock}.json
 
-rm "$installed"
+fresh
 check "npm ci fails: stops" 2 "$(verify "npm ci")"
+check "npm ci fails: never walls or tests" 1 "$(wc -l <"$work/calls")"
+check "cargo fetch fails: stops" 2 "$(verify "cargo fetch")"
+check "cargo fetch fails: never walls or tests" "cargo fetch --locked" "$(tail -n1 "$work/calls")"
 check "wrong Node: stops" 2 "$(verify "" v1.0.0)"
 check "wrong Rust: stops" 2 "$(verify "" "$node" 1.0.0)"
 check "wrong tools: runs no check" 0 "$(wc -l <"$work/calls")"
+
+# Started walled (tests/walled rook/verify): no network, so no npm ci or fetch.
+walled_verify() { ZANMARCHY_WALLED=1 verify "$@"; }
+fresh
+check "walled, packages missing: stops" 2 "$(walled_verify "")"
+check "walled, packages missing: no npm ci" 0 "$(wc -l <"$work/calls")"
+check "walled, packages missing: says what to run" 1 "$(grep -c 'Run `npm ci` in rook/app' "$work/out")"
+touch "$installed"
+check "walled, packages installed: passes" 0 "$(walled_verify "")"
+check "walled: runs the five checks only" "cargo fmt --all --check" "$(head -n1 "$work/calls")"
+check "walled: five calls" 5 "$(wc -l <"$work/calls")"
 exit $failed

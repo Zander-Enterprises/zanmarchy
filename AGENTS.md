@@ -15,6 +15,10 @@
   can reach the desktop. That wall is the protection. Inside it, kill
   only PIDs you started, checked with `pid_ok`, never by name or pattern, and
   write every variable in an `rm -r` path as `${x:?}`.
+- Compiled tests can't call `pidns_enter`: run `cargo test`, test binaries,
+  `rook/verify`, vitest and any other command that starts processes through
+  `tests/walled <command>`, which wraps it in the same wall. Prove a new wall
+  with `tests/walled --check` before trusting it.
 - `tests/no-wide-kills` is a second line of defence, not the guard: it catches
   known patterns (wide kills, session and input commands, unguarded deletes,
   unwalled tests) but can't see through `eval` or a command built at run time.

@@ -1,0 +1,130 @@
+#!/bin/bash
+# Runs one command inside tests/pidns.sh's wall.
+#
+#   tests/walled <command> [args...]    e.g. tests/walled rook/verify
+#   tests/walled --check                prove the wall, run nothing else
+#   WALLED_HOST_PID=$(pgrep -xo Hyprland) tests/walled --check
+#                                       ... and that this PID is out of reach
+#
+# On 2026-12-21 a Rook test binary run by `cargo test` outside the wall
+# signalled the wrong process group and every process the owner had was
+# killed. Anything that starts or signals processes (cargo test, test
+# binaries, rook/verify, vitest, tests/*) runs through this, and
+# session-guard refuses it on the live desktop otherwise.
+#
+# Inside: PID 1 of its own PID, mount, network and IPC namespaces, no session
+# variables, sockets or devices, every host file read-only (the real HOME
+# included), a private /tmp and a fake HOME (/tmp/home). The only writable
+# folders besides those are this checkout's build output:
+#   rook/app/target  rook/app/src-tauri/target  rook/app/src-tauri/gen
+#   rook/app/node_modules
+# Rust (rustup, cargo's registry) and mise's Node are read from the real HOME,
+# read-only. There is no network: cargo runs offline, so the crates must be
+# fetched (and `npm ci` run) beforehand, outside the wall.
+#
+# The command runs as a child of this script, which stays PID 1 and reaps
+# whatever it leaves; all of it dies when the command ends. Exits with the
+# command's status, or 1 if the wall can't be made (nothing is run then).
+
+set -uo pipefail
+self=$(readlink -f "${BASH_SOURCE[0]}")
+repo=$(dirname "$(dirname "$self")")
+# A broken or missing pidns.sh must never mean running unwalled.
+# shellcheck source=pidns.sh
+if ! source "$repo/tests/pidns.sh" || ! declare -F pidns_enter pidns_require pid_ok >/dev/null ||
+  [[ -z ${_PIDNS_WALL:-} ]]; then
+  echo "FAIL  tests/walled: tests/pidns.sh did not load; nothing was started" >&2
+  exit 1
+fi
+
+BUILD_OUTPUT=(rook/app/target rook/app/src-tauri/target rook/app/src-tauri/gen rook/app/node_modules)
+
+if [[ ${ZANMARCHY_PIDNS:-} != 1 ]]; then
+  if (($# == 0)); then
+    echo "usage: tests/walled <command> [args...]   or   tests/walled --check" >&2
+    exit 2
+  fi
+  # The writable list is fixed here, never taken from the environment. A link
+  # anywhere in a build folder's path (rook, rook/app, src-tauri, the folder
+  # itself) could point outside the checkout, so it stops everything.
+  if [[ -d $repo/rook/app ]]; then
+    for dir in "${BUILD_OUTPUT[@]}"; do
+      if [[ $(realpath -m -- "$repo/$dir") != "$repo/$dir" ]]; then
+        echo "FAIL  tests/walled: $repo/$dir has a link in its path; nothing was started" >&2
+        exit 1
+      fi
+      mkdir -p -- "$repo/$dir" || exit 1
+      if [[ $(realpath -e -- "$repo/$dir") != "$repo/$dir" ]]; then
+        echo "FAIL  tests/walled: $repo/$dir resolves elsewhere; nothing was started" >&2
+        exit 1
+      fi
+      PIDNS_WRITABLE+=("$repo/$dir")
+    done
+  fi
+  # The toolchains stay where they are, read-only; the fake HOME can't see them.
+  home=$(_pidns_home)
+  [[ -z ${CARGO_HOME:-} && -d $home/.cargo ]] && export CARGO_HOME=$home/.cargo
+  [[ -z ${RUSTUP_HOME:-} && -d $home/.rustup ]] && export RUSTUP_HOME=$home/.rustup
+  [[ -z ${MISE_DATA_DIR:-} && -d $home/.local/share/mise ]] && export MISE_DATA_DIR=$home/.local/share/mise
+  # Its working folder is entered again inside, through the new mounts; one
+  # under /tmp is bound back read-only.
+  export ZANMARCHY_WALLED_CWD=$PWD
+  PIDNS_KEEP=$PWD
+fi
+pidns_enter "$self" "$@"
+# pidns_enter returns only inside the wall; check again before running anything.
+[[ $$ == 1 ]] || { echo "FAIL  tests/walled: not PID 1 of a namespace; nothing was started" >&2; exit 1; }
+pidns_require
+
+cd -- "${ZANMARCHY_WALLED_CWD:-/}" 2>/dev/null || cd / || exit 1
+unset ZANMARCHY_WALLED_CWD
+
+# The probe for --check: reads only. Prints one line per fact, then fails if
+# any fact shows the desktop is in reach.
+probe() {
+  local fails=0 n home
+  home=$(_pidns_home)
+  say() { if [[ $2 == ok ]]; then echo "ok    $1"; else echo "FAIL  $1"; fails=1; fi; }
+  n=$(pgrep -c . 2>/dev/null)
+  echo "      processes visible: $n"
+  ((n <= 8)) && say "only a handful of processes visible" ok || say "only a handful of processes visible" no
+  pgrep -x Hyprland >/dev/null && say "no Hyprland visible" no || say "no Hyprland visible" ok
+  # kill -0 sends no signal: it only asks whether that PID can be reached.
+  if pid_ok "${WALLED_HOST_PID:-}" && kill -0 "$WALLED_HOST_PID" 2>/dev/null; then
+    say "Hyprland's host PID $WALLED_HOST_PID out of reach" no
+  elif [[ -n ${WALLED_HOST_PID:-} ]]; then
+    say "Hyprland's host PID $WALLED_HOST_PID out of reach" ok
+  else
+    echo "skip  Hyprland's host PID: not tested (run as WALLED_HOST_PID=\$(pgrep -xo Hyprland) tests/walled --check)"
+  fi
+  if [[ $PWD == /tmp/?* ]]; then
+    # find's -type trusts the folder entry; stat each name so a covered socket
+    # (now /dev/null) isn't counted.
+    n=0
+    while IFS= read -r -d "" p; do [[ -S $p ]] && n=$((n + 1)); done < <(find "$PWD" -xdev -print0 2>/dev/null)
+    ((n == 0)) && say "no socket in the kept folder $PWD" ok || say "no socket in the kept folder $PWD ($n found)" no
+  fi
+  [[ $$ == 1 ]] && say "runs as PID 1" ok || say "runs as PID 1" no
+  [[ $HOME != "$home" ]] && say "HOME is not the owner's ($HOME)" ok || say "HOME is not the owner's" no
+  for p in "$home" "$home/.config" "$home/.config/hypr" "$repo" "$repo/tests"; do
+    [[ -e $p ]] || continue
+    [[ -w $p ]] && say "$p read-only" no || say "$p read-only" ok
+  done
+  for p in "${BUILD_OUTPUT[@]}"; do
+    [[ -d $repo/${p%/*} ]] || continue
+    [[ -w $repo/$p ]] && say "$p writable" ok || say "$p writable" no
+  done
+  [[ -w /tmp && -w $HOME ]] && say "private /tmp and HOME writable" ok || say "private /tmp and HOME writable" no
+  [[ -S /run/user/$(id -u)/bus || -n $(compgen -G "/run/user/$(id -u)/wayland-*") ]] &&
+    say "no session bus or Wayland socket" no || say "no session bus or Wayland socket" ok
+  return "$fails"
+}
+
+if [[ ${1:-} == --check ]]; then
+  probe
+  exit
+fi
+unset WALLED_HOST_PID
+export ZANMARCHY_WALLED=1 CARGO_NET_OFFLINE=true npm_config_offline=true npm_config_update_notifier=false
+"$@"
+exit

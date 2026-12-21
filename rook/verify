@@ -2,16 +2,33 @@
 # The one check for Rook: formatting, clippy, Rust tests, svelte-check, vitest.
 # Runs all five even after a failure, and fails if any of them failed.
 # Installs the locked npm packages first if they are missing or out of date.
+#
+# The tests start and signal processes (a Rust test once signalled the wrong
+# process group and logged the owner out), so the checks run inside
+# tests/walled's wall. Run outside it, this installs what needs the network
+# (npm ci, cargo fetch) and then runs itself again through tests/walled.
+# Run as `tests/walled rook/verify` it is walled from the start and has no
+# network: run `npm ci` in rook/app and `cargo fetch --locked` first.
 
 set -uo pipefail
 self=$(readlink -f "${BASH_SOURCE[0]}")
+repo=$(dirname "$(dirname "$self")")
 cd "$(dirname "$self")/app" || exit 2
+walled=
+if [[ ${ZANMARCHY_WALLED:-} == 1 ]]; then
+  # Proves it, rather than trusting the variable: stops unless walled off.
+  # shellcheck source=../tests/pidns.sh
+  source "$repo/tests/pidns.sh" && declare -F pidns_require >/dev/null ||
+    { echo "rook/verify: tests/pidns.sh did not load" >&2; exit 2; }
+  pidns_require
+  walled=1
+fi
 
 want=v$(<.node-version)
 have=$(node --version 2>/dev/null)
 if [[ $have != "$want" ]]; then
   # mise fetches the pinned Node (no sudo), as rustup does the pinned Rust.
-  if [[ -z ${ROOK_VERIFY_MISE:-} ]] && command -v mise >/dev/null; then
+  if [[ -z $walled && -z ${ROOK_VERIFY_MISE:-} ]] && command -v mise >/dev/null; then
     ROOK_VERIFY_MISE=1 exec mise exec "node@${want#v}" -- "$self"
   fi
   echo "rook/verify: needs Node $want, found ${have:-none}. See docs/LOCAL-DEV.md" >&2
@@ -29,7 +46,18 @@ fi
 # to run after a change to either.
 installed=node_modules/.package-lock.json
 if [[ ! $installed -nt package-lock.json || ! $installed -nt package.json ]]; then
+  if [[ -n $walled ]]; then
+    echo "rook/verify: the npm packages are missing or out of date, and the wall has no network." >&2
+    echo "  Run \`npm ci\` in rook/app first (outside the wall), then tests/walled rook/verify." >&2
+    exit 2
+  fi
   npm ci || { echo "rook/verify: npm ci failed" >&2; exit 2; }
+fi
+
+if [[ -z $walled ]]; then
+  # The crates, while there is a network; the wall builds offline.
+  cargo fetch --locked || { echo "rook/verify: cargo fetch failed" >&2; exit 2; }
+  exec "$repo/tests/walled" "$self" "$@"
 fi
 
 failed=()

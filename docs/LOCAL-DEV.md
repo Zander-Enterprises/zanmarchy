@@ -53,7 +53,20 @@ and fails if any of them fails. If your Node is a different version it uses mise
 to run the pinned one.
 
 It first installs the locked npm packages if `package.json` or
-`package-lock.json` changed, and stops if those two disagree.
+`package-lock.json` changed, and stops if those two disagree, and fetches the
+crates. Then it runs itself again inside `tests/walled`, the wall from
+`tests/pidns.sh`: the tests start and signal processes, and one run outside the
+wall once logged the owner out. In there the only writable folders are the
+build output (`rook/app/target`, `rook/app/src-tauri/target`,
+`rook/app/src-tauri/gen`, `rook/app/node_modules`), a private `/tmp` and a fake
+HOME, and there is no network.
+
+Agents run it as `tests/walled rook/verify` (the desktop's guard refuses
+`rook/verify`, `cargo test`, test binaries and unwalled `tests/*` otherwise).
+Walled from the start it has no network, so run `npm ci` in `rook/app` and
+`cargo fetch --locked` first. Run a single test the same way:
+`tests/walled cargo test --locked --manifest-path rook/app/Cargo.toml <name>`.
+`tests/walled --check` proves the wall without running anything.
 
 The tests open no window. Rust tests use Tauri's mock runtime (see
 `src-tauri/src/lib.rs`), and frontend tests use `mockIPC` (see

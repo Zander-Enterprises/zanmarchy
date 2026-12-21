@@ -19,7 +19,11 @@
 #     only); no inherited file descriptor above 2;
 #   - with every host filesystem read-only (the real HOME, ~/.config/hypr,
 #     ~/.bashrc, the checkout, /var/tmp), a private /tmp and a fake HOME
-#     (/tmp/home) as the only writable places;
+#     (/tmp/home) as the only writable places, besides tests/walled's four
+#     build folders of its own checkout (PIDNS_WRITABLE, never taken from the
+#     environment). A script or working folder under /tmp gets its top /tmp
+#     folder back, read-only, with /dev/null over every socket in it. The
+#     owner's privacy-denylist is bound read-only into the fake HOME;
 #   - with a /dev of null, zero, full, random and urandom only: no uinput,
 #     dri, input, hidraw, snd or tty devices.
 #
@@ -36,6 +40,12 @@
 # anything. It never falls back to running unwalled.
 
 # Variables that point at the session it was started from. Cleared inside.
+# Set only by tests/walled, after sourcing this: its build folders, made
+# writable inside, and its caller's folder under /tmp, kept read-only. Reset on
+# load so nothing inherited can set them.
+PIDNS_WRITABLE=()
+PIDNS_KEEP=
+
 ZANMARCHY_SESSION_VARS=(WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_CMD
   SWAYSOCK I3SOCK NIRI_SOCKET DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS
   AT_SPI_BUS_ADDRESS XDG_RUNTIME_DIR XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_TYPE
@@ -143,8 +153,47 @@ if [[ -z $nested ]]; then
   mount -o remount,bind,ro=recursive / || fail "could not make the filesystem read-only"
   # Its own /proc stays writable: user namespaces write their uid maps there.
   mount -o remount,bind,rw /proc || fail "could not keep its /proc writable"
+  # A script in a folder under /tmp (a checkout there), or the folder the caller
+  # works in (ZANMARCHY_PIDNS_KEEP), would vanish under the private /tmp, so
+  # that top folder of /tmp is bound back, read-only, with /dev/null over every
+  # socket in it (a plain bind brings back none of the covers made above).
+  keep=() fd=3
+  for path in "$1" "${ZANMARCHY_PIDNS_KEEP:-}"; do
+    [[ $path == /tmp/?*/* || $path == /tmp/?* ]] || continue
+    top=${path#/tmp/}
+    top=/tmp/${top%%/*}
+    [[ " ${keep[*]} " == *" $top "* ]] && continue
+    eval "exec $fd<\"\$top\"" || fail "could not open $top"
+    keep+=("$top")
+    fd=$((fd + 1))
+  done
   mount -t tmpfs -o mode=1777,nosuid,nodev pidns-wall /tmp || fail "could not give it a /tmp of its own"
+  fd=3
+  for top in "${keep[@]}"; do
+    mkdir -p "$top" && mount --no-canonicalize --bind "/proc/self/fd/$fd" "$top" &&
+      mount -o remount,bind,ro "$top" || fail "could not bring back $top"
+    eval "exec $fd<&-"
+    fd=$((fd + 1))
+    while IFS= read -r -d "" sock; do
+      mount --bind /dev/null "$sock" || fail "could not hide the socket $sock"
+    done < <(find "$top" -xdev -type s -print0 2>/dev/null)
+  done
+  # Build output kept writable (tests/walled only, through PIDNS_WRITABLE).
+  # Only the four build folders of the script s own checkout are accepted, and
+  # only when no part of the path is a link.
+  repo=${1%/tests/*}
+  while IFS= read -r dir; do
+    [[ -n $dir ]] || continue
+    case $dir in
+      "$repo/rook/app/target" | "$repo/rook/app/src-tauri/target" | "$repo/rook/app/src-tauri/gen" | \
+        "$repo/rook/app/node_modules") ;;
+      *) fail "$dir is not a build folder of $repo" ;;
+    esac
+    [[ $(realpath -e -- "$dir" 2>/dev/null) == "$dir" && -d $dir ]] || fail "$dir is a link or is missing"
+    mount --bind "$dir" "$dir" && mount -o remount,bind,rw "$dir" || fail "could not make $dir writable"
+  done <<<"${ZANMARCHY_PIDNS_WRITABLE:-}"
 fi
+unset ZANMARCHY_PIDNS_WRITABLE ZANMARCHY_PIDNS_KEEP
 # A /dev with only null, zero, full, random and urandom: no uinput, dri, input,
 # hidraw, snd or tty. /dev/tty is an empty file nothing can open.
 # Each kept node is opened first and bound back from its descriptor.
@@ -152,7 +201,7 @@ exec 5</dev/null 6</dev/zero 7</dev/full 8</dev/random 9</dev/urandom || fail "c
 mount -t tmpfs -o mode=0755,nosuid,size=1m pidns-wall /dev || fail "could not replace /dev"
 fd=5
 for node in null zero full random urandom; do
-  : >"/dev/$node" && mount --bind "/proc/self/fd/$fd" "/dev/$node" || fail "could not provide /dev/$node"
+  : >"/dev/$node" && mount --no-canonicalize --bind "/proc/self/fd/$fd" "/dev/$node" || fail "could not provide /dev/$node"
   eval "exec $fd<&-"
   fd=$((fd + 1))
 done
@@ -164,9 +213,16 @@ mount -o remount,bind,ro /dev || fail "could not make /dev read-only"
 if [[ -z $nested || ${HOME:-} == "$home" ]]; then
   mkdir -p /tmp/home && export HOME=/tmp/home
   unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+  # tests/privacy-check needs the owner s denylist: only that file, read-only.
+  list=$home/.config/zanmarchy/privacy-denylist
+  if [[ -f $list && ! -e /tmp/home/.config/zanmarchy/privacy-denylist ]]; then
+    mkdir -p /tmp/home/.config/zanmarchy && : >/tmp/home/.config/zanmarchy/privacy-denylist &&
+      mount --bind "$list" /tmp/home/.config/zanmarchy/privacy-denylist &&
+      mount -o remount,bind,ro /tmp/home/.config/zanmarchy/privacy-denylist || fail "could not bring in $list"
+  fi
 fi
 ip link set lo up || fail "loopback did not come up"
-[[ -r $1 ]] || fail "$1 is not visible inside the wall (a script in /tmp can'\''t be walled)"
+[[ -r $1 ]] || fail "$1 is not visible inside the wall"
 exec unshare --user --map-user="$uid" --map-group="$gid" -- /bin/bash "$@"
 '
 
@@ -204,9 +260,13 @@ pidns_enter() {
   sockets=$(awk 'NR > 1 && $8 ~ /^\// { sub(/^([^ ]+ +){7}/, ""); print }' /proc/net/unix 2>/dev/null | sort -u)
   for name in "${ZANMARCHY_SESSION_VARS[@]}"; do clear+=(-u "$name"); done
   # unshare forwards no INT or TERM; --kill-child ends the namespace if unshare dies.
+  # Writable build folders and a kept /tmp folder come only from the shell
+  # variables tests/walled sets after sourcing this, never from the environment.
   exec env "${clear[@]}" ZANMARCHY_PIDNS=1 ZANMARCHY_PIDNS_SOCKETS="$sockets" \
+    ZANMARCHY_PIDNS_WRITABLE="$(((${#PIDNS_WRITABLE[@]})) && printf '%s\n' "${PIDNS_WRITABLE[@]}")" \
+    ZANMARCHY_PIDNS_KEEP="$PIDNS_KEEP" \
     unshare --user --map-root-user --pid --fork --mount-proc --net --ipc --uts --kill-child=KILL -- \
-    /bin/bash -c "$_PIDNS_WALL" pidns-wall "$(id -u)" "$(id -g)" "$(_pidns_home)" "$script" "$@"
+    /bin/bash -c "$_PIDNS_WALL" pidns-wall "$(id -u)" "$(id -g)" "$(_pidns_home)" "$(readlink -f "$script")" "$@"
 }
 
 # True only for a PID that can name one process: digits, more than 1, not this
