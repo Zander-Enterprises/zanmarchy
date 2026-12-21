@@ -1,0 +1,1 @@
+function ConflictRow(name,branch,source){return stack('<h2>'+name+'</h2><pre class="code">'+esc(branch)+'   const gap = 8\n'+esc(source)+'    const gap = 6</pre>'+row(btn('Keep '+esc(branch),'ours')+btn('Keep '+esc(source),'theirs')+btn('Open in editor','editor')+btn('Mark as settled','settle')))}

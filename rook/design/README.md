@@ -54,11 +54,11 @@ finds nothing in this folder.
   sample folders. The component gallery adds the empty state under
   FolderGroup. The search results (v10) and the Storage treemap sample
   (`storage.js`) use other made-up names.
-- **Changed:** the sidebar's Git item has no link yet. It appears 62 times
-  in `Rook.html` and once in `storage.html`, and is marked
-  `aria-disabled="true"`, so nothing in the repository is broken. The only
-  "Open in Git" button was in v1 and was removed with it. G22 (#121) adds
-  the Git screens and points these links at `screens/changes.html`.
+- **Changed:** the sidebar's Git item leads to `screens/changes.html`, the
+  Git screens of G22 (#121). It appears 62 times in `Rook.html` and once in
+  `storage.html`. On its own, #120 left the item without a link
+  (`aria-disabled="true"`). The only "Open in Git" button was in v1 and
+  was removed with it.
 - **Added:** `storage.html`, a page that loads `storage.js` and `storage.css`
   as they came, so the treemap works without the left-out preview. It
   uses the sidebar of frame v34. The Storage and Cleanup frames (v34, v35)
@@ -137,8 +137,6 @@ Not gaps, but worth knowing:
 
 - The main screens come as one `Rook.html`, the format the prompt asked for.
   R5 (#23) cuts the components out of it as planned.
-- The sidebar's Git item has no link until G22 (#121) adds the Git screens
-  (see above).
 - The colours in the Storage treemap are an open point for the owner (see
   above).
 

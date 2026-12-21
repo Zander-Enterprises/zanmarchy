@@ -1,0 +1,101 @@
+#git{font-size:var(--sm)}
+#git :is(section,article,div){min-width:0}
+#git button{cursor:pointer}
+#git :disabled{cursor:not-allowed}
+#git :focus-visible{outline:var(--focus);outline-offset:-2px}
+#git .tools{display:flex;align-items:center;gap:var(--b);flex-wrap:wrap}
+#git .pad{padding:var(--d) var(--e)}
+#git .strip{padding:var(--b) var(--d);border-bottom:var(--line)}
+#git .crumb{margin-right:auto}
+#git .switch{justify-content:flex-start;gap:var(--c);padding:var(--b) var(--c);text-align:left;min-width:17%;border-color:var(--edge);background:var(--surface)}
+#git .switch:hover{border-color:var(--control)}
+#git .switch span{flex:1}
+#git small{display:block;color:var(--secondary);font-size:var(--xs)}
+#git .tab{padding:var(--c);border-radius:0;border-bottom:2px solid transparent;color:var(--secondary)}
+#git .tab[aria-current]{border-color:var(--primary);color:var(--primary);font-weight:600}
+#git .tabs{padding:0 var(--c);border-bottom:var(--line)}
+#git .work{display:grid;grid-template-columns:clamp(280px,29vw,395px) minmax(0,1fr);flex:1;min-height:0}
+#git .column{overflow:auto;min-height:0}
+#git .left{border-right:var(--line);display:flex;flex-direction:column}
+#git .files{overflow:auto;flex:1 0 126px;padding:var(--b)}
+#git .file{display:flex;align-items:center;padding:0 var(--b);gap:var(--b);border-radius:var(--r)}
+#git .file button{display:flex;align-items:center;gap:var(--b);flex:1;text-align:left;min-height:38px;padding:var(--a)}
+#git .file:hover,#git .entry:hover,#git .line:hover{background:var(--soft)}
+#git .file.chosen,#git .entry.chosen{background:var(--hover)}
+#git .file small{margin-left:auto}
+#git .entry{width:100%;display:block;text-align:left;padding:var(--c);border-bottom:var(--line)}
+#git .commit{border-top:var(--line);padding:var(--c);display:grid;gap:var(--b)}
+#git .commit :is(input,textarea){padding:var(--b)}
+#git .commit .primary{width:100%}
+#git .notice{padding:var(--c) var(--d);background:var(--soft);border-bottom:var(--outline);max-height:25vh;overflow:auto}
+#git .line{display:grid;grid-template-columns:42px 26px 1fr 76px;width:100%;font:var(--sm)/2 var(--mono);text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;padding:0 var(--b);align-items:start}
+#git .line i{font-style:normal;text-align:right;color:var(--secondary);padding-right:var(--b)}
+#git .line.del{background:var(--surface)}
+#git .line.add{background:var(--hover);font-weight:600}
+#git .line[aria-pressed=true]{box-shadow:inset 4px 0 var(--primary);outline:var(--outline);outline-offset:-1px}
+#git .split{display:grid;grid-template-columns:1fr 1fr}
+#git .split .line{grid-template-columns:30px 16px 1fr;font-size:var(--xs)}
+#git .split small{grid-column:3}
+#git .split>div+div{border-left:var(--outline)}
+#git .hunk{background:var(--surface);border-block:var(--line);margin-top:var(--c)}
+#git .reading{max-width:780px;margin:auto;padding:var(--f);display:grid;gap:var(--d)}
+#git dialog{background:var(--surface);color:var(--primary);border:var(--outline);border-radius:var(--lg);width:min(490px,90vw);padding:var(--e);max-height:85vh}
+#git dialog::backdrop{background:var(--veil)}
+#git .flow{display:grid;gap:var(--c)}
+#git dialog .entry{border:var(--line)}
+#git pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#git .good{font-weight:650}
+#git progress{width:100%;accent-color:var(--primary);color:var(--primary)}
+#git .check{display:flex;justify-content:space-between;padding:var(--c) 0;border-bottom:var(--line)}
+#git .choice{margin-left:auto}
+#git .foot{border-top:var(--line);color:var(--secondary);padding:var(--b) var(--d);font-size:var(--xs)}
+#git .sheet{overflow:auto;flex:1}
+.rail aside .nav{font-size:0;gap:0}
+.rail aside :is(.tree,.device,.logo){display:none}
+.rail aside nav{margin-top:auto}
+@media(max-width:1100px){#git .pad{padding:var(--b)}#git .switch{gap:var(--a);padding:var(--a) var(--b)}#git .switch .ic{display:none}#git .work{grid-template-columns:280px minmax(0,1fr)}#git .strip{padding:var(--b)}#git .tools{gap:var(--a)}}
+@media(max-height:750px){#git .commit{gap:var(--a);padding:var(--b)}#git .foot{display:none}}
+@media(prefers-reduced-motion:reduce){#git *{transition:none;animation:none}}
+#git .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.rook.rail .shell{grid-template-columns:64px minmax(0,1fr)}
+.rook.rail aside{align-items:center}
+.rook.rail aside .nav{justify-content:center}
+.rook.rail aside>a:first-child{display:none}
+#git .left{min-width:0}
+#git .switch span{overflow-wrap:anywhere}
+#git .switch{max-width:26%}
+#git .tools>*{max-width:100%;overflow-wrap:anywhere}
+#git .switch.btn{max-width:25%}
+#git .file button{min-width:0;overflow-wrap:anywhere}
+#git .line small{color:var(--primary);font-family:var(--sans)}
+#git .line:focus-visible{outline:var(--focus)}
+#git .line[aria-pressed=true] small{font-weight:700;text-decoration:underline}
+#git .line[aria-pressed=true]:focus-visible{outline:var(--focus)}
+#git .file input[aria-checked=mixed]{appearance:none;border:var(--outline);border-radius:var(--a);background:linear-gradient(var(--primary),var(--primary)) center / 65% 2px no-repeat}
+#git .tabs button:hover{background:var(--hover)}
+#git input::placeholder,#git textarea::placeholder{color:var(--secondary);opacity:1}
+#git progress::-webkit-progress-value{background:var(--primary)}
+#git progress::-moz-progress-bar{background:var(--primary)}
+#git .work:has(.commit) .column{scroll-padding:var(--b)}
+#git .files:focus-within{scroll-padding:var(--a)}
+#git .entry small{margin-top:var(--a)}
+#git dialog .flow{grid-template-columns:minmax(0,1fr)}
+#git .entry[aria-current]{border-left:var(--focus)}
+#git .file [aria-current]{font-weight:600}
+#git :is(input,textarea,select):focus-visible{outline-offset:1px}
+#git .commit textarea{resize:vertical}
+@media(max-width:1100px){#git .switch.btn{min-width:18%}#git .tab{padding:var(--b)}#git .pad{flex-wrap:nowrap}#git .pad .btn{font-size:var(--xs)}}
+
+/* Semantic color is confined to Git. Text and signs carry the same information. */
+#git{
+ --positive:#8ce6ae;--negative:#ffa5a5;--attention:#ffd185;--info:#9aceff;
+ --added-bg:#0c2419;--removed-bg:#2a1418;--selected-bg:#102b44
+}
+#git .line.add{background:var(--added-bg)}
+#git .line.del{background:var(--removed-bg)}
+#git .line.add b,#git [data-status]:is([data-status=Added],[data-status=New],[data-status=Passed]){color:var(--positive)}
+#git .line.del b,#git [data-status]:is([data-status=Deleted],[data-status=Failed]){color:var(--negative)}
+#git [data-status=Conflicted],#git [data-a=conflicts]{color:var(--attention)}
+#git [data-status]:is([data-status=Running],[data-status=Changed],[data-status=Renamed]){color:var(--info)}
+#git .line[aria-pressed=true]{background:var(--selected-bg);box-shadow:inset 4px 0 var(--info)}
+#git .line[aria-pressed=true] small{color:var(--info)}
