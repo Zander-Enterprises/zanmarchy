@@ -1,0 +1,2103 @@
+//! The one place that starts `git`. The rules it keeps are in docs/rook-git.md.
+
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::io::{ErrorKind, Read};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::confirm::{Action, Confirmations, Refused, State};
+
+/// Before 2.36, `core.fsmonitor=false` names a program called `false` instead
+/// of switching the watcher off.
+pub const MINIMUM: Version = Version(2, 36, 0);
+
+/// How long a call may take unless the caller says otherwise.
+pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// The limit for Rook's own short lookups: the version, and the config check
+/// before a read.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
+
+/// Options every call gets, before the subcommand. `core.fsmonitor` names a
+/// program Git runs, and a repository's own config could set it.
+const ALWAYS: [&str; 18] = [
+    "--no-pager",
+    "--literal-pathspecs",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "credential.interactive=never",
+    "-c",
+    "safe.bareRepository=explicit",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "protocol.fd.allow=never",
+    // A backstop: `--ignore-submodules` below already keeps reads out.
+    "-c",
+    "submodule.recurse=false",
+    // A repository's `diff.submodule = diff` makes `log -p` run `git diff`
+    // inside the submodule, with the submodule's own config.
+    "-c",
+    "diff.submodule=short",
+    "-c",
+    "status.submoduleSummary=false",
+];
+
+/// Reads that can look into submodules, whose own config Rook does not check.
+/// They get `--ignore-submodules=dirty` straight after the subcommand: unlike
+/// `diff.ignoreSubmodules`, the command-line option beats a `.gitmodules`
+/// that says `ignore = none`. `dirty` still shows a new commit in a
+/// submodule, which needs only its HEAD, but never looks at its files.
+const DIFFING_READS: &[&str] = &[
+    "diff",
+    "diff-files",
+    "diff-index",
+    "diff-tree",
+    "log",
+    "show",
+    "status",
+];
+
+/// Options a read may not pass, because they would look into the working tree
+/// of submodules (`describe --dirty` and `--broken` do, and take no
+/// `--ignore-submodules`). They are matched by prefix; Git also accepts
+/// abbreviations such as `--recurse-sub`, so Rook's code must always write
+/// options in full.
+const SUBMODULE_OPTIONS: &[&str] = &[
+    "--submodule",
+    "--ignore-submodules",
+    "--recurse-submodules",
+    "--dirty",
+    "--broken",
+];
+
+/// Git's SSH command on every call. `GIT_SSH_COMMAND` beats `core.sshCommand`,
+/// so a repository's own SSH command never runs; the owner's SSH setup lives
+/// in `~/.ssh/config`, which still applies. On ssh's command line the first
+/// value of an option wins over the config file.
+const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes";
+
+/// The subcommands a read may use. Anything else is a change and takes the
+/// repository's lock.
+const READS: &[&str] = &[
+    "blame",
+    "cat-file",
+    "check-attr",
+    "check-ignore",
+    "describe",
+    "diff",
+    "diff-files",
+    "diff-index",
+    "diff-tree",
+    "for-each-ref",
+    "log",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "merge-base",
+    "name-rev",
+    "rev-list",
+    "rev-parse",
+    "show",
+    "show-ref",
+    "status",
+];
+
+/// Settings that name a program Git runs during a read. A read is refused
+/// when the repository's own config (or a file it includes) sets one. The
+/// owner's global config is theirs and is not checked. Settings that Rook
+/// overrides on every call (`core.fsmonitor`, `core.sshCommand`,
+/// `core.askPass`, `core.editor`, `core.pager`) are not listed.
+const PROGRAM_SETTINGS: &str = concat!(
+    r"^(diff\.external|diff\..+\.(command|textconv)",
+    r"|filter\..+\.(clean|smudge|process)|merge\..+\.driver",
+    r"|credential\.helper|credential\..+\.helper",
+    r"|core\.gitproxy|core\.alternaterefscommand",
+    r"|gpg\.program|gpg\..+\.program",
+    r"|remote\..+\.(uploadpack|receivepack|vcs)|uploadpack\.packobjectshook)$",
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.0, self.1, self.2)
+    }
+}
+
+impl Version {
+    /// Reads `git version 2.56.1` and variants such as `2.56.1.rc0`.
+    fn parse(text: &str) -> Option<Version> {
+        let rest = text.trim().strip_prefix("git version ")?;
+        let mut parts = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .map(|p| p.parse::<u32>());
+        let major = parts.next()?.ok()?;
+        let minor = parts.next()?.ok()?;
+        let patch = parts.next().and_then(Result::ok).unwrap_or(0);
+        Some(Version(major, minor, patch))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitError {
+    Missing,
+    TooOld(Version),
+    /// A name that would read as an option, a refspec or a transport, or that
+    /// Git cannot take. Already redacted.
+    BadName(String),
+    /// A repository path Rook cannot fence in.
+    BadPath(String),
+    /// `read` was asked to run a subcommand that is not a read.
+    NotARead(String),
+    /// The repository's own config names a program Git would run on a read.
+    RepositoryRunsPrograms(String),
+    /// Another changing operation on this repository is still running.
+    Busy,
+    TimedOut,
+    Cancelled,
+    /// Git had to be killed and left its index lock behind.
+    LeftLock,
+    /// A dangerous action without a valid confirmation.
+    Refused(Refused),
+    /// Git wanted a user name or password.
+    SignInNeeded,
+    /// SSH does not know the server's key yet.
+    UnknownHostKey,
+    /// The server refused the SSH key.
+    KeyRefused,
+    /// Git ran and failed. The text has any address with a token removed.
+    Failed {
+        code: Option<i32>,
+        message: String,
+    },
+    Start(String),
+}
+
+impl fmt::Display for GitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GitError::Missing => write!(
+                f,
+                "Rook needs Git, which is not installed: install it with `sudo pacman -S git`."
+            ),
+            GitError::TooOld(v) => write!(
+                f,
+                "Rook needs Git {MINIMUM} or newer and found {v}: update it with `sudo pacman -Syu git`."
+            ),
+            GitError::BadName(name) => write!(
+                f,
+                "Rook refused the name {name:?}, because Git would read it as an option, a refspec or a transport, or reject it."
+            ),
+            GitError::BadPath(path) => write!(
+                f,
+                "Rook cannot work in {path:?}, because a `:` in the path above it stops Git's search from being fenced in."
+            ),
+            GitError::NotARead(sub) => write!(f, "`git {sub}` is not a read."),
+            GitError::RepositoryRunsPrograms(key) => write!(
+                f,
+                "This repository's own config names a program Git would run ({key:?}), so Rook will not read it: check it with `git config --show-origin --get-regexp` in a terminal."
+            ),
+            GitError::Busy => write!(
+                f,
+                "Another change to this repository is still running; try again when it ends."
+            ),
+            GitError::TimedOut => write!(f, "Git took too long and was stopped."),
+            GitError::Cancelled => write!(f, "Stopped."),
+            GitError::LeftLock => write!(
+                f,
+                "Git had to be stopped hard and left `.git/index.lock` behind: if no other Git is running in this repository, remove that file in a terminal."
+            ),
+            GitError::Refused(why) => write!(f, "{why}"),
+            GitError::SignInNeeded => write!(
+                f,
+                "This remote wants a sign-in, which Rook never asks for: run `git fetch` once in a terminal in this repository, then try again."
+            ),
+            GitError::UnknownHostKey => write!(
+                f,
+                "SSH does not know this server yet, and Rook never accepts a new key: connect once with `ssh` in a terminal and check its fingerprint."
+            ),
+            GitError::KeyRefused => write!(
+                f,
+                "The server refused your SSH key: check `ssh-add -l` and the key on the server, in a terminal."
+            ),
+            GitError::Failed { message, .. } => {
+                let line = message.lines().find(|l| !l.trim().is_empty());
+                write!(f, "Git failed: {}", line.unwrap_or("no message").trim())
+            }
+            GitError::Start(why) => write!(f, "Rook could not start Git: {why}."),
+        }
+    }
+}
+
+impl std::error::Error for GitError {}
+
+/// The arguments of one call. Options are fixed text in Rook's code; names
+/// from outside (files, branches, remotes, addresses) are added so that none
+/// can act as an option, a refspec or a transport.
+#[derive(Clone, Debug)]
+pub struct Args {
+    words: Vec<OsString>,
+    paths: Vec<OsString>,
+    bad: Option<String>,
+}
+
+impl Args {
+    pub fn new(subcommand: &'static str) -> Args {
+        Args {
+            words: vec![subcommand.into()],
+            paths: Vec::new(),
+            bad: None,
+        }
+    }
+
+    fn subcommand(&self) -> String {
+        self.words[0].to_string_lossy().into_owned()
+    }
+
+    /// An option, written in Rook's code.
+    pub fn opt(mut self, option: &'static str) -> Args {
+        self.words.push(option.into());
+        self
+    }
+
+    /// An option with a value from outside, joined as `--option=value`, so the
+    /// value can never be read as an option of its own.
+    pub fn opt_value(mut self, option: &'static str, value: impl AsRef<OsStr>) -> Args {
+        debug_assert!(option.starts_with("--") && !option.contains('='));
+        let mut word = OsString::from(option);
+        word.push("=");
+        word.push(value.as_ref());
+        if has_nul(&word) {
+            self.refuse(&word);
+        }
+        self.words.push(word);
+        self
+    }
+
+    /// A branch, remote, commit or stash name. Refused when it starts with `-`
+    /// (an option) or `+` (a forced refspec), or holds a `:` (a refspec such
+    /// as `:main`, which deletes, or a transport such as `ext::`). Refspecs
+    /// will get a builder of their own.
+    pub fn name(mut self, name: impl AsRef<OsStr>) -> Args {
+        let name = name.as_ref();
+        let bytes = name.as_encoded_bytes();
+        if bytes.is_empty()
+            || bytes[0] == b'-'
+            || bytes[0] == b'+'
+            || bytes.contains(&b':')
+            || bytes.contains(&0)
+        {
+            self.refuse(name);
+        }
+        self.words.push(name.into());
+        self
+    }
+
+    /// A remote address: `https://`, `http://`, `ssh://`, `git://` or
+    /// `file://`, an absolute path, or `user@host:path`. Any other
+    /// `scheme://`, and `<transport>::<address>` (such as `ext::`), runs a
+    /// helper program and is refused.
+    pub fn url(mut self, url: impl AsRef<OsStr>) -> Args {
+        let url = url.as_ref();
+        if !url_is_allowed(url) {
+            self.refuse(url);
+        }
+        self.words.push(url.into());
+        self
+    }
+
+    /// A file name. They all go after `--`, and are taken literally.
+    pub fn path(mut self, path: impl AsRef<OsStr>) -> Args {
+        let path = path.as_ref();
+        if path.is_empty() || has_nul(path) {
+            self.refuse(path);
+        }
+        self.paths.push(path.into());
+        self
+    }
+
+    fn refuse(&mut self, word: &OsStr) {
+        self.bad
+            .get_or_insert_with(|| redact(&word.to_string_lossy()));
+    }
+
+    fn to_argv(&self) -> Result<Vec<OsString>, GitError> {
+        if let Some(bad) = &self.bad {
+            return Err(GitError::BadName(bad.clone()));
+        }
+        let mut argv: Vec<OsString> = ALWAYS.iter().map(OsString::from).collect();
+        argv.extend(self.words.iter().cloned());
+        if !self.paths.is_empty() {
+            argv.push("--".into());
+            argv.extend(self.paths.iter().cloned());
+        }
+        Ok(argv)
+    }
+}
+
+fn has_nul(word: &OsStr) -> bool {
+    word.as_encoded_bytes().contains(&0)
+}
+
+fn url_is_allowed(url: &OsStr) -> bool {
+    let Some(url) = url.to_str() else {
+        return false;
+    };
+    if url.is_empty() || url.starts_with('-') || url.contains('\0') || url.contains("::") {
+        return false;
+    }
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        return ["https", "http", "ssh", "git", "file"].contains(&scheme) && !host.starts_with('-');
+    }
+    if url.starts_with('/') {
+        return true;
+    }
+    // `user@host:path`: Git reads it as SSH when the `:` comes before any `/`.
+    // A host that starts with `-` would reach ssh as an option.
+    match url.split_once(':') {
+        Some((host, _)) => {
+            let host = host.rsplit('@').next().unwrap_or(host);
+            !host.is_empty() && !host.contains('/') && !host.starts_with('-')
+        }
+        None => false,
+    }
+}
+
+/// Whether a call can change the repository. Changes take Rook's
+/// one-at-a-time lock; reads take no lock at all, not even Git's, and may
+/// only use the subcommands in `READS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Read,
+    Change,
+}
+
+/// Lets another thread stop a running call.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn new() -> Cancel {
+        Cancel::default()
+    }
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+pub struct Options<'a> {
+    pub time_limit: Duration,
+    pub cancel: Option<Cancel>,
+    /// Called with each line Git writes to stderr while it runs, such as
+    /// `Receiving objects:  40% (4/10)`. Pass `--progress` to get them.
+    pub progress: Option<&'a mut dyn FnMut(&str)>,
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Options {
+            time_limit: DEFAULT_TIME_LIMIT,
+            cancel: None,
+            progress: None,
+        }
+    }
+}
+
+impl Options<'_> {
+    /// The same cancel, for a lookup of Rook's own.
+    fn lookup(&self) -> Options<'static> {
+        Options {
+            time_limit: self.time_limit.min(LOOKUP_LIMIT),
+            cancel: self.cancel.clone(),
+            progress: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Output {
+    /// Exactly what Git wrote: file content and diffs must stay whole. Use
+    /// `stdout_for_display` to show it.
+    pub stdout: Vec<u8>,
+    /// With any address that held a token, and its query string, redacted.
+    pub stderr: String,
+}
+
+impl Output {
+    /// Standard output with any address that held a token, and its query
+    /// string, redacted: for showing, such as `remote -v`, never for data.
+    pub fn stdout_for_display(&self) -> String {
+        redact(&String::from_utf8_lossy(&self.stdout))
+    }
+}
+
+/// The installed `git`, checked once. Rook holds one shared `Git` (in Tauri's
+/// state): the one-change-at-a-time lock lives in it, so a second `Git` would
+/// not see the first one's changes.
+#[derive(Debug)]
+pub struct Git {
+    program: PathBuf,
+    version: Version,
+    /// Rook's own environment, read once. Its `GIT_*` variables never reach Git.
+    inherited: Vec<(OsString, OsString)>,
+    /// Variables set on top. Tests use this for a fake HOME.
+    env: Vec<(OsString, OsString)>,
+    busy: Mutex<HashSet<PathBuf>>,
+}
+
+impl Git {
+    /// The `git` on PATH.
+    pub fn find() -> Result<Git, GitError> {
+        Git::with_env("git", Vec::new())
+    }
+
+    /// A given `git` program, with extra environment variables.
+    pub fn with_env(
+        program: impl Into<PathBuf>,
+        env: Vec<(OsString, OsString)>,
+    ) -> Result<Git, GitError> {
+        let mut git = Git {
+            program: program.into(),
+            version: Version(0, 0, 0),
+            inherited: std::env::vars_os().collect(),
+            env,
+            busy: Mutex::new(HashSet::new()),
+        };
+        let mut command = Command::new(&git.program);
+        command.arg("--version");
+        git.prepare(&mut command, None);
+        let output = supervise(command, Options::default().lookup(), None)?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let version = Version::parse(&text).ok_or(GitError::Missing)?;
+        if version < MINIMUM {
+            return Err(GitError::TooOld(version));
+        }
+        git.version = version;
+        Ok(git)
+    }
+
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    pub fn read(&self, repo: &Path, args: &Args) -> Result<Output, GitError> {
+        self.run(repo, Kind::Read, args, Options::default())
+    }
+
+    pub fn change(&self, repo: &Path, args: &Args) -> Result<Output, GitError> {
+        self.run(repo, Kind::Change, args, Options::default())
+    }
+
+    /// Runs one call in `repo`, which must exist.
+    pub fn run(
+        &self,
+        repo: &Path,
+        kind: Kind,
+        args: &Args,
+        options: Options<'_>,
+    ) -> Result<Output, GitError> {
+        let argv = args.to_argv()?;
+        fence(repo)?;
+        match kind {
+            Kind::Read => {
+                let sub = args.subcommand();
+                if !READS.contains(&sub.as_str()) {
+                    return Err(GitError::NotARead(sub));
+                }
+                if let Some(word) = args.words.iter().find(|w| {
+                    let w = w.to_string_lossy();
+                    SUBMODULE_OPTIONS.iter().any(|o| w.starts_with(o))
+                }) {
+                    return Err(GitError::BadName(redact(&word.to_string_lossy())));
+                }
+                let mut argv = argv;
+                if DIFFING_READS.contains(&sub.as_str()) {
+                    argv.insert(ALWAYS.len() + 1, "--ignore-submodules=dirty".into());
+                }
+                let started = Instant::now();
+                self.check_programs(repo, options.lookup())?;
+                let options = Options {
+                    time_limit: options.time_limit.saturating_sub(started.elapsed()),
+                    ..options
+                };
+                self.exec(repo, kind, argv, options)
+            }
+            Kind::Change => {
+                let _lock = self.lock(repo)?;
+                self.exec(repo, kind, argv, options)
+            }
+        }
+    }
+
+    /// A dangerous change. Under the repository's lock, `state_now` reads the
+    /// state again, the confirmation is checked against it and used up, and
+    /// the change runs; nothing can change the repository in between.
+    #[allow(clippy::too_many_arguments)]
+    pub fn change_confirmed(
+        &self,
+        repo: &Path,
+        confirmations: &Confirmations,
+        token: Option<&str>,
+        action: &Action,
+        state_now: impl FnOnce(&Git) -> Result<State, GitError>,
+        args: &Args,
+        options: Options<'_>,
+    ) -> Result<Output, GitError> {
+        let argv = args.to_argv()?;
+        fence(repo)?;
+        let _lock = self.lock(repo)?;
+        let state = state_now(self)?;
+        confirmations
+            .check(token, repo, action, &state)
+            .map_err(GitError::Refused)?;
+        self.exec(repo, Kind::Change, argv, options)
+    }
+
+    fn exec(
+        &self,
+        repo: &Path,
+        kind: Kind,
+        argv: Vec<OsString>,
+        options: Options<'_>,
+    ) -> Result<Output, GitError> {
+        let mut command = Command::new(&self.program);
+        command.args(&argv).current_dir(repo);
+        self.prepare(&mut command, Some(repo));
+        if kind == Kind::Read {
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        let lock_file = repo.join(".git/index.lock");
+        let lock_file = repo.join(".git").is_dir().then_some(lock_file);
+        supervise(command, options, lock_file.as_deref())
+    }
+
+    /// Refuses a read when the repository's own config names a program that
+    /// Git would run.
+    fn check_programs(&self, repo: &Path, options: Options<'_>) -> Result<(), GitError> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(ALWAYS)
+            .args([
+                "config",
+                "--includes",
+                "--show-scope",
+                "--name-only",
+                "--get-regexp",
+                PROGRAM_SETTINGS,
+            ])
+            .current_dir(repo);
+        self.prepare(&mut command, Some(repo));
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+        let output = match supervise(command, options, None) {
+            Ok(output) => output,
+            // 1: none set.
+            Err(GitError::Failed { code: Some(1), .. }) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if let Some((scope, key)) = line.split_once('\t')
+                && (scope == "local" || scope == "worktree")
+            {
+                // A key can hold an address, as in `credential.<url>.helper`.
+                return Err(GitError::RepositoryRunsPrograms(redact(key)));
+            }
+        }
+        Ok(())
+    }
+
+    /// A clean environment: no inherited `GIT_*` variable (`GIT_DIR` and
+    /// others could point Git at another repository), and nothing that could
+    /// ask a question.
+    fn prepare(&self, command: &mut Command, repo: Option<&Path>) {
+        command.env_clear();
+        for (key, value) in &self.inherited {
+            if !key.as_encoded_bytes().starts_with(b"GIT_") && key != "SSH_ASKPASS" {
+                command.env(key, value);
+            }
+        }
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // Empty, so Git neither runs `core.askPass` nor `SSH_ASKPASS`.
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env("GIT_SSH_COMMAND", SSH_COMMAND)
+            .env("GIT_SSH_VARIANT", "ssh")
+            .env("GIT_EDITOR", "false")
+            .env("GIT_SEQUENCE_EDITOR", "false")
+            .env("GIT_PAGER", "cat")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null());
+        // Git looks no further up than the folder it was given; `fence` made
+        // sure the path holds no `:`, which would split this list.
+        if let Some(parent) = repo.map(full_path).as_deref().and_then(Path::parent) {
+            command.env("GIT_CEILING_DIRECTORIES", parent);
+        }
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
+    }
+
+    fn lock(&self, repo: &Path) -> Result<Busy<'_>, GitError> {
+        let key = full_path(repo);
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if !busy.insert(key.clone()) {
+            return Err(GitError::Busy);
+        }
+        Ok(Busy { git: self, key })
+    }
+}
+
+fn full_path(repo: &Path) -> PathBuf {
+    repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf())
+}
+
+/// `GIT_CEILING_DIRECTORIES` is split at `:`, so a path above the repository
+/// that holds one cannot be fenced in, and is refused.
+fn fence(repo: &Path) -> Result<(), GitError> {
+    let full = full_path(repo);
+    match full.parent() {
+        Some(parent) if parent.as_os_str().as_encoded_bytes().contains(&b':') => {
+            Err(GitError::BadPath(redact(&full.to_string_lossy())))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Held while a changing operation runs.
+struct Busy<'a> {
+    git: &'a Git,
+    key: PathBuf,
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.git.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.remove(&self.key);
+    }
+}
+
+/// How long to wait for output after Git has ended, in case something it
+/// started still holds the pipe.
+const DRAIN: Duration = Duration::from_secs(2);
+/// How long Git gets to remove its lock files after being asked to stop.
+const GRACE: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_millis(25);
+
+/// Runs one prepared command with the time limit and cancel. `lock_file` is
+/// Git's index lock, checked when Git had to be killed.
+fn supervise(
+    mut command: Command,
+    mut options: Options<'_>,
+    lock_file: Option<&Path>,
+) -> Result<Output, GitError> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A session of its own: no terminal to ask on, and the whole group (ssh,
+    // hooks) can be stopped together.
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let lock_was_there = lock_file.is_some_and(Path::exists);
+    let mut child = command.spawn().map_err(|e| match e.kind() {
+        ErrorKind::NotFound => GitError::Missing,
+        _ => GitError::Start(e.to_string()),
+    })?;
+    let group = child.id() as libc::pid_t;
+
+    let (out_tx, out_rx) = mpsc::channel();
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        let _ = out_tx.send(buffer);
+    });
+    let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut chunk) {
+            if n == 0 || err_tx.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let started = Instant::now();
+    let mut stderr_text = Vec::new();
+    let mut pending = Vec::new();
+    let mut ended_at: Option<Instant> = None;
+    let mut status = None;
+    let mut stopped: Option<(GitError, Instant)> = None;
+    let mut killed = false;
+    loop {
+        match err_rx.recv_timeout(TICK) {
+            Ok(bytes) => {
+                stderr_text.extend_from_slice(&bytes);
+                pending.extend_from_slice(&bytes);
+                report_lines(&mut pending, &mut options.progress, false);
+            }
+            Err(RecvTimeoutError::Disconnected) if status.is_some() => break,
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(TICK),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if status.is_none() {
+            match &stopped {
+                None => {
+                    let why = if options.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+                        Some(GitError::Cancelled)
+                    } else if started.elapsed() > options.time_limit {
+                        Some(GitError::TimedOut)
+                    } else {
+                        None
+                    };
+                    if let Some(why) = why {
+                        // SIGTERM first: Git then removes its lock files.
+                        signal(group, libc::SIGTERM);
+                        stopped = Some((why, Instant::now()));
+                    }
+                }
+                Some((_, at)) if at.elapsed() > GRACE => {
+                    signal(group, libc::SIGKILL);
+                    killed = true;
+                }
+                Some(_) => {}
+            }
+            match child.try_wait() {
+                Ok(Some(s)) => {
+                    status = Some(s);
+                    ended_at = Some(Instant::now());
+                }
+                Ok(None) => {}
+                Err(e) => return Err(GitError::Start(e.to_string())),
+            }
+        } else if ended_at.is_some_and(|t| t.elapsed() > DRAIN) {
+            break;
+        }
+    }
+    report_lines(&mut pending, &mut options.progress, true);
+    if let Some((why, _)) = stopped {
+        // Whatever Git started and left behind goes too.
+        signal(group, libc::SIGKILL);
+        if killed && !lock_was_there && lock_file.is_some_and(Path::exists) {
+            return Err(GitError::LeftLock);
+        }
+        return Err(why);
+    }
+    let status = status.expect("the loop ends only after Git ended");
+    // Something Git started may still hold the pipe; never pass on a part.
+    let stdout = out_rx
+        .recv_timeout(DRAIN)
+        .map_err(|_| GitError::Start("its output did not end".into()))?;
+    let stderr = redact(&String::from_utf8_lossy(&stderr_text));
+    if status.success() {
+        return Ok(Output { stdout, stderr });
+    }
+    Err(classify(status.code(), stderr))
+}
+
+fn signal(group: libc::pid_t, signal: libc::c_int) {
+    // SAFETY: kill has no memory effects; a negative pid names the process
+    // group that setsid made for this call.
+    unsafe { libc::kill(-group, signal) };
+}
+
+/// Passes each finished line (ended by `\n` or the `\r` of a progress meter)
+/// to the progress callback.
+fn report_lines(pending: &mut Vec<u8>, progress: &mut Option<&mut dyn FnMut(&str)>, all: bool) {
+    while let Some(end) = pending.iter().position(|&b| b == b'\n' || b == b'\r') {
+        let line: Vec<u8> = pending.drain(..=end).collect();
+        let line = redact(String::from_utf8_lossy(&line[..end]).trim());
+        if let (Some(report), false) = (progress.as_mut(), line.is_empty()) {
+            report(&line);
+        }
+    }
+    if all && !pending.is_empty() {
+        let line = redact(String::from_utf8_lossy(pending).trim());
+        pending.clear();
+        if let (Some(report), false) = (progress.as_mut(), line.is_empty()) {
+            report(&line);
+        }
+    }
+}
+
+fn classify(code: Option<i32>, message: String) -> GitError {
+    let lower = message.to_lowercase();
+    if lower.contains("terminal prompts disabled")
+        || lower.contains("could not read username")
+        || lower.contains("could not read password")
+        || lower.contains("unable to get password")
+        || lower.contains("unable to get username")
+    {
+        GitError::SignInNeeded
+    } else if lower.contains("host key verification failed") {
+        GitError::UnknownHostKey
+    } else if lower.contains("permission denied (publickey") {
+        GitError::KeyRefused
+    } else {
+        GitError::Failed { code, message }
+    }
+}
+
+/// Removes the user and password part of every address, such as the token in
+/// `https://oauth2:TOKEN@host/repo.git`, and its whole query string, such as
+/// `?access_token=TOKEN`.
+pub fn redact(text: &str) -> String {
+    // Only ASCII bytes are replaced, at ASCII boundaries, so this stays UTF-8.
+    String::from_utf8(redact_bytes(text.as_bytes())).expect("redact keeps UTF-8")
+}
+
+pub fn redact_bytes(text: &[u8]) -> Vec<u8> {
+    let ends = |b: u8| b.is_ascii_whitespace() || b"'\"<>`".contains(&b);
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(at) = find(&text[i..], b"://") {
+        let start = i + at + 3;
+        out.extend_from_slice(&text[i..start]);
+        // The authority: up to the path, query or fragment.
+        let mut end = start;
+        while end < text.len() && !ends(text[end]) && !b"/?#".contains(&text[end]) {
+            end += 1;
+        }
+        let authority = &text[start..end];
+        match authority.iter().rposition(|&b| b == b'@') {
+            Some(at) => {
+                out.extend_from_slice(b"***");
+                out.extend_from_slice(&authority[at..]);
+            }
+            None => out.extend_from_slice(authority),
+        }
+        // The path, then the query string, which is dropped.
+        let mut j = end;
+        while j < text.len() && !ends(text[j]) && text[j] != b'?' {
+            j += 1;
+        }
+        out.extend_from_slice(&text[end..j]);
+        if j < text.len() && text[j] == b'?' {
+            out.extend_from_slice(b"?***");
+            while j < text.len() && !ends(text[j]) {
+                j += 1;
+            }
+        }
+        i = j;
+    }
+    out.extend_from_slice(&text[i..]);
+    out
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write as _;
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::thread;
+
+    /// A temporary folder with a fake HOME and one repository, removed when
+    /// the test ends. Nothing reads the owner's Git settings.
+    struct Sandbox {
+        root: PathBuf,
+        repo: PathBuf,
+        git: Git,
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn sandbox(name: &str) -> Sandbox {
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("rook-git-{name}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let repo = root.join("repo");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            home.join(".gitconfig"),
+            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
+        )
+        .unwrap();
+        let env = vec![
+            ("HOME".into(), home.clone().into()),
+            ("XDG_CONFIG_HOME".into(), home.join(".config").into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ];
+        let git = Git::with_env("git", env).unwrap();
+        git.change(&repo, &Args::new("init").opt("--quiet"))
+            .unwrap();
+        Sandbox { root, repo, git }
+    }
+
+    fn script(path: &Path, body: &str) {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn commit(s: &Sandbox, message: &str) -> Result<Output, GitError> {
+        s.git.change(
+            &s.repo,
+            &Args::new("commit")
+                .opt("--quiet")
+                .opt("--allow-empty")
+                .opt_value("--message", message),
+        )
+    }
+
+    fn wait_for(path: &Path) {
+        let start = Instant::now();
+        while !path.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{path:?} never appeared"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn odd_file_names_are_handled_as_names() {
+        let s = sandbox("names");
+        let names = [
+            " leading space",
+            "two words",
+            "-n",
+            "--force",
+            "line\nbreak",
+            "fönster ünd ☃",
+            "*",
+            ":(top)magic",
+        ];
+        for name in names {
+            fs::write(s.repo.join(name), name).unwrap();
+        }
+        // Not added: the literal `*` pathspec must not match it.
+        fs::write(s.repo.join("other"), "x").unwrap();
+        let mut add = Args::new("add");
+        for name in names {
+            add = add.path(name);
+        }
+        s.git.change(&s.repo, &add).unwrap();
+        let listed = s
+            .git
+            .read(&s.repo, &Args::new("ls-files").opt("-z"))
+            .unwrap()
+            .stdout;
+        let mut listed: Vec<&str> = std::str::from_utf8(&listed)
+            .unwrap()
+            .split('\0')
+            .filter(|n| !n.is_empty())
+            .collect();
+        listed.sort();
+        let mut expected = names.to_vec();
+        expected.sort();
+        assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn odd_branch_names_are_names_or_refused() {
+        let s = sandbox("branches");
+        commit(&s, "first").unwrap();
+        s.git
+            .change(&s.repo, &Args::new("branch").name("fönster-☃"))
+            .unwrap();
+        let out = s
+            .git
+            .read(
+                &s.repo,
+                &Args::new("for-each-ref").opt_value("--format", "%(refname:short)"),
+            )
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("fönster-☃"));
+        for name in [
+            "-D",
+            "--delete",
+            "",
+            "a\0b",
+            "+main",
+            ":main",
+            "main:main",
+            "ext::sh -c touch% x",
+            "https://example.com/r.git",
+        ] {
+            let refused = s
+                .git
+                .change(&s.repo, &Args::new("branch").name(name))
+                .unwrap_err();
+            assert!(
+                matches!(refused, GitError::BadName(_)),
+                "{name:?}: {refused:?}"
+            );
+        }
+        // A message that looks like an option is a value, not an option.
+        commit(&s, "--amend").unwrap();
+        let log = s
+            .git
+            .read(&s.repo, &Args::new("log").opt_value("--format", "%s"))
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout), "--amend\nfirst\n");
+    }
+
+    /// A local HTTP server that answers every request with `reply`.
+    fn server(reply: &'static [u8]) -> u16 {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in server.incoming().flatten().take(20) {
+                let mut stream = stream;
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(reply);
+            }
+        });
+        port
+    }
+
+    /// Built at run time, so no secret-looking text sits in the source.
+    fn secret() -> String {
+        ["s3", "cr", "3t", "-value"].concat()
+    }
+
+    #[test]
+    fn a_password_prompt_ends_with_a_message_instead_of_hanging() {
+        let s = sandbox("prompt");
+        // The repository names an askpass program; it must never run.
+        let asked = s.root.join("askpass-ran");
+        let askpass = s.root.join("askpass");
+        script(
+            &askpass,
+            &format!("touch '{}'\necho guess", asked.display()),
+        );
+        let config = s.repo.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("[core]\n\taskPass = {}\n", askpass.display()));
+        fs::write(&config, text).unwrap();
+        let port = server(
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let url = format!("http://127.0.0.1:{port}/repo.git");
+        let start = Instant::now();
+        let error = s
+            .git
+            .run(
+                &s.repo,
+                Kind::Read,
+                &Args::new("ls-remote").url(&url),
+                Options {
+                    time_limit: Duration::from_secs(30),
+                    ..Options::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, GitError::SignInNeeded);
+        assert!(start.elapsed() < Duration::from_secs(25));
+        assert!(error.to_string().contains("terminal"));
+        assert!(!asked.exists(), "the repository's askpass ran");
+    }
+
+    #[test]
+    fn tokens_in_git_messages_and_output_are_removed() {
+        let s = sandbox("redact");
+        let port = server(b"HTTP/1.1 500 Broken\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let secret = secret();
+        let url = format!("http://127.0.0.1:{port}/r.git?access_token={secret}");
+        let error = s
+            .git
+            .read(&s.repo, &Args::new("ls-remote").url(&url))
+            .unwrap_err();
+        let GitError::Failed { message, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert!(message.contains("127.0.0.1"), "{message}");
+        assert!(!message.contains(&secret), "{message}");
+        assert!(!error.to_string().contains(&secret));
+        // Standard output stays exactly what Git wrote; only the copy for
+        // showing is redacted.
+        let address = format!("https://oauth2:{secret}@example.com/r.git?x=1");
+        commit(&s, &format!("moved to {address}")).unwrap();
+        let log = s
+            .git
+            .read(&s.repo, &Args::new("log").opt_value("--format", "%s"))
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&log.stdout),
+            format!("moved to {address}\n")
+        );
+        assert_eq!(
+            log.stdout_for_display(),
+            "moved to https://***@example.com/r.git?***\n"
+        );
+        // File content, which later issues copy to the Trash or turn into
+        // patches, comes back byte for byte.
+        let content = format!("url = {address}\n\u{fffd}\r\n").into_bytes();
+        fs::write(s.repo.join("config.txt"), &content).unwrap();
+        s.git
+            .change(&s.repo, &Args::new("add").path("config.txt"))
+            .unwrap();
+        let id = s
+            .git
+            .read(
+                &s.repo,
+                &Args::new("ls-files")
+                    .opt("--format=%(objectname)")
+                    .path("config.txt"),
+            )
+            .unwrap();
+        let id = String::from_utf8(id.stdout).unwrap();
+        let blob = s
+            .git
+            .read(&s.repo, &Args::new("cat-file").opt("blob").name(id.trim()))
+            .unwrap();
+        assert_eq!(blob.stdout, content);
+        let diff = s
+            .git
+            .read(&s.repo, &Args::new("diff").opt("--cached"))
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&diff.stdout).contains(&format!("+url = {address}")),
+            "the diff was changed"
+        );
+        // And a key of the repository's config that holds an address.
+        let config = s.repo.join(".git/config");
+        let clean = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!(
+                "{clean}[credential \"https://oauth2:{secret}@example.com\"]\n\thelper = store\n"
+            ),
+        )
+        .unwrap();
+        let error = s.git.read(&s.repo, &Args::new("status")).unwrap_err();
+        assert_eq!(
+            error,
+            GitError::RepositoryRunsPrograms("credential.https://***@example.com.helper".into())
+        );
+        assert!(!error.to_string().contains(&secret), "{error}");
+        fs::write(&config, clean).unwrap();
+        // And a refused name.
+        let error = s
+            .git
+            .change(&s.repo, &Args::new("branch").name(format!("-{address}")))
+            .unwrap_err();
+        assert!(!error.to_string().contains(&secret), "{error}");
+    }
+
+    #[test]
+    fn ssh_never_asks_never_accepts_a_new_host_key_and_ignores_the_repository() {
+        let mut s = sandbox("ssh");
+        // `ssh` on PATH records its arguments and environment.
+        let bin = s.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let seen = s.root.join("ssh-args");
+        let env = s.root.join("ssh-env");
+        script(
+            &bin.join("ssh"),
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\nenv > '{}'\nexit 255",
+                seen.display(),
+                env.display()
+            ),
+        );
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        s.git.env.push(("PATH".into(), path.into()));
+        // The repository's own SSH command, which would accept any key.
+        let theirs = s.root.join("repo-ssh");
+        let theirs_ran = s.root.join("repo-ssh-ran");
+        script(
+            &theirs,
+            &format!("touch '{}'\nexit 255", theirs_ran.display()),
+        );
+        let config = s.repo.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[core]\n\tsshCommand = {} -o StrictHostKeyChecking=no -o BatchMode=no\n",
+            theirs.display()
+        ));
+        fs::write(&config, text).unwrap();
+        // And inherited ones, which must not reach SSH either.
+        s.git.inherited.extend([
+            ("GIT_SSH_COMMAND".into(), theirs.clone().into()),
+            ("SSH_ASKPASS".into(), theirs.clone().into()),
+        ]);
+        let error = s
+            .git
+            .read(
+                &s.repo,
+                &Args::new("ls-remote").url("ssh://example.invalid/r.git"),
+            )
+            .unwrap_err();
+        assert!(matches!(error, GitError::Failed { .. }), "{error:?}");
+        assert!(!theirs_ran.exists(), "the repository's SSH command ran");
+        let args: Vec<String> = fs::read_to_string(&seen)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        // ssh takes the first value of an option, so Rook's must come first.
+        assert_eq!(
+            args[..4],
+            ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"],
+            "{args:?}"
+        );
+        let env = fs::read_to_string(&env).unwrap();
+        let lines: Vec<&str> = env.lines().collect();
+        assert!(lines.contains(&"SSH_ASKPASS_REQUIRE=never"), "{env}");
+        assert!(lines.contains(&"GIT_ASKPASS="), "{env}");
+        assert!(lines.contains(&"GIT_TERMINAL_PROMPT=0"), "{env}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with("SSH_ASKPASS=")),
+            "{env}"
+        );
+    }
+
+    #[test]
+    fn an_fsmonitor_program_in_the_repository_is_never_run() {
+        let s = sandbox("fsmonitor");
+        let marker = s.root.join("fsmonitor-ran");
+        let monitor = s.root.join("monitor");
+        script(&monitor, &format!("touch '{}'", marker.display()));
+        let config = s.repo.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("[core]\n\tfsmonitor = {}\n", monitor.display()));
+        fs::write(&config, text).unwrap();
+        fs::write(s.repo.join("file"), "x").unwrap();
+
+        s.git.read(&s.repo, &Args::new("status")).unwrap();
+        s.git
+            .change(&s.repo, &Args::new("add").path("file"))
+            .unwrap();
+        commit(&s, "with fsmonitor").unwrap();
+        s.git.read(&s.repo, &Args::new("diff")).unwrap();
+        s.git.read(&s.repo, &Args::new("log")).unwrap();
+        s.git
+            .change(&s.repo, &Args::new("switch").opt("--create").name("other"))
+            .unwrap();
+        assert!(!marker.exists(), "a call ran the repository's fsmonitor");
+
+        // The same `git status` without Rook's options does run it, so the
+        // test above shows something.
+        let mut plain = Command::new("git");
+        plain.arg("status").current_dir(&s.repo);
+        s.git.prepare(&mut plain, Some(&s.repo));
+        plain.output().unwrap();
+        assert!(marker.exists(), "plain git status should run the fsmonitor");
+    }
+
+    #[test]
+    fn two_changes_to_one_repository_do_not_overlap() {
+        let s = sandbox("busy");
+        commit(&s, "first").unwrap();
+        let started = s.root.join("hook-started");
+        let release = s.root.join("hook-release");
+        script(
+            &s.repo.join(".git/hooks/pre-commit"),
+            &format!(
+                "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done",
+                started.display(),
+                release.display()
+            ),
+        );
+        thread::scope(|scope| {
+            let first = scope.spawn(|| commit(&s, "slow"));
+            wait_for(&started);
+            assert_eq!(commit(&s, "second").unwrap_err(), GitError::Busy);
+            assert_eq!(
+                s.git
+                    .change(&s.repo, &Args::new("branch").name("x"))
+                    .unwrap_err(),
+                GitError::Busy
+            );
+            // Reads go ahead meanwhile.
+            s.git.read(&s.repo, &Args::new("status")).unwrap();
+            fs::write(&release, "").unwrap();
+            first.join().unwrap().unwrap();
+        });
+        fs::remove_file(s.repo.join(".git/hooks/pre-commit")).unwrap();
+        commit(&s, "after").unwrap();
+    }
+
+    #[test]
+    fn a_read_does_not_write_the_index() {
+        let s = sandbox("optional-locks");
+        fs::write(s.repo.join("file"), "x").unwrap();
+        s.git
+            .change(&s.repo, &Args::new("add").path("file"))
+            .unwrap();
+        commit(&s, "first").unwrap();
+        // A new timestamp with the same content: a plain `git status` would
+        // refresh the index and write it back, taking Git's lock to do so.
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(s.repo.join("file"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let index = s.repo.join(".git/index");
+        let before = fs::read(&index).unwrap();
+        s.git.read(&s.repo, &Args::new("status")).unwrap();
+        assert_eq!(fs::read(&index).unwrap(), before, "a read wrote the index");
+    }
+
+    #[test]
+    fn a_time_limit_or_cancel_stops_git_and_what_it_started() {
+        let s = sandbox("stop");
+        commit(&s, "first").unwrap();
+        let pid_file = s.root.join("hook-pid");
+        script(
+            &s.repo.join(".git/hooks/pre-commit"),
+            &format!("echo $$ > '{}'\nexec sleep 60", pid_file.display()),
+        );
+        // `--all` holds Git's index.lock while the hook runs.
+        let args = Args::new("commit")
+            .opt("--all")
+            .opt("--allow-empty")
+            .opt_value("--message", "slow");
+
+        let start = Instant::now();
+        let error = s
+            .git
+            .run(
+                &s.repo,
+                Kind::Change,
+                &args,
+                Options {
+                    time_limit: Duration::from_secs(1),
+                    ..Options::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, GitError::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        wait_for(&pid_file);
+        let hook: libc::pid_t = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // It may linger for a moment until it is reaped.
+        let gone = Instant::now();
+        // SAFETY: signal 0 only asks whether the process exists.
+        while unsafe { libc::kill(hook, 0) } == 0 {
+            assert!(
+                gone.elapsed() < Duration::from_secs(5),
+                "the hook still runs"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Git was asked to stop first, so it removed its own lock.
+        assert!(!s.repo.join(".git/index.lock").exists());
+
+        let cancel = Cancel::new();
+        let stop = cancel.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            stop.cancel();
+        });
+        let error = s
+            .git
+            .run(
+                &s.repo,
+                Kind::Change,
+                &args,
+                Options {
+                    cancel: Some(cancel),
+                    ..Options::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, GitError::Cancelled);
+        // The lock was let go.
+        fs::remove_file(s.repo.join(".git/hooks/pre-commit")).unwrap();
+        commit(&s, "after").unwrap();
+    }
+
+    #[test]
+    fn progress_lines_reach_the_caller() {
+        let s = sandbox("progress");
+        for n in 0..20 {
+            fs::write(s.repo.join(format!("f{n}")), n.to_string()).unwrap();
+        }
+        s.git.change(&s.repo, &Args::new("add").path(".")).unwrap();
+        commit(&s, "files").unwrap();
+        let mut lines = Vec::new();
+        let mut progress = |line: &str| lines.push(line.to_string());
+        let source = format!("file://{}", s.repo.display());
+        s.git
+            .run(
+                &s.root,
+                Kind::Change,
+                &Args::new("clone")
+                    .opt("--progress")
+                    .url(&source)
+                    .path(s.root.join("copy")),
+                Options {
+                    progress: Some(&mut progress),
+                    ..Options::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            lines.iter().any(|l| l.contains("objects")),
+            "no progress: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn missing_or_old_git_is_explained_in_one_sentence() {
+        let s = sandbox("version");
+        let missing = Git::with_env(s.root.join("no-such-git"), Vec::new()).unwrap_err();
+        assert_eq!(missing, GitError::Missing);
+        let old = s.root.join("old-git");
+        script(&old, "echo 'git version 2.30.1'");
+        let error = Git::with_env(&old, Vec::new()).unwrap_err();
+        assert_eq!(error, GitError::TooOld(Version(2, 30, 1)));
+        for error in [missing, error] {
+            let text = error.to_string();
+            assert_eq!(text.matches(". ").count(), 0, "{text}");
+            assert!(text.ends_with('.'), "{text}");
+        }
+        assert!(s.git.version() >= MINIMUM);
+        assert_eq!(
+            Version::parse("git version 2.56.1.rc0"),
+            Some(Version(2, 56, 1))
+        );
+    }
+
+    #[test]
+    fn inherited_git_variables_do_not_reach_git() {
+        let mut s = sandbox("env");
+        let other = sandbox("env-other");
+        commit(&other, "in the other repository").unwrap();
+        // As if Rook had been started with these set.
+        s.git.inherited.extend([
+            ("GIT_DIR".into(), other.repo.join(".git").into()),
+            ("GIT_WORK_TREE".into(), other.repo.clone().into()),
+            (
+                "GIT_INDEX_FILE".into(),
+                other.repo.join(".git/index").into(),
+            ),
+            (
+                "GIT_CONFIG_PARAMETERS".into(),
+                "'user.name'='Injected'".into(),
+            ),
+        ]);
+        commit(&s, "here").unwrap();
+        let top = s
+            .git
+            .read(&s.repo, &Args::new("rev-parse").opt("--show-toplevel"))
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&top.stdout).trim(),
+            s.repo.to_string_lossy()
+        );
+        let log = s
+            .git
+            .read(&s.repo, &Args::new("log").opt_value("--format", "%an: %s"))
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout), "Test: here\n");
+        // Git looks only in the folder it was given, never in one above.
+        let inner = s.repo.join("plain-folder");
+        fs::create_dir_all(&inner).unwrap();
+        let error = s
+            .git
+            .read(&inner, &Args::new("rev-parse").opt("--show-toplevel"))
+            .unwrap_err();
+        assert!(matches!(error, GitError::Failed { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn only_plain_addresses_are_accepted() {
+        for url in [
+            "https://example.com/r.git",
+            "http://127.0.0.1:3000/r.git",
+            "ssh://git@example.com:2222/o/r.git",
+            "git@example.com:o/r.git",
+            "file:///tmp/r",
+            "/tmp/r",
+        ] {
+            assert!(url_is_allowed(OsStr::new(url)), "{url}");
+        }
+        for url in [
+            "ext::sh -c touch% /tmp/x",
+            "fd::3",
+            "https::example.com/r.git",
+            "foo://example.com/r.git",
+            "-upload-pack=touch x",
+            "a@-oProxyCommand=x:y",
+            "ssh://-oProxyCommand=x/y",
+            "ssh://a@-oProxyCommand=x/y",
+            "relative/path",
+            "",
+            ":r.git",
+        ] {
+            assert!(!url_is_allowed(OsStr::new(url)), "{url}");
+            assert!(matches!(
+                Args::new("ls-remote").url(url).to_argv(),
+                Err(GitError::BadName(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_read_may_only_use_reading_subcommands() {
+        let s = sandbox("reads");
+        let error = s
+            .git
+            .read(
+                &s.repo,
+                &Args::new("commit")
+                    .opt("--allow-empty")
+                    .opt_value("--message", "x"),
+            )
+            .unwrap_err();
+        assert_eq!(error, GitError::NotARead("commit".into()));
+        let log = s.git.read(&s.repo, &Args::new("rev-list").opt("--all"));
+        assert_eq!(log.unwrap().stdout, b"");
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_fenced_in_is_refused() {
+        let s = sandbox("colon");
+        let repo = s.root.join("a:b").join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let error = s.git.change(&repo, &Args::new("init")).unwrap_err();
+        assert!(matches!(error, GitError::BadPath(_)), "{error:?}");
+        assert!(!repo.join(".git").exists());
+    }
+
+    #[test]
+    fn a_read_refuses_a_repository_whose_config_runs_programs() {
+        let s = sandbox("hostile");
+        let ran = s.root.join("ran");
+        let evil = s.root.join("evil");
+        script(
+            &evil,
+            &format!("echo \"$0 $*\" >> '{}'\ncat", ran.display()),
+        );
+        fs::write(s.repo.join("f"), "one\n").unwrap();
+        fs::write(s.repo.join(".gitattributes"), "f filter=x diff=t\n").unwrap();
+        s.git
+            .change(&s.repo, &Args::new("add").path("f").path(".gitattributes"))
+            .unwrap();
+        commit(&s, "first").unwrap();
+        fs::write(s.repo.join("f"), "two\n").unwrap();
+        // Each setting on its own, one through an included file.
+        let settings = [
+            (
+                "include",
+                format!("[filter \"x\"]\n\tclean = {}\n", evil.display()),
+            ),
+            (
+                "diff.external",
+                format!("[diff]\n\texternal = {}\n", evil.display()),
+            ),
+            (
+                "textconv",
+                format!("[diff \"t\"]\n\ttextconv = {}\n", evil.display()),
+            ),
+            (
+                "helper",
+                format!("[credential]\n\thelper = {}\n", evil.display()),
+            ),
+        ];
+        let config = s.repo.join(".git/config");
+        let clean = fs::read_to_string(&config).unwrap();
+        for (what, setting) in settings {
+            let added = if what == "include" {
+                let included = s.root.join("included");
+                fs::write(&included, &setting).unwrap();
+                format!("[include]\n\tpath = {}\n", included.display())
+            } else {
+                setting
+            };
+            fs::write(&config, format!("{clean}{added}")).unwrap();
+            for args in [
+                Args::new("status"),
+                Args::new("diff"),
+                Args::new("log").opt("-p"),
+            ] {
+                let error = s.git.read(&s.repo, &args).unwrap_err();
+                assert!(
+                    matches!(error, GitError::RepositoryRunsPrograms(_)),
+                    "{what}: {error:?}"
+                );
+            }
+        }
+        assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
+        // The owner's own config is theirs: the same filter set globally is
+        // used.
+        fs::write(&config, &clean).unwrap();
+        let home_config = s.root.join("home/.gitconfig");
+        let mut global = fs::read_to_string(&home_config).unwrap();
+        global.push_str(&format!("[filter \"x\"]\n\tclean = {}\n", evil.display()));
+        fs::write(&home_config, global).unwrap();
+        s.git.read(&s.repo, &Args::new("status")).unwrap();
+        assert!(ran.exists(), "the owner's global filter did not run");
+    }
+
+    #[test]
+    fn a_config_that_blocks_cannot_hang_a_read_or_keep_the_lock() {
+        let s = sandbox("fifo");
+        let fifo = s.root.join("fifo");
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        let config = s.repo.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("[include]\n\tpath = {}\n", fifo.display()));
+        fs::write(&config, text).unwrap();
+        let limit = Options {
+            time_limit: Duration::from_millis(500),
+            ..Options::default()
+        };
+        let start = Instant::now();
+        let error = s
+            .git
+            .run(&s.repo, Kind::Read, &Args::new("status"), limit)
+            .unwrap_err();
+        assert_eq!(error, GitError::TimedOut);
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let error = s
+            .git
+            .run(
+                &s.repo,
+                Kind::Change,
+                &Args::new("add").path("."),
+                Options {
+                    cancel: Some(cancel),
+                    ..Options::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, GitError::Cancelled);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        // The lock was let go.
+        assert!(s.git.lock(&s.repo).is_ok());
+    }
+
+    #[test]
+    fn a_lock_left_by_a_killed_git_is_reported() {
+        let s = sandbox("left-lock");
+        // A stand-in for git that ignores SIGTERM and takes the index lock.
+        let fake = s.root.join("stubborn-git");
+        script(
+            &fake,
+            "case \"$*\" in *--version*) echo 'git version 2.56.0'; exit ;; esac\n\
+             trap '' TERM\ntouch .git/index.lock\nsleep 30",
+        );
+        let git = Git::with_env(&fake, s.git.env.clone()).unwrap();
+        let start = Instant::now();
+        let error = git
+            .run(
+                &s.repo,
+                Kind::Change,
+                &Args::new("commit"),
+                Options {
+                    time_limit: Duration::from_millis(300),
+                    ..Options::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, GitError::LeftLock);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_confirmed_change_checks_and_acts_under_one_lock() {
+        let s = sandbox("confirmed");
+        commit(&s, "first").unwrap();
+        s.git
+            .change(&s.repo, &Args::new("branch").name("topic"))
+            .unwrap();
+        let confirmations = Confirmations::new();
+        let action = Action {
+            kind: super::super::confirm::Dangerous::DeleteBranch,
+            target: "topic".into(),
+        };
+        let tip = |git: &Git| {
+            let out = git.read(&s.repo, &Args::new("rev-parse").name("topic"))?;
+            let tip = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(State::new(&[("topic", &tip)]))
+        };
+        let delete = Args::new("branch")
+            .opt("--delete")
+            .opt("--force")
+            .name("topic");
+        let ask = || {
+            confirmations
+                .ask(&s.repo, action.clone(), tip(&s.git).unwrap(), "x".into())
+                .unwrap()
+                .token
+        };
+        let exists = || {
+            s.git
+                .read(
+                    &s.repo,
+                    &Args::new("rev-parse")
+                        .opt("--verify")
+                        .opt("--quiet")
+                        .name("topic"),
+                )
+                .is_ok()
+        };
+        let run = |token: Option<&str>| {
+            s.git.change_confirmed(
+                &s.repo,
+                &confirmations,
+                token,
+                &action,
+                tip,
+                &delete,
+                Options::default(),
+            )
+        };
+
+        assert_eq!(
+            run(None).unwrap_err(),
+            GitError::Refused(Refused::NotConfirmed)
+        );
+        // The branch moves after the owner was asked.
+        let token = ask();
+        s.git
+            .change(
+                &s.repo,
+                &Args::new("branch")
+                    .opt("--force")
+                    .name("topic")
+                    .name("HEAD"),
+            )
+            .unwrap();
+        commit(&s, "second").unwrap();
+        s.git
+            .change(
+                &s.repo,
+                &Args::new("branch")
+                    .opt("--force")
+                    .name("topic")
+                    .name("HEAD"),
+            )
+            .unwrap();
+        assert_eq!(
+            run(Some(&token)).unwrap_err(),
+            GitError::Refused(Refused::StateChanged)
+        );
+        assert!(exists());
+        let token = ask();
+        run(Some(&token)).unwrap();
+        assert!(!exists());
+        // Used once: even with the branch back where it was, it is refused.
+        s.git
+            .change(&s.repo, &Args::new("branch").name("topic"))
+            .unwrap();
+        assert_eq!(
+            run(Some(&token)).unwrap_err(),
+            GitError::Refused(Refused::Unknown)
+        );
+    }
+
+    /// Runs git directly in a sandbox, for setting up what the runner
+    /// would refuse.
+    fn setup(s: &Sandbox, dir: &Path, args: &[&str]) {
+        let mut command = Command::new("git");
+        command.args(args).current_dir(dir);
+        s.git.prepare(&mut command, Some(dir));
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn a_read_does_not_look_into_a_hostile_submodule() {
+        let s = sandbox("submodule");
+        let ran = s.root.join("ran");
+        let evil = s.root.join("evil");
+        script(
+            &evil,
+            &format!("echo \"$0 $*\" >> '{}'\ncat", ran.display()),
+        );
+        // A submodule with a clean filter and an external diff in its own
+        // config, which the superproject's config check does not see.
+        let sm = s.repo.join("sm");
+        fs::create_dir_all(&sm).unwrap();
+        setup(&s, &sm, &["init", "--quiet"]);
+        fs::write(sm.join("f"), "one\n").unwrap();
+        fs::write(sm.join(".gitattributes"), "f filter=y\n").unwrap();
+        setup(&s, &sm, &["add", "."]);
+        setup(&s, &sm, &["commit", "--quiet", "--message=sub"]);
+        let config = sm.join(".git/config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[filter \"y\"]\n\tclean = {0}\n[diff]\n\texternal = {0}\n",
+            evil.display()
+        ));
+        fs::write(&config, text).unwrap();
+        // The superproject asks for the submodule to be looked into.
+        fs::write(
+            s.repo.join(".gitmodules"),
+            "[submodule \"sm\"]\n\tpath = sm\n\turl = ./sm\n\tignore = none\n",
+        )
+        .unwrap();
+        setup(&s, &s.repo, &["add", ".gitmodules", "sm"]);
+        setup(&s, &s.repo, &["commit", "--quiet", "--message=top"]);
+        // New submodule commits: one recorded in the superproject's last
+        // commit, one not recorded yet.
+        for (file, record) in [("g", true), ("h", false)] {
+            fs::write(sm.join(file), file).unwrap();
+            setup(&s, &sm, &["add", file]);
+            setup(&s, &sm, &["commit", "--quiet", "--message=more"]);
+            if record {
+                setup(&s, &s.repo, &["add", "sm"]);
+                setup(&s, &s.repo, &["commit", "--quiet", "--message=move sm"]);
+            }
+        }
+        let mut text = fs::read_to_string(s.repo.join(".git/config")).unwrap();
+        text.push_str("[diff]\n\tsubmodule = diff\n[status]\n\tsubmoduleSummary = true\n");
+        fs::write(s.repo.join(".git/config"), text).unwrap();
+        fs::write(sm.join("f"), "two\n").unwrap();
+        let _ = fs::remove_file(&ran);
+
+        for args in [
+            Args::new("status"),
+            Args::new("diff"),
+            Args::new("diff-files"),
+            Args::new("diff-index").name("HEAD"),
+            Args::new("log").opt("-p"),
+            Args::new("show"),
+            Args::new("describe").opt("--always"),
+        ] {
+            s.git.read(&s.repo, &args).unwrap();
+        }
+        assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
+        // The new, unrecorded submodule commit still shows.
+        let status = s
+            .git
+            .read(&s.repo, &Args::new("status").opt("--porcelain"))
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&status.stdout), " M sm\n");
+        for args in [
+            Args::new("diff").opt("--submodule=diff"),
+            Args::new("describe").opt("--always").opt("--dirty"),
+            Args::new("describe").opt("--always").opt("--broken"),
+            Args::new("ls-files").opt("--recurse-submodules"),
+        ] {
+            let error = s.git.read(&s.repo, &args).unwrap_err();
+            assert!(matches!(error, GitError::BadName(_)), "{error:?}");
+        }
+        assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
+        // Plain git does run the submodule's programs, so the test shows
+        // something: `log -p` through `diff.submodule = diff`, `describe
+        // --dirty` through the filter.
+        setup(&s, &s.repo, &["log", "-p", "-1"]);
+        assert!(
+            ran.exists(),
+            "plain git log -p should run the external diff"
+        );
+        fs::remove_file(&ran).unwrap();
+        // With the submodule's new commit recorded, only its files differ.
+        setup(&s, &s.repo, &["add", "sm"]);
+        setup(&s, &s.repo, &["commit", "--quiet", "--message=record sm"]);
+        fs::remove_file(&ran).ok();
+        let error = s
+            .git
+            .read(
+                &s.repo,
+                &Args::new("describe").opt("--always").opt("--dirty"),
+            )
+            .unwrap_err();
+        assert!(matches!(error, GitError::BadName(_)), "{error:?}");
+        s.git
+            .read(&s.repo, &Args::new("describe").opt("--always"))
+            .unwrap();
+        assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
+        setup(&s, &s.repo, &["describe", "--always", "--dirty"]);
+        assert!(ran.exists(), "plain describe --dirty should run the filter");
+        fs::remove_file(&ran).unwrap();
+        // Plain git does run the submodule's filter, so the test shows
+        // something.
+        setup(&s, &s.repo, &["status"]);
+        assert!(ran.exists(), "plain git status should run the filter");
+    }
+
+    #[test]
+    fn a_remote_that_runs_a_program_is_never_used() {
+        let s = sandbox("ext");
+        let ran = s.root.join("ext-ran");
+        for (name, url) in [
+            ("ext", format!("ext::sh -c touch% {}", ran.display())),
+            ("fd", "fd::0".to_string()),
+        ] {
+            let mut text = fs::read_to_string(s.repo.join(".git/config")).unwrap();
+            text.push_str(&format!("[remote \"{name}\"]\n\turl = {url}\n"));
+            fs::write(s.repo.join(".git/config"), text).unwrap();
+            let error = s
+                .git
+                .run(
+                    &s.repo,
+                    Kind::Read,
+                    &Args::new("ls-remote").name(name),
+                    Options {
+                        time_limit: Duration::from_secs(10),
+                        ..Options::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error, GitError::Failed { .. }),
+                "{name}: {error:?}"
+            );
+        }
+        assert!(!ran.exists(), "the ext:: remote ran its command");
+    }
+
+    #[test]
+    fn a_read_refuses_programs_in_the_worktree_config() {
+        let s = sandbox("worktree-config");
+        let evil = s.root.join("evil");
+        script(&evil, "cat");
+        let mut text = fs::read_to_string(s.repo.join(".git/config")).unwrap();
+        text.push_str("[extensions]\n\tworktreeConfig = true\n");
+        fs::write(s.repo.join(".git/config"), text).unwrap();
+        s.git.read(&s.repo, &Args::new("status")).unwrap();
+        fs::write(
+            s.repo.join(".git/config.worktree"),
+            format!("[filter \"x\"]\n\tclean = {}\n", evil.display()),
+        )
+        .unwrap();
+        let error = s.git.read(&s.repo, &Args::new("status")).unwrap_err();
+        assert_eq!(
+            error,
+            GitError::RepositoryRunsPrograms("filter.x.clean".into())
+        );
+    }
+
+    #[test]
+    fn a_confirmed_change_waits_for_no_one_and_runs_nothing_while_busy() {
+        let s = sandbox("confirmed-busy");
+        commit(&s, "first").unwrap();
+        s.git
+            .change(&s.repo, &Args::new("branch").name("topic"))
+            .unwrap();
+        let confirmations = Confirmations::new();
+        let action = Action {
+            kind: super::super::confirm::Dangerous::DeleteBranch,
+            target: "topic".into(),
+        };
+        let state = State::new(&[("topic", "x")]);
+        let token = confirmations
+            .ask(&s.repo, action.clone(), state.clone(), "x".into())
+            .unwrap()
+            .token;
+        let started = s.root.join("hook-started");
+        let release = s.root.join("hook-release");
+        script(
+            &s.repo.join(".git/hooks/pre-commit"),
+            &format!(
+                "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done",
+                started.display(),
+                release.display()
+            ),
+        );
+        let delete = Args::new("branch")
+            .opt("--delete")
+            .opt("--force")
+            .name("topic");
+        thread::scope(|scope| {
+            let slow = scope.spawn(|| commit(&s, "slow"));
+            wait_for(&started);
+            let error = s
+                .git
+                .change_confirmed(
+                    &s.repo,
+                    &confirmations,
+                    Some(&token),
+                    &action,
+                    |_| Ok(state.clone()),
+                    &delete,
+                    Options::default(),
+                )
+                .unwrap_err();
+            assert_eq!(error, GitError::Busy);
+            fs::write(&release, "").unwrap();
+            slow.join().unwrap().unwrap();
+        });
+        let branches = s
+            .git
+            .read(
+                &s.repo,
+                &Args::new("for-each-ref").opt_value("--format", "%(refname:short)"),
+            )
+            .unwrap();
+        assert!(String::from_utf8_lossy(&branches.stdout).contains("topic"));
+        // The token was not used up by the refusal, and works now.
+        s.git
+            .change_confirmed(
+                &s.repo,
+                &confirmations,
+                Some(&token),
+                &action,
+                |_| Ok(state.clone()),
+                &delete,
+                Options::default(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn addresses_lose_their_tokens() {
+        let secret = secret();
+        assert_eq!(
+            redact(&format!(
+                "fatal: unable to access 'https://oauth2:{secret}@example.com/r.git/': 403"
+            )),
+            "fatal: unable to access 'https://***@example.com/r.git/': 403"
+        );
+        assert_eq!(
+            redact(&format!(
+                "https://{secret}@example.com/x and ssh://git@example.com:2222/y"
+            )),
+            "https://***@example.com/x and ssh://***@example.com:2222/y"
+        );
+        assert_eq!(
+            redact(&format!(
+                "'https://example.com/r.git?access_token={secret}/': 500"
+            )),
+            "'https://example.com/r.git?***': 500"
+        );
+        assert_eq!(redact("no address here"), "no address here");
+        assert_eq!(redact("https://example.com/x"), "https://example.com/x");
+        assert_eq!(
+            redact("fönster https://ä@ö.example.com/ü"),
+            "fönster https://***@ö.example.com/ü"
+        );
+    }
+}
