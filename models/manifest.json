@@ -1,7 +1,7 @@
 [
-  {"name":"Qwen3.5 4B","purpose":"chat and tools","runner":"ollama","source":"qwen3.5:4b-q4_K_M","download_gib":3,"memory_gib":5},
-  {"name":"Qwen3.5 9B","purpose":"chat","runner":"ollama","source":"qwen3.5:9b","download_gib":6,"memory_gib":8},
-  {"name":"Qwen3-Coder 30B","purpose":"code","runner":"ollama","source":"qwen3-coder:30b","download_gib":19,"memory_gib":22},
-  {"name":"Z-Image Turbo","purpose":"image generation","runner":"comfyui","source":"diffusion_models/z_image_turbo_bf16.safetensors","download_gib":12,"memory_gib":16},
-  {"name":"FLUX.2 Klein 4B","purpose":"image generation and editing","runner":"comfyui","source":"diffusion_models/flux-2-klein-4b.safetensors","download_gib":8,"memory_gib":12}
+  {"name":"Qwen3.5 4B","purpose":"chat and tools","runner":"ollama","source":"qwen3.5:4b-q4_K_M","url":"https://registry.ollama.ai/v2/library/qwen3.5/manifests/4b-q4_K_M","download_gib":3,"memory_gib":5},
+  {"name":"Qwen3.5 9B","purpose":"chat","runner":"ollama","source":"qwen3.5:9b-q4_K_M","url":"https://registry.ollama.ai/v2/library/qwen3.5/manifests/9b-q4_K_M","download_gib":6,"memory_gib":8},
+  {"name":"Qwen3-Coder 30B","purpose":"code","runner":"ollama","source":"qwen3-coder:30b","url":"https://registry.ollama.ai/v2/library/qwen3-coder/manifests/30b","download_gib":19,"memory_gib":22},
+  {"name":"Z-Image Turbo","purpose":"image generation","runner":"comfyui","source":"diffusion_models/z_image_turbo_bf16.safetensors","url":"https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/diffusion_models/z_image_turbo_bf16.safetensors","download_gib":12,"memory_gib":16},
+  {"name":"FLUX.2 Klein 4B","purpose":"image generation and editing","runner":"comfyui","source":"diffusion_models/flux-2-klein-4b.safetensors","url":"https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/flux-2-klein-4b.safetensors","download_gib":8,"memory_gib":12}
 ]

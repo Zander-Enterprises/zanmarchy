@@ -1,7 +1,7 @@
 {
-  "qwen3.5:4b-q4_K_M": "unpinned",
-  "qwen3.5:9b": "unpinned",
-  "qwen3-coder:30b": "unpinned",
-  "diffusion_models/z_image_turbo_bf16.safetensors": "unpinned",
-  "diffusion_models/flux-2-klein-4b.safetensors": "unpinned"
+  "qwen3.5:4b-q4_K_M": "sha256:d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+  "qwen3.5:9b-q4_K_M": "sha256:56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90",
+  "qwen3-coder:30b": "sha256:06c1097efce0431c2045fe7b2e5108366e43bee1b4603a7aded8f21689e90bca",
+  "diffusion_models/z_image_turbo_bf16.safetensors": "sha256:2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6",
+  "diffusion_models/flux-2-klein-4b.safetensors": "sha256:ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343"
 }

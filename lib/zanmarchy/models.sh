@@ -89,7 +89,7 @@ zm_model_blocked() {
 }
 
 zm_model_state() {
-  local entry=$1 pins=$2 root=$3 action=$4 source pin path name tag registry dir file manifest digests expected metadata
+  local entry=$1 pins=$2 root=$3 action=$4 source pin path name tag tree registry dir file manifest digests expected metadata
   local matches=()
   if zm_model_cloud <<<"$entry"; then echo rejected_cloud; return; fi
   source=$(jq -er '.source | select(type=="string" and length>0 and (test("[[:cntrl:]]")|not))' <<<"$entry") || return 1
@@ -100,15 +100,21 @@ zm_model_state() {
       name=${source,,}
       tag=${name#*:}
       name=${name%:*}
-      if zm_model_blocked "$root/manifests"; then echo unreadable; return; fi
-      for registry in "$root"/manifests/*; do
-        dir=$registry/library/$name
-        if zm_model_blocked "$dir"; then echo unreadable; return; fi
-        for file in "$dir"/*; do
-          [[ -e $file ]] || continue
-          path=${file##*/}
-          [[ ${path,,} == "$tag" ]] && matches+=("$file")
+      # Ollama 0.40 and later keep the registry's bytes under manifests-v2 and leave
+      # a rewritten copy under manifests for downgrades. Read manifests only when
+      # manifests-v2 has no match, as older Ollama writes nothing there.
+      for tree in manifests-v2 manifests; do
+        if zm_model_blocked "$root/$tree"; then echo unreadable; return; fi
+        for registry in "$root/$tree"/*; do
+          dir=$registry/library/$name
+          if zm_model_blocked "$dir"; then echo unreadable; return; fi
+          for file in "$dir"/*; do
+            [[ -e $file ]] || continue
+            path=${file##*/}
+            [[ ${path,,} == "$tag" ]] && matches+=("$file")
+          done
         done
+        (( ${#matches[@]} )) && break
       done
       if (( ! ${#matches[@]} )); then echo missing; return; fi
       if (( ${#matches[@]} > 1 )); then echo ambiguous; return; fi

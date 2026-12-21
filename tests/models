@@ -68,6 +68,9 @@ echo "OLLAMA_MODELS=$home/unused" >"$home/unit"
 cp "$REPO"/models/{manifest,lock}.json "$dir/"
 zm status --json
 check "shipped list" "1 True missing missing missing missing missing" "$(summary)"
+check "shipped lock matches manifest" true "$(jq -n --slurpfile m "$dir/manifest.json" --slurpfile l "$dir/lock.json" \
+  '($m[0] | map(.source) | sort) == ($l[0] | keys) and all($l[0][]; test("^(unpinned|sha256:[0-9a-f]{64})\\z"))
+   and all($m[0][]; .url | type == "string" and startswith("https://"))')"
 
 cat >"$dir/manifest.json" <<'JSON'
 [
@@ -173,6 +176,14 @@ cat >"$dir/lock.json" <<JSON
 JSON
 zm verify --json
 check verified "1 True ok ok" "$(summary)"
+cp "$dir/lock.json" "$work/lock"
+cat >"$dir/lock.json" <<JSON
+{"tiny:v1":"sha256:$(sha "$work/config")","large.bin":"sha256:$(sha "$work/layer")"}
+JSON
+zm verify --json
+check "wrong pins fail" "1 False wrong_version damaged" "$(summary)"
+check "wrong pins exit" 1 "$rc"
+cp "$work/lock" "$dir/lock.json"
 echo broken >"$blobs/sha256-$layer"
 zm verify --json
 check "damaged layer" "1 False damaged ok" "$(summary)"
@@ -200,4 +211,39 @@ for tag in tiny:cloud tiny:v1-cloud; do
 done
 sed 's/"name":"Small"/"name":"Small","remote_model":"tiny"/' "$work/original" >"$dir/manifest.json"
 cloud_check status
+
+# Ollama 0.40+: the registry's bytes live in a blob linked from manifests-v2, and
+# manifests holds a rewritten downgrade copy with the manifest blob as an extra layer.
+cp "$work/original" "$dir/manifest.json"
+echo pixels >"$home/images/large.bin"
+raw='{"schemaVersion":2,"config":{"digest":"sha256:'$config'"},"layers":[{"digest":"sha256:'$layer'"}]}'
+printf '%s' "$raw" >"$work/raw"
+rawsum=$(sha "$work/raw")
+cp "$work/raw" "$blobs/sha256-$rawsum"
+v2=$home/text/manifests-v2/ollama.com/library/tiny/v1
+mkdir -p "$(dirname "$v2")"
+ln -s "../../../../blobs/sha256-$rawsum" "$v2"
+echo "{\"schemaVersion\":2,\"config\":{\"digest\":\"sha256:$config\"},\"layers\":[{\"digest\":\"sha256:$layer\"},{\"digest\":\"sha256:$rawsum\"}]}" >"$manifest"
+legacy=$(sha "$manifest")
+cat >"$dir/lock.json" <<JSON
+{"tiny:v1":"sha256:$rawsum","large.bin":"sha256:$(sha "$home/images/large.bin")"}
+JSON
+zm verify --json
+check "both layouts prefer manifests-v2" "1 True ok ok" "$(summary)"
+mv "$home/text/manifests" "$work/legacy"
+zm verify --json
+check "manifests-v2 only" "1 True ok ok" "$(summary)"
+zm status --json
+check "manifests-v2 only installed" "1 True installed installed" "$(summary)"
+echo broken >"$blobs/sha256-$layer"
+zm verify --json
+check "manifests-v2 damaged layer" "1 False damaged ok" "$(summary)"
+cp "$work/layer" "$blobs/sha256-$layer"
+mv "$work/legacy" "$home/text/manifests"
+sed -i "s/$rawsum/$legacy/" "$dir/lock.json"
+zm verify --json
+check "legacy pin ignored when manifests-v2 exists" "1 False wrong_version ok" "$(summary)"
+rm -r "$home/text/manifests-v2"
+zm verify --json
+check "older Ollama falls back to manifests" "1 True ok ok" "$(summary)"
 exit "$failed"
