@@ -102,8 +102,9 @@ manifest error, including a destination on the never-manage list or in
 `~/.config/zanmarchy/` (below), stops it before a file in HOME is read.
 
 **The private folder.** No entry may install into `~/.config/zanmarchy/`, so the
-values file and `override/` can never be compared or shown. The one exception is
-`init.lua`, the module the marked line loads, and plan never diffs it either.
+values file and `override/` can never be compared or shown. There is no exception:
+the module the marked line loads lives in `~/.config/hypr/zanmarchy/`
+([below](#where-shared-hyprland-settings-live)).
 
 For each file, after the overlap rules pick its entry and a machine override in
 `~/.config/zanmarchy/override/<path below ~>` replaces the source, there is one outcome:
@@ -141,8 +142,8 @@ the run with an error.
 
 **The marked line** is reported on its own, as `create` (with its diff), `unchanged` or
 `leave` with the reason, following the rules [below](#who-owns-a-file). "The files it
-loads" are read as the module `~/.config/zanmarchy/init.lua` (where Omarchy's bootstrap
-finds `zanmarchy.init`) and every other `own` or `seed` file ending in `.lua`. The line
+loads" are read as the module `~/.config/hypr/zanmarchy/init.lua` (where Omarchy's bootstrap
+finds `hypr.zanmarchy.init`) and every other `own` or `seed` file ending in `.lua`. The line
 is shown as a change only when the module is installed and none of those is skipped.
 When the line is already there and one is skipped, the other Lua files are `leave`, held.
 
@@ -195,9 +196,9 @@ An `own` file that already exists but isn't in the journal:
 a file is never `own`.
 
 One edit is allowed: `~/.config/hypr/hyprland.lua` gets one marked line,
-`require("zanmarchy.init")`. (The module name is an
-[open proposal](#proposal-where-shared-hyprland-settings-live).) It is not a manifest
-entry, so no module can add a second edit.
+`require("hypr.zanmarchy.init")`, which loads Zanmarchy's shared Hyprland settings from
+`~/.config/hypr/zanmarchy/` ([why there](#where-shared-hyprland-settings-live)). It is
+not a manifest entry, so no module can add a second edit.
 
 - It ends in the comment `-- zanmarchy:apply`. If a line with that marker exists,
   apply adds nothing.
@@ -237,7 +238,8 @@ Where a format can load other files, layers 2 to 4 are loaded in that order. A f
 that can't be layered comes whole from the highest layer that has it; the machine's
 copy is `~/.config/zanmarchy/override/<path below ~>`.
 
-Zanmarchy's `init.lua` loads the Hyprland machine override like this, last. A missing
+Zanmarchy's `~/.config/hypr/zanmarchy/init.lua` loads the Hyprland machine override,
+which stays in the private folder, like this, last. A missing
 file is normal, and a broken one can't stop the user's files from loading. `dofile` reads
 it again on every reload; `require` might not. How the error reaches the user is up to #49.
 
@@ -367,8 +369,8 @@ credentials, keyrings, browser profiles and, by name, every other token. It also
   second check, because apply never follows one.
 - The list can only grow. No profile or machine override removes a line.
 
-`~/.config/zanmarchy` is not on it, because apply creates it (mode `0700`). Apply only
-ever seeds files there, and never backs up, prints or journals their content. What it
+`~/.config/zanmarchy` is not on it, because apply creates it (mode `0700`). Apply
+installs no file there, and never backs up, prints or journals its content. What it
 builds from them is covered [above](#private-content-outside-the-private-folder).
 
 ## The security installer
@@ -376,15 +378,18 @@ builds from them is covered [above](#private-content-outside-the-private-folder)
 `rook/security/bin/install-zempire` stays a separate step the owner runs, because it
 needs sudo. Apply never uses sudo; it only prints the command.
 
-## Proposal: where shared Hyprland settings live
+## Where shared Hyprland settings live
 
-> **Proposal, waiting for the owner's decision.** Nothing here is settled. Until it
-> is, the plan's `require("zanmarchy.init")` stands and #49 should not start.
+> **Decided by the owner on 2026-12-21: option A.** Zanmarchy's shared Hyprland
+> settings live in `~/.config/hypr/zanmarchy/`, loaded by the marked line
+> `require("hypr.zanmarchy.init")`. `~/.config/zanmarchy` stays the private-values
+> folder on Rook's deny list, and nothing is installed in it. Recorded on #1 and #49.
 
 Omarchy's `bootstrap.lua` looks for modules in `~/.local/state`, then `~/.config`. So
-`zanmarchy.init` leads to `~/.config/zanmarchy/init.lua`, inside the folder for private
-values. Rook may not read that folder, so it could not read or change shared Hyprland
-settings, and shared and private files would sit side by side.
+the first name, `zanmarchy.init`, led to `~/.config/zanmarchy/init.lua`, inside the
+folder for private values. Rook may not read that folder, so it could not have read or
+changed shared Hyprland settings, and shared and private files would have sat side by
+side. These were the options:
 
 | Option | For | Against |
 |---|---|---|
@@ -394,12 +399,10 @@ settings, and shared and private files would sit side by side.
 | **D. `~/.local/lib/zanmarchy/`**, loaded with `dofile` | `super-space.lua` already works this way | The agreed line changes. Not a place anyone looks for settings |
 | **E. Move the private values elsewhere** | The agreed line stays | Changes the README, `tests/privacy-check`, the security files and several issues. Same reload gap |
 
-**Recommendation: A.** With any option, nothing can be installed on a PC where
-`~/.config/hypr` is still a link until #33 turns it into a real folder: `hyprland.lua` is
-behind the same link.
-
-A needs no exception to the secrets rule and reloads with
-Omarchy's own rules. The machine override stays private in `~/.config/zanmarchy` either way.
+**Chosen: A.** It needs no exception to the secrets rule and reloads with Omarchy's
+own rules. The machine override stays private in `~/.config/zanmarchy`. Nothing can be
+installed on a PC where `~/.config/hypr` is still a link until #33 turns it into a real
+folder: `hyprland.lua` is behind the same link.
 
 Checked with plain `lua` and Omarchy's real `bootstrap.lua`: both names lead where this
 says, and within one Lua state only the `hypr.` one loads again. An Omarchy comment says

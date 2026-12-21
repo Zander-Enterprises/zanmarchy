@@ -310,7 +310,7 @@ manifest base \
   "own  | files/dir/b    | ~/.config/q/b       | 0755 | copy   | all" \
   "own  | files/a        | ~/.config/q/pa      | 0644 | copy   | all" \
   "own  | files/dir/b    | ~/.config/q/pa      | 0600 | copy   | laptop" \
-  "own  | files/init.lua | ~/.config/zanmarchy/init.lua | 0644 | copy | laptop,desktop" \
+  "own  | files/init.lua | ~/.config/hypr/zanmarchy/init.lua | 0644 | copy | laptop,desktop" \
   "own  | files/init.lua | ~/.config/p/other.lua | 0644 | copy   | laptop,desktop" \
   "never| -              | ~/.config/p/never   | -    | -      | all"
 mkdir -p "$h/.config/p" "$h/.config/hypr" "$h/.config/zanmarchy/override/.config/p"
@@ -365,33 +365,33 @@ check "plan: a file entry beats its folder's" "files/dir/b 0755" "$(field '~/.co
 check "plan: the folder covers the rest" "files/dir/sub/c 0644" "$(field '~/.config/q/sub/c' source) $(field '~/.config/q/sub/c' mode)"
 check "plan: a profile entry beats one for all" "files/dir/b 0600" "$(field '~/.config/q/pa' source) $(field '~/.config/q/pa' mode)"
 check "plan: the marked line is added" "create" "$(json 'd["data"]["line"]["outcome"]')"
-has "plan: the line goes after Omarchy's defaults" $'require("default.hypr.omarchy")\n+require("zanmarchy.init") -- zanmarchy:apply' "$(json 'd["data"]["line"]["diff"]')"
+has "plan: the line goes after Omarchy's defaults" $'require("default.hypr.omarchy")\n+require("hypr.zanmarchy.init") -- zanmarchy:apply' "$(json 'd["data"]["line"]["diff"]')"
 check "plan --json: a private value never shows" "" "$(grep -F -e PRIVATE-VALUE -e PRIVATE-OVERRIDE <<<"$out")"
 check "plan --json: the summary" "8 1 1 7" "$(json 'd["data"]["summary"]["create"], d["data"]["summary"]["update"], d["data"]["summary"]["unchanged"], d["data"]["summary"]["leave"]' | tr -d "(),'")"
 zm ZANMARCHY_REPO="$work/repo" plan --profile desktop --json
 check "plan: another profile, the all entry" "files/a 0644" "$(field '~/.config/q/pa' source) $(field '~/.config/q/pa' mode)"
 zm ZANMARCHY_REPO="$work/repo" plan --profile headless --json
-check "plan: headless has no init.lua, so no line" "leave nothing installs the module it loads ~/.config/zanmarchy/init.lua" \
+check "plan: headless has no init.lua, so no line" "leave nothing installs the module it loads ~/.config/hypr/zanmarchy/init.lua" \
   "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'")"
 
 # The marked line: already there, a missing anchor, a link, a file it loads that can't be written.
-printf 'require("default.hypr.omarchy")\nrequire("zanmarchy.init") -- zanmarchy:apply\n' >"$h/.config/hypr/hyprland.lua"
+printf 'require("default.hypr.omarchy")\nrequire("hypr.zanmarchy.init") -- zanmarchy:apply\n' >"$h/.config/hypr/hyprland.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: the marked line is there" "unchanged" "$(json 'd["data"]["line"]["outcome"]')"
-printf 'other\n' >"$h/.config/zanmarchy/init.lua"
+mkdir -p "$h/.config/hypr/zanmarchy"; printf 'other\n' >"$h/.config/hypr/zanmarchy/init.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: the line is there and init.lua can't be written: other Lua files wait" \
-  "leave held: the marked line loads it, and ~/.config/zanmarchy/init.lua can't be put in place" "$(outcome '~/.config/p/other.lua')"
-rm "$h/.config/zanmarchy/init.lua"
+  "leave held: the marked line loads it, and ~/.config/hypr/zanmarchy/init.lua can't be put in place" "$(outcome '~/.config/p/other.lua')"
+rm "$h/.config/hypr/zanmarchy/init.lua"
 printf 'dofile("x")\n' >"$h/.config/hypr/hyprland.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: no anchor, no line" "leave" "$(json 'd["data"]["line"]["outcome"]')"
 printf 'require("default.hypr.omarchy")\n' >"$h/.config/hypr/hyprland.lua"
-printf 'other\n' >"$h/.config/zanmarchy/init.lua"
+printf 'other\n' >"$h/.config/hypr/zanmarchy/init.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
-check "plan: a Lua file it loads can't be written, no line" "leave ~/.config/zanmarchy/init.lua cant be put in place and the line comes last" \
+check "plan: a Lua file it loads can't be written, no line" "leave ~/.config/hypr/zanmarchy/init.lua cant be put in place and the line comes last" \
   "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'\"")"
-rm "$h/.config/zanmarchy/init.lua"
+rm -r "$h/.config/hypr/zanmarchy"
 mv "$h/.config/hypr" "$h/.config/hypr.real" && ln -s hypr.real "$h/.config/hypr"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: hypr is a link, no line" "leave ~/.config/hypr is a link; apply never writes through one" \
@@ -427,7 +427,8 @@ rm -rf "$h/.config" "$h/.local" "$h/.ssh"
 jhash() { printf "$1" | sha256sum | cut -d' ' -f1; }
 journal() { mkdir -p "$h/.local/state/zanmarchy"; printf '%s' "$1" >"$h/.local/state/zanmarchy/journal"; }
 mkdir -p "$h/.config/zanmarchy"; printf 'tok=PRIVATE-V\n' >"$h/.config/zanmarchy/values"
-for dest in "~/.config/zanmarchy/values" "~/.config/zanmarchy/override/x" "~/.config/zanmarchy/"; do
+printf -- '-- PRIVATE-V\n' >"$h/.config/zanmarchy/init.lua"
+for dest in "~/.config/zanmarchy/values" "~/.config/zanmarchy/override/x" "~/.config/zanmarchy/" "~/.config/zanmarchy/init.lua"; do
   src=files/a; [[ $dest == */ ]] && src=files/dir/
   manifest base "own | $src | $dest | 0644 | copy | all"
   zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
@@ -435,11 +436,11 @@ for dest in "~/.config/zanmarchy/values" "~/.config/zanmarchy/override/x" "~/.co
   has "plan: ... and says why" "holds private values" "$out"
   check "plan: ... and shows none of it" "" "$(grep -F PRIVATE-V <<<"$out$err")"
 done
-printf -- '-- PRIVATE-INIT\n' >"$h/.config/zanmarchy/init.lua"
-manifest base "own | files/init.lua | ~/.config/zanmarchy/init.lua | 0644 | copy | all"
-zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
-check "plan: init.lua in the private folder is never diffed" "0 True None" "$rc $(field '~/.config/zanmarchy/init.lua' private) $(field '~/.config/zanmarchy/init.lua' diff)"
 rm "$h/.config/zanmarchy/init.lua"
+# The shared Hyprland settings live beside Hyprland's files, so they are shown like any other.
+manifest base "own | files/init.lua | ~/.config/hypr/zanmarchy/init.lua | 0644 | copy | all"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: init.lua in ~/.config/hypr/zanmarchy is not private" "0 create False" "$rc $(field '~/.config/hypr/zanmarchy/init.lua' outcome) $(field '~/.config/hypr/zanmarchy/init.lua' private)"
 
 # An override that is a link, or below one, is refused and never read.
 mkdir -p "$h/.config/p" "$h/.config/zanmarchy/override/.config/p" "$work/linked/.config/p"

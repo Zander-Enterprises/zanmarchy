@@ -59,10 +59,10 @@ zm_off_limits() {
   return 1
 }
 
-# True if "~/..." is in ~/.config/zanmarchy, the private folder, other than the init.lua
-# module the marked hyprland.lua line loads (docs/apply.md).
+# True if "~/..." is in ~/.config/zanmarchy, the private folder, where nothing is
+# installed (docs/apply.md).
 zm_private_folder() {
-  [[ $1 == '~/.config/zanmarchy' || $1 == '~/.config/zanmarchy/'* ]] && [[ $1 != '~/.config/zanmarchy/init.lua' ]]
+  [[ $1 == '~/.config/zanmarchy' || $1 == '~/.config/zanmarchy/'* ]]
 }
 
 # True if Omarchy seeds the path ("~/..."): it is in /etc/skel or Omarchy's shipped config.
@@ -170,7 +170,7 @@ zm_check_entry() {
       break
     fi
     zm_off_limits "$target" && zm_err "$where" "$target is on the never-manage list"
-    zm_private_folder "$target" && zm_err "$where" "$target is in ~/.config/zanmarchy, which holds private values; nothing but its init.lua is installed there"
+    zm_private_folder "$target" && zm_err "$where" "$target is in ~/.config/zanmarchy, which holds private values; nothing is installed there"
     [[ $class == own ]] && zm_omarchy_seeds "$target" && zm_err "$where" "$target is 'own', but Omarchy seeds it; use seed or never"
     ZM_FILES+=("${#ZM_ENTRIES[@]}|$target")
   done < <(GIT_LITERAL_PATHSPECS=1 git -C "$repo" ls-files -s -z --recurse-submodules -- "$source" 2>/dev/null)

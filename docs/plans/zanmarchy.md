@@ -317,7 +317,7 @@ into the rows below.
 | P-D5 | Rook's local agent engine | OpenCode's server API over Ollama | Rook's own Rust tool loop: it would rebuild tool calling, permissions and sessions that OpenCode already has |
 | P-D6 | Claude and Codex | Rook drives the owner's installed, already signed-in `claude` and `codex` CLIs, as Trilium does. It never starts a sign-in, never reads their credentials, uses no API keys and has no API-key fallback | Embedding the Agent SDK or a claude.ai sign-in: forbidden (finding 10). API keys: decision 7 |
 | P-D7 | Scanner | ClamAV first; PRX-SD evaluated later (S10); the security AI sits on top of either | PRX-SD first: young, no releases (finding 14) |
-| P-D8 | Who owns which config file | Zanmarchy owns whole files it adds (plugins, hooks, `zanmarchy/*.lua`). A file Omarchy seeds, such as every `config/hypr/*.lua` today, is never replaced. `hyprland.lua` alone gets one marked, idempotent line, `require("zanmarchy.init")`, which apply checks for and the post-update hook re-checks; the other `config/hypr/*.lua` files become Zanmarchy-owned files loaded from it. A1 lists the include mechanism for each non-Lua format already in `config/` (git `[include]`, alacritty `import`, ghostty `config-file`, foot `include`), or classifies the file as Zanmarchy-owned or never touched; the current `config/hypr` content moves into Zanmarchy-owned files (A19) | Replacing Omarchy-seeded files: 7 Omarchy migrations edit `~/.config/hypr` and would conflict on every update (finding 4) |
+| P-D8 | Who owns which config file | Zanmarchy owns whole files it adds (plugins, hooks, `~/.config/hypr/zanmarchy/*.lua`, P-D20). A file Omarchy seeds, such as every `config/hypr/*.lua` today, is never replaced. `hyprland.lua` alone gets one marked, idempotent line, `require("hypr.zanmarchy.init")`, which apply checks for and the post-update hook re-checks; the other `config/hypr/*.lua` files become Zanmarchy-owned files loaded from it. A1 lists the include mechanism for each non-Lua format already in `config/` (git `[include]`, alacritty `import`, ghostty `config-file`, foot `include`), or classifies the file as Zanmarchy-owned or never touched; the current `config/hypr` content moves into Zanmarchy-owned files (A19) | Replacing Omarchy-seeded files: 7 Omarchy migrations edit `~/.config/hypr` and would conflict on every update (finding 4) |
 | P-D9 | Home of shell plugins and hooks | `config/omarchy/plugins/` and `config/omarchy/hooks/`, where the idle plugin and hooks already are | `os/omarchy/plugins/`: a second home for the same kind of file |
 | P-D10 | Rook's helper processes | Rook starts OpenCode and ComfyUI as its own child processes on demand and stops them on exit; Ollama stays the system service it already is | systemd user units for them: more moving parts, and they would keep models loaded when Rook is closed |
 | P-D11 | How Rook reads audit results | The root audit unit is the one writer of a redacted copy readable by the owner's group (0640), through `ReadWritePaths=` and an explicit chgrp/chmod step (S2); without it, Rook runs the user-level audit and marks root-only checks as skipped | Reading the `0700` state directory: needs root. pkexec, sudo or a polkit rule: not without a separate owner decision |
@@ -329,6 +329,7 @@ into the rows below.
 | P-D18 | Promoting (owner, 2026-12-20) | Rook shows how many commits wait and the `promote` command to copy | A button that opens a terminal on the server |
 | P-D19 | GitHub pull requests on a Forgejo-first repository (assumed ⚠️, not asked) | Read-only in Rook. An outside contribution is brought into Forgejo with the commands `promote` prints | Merging them on GitHub: it would get commits Forgejo lacks, and `promote` stops on those |
 | P-D12 | install-zempire and apply | Stays a separate, owner-run installer; apply only prints the command | Making it an apply module: apply runs as the user and never uses sudo |
+| P-D20 | Where shared Hyprland settings live (owner, 2026-12-21) | `~/.config/hypr/zanmarchy/`, loaded by `require("hypr.zanmarchy.init")`; Omarchy's bootstrap reloads every `hypr.*` module. `~/.config/zanmarchy` stays the private-values folder on Rook's deny list, and apply installs nothing in it (`docs/apply.md`, option A) | `~/.config/zanmarchy/init.lua` with an exception in Rook's deny list: a hole in a secrets rule every engine and sandbox must copy, and `zanmarchy.*` is not reloaded. `~/.local/state`, `~/.local/lib` or moving the private values: see `docs/apply.md` |
 
 ## What exists today
 
@@ -707,7 +708,7 @@ does not run them.
 | A12 | Apply 12 — App manifest (user and system apps, profiles, exclusions), the default-apps mapping and the `bin/` helpers; `zanmarchy apps plan` (read-only) | 1 | M | A2, F1 | area:apply | `apps/`, `lib/zanmarchy/apps.sh` | W2 |
 | A13 | Apply 13 — `zanmarchy apps install --profile` replaces `bin/apps-sync`: dev tools included, sudo steps hand the owner a command, Hyprland, SDDM and uwsm installs get the login checks, nothing uninstalled | 1 | M | A12, A4 | area:apply, owner-only | `lib/zanmarchy/apps.sh` | W3 |
 | A14 | Apply 14 — Agents module: one global AGENTS.md (with a correct description of `forgejo-api`), the shared skills for every agent, and the headless replacement for `agents/install-claude-sessions.sh` | 1 | M | A4 | area:apply | `agents/`, `config/apply.d/agents` | W4 |
-| A19 | Apply 19 — Move `config/hypr` content, the Super+Space block and the MEGAsync rule behind one marked `require("zanmarchy.init")` line; create `monitors.lua` once if missing | 1 | M | A4, A12 | area:apply, login-risk | `config/hypr/`, `config/apply.d/hypr` | W4 |
+| A19 | Apply 19 — Move `config/hypr` content, the Super+Space block and the MEGAsync rule behind one marked `require("hypr.zanmarchy.init")` line; create `monitors.lua` once if missing | 1 | M | A4, A12 | area:apply, login-risk | `config/hypr/`, `config/apply.d/hypr` | W4 |
 | A20 | Apply 20 — `zanmarchy edit --json <path>` and `zanmarchy undo <id>`, so the journal keeps one writer | 1 | S | A5 | area:apply, login-risk | `lib/zanmarchy/engine.sh`, `tests/apply` | W4 |
 | A15 | Apply 15 — Review the 37 launchers; account-linked URLs move to local files | 1 | S | A7 | area:apply, privacy | `apps/launchers/` | W4 |
 | A16 | Apply 16 — Pilot step 1 on the laptop: config and apply chain (plan, owner-run apply, verify, rollback rehearsal, login checks) | 1 | S | A5, A6, A7, A8, A9, A10, A19 | area:apply, owner-only, login-risk | — | W5 |
@@ -912,7 +913,7 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | A12 | Apply 12 — App manifest (user and system apps, profiles, exclusions), the default-apps mapping and the `bin/` helpers; `zanmarchy apps plan` (read-only) | Phase 1 — Apply and the pilot | area:apply, size:M | A2, F1 | W2 | #22 |
 | A13 | Apply 13 — `zanmarchy apps install --profile` replaces `bin/apps-sync`: dev tools included, sudo steps hand the owner a command, Hyprland, SDDM and uwsm installs get the login checks, nothing uninstalled | Phase 1 — Apply and the pilot | area:apply, owner-only, size:M | A12, A4 | W3 | #47 |
 | A14 | Apply 14 — Agents module: one global AGENTS.md (with a correct description of `forgejo-api`), the shared skills for every agent, and the headless replacement for `agents/install-claude-sessions.sh` | Phase 1 — Apply and the pilot | area:apply, size:M | A4 | W4 | #48 |
-| A19 | Apply 19 — Move `config/hypr` content, the Super+Space block and the MEGAsync rule behind one marked `require("zanmarchy.init")` line; create `monitors.lua` once if missing | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4, A12 | W4 | #49 |
+| A19 | Apply 19 — Move `config/hypr` content, the Super+Space block and the MEGAsync rule behind one marked `require("hypr.zanmarchy.init")` line; create `monitors.lua` once if missing | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4, A12 | W4 | #49 |
 | A20 | Apply 20 — `zanmarchy edit --json <path>` and `zanmarchy undo <id>`, so the journal keeps one writer | Phase 1 — Apply and the pilot | area:apply, login-risk, size:S | A5 | W4 | #55 |
 | A15 | Apply 15 — Review the 37 launchers; account-linked URLs move to local files | Phase 1 — Apply and the pilot | area:apply, privacy, size:S | A7 | W4 | #56 |
 | A16 | Apply 16 — Pilot step 1 on the laptop: config and apply chain (plan, owner-run apply, verify, rollback rehearsal, login checks) | Phase 1 — Apply and the pilot | area:apply, owner-only, login-risk, size:S | A5, A6, A7, A8, A9, A10, A19 | W5 | #57 |
@@ -1013,6 +1014,10 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 
 ## Iteration log
 
+- **2026-12-21, Hyprland settings location** — The owner chose option A
+  (P-D20): shared Hyprland settings live in `~/.config/hypr/zanmarchy/`, so the
+  marked line is `require("hypr.zanmarchy.init")` (P-D8, A19) and nothing is
+  installed in `~/.config/zanmarchy`.
 - **2026-12-20, Git phase published** — The owner approved filing the 24 Git
   issues (#95 to #118) and merging this plan into `main`.
 - **2026-12-20, Phase 8 review** — A fresh reviewer found the Git phase not

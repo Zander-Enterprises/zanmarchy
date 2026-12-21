@@ -5,13 +5,14 @@
 
 shopt -u patsub_replacement 2>/dev/null # '&' in a value is kept as it is
 
-# The one edit to a file Omarchy seeds. The module name is an open proposal in docs/apply.md.
+# The one edit to a file Omarchy seeds. The module lives in ~/.config/hypr/zanmarchy/
+# (decided in docs/apply.md), never in the private folder.
 ZM_HYPR_DEST='~/.config/hypr/hyprland.lua'
 ZM_HYPR_ANCHOR='require("default.hypr.omarchy")'
 ZM_HYPR_MARKER='-- zanmarchy:apply'
-ZM_HYPR_LINE='require("zanmarchy.init") -- zanmarchy:apply'
+ZM_HYPR_LINE='require("hypr.zanmarchy.init") -- zanmarchy:apply'
 # Where Omarchy's bootstrap finds the module that line loads.
-ZM_INIT_DEST='~/.config/zanmarchy/init.lua'
+ZM_INIT_DEST='~/.config/hypr/zanmarchy/init.lua'
 
 ZM_SEP=$'\x1f'
 
@@ -145,8 +146,8 @@ zm_decide() {
   local outcome reason skipped=0 override
   home=$(zm_home_path "$dest")
   src=$ZANMARCHY_REPO_DIR/$source
-  # Rendered files, anything in the private folder, and files apply journaled as private
-  # are never shown.
+  # Rendered files, files apply journaled as private and, as a second guard (the manifest
+  # check refuses them), anything in the private folder are never shown.
   [[ $method == render || ${ZM_JOURNAL_PRIVATE[$dest]:-} == private ]] && private=1
   [[ $dest == '~/.config/zanmarchy/'* ]] && private=1
 
