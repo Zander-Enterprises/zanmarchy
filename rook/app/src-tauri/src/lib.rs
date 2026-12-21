@@ -1,6 +1,7 @@
 // Parallel branches add lines here: one module and one command per line, new
 // ones at the end.
 pub mod git;
+pub mod store;
 mod version;
 
 use tauri::{Builder, Runtime};

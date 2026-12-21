@@ -1,0 +1,479 @@
+//! Tests for the conversation store. Each one uses its own temporary data
+//! folder and never reads the real HOME or XDG variables.
+
+use super::*;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A temporary data folder holding `rook/rook.db`. When the test ends it
+/// removes only the files the store can make in the folders the tests use,
+/// the links they make, then the folders, so it can never delete more than
+/// it made.
+struct Scratch {
+    root: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::SeqCst);
+        let root =
+            std::env::temp_dir().join(format!("rook-store-{name}-{}-{n}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Scratch { root }
+    }
+
+    fn db(&self) -> PathBuf {
+        self.root.join(file::DIR_NAME).join(file::FILE_NAME)
+    }
+
+    fn open(&self) -> Store {
+        Store::open(&self.db()).unwrap()
+    }
+}
+
+/// Folders inside a scratch folder that tests may fill, innermost first.
+const SCRATCH_DIRS: [&str; 4] = ["rook", "real-rook", "real-data/rook", "real-data"];
+
+/// Files and links inside a scratch folder that tests may make.
+const SCRATCH_FILES: [&str; 2] = ["elsewhere", "linked-data"];
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.root.join("rook"));
+        for name in SCRATCH_FILES {
+            let _ = fs::remove_file(self.root.join(name));
+        }
+        for dir in SCRATCH_DIRS {
+            for path in private_files(&self.root.join(dir).join(file::FILE_NAME)) {
+                let _ = fs::remove_file(path);
+            }
+            let _ = fs::remove_dir(self.root.join(dir));
+        }
+        let _ = fs::remove_dir(&self.root);
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn project(name: &str) -> Folder {
+    Folder::Project(PathBuf::from(format!(
+        "/home/user/Documents/Projects/{name}"
+    )))
+}
+
+/// Environment variables, as name and value.
+type Env = &'static [(&'static str, &'static str)];
+
+#[test]
+fn the_store_lives_in_xdg_data_home_or_local_share() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        }
+    };
+    let cases: &[(Env, Option<&str>)] = &[
+        (
+            &[("XDG_DATA_HOME", "/data"), ("HOME", "/home/user")],
+            Some("/data"),
+        ),
+        (&[("HOME", "/home/user")], Some("/home/user/.local/share")),
+        (
+            &[("XDG_DATA_HOME", ""), ("HOME", "/home/user")],
+            Some("/home/user/.local/share"),
+        ),
+        (
+            &[("XDG_DATA_HOME", "data"), ("HOME", "/home/user")],
+            Some("/home/user/.local/share"),
+        ),
+        (&[("HOME", "home")], None),
+        (&[], None),
+    ];
+    for (pairs, want) in cases {
+        let got = file::data_home(env(pairs)).ok();
+        assert_eq!(got, want.map(PathBuf::from), "for {pairs:?}");
+    }
+}
+
+#[test]
+fn a_new_store_and_its_folder_are_private() {
+    let scratch = Scratch::new("mode");
+    let store = scratch.open();
+    assert_eq!(mode(store.path()), 0o600);
+    assert_eq!(mode(&scratch.root.join(file::DIR_NAME)), 0o700);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
+}
+
+#[test]
+fn an_existing_store_and_side_files_are_made_private_again() {
+    let scratch = Scratch::new("remode");
+    drop(scratch.open());
+    let files = private_files(&scratch.db());
+    for path in side_files(&scratch.db()) {
+        fs::write(path, b"").unwrap();
+    }
+    for path in &files {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    file::prepare(&scratch.db()).unwrap();
+    for path in &files {
+        assert_eq!(mode(path), 0o600, "{path:?}");
+    }
+}
+
+#[test]
+fn the_store_file_is_closed_to_child_processes() {
+    let scratch = Scratch::new("cloexec");
+    let store = scratch.open();
+    let mut seen = 0;
+    for entry in fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        if fs::read_link(entry.path()).ok().as_deref() != Some(store.path()) {
+            continue;
+        }
+        let fd: i32 = entry.file_name().to_str().unwrap().parse().unwrap();
+        // SAFETY: F_GETFD only reads the flags of a descriptor this process holds.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(
+            flags >= 0 && flags & libc::FD_CLOEXEC != 0,
+            "fd {fd} would be inherited"
+        );
+        seen += 1;
+    }
+    assert!(seen > 0, "the store's file was not open");
+}
+
+#[test]
+fn a_session_round_trips_with_its_folder_binding() {
+    let scratch = Scratch::new("roundtrip");
+    let mut store = scratch.open();
+    let home = Folder::Home(PathBuf::from("/home/user"));
+    let odd = Folder::Project(PathBuf::from(OsString::from_vec(
+        b"/p/caf\xe9 \xff".to_vec(),
+    )));
+    let first = store.create_session(&home, "Home chat").unwrap();
+    let second = store.create_session(&odd, "").unwrap();
+    store.add_message(first, Role::User, "hello", None).unwrap();
+    store
+        .add_message(first, Role::Assistant, "hi", Some("qwen3:8b"))
+        .unwrap();
+    assert!(store.pin_model(second, Some("claude")).unwrap());
+    drop(store);
+
+    let store = scratch.open();
+    let one = store.session(first).unwrap().unwrap();
+    assert_eq!(one.title, "Home chat");
+    assert_eq!(one.folder, home);
+    assert_eq!(one.pinned_model, None);
+    let two = store.session(second).unwrap().unwrap();
+    assert_eq!(two.folder, odd);
+    assert_eq!(two.pinned_model.as_deref(), Some("claude"));
+
+    let messages = store.messages(first).unwrap();
+    let text: Vec<_> = messages
+        .iter()
+        .map(|m| (m.role, m.content.as_str(), m.model.as_deref()))
+        .collect();
+    assert_eq!(
+        text,
+        [
+            (Role::User, "hello", None),
+            (Role::Assistant, "hi", Some("qwen3:8b"))
+        ]
+    );
+    assert!(messages.iter().all(|m| m.session == first));
+}
+
+#[test]
+fn sessions_are_listed_most_recently_used_first() {
+    let scratch = Scratch::new("list");
+    let mut store = scratch.open();
+    let older = store.create_session(&project("a"), "a").unwrap();
+    let newer = store.create_session(&project("b"), "b").unwrap();
+    let ids =
+        |store: &Store| -> Vec<_> { store.sessions().unwrap().iter().map(|s| s.id).collect() };
+    assert_eq!(ids(&store), [newer, older]);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store
+        .add_message(older, Role::User, "back to a", None)
+        .unwrap();
+    assert_eq!(ids(&store), [older, newer]);
+}
+
+#[test]
+fn a_missing_folder_keeps_its_binding() {
+    let scratch = Scratch::new("missing");
+    let mut store = scratch.open();
+    let gone = Folder::Project(scratch.root.join("deleted-project"));
+    let id = store.create_session(&gone, "t").unwrap();
+    assert!(!gone.path().exists());
+    drop(store);
+    assert_eq!(scratch.open().session(id).unwrap().unwrap().folder, gone);
+}
+
+#[test]
+fn a_folder_that_is_not_a_plain_absolute_path_is_refused() {
+    let scratch = Scratch::new("badfolder");
+    let mut store = scratch.open();
+    for path in ["relative", "/a/../b", "/a/./b", "/a//b", "/a/", ""] {
+        let result = store.create_session(&Folder::Project(PathBuf::from(path)), "t");
+        assert!(matches!(result, Err(StoreError::BadFolder(_))), "{path:?}");
+    }
+    assert!(store.sessions().unwrap().is_empty());
+}
+
+#[test]
+fn a_deleted_conversation_is_gone_from_the_store() {
+    let scratch = Scratch::new("delete");
+    let mut store = scratch.open();
+    let marker = "private-words-that-must-not-stay-7f3a";
+    let kept = store.create_session(&project("kept"), "kept").unwrap();
+    let id = store.create_session(&project("x"), marker).unwrap();
+    store.add_message(id, Role::User, marker, None).unwrap();
+    store.add_message(kept, Role::User, "stays", None).unwrap();
+
+    assert!(store.delete_session(id).unwrap());
+    assert_eq!(store.session(id).unwrap(), None);
+    assert!(store.messages(id).unwrap().is_empty());
+    assert_eq!(store.sessions().unwrap().len(), 1);
+    assert_eq!(store.messages(kept).unwrap().len(), 1);
+    assert!(!store.delete_session(id).unwrap());
+    assert!(matches!(
+        store.add_message(id, Role::User, "late", None),
+        Err(StoreError::NoSuchSession(_))
+    ));
+    let next = store.create_session(&project("y"), "y").unwrap();
+    assert!(next > id, "a deleted session's number was given out again");
+    drop(store);
+
+    for path in private_files(&scratch.db()) {
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let found = bytes.windows(marker.len()).any(|w| w == marker.as_bytes());
+        assert!(!found, "the deleted text is still in {path:?}");
+    }
+}
+
+/// Builds a store at schema version 1, as the first Rook wrote it, with one
+/// session and one message.
+fn store_at_version_1(scratch: &Scratch) -> SessionId {
+    let store = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..1]).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 1);
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO sessions (title, folder_kind, folder_path, created_ms, updated_ms)
+             VALUES ('old chat', 'project', CAST('/p/old' AS BLOB), 1, 2);
+             INSERT INTO messages (session_id, role, content, created_ms)
+             VALUES (last_insert_rowid(), 'user', 'from version 1', 3);",
+        )
+        .unwrap();
+    SessionId(store.conn.last_insert_rowid())
+}
+
+#[test]
+fn an_older_store_migrates_and_keeps_its_rows() {
+    let scratch = Scratch::new("migrate");
+    store_at_version_1(&scratch);
+
+    let store = scratch.open();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
+    let sessions = store.sessions().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let old = &sessions[0];
+    assert_eq!(old.title, "old chat");
+    assert_eq!(old.folder, Folder::Project(PathBuf::from("/p/old")));
+    assert_eq!(old.pinned_model, None);
+    let messages = store.messages(old.id).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].content, "from version 1");
+    assert_eq!(messages[0].model, None);
+}
+
+#[test]
+fn a_failed_migration_is_undone_and_keeps_the_rows() {
+    let scratch = Scratch::new("failedmigration");
+    store_at_version_1(&scratch);
+    let broken = [
+        schema::MIGRATIONS[0],
+        "ALTER TABLE messages ADD COLUMN model TEXT; CREATE TABLE half (",
+    ];
+    let result = Store::open_with(&scratch.db(), &broken);
+    assert!(matches!(
+        result,
+        Err(StoreError::Migration { version: 2, .. })
+    ));
+
+    // Still version 1, without the column the failed migration added first.
+    let store = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..1]).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 1);
+    let columns: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('messages') WHERE name = 'model'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 0);
+    drop(store);
+    let store = scratch.open();
+    assert_eq!(
+        store
+            .messages(store.sessions().unwrap()[0].id)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_store_from_a_newer_rook_is_refused_and_left_alone() {
+    let scratch = Scratch::new("toonew");
+    drop(scratch.open());
+    let conn = Connection::open(scratch.db()).unwrap();
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    drop(conn);
+    let before = fs::read(scratch.db()).unwrap();
+    let result = Store::open(&scratch.db());
+    assert!(matches!(result, Err(StoreError::TooNew { found: 99, .. })));
+    assert_eq!(fs::read(scratch.db()).unwrap(), before);
+}
+
+#[test]
+fn a_file_that_is_not_a_database_is_refused_and_left_alone() {
+    let scratch = Scratch::new("garbage");
+    fs::create_dir(scratch.root.join(file::DIR_NAME)).unwrap();
+    let garbage = b"this is not a database, but it is the owner's file".repeat(100);
+    fs::write(scratch.db(), &garbage).unwrap();
+    assert!(matches!(
+        Store::open(&scratch.db()),
+        Err(StoreError::Damaged(_))
+    ));
+    assert_eq!(fs::read(scratch.db()).unwrap(), garbage);
+}
+
+#[test]
+fn a_damaged_database_is_refused_and_left_alone() {
+    let scratch = Scratch::new("corrupt");
+    let mut store = scratch.open();
+    let id = store.create_session(&project("c"), "c").unwrap();
+    for n in 0..200 {
+        store
+            .add_message(
+                id,
+                Role::User,
+                &format!("message {n} {}", "x".repeat(200)),
+                None,
+            )
+            .unwrap();
+    }
+    drop(store);
+    // Scribble over everything after the first page, keeping the header.
+    let mut bytes = fs::read(scratch.db()).unwrap();
+    for (i, byte) in bytes.iter_mut().enumerate().skip(4096) {
+        *byte = (i % 251) as u8;
+    }
+    fs::write(scratch.db(), &bytes).unwrap();
+
+    assert!(matches!(
+        Store::open(&scratch.db()),
+        Err(StoreError::Damaged(_))
+    ));
+    assert_eq!(fs::read(scratch.db()).unwrap(), bytes);
+}
+
+#[test]
+fn a_link_in_place_of_the_store_is_refused() {
+    let scratch = Scratch::new("link");
+    fs::create_dir(scratch.root.join(file::DIR_NAME)).unwrap();
+    let elsewhere = scratch.root.join("elsewhere");
+    fs::write(&elsewhere, b"not Rook's").unwrap();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&elsewhere, scratch.db()).unwrap();
+
+    assert!(matches!(
+        Store::open(&scratch.db()),
+        Err(StoreError::NotPrivate(_))
+    ));
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"not Rook's");
+    assert_eq!(mode(&elsewhere), 0o644);
+}
+
+#[test]
+fn a_linked_rook_folder_is_followed() {
+    let scratch = Scratch::new("linkeddir");
+    let real = scratch.root.join("real-rook");
+    fs::create_dir(&real).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&real, scratch.root.join("rook")).unwrap();
+
+    let mut store = scratch.open();
+    let real_db = fs::canonicalize(&real).unwrap().join(file::FILE_NAME);
+    assert_eq!(store.path(), real_db);
+    assert_eq!(mode(&real_db), 0o600);
+    let id = store.create_session(&project("l"), "linked").unwrap();
+    drop(store);
+    assert_eq!(scratch.open().session(id).unwrap().unwrap().title, "linked");
+}
+
+#[test]
+fn a_linked_data_folder_is_followed() {
+    let scratch = Scratch::new("linkedparent");
+    let real = scratch.root.join("real-data");
+    fs::create_dir(&real).unwrap();
+    let linked = scratch.root.join("linked-data");
+    symlink(&real, &linked).unwrap();
+
+    let store = Store::open(&linked.join(file::DIR_NAME).join(file::FILE_NAME)).unwrap();
+    let real_db = fs::canonicalize(&real)
+        .unwrap()
+        .join(file::DIR_NAME)
+        .join(file::FILE_NAME);
+    assert_eq!(store.path(), real_db);
+    assert_eq!(mode(&real_db), 0o600);
+    assert_eq!(mode(real_db.parent().unwrap()), 0o700);
+}
+
+#[test]
+fn a_folder_others_can_write_is_refused_and_left_alone() {
+    for loose in [0o720, 0o702, 0o777] {
+        let scratch = Scratch::new("loosedir");
+        let dir = scratch.root.join(file::DIR_NAME);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(loose)).unwrap();
+        let result = Store::open(&scratch.db());
+        assert!(
+            matches!(result, Err(StoreError::NotPrivate(_))),
+            "{loose:o}"
+        );
+        assert!(!scratch.db().exists(), "{loose:o}");
+        assert_eq!(mode(&dir), loose);
+    }
+}
+
+#[test]
+fn a_value_this_rook_cannot_read_counts_as_damage() {
+    let scratch = Scratch::new("unreadable");
+    let mut store = scratch.open();
+    let id = store.create_session(&project("u"), "u").unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO messages (session_id, role, content, created_ms)
+             VALUES (last_insert_rowid(), 'robot', 'beep', 0);",
+        )
+        .unwrap();
+    assert!(matches!(store.messages(id), Err(StoreError::Damaged(_))));
+}

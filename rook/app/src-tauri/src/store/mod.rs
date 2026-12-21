@@ -1,0 +1,365 @@
+//! Rook's conversation store: every session, its messages and the one folder
+//! it is bound to, in `$XDG_DATA_HOME/rook/rook.db`, private to the owner.
+//!
+//! Rook is the only reader and writer. No engine may open these files. R6a
+//! builds its deny list from `private_files(store.path())`, the real path
+//! with any linked folders resolved, and also denies the linked spelling the
+//! owner gave, since an engine could name the file either way. Never store
+//! credentials or tokens here.
+//!
+//! Deleting a conversation overwrites its text in `rook.db` (SQLite's
+//! `secure_delete`). That does not reach copies outside the file: the
+//! rollback journal of a deleting write is removed, not overwritten, so its
+//! old pages stay in free disk blocks until reused, and on btrfs or another
+//! copy-on-write filesystem, older blocks and snapshots keep earlier
+//! versions of the file.
+
+mod error;
+pub mod file;
+pub mod schema;
+#[cfg(test)]
+mod tests;
+
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+
+pub use error::StoreError;
+pub use file::{private_files, side_files};
+
+/// The folder a session works in. The path is kept exactly as it was given,
+/// even after the folder disappears; relinking is #68's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Folder {
+    /// The owner's home folder, with broad access.
+    Home(PathBuf),
+    /// A project, normally `~/Documents/Projects/<name>`.
+    Project(PathBuf),
+}
+
+impl Folder {
+    pub fn path(&self) -> &Path {
+        match self {
+            Folder::Home(path) | Folder::Project(path) => path,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Folder::Home(_) => "home",
+            Folder::Project(_) => "project",
+        }
+    }
+
+    /// Only an absolute path with no `.`, `..`, doubled or trailing slash,
+    /// so one folder is always stored the same way.
+    fn check(&self) -> Result<(), StoreError> {
+        let path = self.path();
+        let plain = path.is_absolute()
+            && !path.components().any(|part| part == Component::ParentDir)
+            && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str();
+        if plain {
+            return Ok(());
+        }
+        Err(StoreError::BadFolder(path.to_path_buf()))
+    }
+
+    /// Reads the `folder_kind` and `folder_path` columns of a session row.
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Folder> {
+        let kind_column = row.as_ref().column_index("folder_kind")?;
+        let kind: String = row.get(kind_column)?;
+        let path: Vec<u8> = row.get("folder_path")?;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(path));
+        match kind.as_str() {
+            "home" => Ok(Folder::Home(path)),
+            "project" => Ok(Folder::Project(path)),
+            other => Err(unreadable(
+                kind_column,
+                "folder_kind",
+                format!("folder kind {other:?}"),
+            )),
+        }
+    }
+}
+
+/// Who wrote a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+impl Role {
+    fn as_str(self) -> &'static str {
+        match self {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        }
+    }
+}
+
+impl FromSql for Role {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Role> {
+        match value.as_str()? {
+            "user" => Ok(Role::User),
+            "assistant" => Ok(Role::Assistant),
+            other => Err(FromSqlError::Other(
+                format!("message role {other:?}").into(),
+            )),
+        }
+    }
+}
+
+/// A session's number. A deleted session's number is never given out again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionId(pub i64);
+
+/// A message's number, in the order messages were added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MessageId(pub i64);
+
+/// One conversation and the folder it is bound to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub id: SessionId,
+    pub title: String,
+    pub folder: Folder,
+    /// The model the owner pinned to this session (#60), if any.
+    pub pinned_model: Option<String>,
+    /// Milliseconds since 1970.
+    pub created_ms: i64,
+    /// When the last message was added, in milliseconds since 1970.
+    pub updated_ms: i64,
+}
+
+/// One message in a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub id: MessageId,
+    pub session: SessionId,
+    pub role: Role,
+    pub content: String,
+    /// The model that answered (#50); none for the owner's own messages.
+    pub model: Option<String>,
+    pub created_ms: i64,
+}
+
+impl Session {
+    /// Reads a row selected with `SESSION_COLUMNS`.
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Session> {
+        Ok(Session {
+            id: SessionId(row.get("id")?),
+            title: row.get("title")?,
+            folder: Folder::from_row(row)?,
+            pinned_model: row.get("pinned_model")?,
+            created_ms: row.get("created_ms")?,
+            updated_ms: row.get("updated_ms")?,
+        })
+    }
+}
+
+impl Message {
+    /// Reads a row selected with `MESSAGE_COLUMNS`.
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
+        Ok(Message {
+            id: MessageId(row.get("id")?),
+            session: SessionId(row.get("session_id")?),
+            role: row.get("role")?,
+            content: row.get("content")?,
+            model: row.get("model")?,
+            created_ms: row.get("created_ms")?,
+        })
+    }
+}
+
+/// A value in the file that this Rook cannot read.
+fn unreadable(index: usize, column: &str, detail: String) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        index,
+        rusqlite::types::Type::Text,
+        format!("{column}: {detail}").into(),
+    )
+}
+
+/// An open store. Writes take `&mut self`; share it behind a `Mutex`.
+pub struct Store {
+    conn: Connection,
+    path: PathBuf,
+}
+
+const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, created_ms";
+
+const SESSION_COLUMNS: &str =
+    "id, title, folder_kind, folder_path, pinned_model, created_ms, updated_ms";
+
+impl Store {
+    /// The store's place for this user: `$XDG_DATA_HOME/rook/rook.db`, or
+    /// `~/.local/share/rook/rook.db`.
+    pub fn default_path() -> Result<PathBuf, StoreError> {
+        let data_home = file::data_home(|name| std::env::var_os(name))?;
+        Ok(data_home.join(file::DIR_NAME).join(file::FILE_NAME))
+    }
+
+    /// Opens the store at its default place, creating it if needed.
+    pub fn open_default() -> Result<Store, StoreError> {
+        Store::open(&Store::default_path()?)
+    }
+
+    /// Opens or creates the store at `path`, makes it private and brings its
+    /// schema up to date. A damaged store, or one from a newer Rook, is
+    /// refused and left exactly as it was.
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        Store::open_with(path, schema::MIGRATIONS)
+    }
+
+    fn open_with(path: &Path, migrations: &[&str]) -> Result<Store, StoreError> {
+        // SQLite's no-follow refuses a link anywhere in the path, so it gets
+        // the folder's real path; the file itself is still never a link.
+        let path = &file::prepare(path)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut conn = Connection::open_with_flags(path, flags)?;
+        // secure_delete overwrites a deleted conversation's text in the file;
+        // temp_store keeps SQLite's scratch data out of /tmp; trusted_schema
+        // and cell_size_check refuse tricks and damage in the file itself.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA trusted_schema = OFF;
+             PRAGMA cell_size_check = ON;",
+        )?;
+        check_integrity(&conn)?;
+        schema::migrate(&mut conn, migrations)?;
+        Ok(Store {
+            conn,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// The database's real path, with any linked folders resolved.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn schema_version(&self) -> Result<u32, StoreError> {
+        schema::version(&self.conn)
+    }
+
+    /// Starts a session bound to `folder`. The folder need not exist.
+    pub fn create_session(
+        &mut self,
+        folder: &Folder,
+        title: &str,
+    ) -> Result<SessionId, StoreError> {
+        folder.check()?;
+        let now = now_ms();
+        self.conn.execute(
+            "INSERT INTO sessions (title, folder_kind, folder_path, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![
+                title,
+                folder.kind(),
+                folder.path().as_os_str().as_bytes(),
+                now
+            ],
+        )?;
+        Ok(SessionId(self.conn.last_insert_rowid()))
+    }
+
+    /// One session, or none if it does not exist.
+    pub fn session(&self, id: SessionId) -> Result<Option<Session>, StoreError> {
+        let sql = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
+        let row = self
+            .conn
+            .query_row(&sql, [id.0], Session::from_row)
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Every session, the most recently used first.
+    pub fn sessions(&self) -> Result<Vec<Session>, StoreError> {
+        let sql =
+            format!("SELECT {SESSION_COLUMNS} FROM sessions ORDER BY updated_ms DESC, id DESC");
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map([], Session::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deletes a session and all its messages. Returns false if there was
+    /// no such session.
+    pub fn delete_session(&mut self, id: SessionId) -> Result<bool, StoreError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM sessions WHERE id = ?1", [id.0])?;
+        Ok(deleted > 0)
+    }
+
+    /// Pins a model to a session, or unpins it with `None`. Returns false if
+    /// there was no such session.
+    pub fn pin_model(&mut self, id: SessionId, model: Option<&str>) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE sessions SET pinned_model = ?2 WHERE id = ?1",
+            params![id.0, model],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Adds a message to the end of a session and marks the session as just
+    /// used.
+    pub fn add_message(
+        &mut self,
+        id: SessionId,
+        role: Role,
+        content: &str,
+        model: Option<&str>,
+    ) -> Result<MessageId, StoreError> {
+        let now = now_ms();
+        let tx = self.conn.transaction()?;
+        let touched = tx.execute(
+            "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
+            params![id.0, now],
+        )?;
+        if touched == 0 {
+            return Err(StoreError::NoSuchSession(id));
+        }
+        tx.execute(
+            "INSERT INTO messages (session_id, role, content, model, created_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.0, role.as_str(), content, model, now],
+        )?;
+        let message = MessageId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(message)
+    }
+
+    /// A session's messages, oldest first.
+    pub fn messages(&self, id: SessionId) -> Result<Vec<Message>, StoreError> {
+        let sql =
+            format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE session_id = ?1 ORDER BY id");
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map([id.0], Message::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// SQLite's own quick check of the whole file.
+fn check_integrity(conn: &Connection) -> Result<(), StoreError> {
+    let answer: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if answer == "ok" {
+        return Ok(());
+    }
+    Err(StoreError::Damaged(answer))
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}

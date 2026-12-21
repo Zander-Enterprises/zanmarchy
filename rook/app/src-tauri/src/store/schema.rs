@@ -1,0 +1,68 @@
+//! The store's numbered schema migrations, run in order when Rook opens it,
+//! so a later Rook can change the shape without losing chats.
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use super::StoreError;
+
+/// Migration N (counting from 1) takes the store from version N-1 to N. Only
+/// ever add to the end: a released migration is never edited, because stores
+/// already at that version would never run the new text.
+pub const MIGRATIONS: &[&str] = &[
+    // 1: sessions, each bound to one folder, and their messages. The folder
+    // is kept as raw bytes, so a path that is not UTF-8 comes back exactly.
+    "CREATE TABLE sessions (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        title       TEXT    NOT NULL,
+        folder_kind TEXT    NOT NULL CHECK (folder_kind IN ('home', 'project')),
+        folder_path BLOB    NOT NULL,
+        created_ms  INTEGER NOT NULL,
+        updated_ms  INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE messages (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        role       TEXT    NOT NULL,
+        content    TEXT    NOT NULL,
+        created_ms INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX messages_by_session ON messages (session_id, id);",
+    // 2: which model answered each message (#50) and a model pinned to a
+    // session (#60).
+    "ALTER TABLE messages ADD COLUMN model TEXT;
+    ALTER TABLE sessions ADD COLUMN pinned_model TEXT;",
+];
+
+/// Runs each migration the store has not had, one transaction per
+/// migration, so a failure leaves the store at the last version that
+/// finished. Refuses a store from a newer Rook and changes nothing in it.
+/// Returns the version the store is now at.
+pub fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<u32, StoreError> {
+    let known = migrations.len() as u32;
+    loop {
+        // The version is read inside the write lock, so two openers never
+        // run the same migration twice.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = version(&tx)?;
+        if found > known {
+            return Err(StoreError::TooNew { found, known });
+        }
+        if found == known {
+            return Ok(found);
+        }
+        let next = found + 1;
+        tx.execute_batch(migrations[found as usize])
+            .map_err(|source| StoreError::Migration {
+                version: next,
+                source,
+            })?;
+        tx.pragma_update(None, "user_version", next)?;
+        tx.commit()?;
+    }
+}
+
+/// The schema version SQLite keeps in the file's header.
+pub fn version(conn: &Connection) -> Result<u32, StoreError> {
+    let raw: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    u32::try_from(raw).map_err(|_| StoreError::Damaged(format!("schema version {raw}")))
+}
