@@ -64,7 +64,7 @@ pidns_require
 pids=()
 stop_all() {
   local pid
-  for pid in "${pids[@]}"; do pid_ok "$pid" && kill "$pid" 2>/dev/null; done
+  for pid in "${pids[@]}"; do pid_ok "$pid" && child_ok "$pid" && kill "$pid" 2>/dev/null; done
   wait 2>/dev/null
 }
 trap stop_all EXIT

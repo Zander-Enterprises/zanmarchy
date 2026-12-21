@@ -10,6 +10,10 @@
 #   - as PID 1 of a PID namespace of its own, with its own /proc: it sees and
 #     can signal only what it started, even with `pkill -f ""` or `kill -9 -1`,
 #     and whatever it leaves dies when it exits;
+#   - in a session and process group of its own (setsid): a `kill 0` or a
+#     signal to its group reaches only the wall. A process group is not bound
+#     to a PID namespace, so without this a walled `kill 0` would reach the
+#     host processes that started the test;
 #   - with no session variables (the harness's refusal list and more);
 #   - in mount, network and IPC namespaces of its own: an empty tmpfs over the
 #     owner's runtime dir (/run/user/UID: Wayland, Hyprland, session bus,
@@ -34,7 +38,10 @@
 #   source "$REPO/tests/pidns.sh"
 #   pidns_enter "${BASH_SOURCE[0]}" "$@"   # top level, before the test starts anything
 #   pidns_require                          # in a script that must already be walled in
-#   pid_ok "$pid" && kill "$pid"           # the only way a test signals a PID
+#   pid_ok "$pid" && child_ok "$pid" && kill "$pid"
+#                                          # the only way a test signals a PID
+#   pid_ok "$pid" && group_ok "$pid" && kill -- "-$pid"
+#                                          # ... or the group a child leads
 #
 # If any part of the wall can't be made, the script stops before it starts
 # anything. It never falls back to running unwalled.
@@ -239,13 +246,20 @@ pidns_enter() {
       echo "FAIL  ${script##*/}: unshare made no PID namespace (PID is $$); nothing was started" >&2
       exit 1
     fi
+    # setsid made PID 1 the leader of a session and group of its own. A group
+    # or session that belongs to the host reads as 0 here.
+    if [[ $(_pidns_group_session 1) != "1 1" ]]; then
+      echo "FAIL  ${script##*/}: PID 1 shares a process group or session with the host; nothing was started" >&2
+      exit 1
+    fi
     pidns_require
-    # As PID 1, a signal with no handler is ignored; Ctrl+C and kill still stop it.
+    # As PID 1, a signal with no handler is ignored. unshare passes Ctrl+C (INT)
+    # and TERM on to it (--forward-signals), so both still stop it.
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
     return 0
   fi
-  for name in unshare ip mount awk getent; do
+  for name in unshare setsid ip mount awk getent; do
     if ! command -v "$name" >/dev/null; then
       echo "FAIL  ${script##*/}: $name is needed to wall the test off; nothing was started" >&2
       exit 1
@@ -259,18 +273,48 @@ pidns_enter() {
   # Every socket path open on this side now; each gets /dev/null bound over it.
   sockets=$(awk 'NR > 1 && $8 ~ /^\// { sub(/^([^ ]+ +){7}/, ""); print }' /proc/net/unix 2>/dev/null | sort -u)
   for name in "${ZANMARCHY_SESSION_VARS[@]}"; do clear+=(-u "$name"); done
-  # unshare forwards no INT or TERM; --kill-child ends the namespace if unshare dies.
+  # unshare passes INT and TERM on to PID 1 (--forward-signals); --kill-child
+  # ends the namespace if unshare dies. PID 1 starts in a session and process
+  # group of its own (setsid). unshare's fork never leads a group, so setsid
+  # does not fork and the wall stays PID 1; should it ever fork, PID 1 would
+  # be setsid itself (--wait) and the check above stops the test.
   # Writable build folders and a kept /tmp folder come only from the shell
   # variables tests/walled sets after sourcing this, never from the environment.
   exec env "${clear[@]}" ZANMARCHY_PIDNS=1 ZANMARCHY_PIDNS_SOCKETS="$sockets" \
     ZANMARCHY_PIDNS_WRITABLE="$(((${#PIDNS_WRITABLE[@]})) && printf '%s\n' "${PIDNS_WRITABLE[@]}")" \
     ZANMARCHY_PIDNS_KEEP="$PIDNS_KEEP" \
-    unshare --user --map-root-user --pid --fork --mount-proc --net --ipc --uts --kill-child=KILL -- \
-    /bin/bash -c "$_PIDNS_WALL" pidns-wall "$(id -u)" "$(id -g)" "$(_pidns_home)" "$(readlink -f "$script")" "$@"
+    unshare --user --map-root-user --pid --fork --forward-signals --mount-proc --net --ipc --uts \
+    --kill-child=KILL -- setsid --wait -- /bin/bash -c "$_PIDNS_WALL" pidns-wall "$(id -u)" "$(id -g)" "$(_pidns_home)" "$(readlink -f "$script")" "$@"
 }
 
 # True only for a PID that can name one process: digits, more than 1, not this
 # shell. Empty, 0, -1 or a negative group never pass.
 pid_ok() {
   [[ ${1:-} =~ ^[1-9][0-9]*$ ]] && (($1 > 1 && $1 != $$ && $1 != BASHPID))
+}
+
+# The process group and session of PID $1 as this namespace numbers them
+# ("pgid sid"). One that belongs to an outer namespace reads as 0. Reads /proc.
+_pidns_group_session() {
+  local stat _state _ppid pgrp sid
+  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r _state _ppid pgrp sid _ <<<"${stat##*) }"
+  echo "$pgrp $sid"
+}
+
+# True only while PID $1 is a child of this shell (or of PID $2) that has not
+# been reaped. Until the reap its number can name nothing else; after it, the
+# number may be reused by a process with another parent. Reads /proc only.
+child_ok() {
+  local pid=${1:-} parent=${2:-$BASHPID} stat _state ppid
+  pid_ok "$pid" && [[ $parent =~ ^[1-9][0-9]*$ ]] || return 1
+  { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 1
+  read -r _state ppid _ <<<"${stat##*) }"
+  [[ $ppid == "$parent" ]]
+}
+
+# True only while PID $1 passes child_ok and still leads its own process
+# group, so `kill -- -$1` reaches that group and nothing else.
+group_ok() {
+  child_ok "$@" && [[ $(_pidns_group_session "$1") == "$1 "* ]]
 }

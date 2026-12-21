@@ -135,10 +135,12 @@ for signal in INT TERM KILL; do
   started_with=$(survivors)
   init=$(pgrep -o -P "$pid")
   case $signal in
-    # setsid made $pid its own process group; signal that group only if it is.
-    INT) pid_ok "$pid" && [[ $(ps -o pgid= -p "$pid" | tr -d ' ') == "$pid" ]] && kill -INT -- "-$pid" ;;
-    TERM) pid_ok "$init" && kill -TERM "$init" ;;
-    KILL) pid_ok "$pid" && kill -KILL "$pid" ;;
+    # setsid made $pid its own process group; signal that group only while
+    # $pid is still this shell's unreaped child and leads it. $init only while
+    # it is still the unreaped child of $pid, and $pid still ours.
+    INT) pid_ok "$pid" && group_ok "$pid" && kill -INT -- "-$pid" ;;
+    TERM) pid_ok "$init" && child_ok "$pid" && child_ok "$init" "$pid" && kill -TERM "$init" ;;
+    KILL) pid_ok "$pid" && child_ok "$pid" && kill -KILL "$pid" ;;
   esac
   wait "$pid" 2>/dev/null
   # This namespace holds only this test: anything else is something the run left.
@@ -146,8 +148,8 @@ for signal in INT TERM KILL; do
   check "stopped with $signal: the trap reader and sandbox were running, none is left" "yes 0" \
     "$( ((started_with >= 2)) && echo yes) $(pidns_others)"
   if (($(pidns_others))); then
-    pid_ok "$pid" && kill -KILL "$pid" 2>/dev/null
-    pid_ok "$init" && kill -KILL "$init" 2>/dev/null
+    pid_ok "$pid" && child_ok "$pid" && kill -KILL "$pid" 2>/dev/null
+    pid_ok "$init" && child_ok "$pid" && child_ok "$init" "$pid" && kill -KILL "$init" 2>/dev/null
   fi
   # kill -9 leaves no chance to remove the folder; remove only folders this loop made.
   for folder in /tmp/nested-desktop.??????; do

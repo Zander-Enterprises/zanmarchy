@@ -19,7 +19,7 @@ outside=$(mktemp -d -p /tmp) intmp=$(mktemp -d -p /tmp) listener=''
 for dir in "$work" "$outside" "$intmp"; do
   [[ $dir == /tmp/tmp.?* && -d $dir && ! -L $dir ]] || { echo "FAIL  mktemp gave no usable folder: [$dir]"; exit 1; }
 done
-trap 'pid_ok "$listener" && kill "$listener" 2>/dev/null; rm -rf "${work:?}" "${outside:?}" "${intmp:?}"' EXIT
+trap 'pid_ok "$listener" && child_ok "$listener" && kill "$listener" 2>/dev/null; rm -rf "${work:?}" "${outside:?}" "${intmp:?}"' EXIT
 failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: no [$2] in [$3]"; failed=1; fi; }

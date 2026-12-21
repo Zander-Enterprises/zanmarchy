@@ -89,7 +89,7 @@ unless run as `tests/nested-desktop --desktop`, which the owner decides.
 version stubbed `mktemp`, `$work` came out empty, and `pkill -KILL -f ""`
 killed every process the owner had. Now the harness uses `/usr/bin/mktemp` and
 checks the folder's exact form, and neither script kills by pattern: only PIDs
-they started, checked with `pid_ok`. The wall is the protection;
+they started and have not reaped, checked with `pid_ok` and `child_ok`. The wall is the protection;
 `tests/no-wide-kills` is a second line that fails on the known patterns but
 can't see through `eval` or a command built at run time.
 

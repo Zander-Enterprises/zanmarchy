@@ -96,8 +96,9 @@ chmod 700 "$work/run"
 sandbox=
 trap_reader=
 cleanup() {
-  pid_ok "$sandbox" && kill "$sandbox" 2>/dev/null && wait "$sandbox" 2>/dev/null
-  pid_ok "$trap_reader" && kill -KILL "$trap_reader" 2>/dev/null && wait "$trap_reader" 2>/dev/null
+  pid_ok "$sandbox" && child_ok "$sandbox" && kill "$sandbox" 2>/dev/null && wait "$sandbox" 2>/dev/null
+  pid_ok "$trap_reader" && child_ok "$trap_reader" && kill -KILL "$trap_reader" 2>/dev/null &&
+    wait "$trap_reader" 2>/dev/null
   rm -rf -- "${work:?}"
 }
 trap cleanup EXIT
@@ -143,7 +144,7 @@ wait "$sandbox"
 status=$?
 sandbox=
 
-pid_ok "$trap_reader" && kill -KILL "$trap_reader" 2>/dev/null
+pid_ok "$trap_reader" && child_ok "$trap_reader" && kill -KILL "$trap_reader" 2>/dev/null
 wait "$trap_reader" 2>/dev/null
 trap_reader=
 

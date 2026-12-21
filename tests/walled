@@ -70,6 +70,10 @@ if [[ ${ZANMARCHY_PIDNS:-} != 1 ]]; then
   # under /tmp is bound back read-only.
   export ZANMARCHY_WALLED_CWD=$PWD
   PIDNS_KEEP=$PWD
+  # For the probe only: this caller's process group and session, numbered as
+  # the host numbers them. Nothing is signalled with them.
+  WALLED_CALLER_GROUP=$(ps -o pgid=,sid= -p $$)
+  export WALLED_CALLER_GROUP
 fi
 pidns_enter "$self" "$@"
 # pidns_enter returns only inside the wall; check again before running anything.
@@ -105,6 +109,15 @@ probe() {
     ((n == 0)) && say "no socket in the kept folder $PWD" ok || say "no socket in the kept folder $PWD ($n found)" no
   fi
   [[ $$ == 1 ]] && say "runs as PID 1" ok || say "runs as PID 1" no
+  # A group or session that belongs to the host reads as 0 inside; the wall's
+  # own reads as 1 1 (PID 1 leads both). Reads only: nothing is signalled.
+  local inside outside
+  inside=$(ps -o pgid=,sid= -p 1 | xargs)
+  outside=$(xargs <<<"${WALLED_CALLER_GROUP:-}")
+  echo "      caller outside: pgid,sid ${outside:-unknown}; PID 1 inside: pgid,sid $inside"
+  [[ $inside == "1 1" && $inside != "$outside" ]] &&
+    say "PID 1 leads a process group and session of its own, not the caller's" ok ||
+    say "PID 1 leads a process group and session of its own, not the caller's" no
   [[ $HOME != "$home" ]] && say "HOME is not the owner's ($HOME)" ok || say "HOME is not the owner's" no
   for p in "$home" "$home/.config" "$home/.config/hypr" "$repo" "$repo/tests"; do
     [[ -e $p ]] || continue
@@ -124,7 +137,7 @@ if [[ ${1:-} == --check ]]; then
   probe
   exit
 fi
-unset WALLED_HOST_PID
+unset WALLED_HOST_PID WALLED_CALLER_GROUP
 export ZANMARCHY_WALLED=1 CARGO_NET_OFFLINE=true npm_config_offline=true npm_config_update_notifier=false
 "$@"
 exit

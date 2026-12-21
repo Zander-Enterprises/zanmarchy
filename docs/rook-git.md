@@ -122,7 +122,11 @@ caller's cancel and a time limit (two minutes unless the caller sets one, 10
 seconds for Rook's own checks). Each line Git writes to stderr is passed to the
 caller as it comes (pass `--progress` to get the meters). Stopping sends SIGTERM
 to Git and everything it started (hooks, ssh), so Git removes its lock files,
-and SIGKILL two seconds later. If Git had to be killed and `.git/index.lock`
+and SIGKILL two seconds later. These go to Git's process group only while Git
+is Rook's own child, not yet reaped (`waitid` with `WNOWAIT`), and still leads
+that group (`getpgid`); after the reap, or if either check fails, nothing is
+sent, since the number may then be someone else's. What Git left running is
+killed just before Git is reaped. If Git had to be killed and `.git/index.lock`
 appeared, the message says so and how to remove it. In a linked worktree, whose
 `.git` is a file, that check is not made.
 

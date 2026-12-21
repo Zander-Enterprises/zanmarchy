@@ -7,13 +7,15 @@
 - Nothing may kill, lock, freeze, type into or log out the desktop. A test that
   starts or signals processes calls `pidns_enter` (`tests/pidns.sh`) at top
   level first: it then runs walled off, as PID 1 of PID, mount, network and IPC
-  namespaces of its own, with no session variables and the owner's runtime
+  namespaces and a session and process group of its own, with no session variables and the owner's runtime
   dir, buses and sockets hidden, no `/dev/uinput`, `dri`, `input` or tty
   devices, every host file read-only (the real HOME included) and a private
   `/tmp` and fake HOME as the only writable places. So neither a signal nor
   `hyprctl`, D-Bus, `wtype`, a uinput keyboard nor a write to `~/.config/hypr`
   can reach the desktop. That wall is the protection. Inside it, kill
-  only PIDs you started, checked with `pid_ok`, never by name or pattern, and
+  only PIDs you started, checked with `pid_ok` and `child_ok` (a group: with
+  `group_ok`), never by name or pattern. Code signals a group only while its
+  leader is its own unreaped child that still leads it, never after a reap. And
   write every variable in an `rm -r` path as `${x:?}`.
 - Compiled tests can't call `pidns_enter`: run `cargo test`, test binaries,
   `rook/verify`, vitest and any other command that starts processes through
