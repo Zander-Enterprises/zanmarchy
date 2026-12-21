@@ -2,7 +2,7 @@
 
 `zanmarchy apply` will install this repository onto a PC as real files. This page
 defines the manifest it reads, who owns each file, and what it must never touch.
-Only its first subcommand, [`doctor`](#the-zanmarchy-command), is written so far.
+Only [`doctor` and `plan`](#the-zanmarchy-command) are written so far.
 Omarchy facts were read from 4.6.1.
 
 ## Manifest
@@ -18,8 +18,8 @@ spaces inside it are kept. Blank lines and lines starting with `#` are ignored.
 | Field | Value |
 |---|---|
 | class | `own`, `seed` or `never` (below) |
-| source | Path from the repository root. Must be a real file tracked by git, not a link, so an ignored private file is never installed. A trailing `/` means every tracked file below it. A source that matches no file is an error |
-| destination | Starts with `~/`, without `..`. For `own` and `seed` it ends in `/` exactly when the source does. For `never`, a trailing `/` covers everything below that folder; without it, that one file |
+| source | Path from the repository root. Must be a real file tracked by git, not a link, so an ignored private file is never installed. This is checked on disk too: no part of the path in the checkout may be a link, and the file must match what git tracks (`git diff` shows nothing for it). A trailing `/` means every tracked file below it. A source that matches no file is an error |
+| destination | Starts with `~/`, without `..`, `.` or an empty part (`//`), so each path has one spelling and the never-manage and private-folder checks can compare it. For `own` and `seed` it ends in `/` exactly when the source does. For `never`, a trailing `/` covers everything below that folder; without it, that one file |
 | mode | Exactly four octal digits starting with `0`, such as `0644`; `644` is an error. For a folder it applies to every file in it; a file that differs gets its own entry as well |
 | method | `copy`, or `render`: replace each `@@name@@` with the value of `name` in `~/.config/zanmarchy/values` (`name=value` lines, never run as code). A missing value skips that file and says so; the rest continues |
 | profiles | `all`, or a comma-separated list of `laptop`, `desktop`, `headless` |
@@ -58,6 +58,7 @@ the user and refuses to run as root, so it never uses sudo.
 | Subcommand | Does |
 |---|---|
 | `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, and every manifest checked against the rules above. No manifests yet is not an error. A missing Omarchy version is a warning |
+| `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `help` | This list. `--help` after any subcommand shows it too. With `--json`, `data` holds `commands` and the `usage` text. Any other subcommand prints the list on stderr and exits 2 |
 
 Exit codes: `0` ok, `1` something failed, `2` usage.
@@ -88,6 +89,67 @@ there. Every subcommand uses this envelope; a later Rust rewrite must keep it.
 `doctor`'s `data`: `repository` (a path, or `null`), `omarchy_version` (or `null`),
 `manifests` and `entries` (counts), and `checks`, a list of `id`, `status` (`ok`,
 `warn` or `fail`) and `message`. Each `fail` is also in `errors`.
+
+### `plan`
+
+`plan` reads; it writes nothing, not even a temporary file or the state folder. The
+decisions are in `lib/zanmarchy/engine.sh`, which `apply` (#33) uses too, so what is
+shown and what is done come from the same code. Without `--profile`, `plan` uses
+`zm_detect_profile` from `lib/zanmarchy/profile.sh`, the same detection as `zanmarchy
+profile`; a bad `~/.config/zanmarchy/profile` stops it with an error. Detection runs only after the never-manage list and
+the manifests pass, and the output says whether the profile was given or detected. Any
+manifest error, including a destination on the never-manage list or in
+`~/.config/zanmarchy/` (below), stops it before a file in HOME is read.
+
+**The private folder.** No entry may install into `~/.config/zanmarchy/`, so the
+values file and `override/` can never be compared or shown. The one exception is
+`init.lua`, the module the marked line loads, and plan never diffs it either.
+
+For each file, after the overlap rules pick its entry and a machine override in
+`~/.config/zanmarchy/override/<path below ~>` replaces the source, there is one outcome:
+
+| Outcome | When |
+|---|---|
+| `create` | Nothing is there |
+| `update` | An `own` file that is still what apply last wrote, by the journal's hash, and differs in content or mode |
+| `unchanged` | An `own` file with the same content and mode. If apply didn't write it, apply adopts it |
+| `leave` (left alone) | Seeded once and already present; a `never` entry; edited by the user (since apply wrote it, or never written by apply and different); a link on the way; something that is not a file in its place; a missing `render` value |
+
+Each `create` and `update` shows a unified diff, and so does an `own` file the user
+edited, so the owner sees what they would give up. A mode change is a `mode 0644 ->
+0755` line. A `render` result or a machine override is marked private and never
+diffed, and so is a file the journal marks private, even after its entry changes from
+`render` to `copy`. A `render` source with a NUL byte is not rendered; the file is left
+alone. A destination plan can't read is left alone, without a diff. Diffs go to the
+terminal only; nothing is logged.
+
+**Overrides.** A machine override that is a link, sits below one, or is not a plain
+readable file is never read. The file is left alone, with a reason naming the override,
+and the repository's copy is not used in its place.
+
+**Links.** A destination that is, or sits below, a link is `leave` with the reason
+naming the link, such as `~/.config/hypr is a link; apply never writes through one`.
+`plan` never looks behind it. How such a folder becomes a real one is #33's.
+
+**The journal.** `plan` reads `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/journal`.
+Its first line is `# zanmarchy journal 1`; the version goes up when #33 adds fields.
+Each other line is `sha256  private|-  ~/destination`, the last one for a destination
+counting; `private` means the content is never shown. Apply (#33) writes it; until then
+it doesn't exist, and no file counts as written by apply. A journal that is not a plain
+file, can't be read, has another first line or has lines plan doesn't understand stops
+the run with an error.
+
+**The marked line** is reported on its own, as `create` (with its diff), `unchanged` or
+`leave` with the reason, following the rules [below](#who-owns-a-file). "The files it
+loads" are read as the module `~/.config/zanmarchy/init.lua` (where Omarchy's bootstrap
+finds `zanmarchy.init`) and every other `own` or `seed` file ending in `.lua`. The line
+is shown as a change only when the module is installed and none of those is skipped.
+When the line is already there and one is skipped, the other Lua files are `leave`, held.
+
+`plan --json`'s `data`: `profile`; `profile_source`, `given` or `detected`; `files`, each with `destination`, `class`, `source`
+(`null` for `never`), `mode`, `method`, `outcome`, `reason`, `private` and `diff` (a
+string, or `null`); `line`, the same shape with class `line`; and `summary`, the counts
+`create`, `update`, `unchanged` and `leave` for `files`.
 
 ### Where the command and the checkout are
 

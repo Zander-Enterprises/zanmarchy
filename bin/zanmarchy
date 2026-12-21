@@ -22,9 +22,12 @@ Usage: zanmarchy <command> [--json]
 Commands:
   doctor    Check that zanmarchy can run here. Reports; changes nothing.
   profile   Show the resolved profile and reasons.
+  plan [--profile laptop|desktop|headless]
+            Show what apply would change, file by file with diffs. Changes nothing.
+            Without --profile it uses the detected profile.
   help      Show this help.
 
-  plan, apply, verify, rollback, apps, update, models and storage are not
+  apply, verify, rollback, apps, update, models and storage are not
   written yet.
 
 --json prints one JSON object on stdout instead of text; docs/apply.md
@@ -114,16 +117,26 @@ doctor() {
   ((${#errors[@]} == 0))
 }
 
+plan() {
+  # shellcheck source=../lib/zanmarchy/engine.sh
+  source "$here/../lib/zanmarchy/engine.sh" || exit 1
+  zm_plan_command "$json" "${args[@]}"
+  local rc=$?
+  ((rc == 2)) && usage_error "$ZM_USAGE"
+  return "$rc"
+}
+
 case $command in
   doctor) doctor ;;
   profile)
     ((${#args[@]} == 0)) || usage_error "profile takes no arguments"
     zm_profile "$json"
     ;;
+  plan) plan ;;
   help)
     ((${#args[@]} == 0)) || usage_error "help takes no arguments"
     if ((json)); then
-      zm_envelope help true "{\"commands\":[\"doctor\",\"profile\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
+      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"profile\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
     else
       usage
     fi

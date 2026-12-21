@@ -17,7 +17,7 @@ failed=0
 check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
 has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: no [$2] in [$3]"; failed=1; fi; }
 
-for file in "$REPO/bin/zanmarchy" "$REPO/lib/zanmarchy/common.sh"; do bash -n "$file" || failed=1; done
+for file in "$REPO/bin/zanmarchy" "$REPO/lib/zanmarchy/"*.sh; do bash -n "$file" || failed=1; done
 command -v bwrap >/dev/null || { echo "FAIL  bwrap (bubblewrap) is needed to keep writes in the fake HOME"; exit 1; }
 
 # --- the harness
@@ -186,6 +186,36 @@ rejects "an unknown method" "unknown method 'link'" "own|files/a|~/x|0644|link|a
 rejects "an unknown profile" "bad profiles 'server'" "own|files/a|~/x|0644|copy|server"
 rejects "a destination outside home" "bad destination '/etc/x'" "own|files/a|/etc/x|0644|copy|all"
 rejects "a destination with .." "bad destination '~/../x'" "own|files/a|~/../x|0644|copy|all"
+for d in '~//.ssh/config' '~/.config//zanmarchy/values' '~/.config/zanmarchy//values' '~/x//' '~//' \
+  '~/./.ssh/config' '~/.config/./zanmarchy/values' '~/x/./' '~/x/.' '~/x/..' '~/x/../.ssh/config'; do
+  src=files/a; [[ $d == */ ]] && src=files/dir/
+  rejects "the destination $d" "bad destination '$d'" "own|$src|$d|0644|copy|all"
+done
+rejects "a never entry with //" "bad destination '~/x//y'" "never|-|~/x//y|-|-|all"
+# A tracked source swapped on disk for a link to a private file, or below a linked folder.
+mkdir -p "$fake/home/.config/zanmarchy"; printf 'tok=PRIVATE-V\n' >"$fake/home/.config/zanmarchy/values"
+for swap in file folder; do
+  mkrepo
+  if [[ $swap == file ]]; then
+    rm "$work/repo/files/a"; ln -s "$fake/home/.config/zanmarchy/values" "$work/repo/files/a"; want="files/a is a link (at files/a)"
+  else
+    mv "$work/repo/files" "$work/repo/real"; mkdir "$work/fake-files"; ln -s "$fake/home/.config/zanmarchy/values" "$work/fake-files/a"
+    ln -s "$work/fake-files" "$work/repo/files"; want="files/a is a link (at files)"
+  fi
+  manifest bad "own|files/a|~/x|0644|copy|all"
+  zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+  check "plan: a source $swap swapped for a link is refused" "1 manifest" "$rc $(json 'd["errors"][0]["id"]')"
+  has "plan: ... and says why" "$want" "$out"
+  check "plan: ... and shows nothing behind it" "" "$(grep -F PRIVATE-V <<<"$out$err")"
+  rm -rf "$work/fake-files"
+done
+rm -rf "$fake/home/.config"
+mkrepo
+echo changed >"$work/repo/files/a"
+manifest bad "own|files/a|~/x|0644|copy|all"
+zm ZANMARCHY_REPO="$work/repo" doctor
+has "a source that differs from git is refused" "files/a differs from what git tracks" "$out"
+rejects "a source with //" "bad source 'files//a'" "own|files//a|~/x|0644|copy|all"
 rejects "a never entry with a source" "has '-' as source" "never|files/a|~/x|-|-|all"
 rejects "a slash mismatch" "both end in /" "own|files/dir/|~/x|0644|copy|all"
 rejects "a folder without a slash" "is a folder" "own|files/dir|~/x|0644|copy|all"
@@ -252,6 +282,265 @@ sandboxed --chdir "$work" env -i HOME="$fake/home" PATH="$work/bin:/usr/bin" CDP
   "$REPO/bin/zanmarchy" doctor --json >"$work/out" 2>/dev/null
 out=$(<"$work/out")
 check "CDPATH does not change the checkout" "$work/repo" "$(json 'd["data"]["repository"]')"
+
+# --- plan
+# outcome DEST: "outcome reason" of that file in the last `plan --json`.
+outcome() { json "' '.join(next(([f['outcome'], f['reason']] for f in d['data']['files'] if f['destination'] == '$1'), ['none']))"; }
+field() { json "next(f['$2'] for f in d['data']['files'] if f['destination'] == '$1')"; }
+mkrepo
+h=$fake/home
+printf 'new\n' >"$work/repo/files/new"; printf 'v2\n' >"$work/repo/files/changed"
+printf 'same\n' >"$work/repo/files/same"; printf 'seed\n' >"$work/repo/files/seed"
+printf 'who=@@who@@ & more\n' >"$work/repo/files/r"; printf '@@nobody@@\n' >"$work/repo/files/r2"
+printf -- '-- init\n' >"$work/repo/files/init.lua"
+git -C "$work/repo" add -A
+manifest base \
+  "own  | files/new      | ~/.config/p/new     | 0644 | copy   | all" \
+  "own  | files/changed  | ~/.config/p/changed | 0644 | copy   | all" \
+  "own  | files/same     | ~/.config/p/same    | 0644 | copy   | all" \
+  "own  | files/same     | ~/.config/p/mode    | 0755 | copy   | all" \
+  "seed | files/seed     | ~/.config/p/seed    | 0644 | copy   | all" \
+  "own  | files/changed  | ~/.config/p/edited  | 0644 | copy   | all" \
+  "own  | files/changed  | ~/.config/p/notours | 0644 | copy   | all" \
+  "own  | files/r        | ~/.config/p/r       | 0644 | render | all" \
+  "own  | files/r2       | ~/.config/p/r2      | 0644 | render | all" \
+  "own  | files/a        | ~/.config/p/o       | 0644 | copy   | all" \
+  "own  | files/a        | ~/.config/linked/a  | 0644 | copy   | all" \
+  "own  | files/dir/     | ~/.config/q/        | 0644 | copy   | all" \
+  "own  | files/dir/b    | ~/.config/q/b       | 0755 | copy   | all" \
+  "own  | files/a        | ~/.config/q/pa      | 0644 | copy   | all" \
+  "own  | files/dir/b    | ~/.config/q/pa      | 0600 | copy   | laptop" \
+  "own  | files/init.lua | ~/.config/zanmarchy/init.lua | 0644 | copy | laptop,desktop" \
+  "own  | files/init.lua | ~/.config/p/other.lua | 0644 | copy   | laptop,desktop" \
+  "never| -              | ~/.config/p/never   | -    | -      | all"
+mkdir -p "$h/.config/p" "$h/.config/hypr" "$h/.config/zanmarchy/override/.config/p"
+printf 'same\n' >"$h/.config/p/same"; chmod 0644 "$h/.config/p/same"
+printf 'same\n' >"$h/.config/p/mode"; chmod 0644 "$h/.config/p/mode"
+printf 'mine\n' >"$h/.config/p/seed"; printf 'v1\n' >"$h/.config/p/changed"
+printf 'mine\n' >"$h/.config/p/edited"; printf 'theirs\n' >"$h/.config/p/notours"
+printf 'never\n' >"$h/.config/p/never"
+ln -s "$work/nowhere" "$h/.config/linked"
+printf 'who=PRIVATE-VALUE\n' >"$h/.config/zanmarchy/values"
+printf 'PRIVATE-OVERRIDE\n' >"$h/.config/zanmarchy/override/.config/p/o"
+printf 'dofile("x")\n%s\nrequire("hypr.monitors")\n' 'require("default.hypr.omarchy")' >"$h/.config/hypr/hyprland.lua"
+for f in "$h"/.config/p/*; do chmod 0644 "$f"; done
+
+before=$(snapshot) status=$(git -C "$work/repo" status --porcelain)
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop
+check "plan: exit code" 0 "$rc"
+check "plan: wrote nothing in the fake HOME" "$before" "$(snapshot)"
+check "plan: created no state folder" "absent" "$([[ -e $h/.local/state/zanmarchy ]] && echo present || echo absent)"
+check "plan: changed nothing in the checkout" "$status" "$(git -C "$work/repo" status --porcelain)"
+check "plan: nothing on stderr" "" "$err"
+has "plan: a new file is created" "create     ~/.config/p/new" "$out"
+has "plan: a create shows a diff" "+new" "$out"
+has "plan: a summary" "to create" "$out"
+has "plan: says it changes nothing" "This changes nothing" "$out"
+check "plan: a private value never shows" "" "$(grep -F -e PRIVATE-VALUE -e PRIVATE-OVERRIDE <<<"$out")"
+
+# The journal apply keeps (#33): what apply last wrote to `changed` and `edited`.
+mkdir -p "$h/.local/state/zanmarchy"
+printf '# zanmarchy journal 1\n%s  -  ~/.config/p/changed\n%s  -  ~/.config/p/edited\n' "$(printf 'v1\n' | sha256sum | cut -d' ' -f1)" \
+  "$(printf 'v1\n' | sha256sum | cut -d' ' -f1)" >"$h/.local/state/zanmarchy/journal"
+before=$(snapshot)
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan --json: wrote nothing" "$before" "$(snapshot)"
+check "plan --json: the envelope" "0 plan True laptop" "$rc $(json 'd["command"], d["ok"], d["data"]["profile"]' | tr -d "(),'")"
+check "plan: a new file" "create " "$(outcome '~/.config/p/new')"
+check "plan: a file apply wrote and Zanmarchy changed" "update " "$(outcome '~/.config/p/changed')"
+check "plan: an update shows a diff" "True True" "$(json "'-v1' in [f for f in d['data']['files'] if f['destination'] == '~/.config/p/changed'][0]['diff'], '+v2' in [f for f in d['data']['files'] if f['destination'] == '~/.config/p/changed'][0]['diff']" | tr -d "(),'")"
+check "plan: an unchanged file is adopted" "unchanged same as Zanmarchy's; apply will adopt it" "$(outcome '~/.config/p/same')"
+check "plan: a seeded file that exists" "leave seeded once and already present" "$(outcome '~/.config/p/seed')"
+check "plan: a file the user edited after apply" "leave edited by the user since apply wrote it" "$(outcome '~/.config/p/edited')"
+check "plan: a file apply never wrote that differs" "leave edited by the user: it differs from Zanmarchy's and apply didn't write it" "$(outcome '~/.config/p/notours')"
+has "plan: ... and its difference is shown" "+v2" "$(field '~/.config/p/notours' diff)"
+check "plan: same content, another mode, not apply's" "leave edited by the user: mode 0644, Zanmarchy's is 0755" "$(outcome '~/.config/p/mode')"
+check "plan: a never entry" "leave never touched: Omarchy, a program or the user owns it" "$(outcome '~/.config/p/never')"
+check "plan: a link on the way" "leave ~/.config/linked is a link; apply never writes through one" "$(outcome '~/.config/linked/a')"
+check "plan: a rendered file is private" "create True None" "$(json "[(f['outcome'], f['private'], f['diff']) for f in d['data']['files'] if f['destination'] == '~/.config/p/r'][0]" | tr -d "(),'")"
+check "plan: a missing value skips the file" "leave no value for nobody in ~/.config/zanmarchy/values" "$(outcome '~/.config/p/r2')"
+check "plan: the machine override wins, and is private" "~/.config/zanmarchy/override/.config/p/o True None" \
+  "$(json "[(f['source'], f['private'], f['diff']) for f in d['data']['files'] if f['destination'] == '~/.config/p/o'][0]" | tr -d "(),'")"
+check "plan: a file entry beats its folder's" "files/dir/b 0755" "$(field '~/.config/q/b' source) $(field '~/.config/q/b' mode)"
+check "plan: the folder covers the rest" "files/dir/sub/c 0644" "$(field '~/.config/q/sub/c' source) $(field '~/.config/q/sub/c' mode)"
+check "plan: a profile entry beats one for all" "files/dir/b 0600" "$(field '~/.config/q/pa' source) $(field '~/.config/q/pa' mode)"
+check "plan: the marked line is added" "create" "$(json 'd["data"]["line"]["outcome"]')"
+has "plan: the line goes after Omarchy's defaults" $'require("default.hypr.omarchy")\n+require("zanmarchy.init") -- zanmarchy:apply' "$(json 'd["data"]["line"]["diff"]')"
+check "plan --json: a private value never shows" "" "$(grep -F -e PRIVATE-VALUE -e PRIVATE-OVERRIDE <<<"$out")"
+check "plan --json: the summary" "8 1 1 7" "$(json 'd["data"]["summary"]["create"], d["data"]["summary"]["update"], d["data"]["summary"]["unchanged"], d["data"]["summary"]["leave"]' | tr -d "(),'")"
+zm ZANMARCHY_REPO="$work/repo" plan --profile desktop --json
+check "plan: another profile, the all entry" "files/a 0644" "$(field '~/.config/q/pa' source) $(field '~/.config/q/pa' mode)"
+zm ZANMARCHY_REPO="$work/repo" plan --profile headless --json
+check "plan: headless has no init.lua, so no line" "leave nothing installs the module it loads ~/.config/zanmarchy/init.lua" \
+  "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'")"
+
+# The marked line: already there, a missing anchor, a link, a file it loads that can't be written.
+printf 'require("default.hypr.omarchy")\nrequire("zanmarchy.init") -- zanmarchy:apply\n' >"$h/.config/hypr/hyprland.lua"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: the marked line is there" "unchanged" "$(json 'd["data"]["line"]["outcome"]')"
+printf 'other\n' >"$h/.config/zanmarchy/init.lua"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: the line is there and init.lua can't be written: other Lua files wait" \
+  "leave held: the marked line loads it, and ~/.config/zanmarchy/init.lua can't be put in place" "$(outcome '~/.config/p/other.lua')"
+rm "$h/.config/zanmarchy/init.lua"
+printf 'dofile("x")\n' >"$h/.config/hypr/hyprland.lua"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: no anchor, no line" "leave" "$(json 'd["data"]["line"]["outcome"]')"
+printf 'require("default.hypr.omarchy")\n' >"$h/.config/hypr/hyprland.lua"
+printf 'other\n' >"$h/.config/zanmarchy/init.lua"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: a Lua file it loads can't be written, no line" "leave ~/.config/zanmarchy/init.lua cant be put in place and the line comes last" \
+  "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'\"")"
+rm "$h/.config/zanmarchy/init.lua"
+mv "$h/.config/hypr" "$h/.config/hypr.real" && ln -s hypr.real "$h/.config/hypr"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: hypr is a link, no line" "leave ~/.config/hypr is a link; apply never writes through one" \
+  "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'")"
+
+# A secret path is refused before anything is read.
+mkdir -p "$h/.ssh"; printf 'SECRET-KEY\n' >"$h/.ssh/config"
+manifest base "own | files/a | ~/.ssh/config | 0644 | copy | all" "own | files/new | ~/.config/p/new | 0644 | copy | all"
+before=$(snapshot)
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop
+check "plan: a secret destination stops the run" 1 "$rc"
+has "plan: ... and says why" "~/.ssh/config is on the never-manage list" "$out"
+check "plan: ... and plans nothing" "" "$(grep -F '~/.config/p/new' <<<"$out")"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan --json: a secret destination" "1 False null manifest" "$rc $(json 'd["ok"], d["data"] is None and "null", d["errors"][0]["id"]' | tr -d "(),'")"
+check "plan: the secret never shows" "" "$(grep -F SECRET-KEY <<<"$out$err")"
+check "plan: wrote nothing after refusing" "$before" "$(snapshot)"
+mkdir -p "$h/.config/zanmarchy"; printf 'tok=PRIVATE-V\n' >"$h/.config/zanmarchy/values"
+for d in '~//.ssh/config' '~/.config//zanmarchy/values' '~/./.ssh/config' '~/x/../.ssh/config'; do
+  manifest base "own | files/a | $d | 0644 | copy | all"
+  zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+  check "plan: refuses $d" "1 manifest" "$rc $(json 'd["errors"][0]["id"]')"
+  check "plan: ... and shows nothing of it" "" "$(grep -F -e SECRET-KEY -e PRIVATE-V <<<"$out$err")"
+done
+rm -rf "$h/.config/zanmarchy"
+
+mkdir -p "$work/sys" "$work/sessions-none" "$work/sessions/wayland-sessions"
+touch "$work/sessions/wayland-sessions/hyprland.desktop"
+zm ZANMARCHY_REPO="$work/repo" plan --profile server --json
+check "plan with an unknown profile" "2 usage" "$rc $(json 'd["errors"][0]["id"]')"
+# --- plan: the private folder, overrides, the journal and rendering (review of #130)
+rm -rf "$h/.config" "$h/.local" "$h/.ssh"
+jhash() { printf "$1" | sha256sum | cut -d' ' -f1; }
+journal() { mkdir -p "$h/.local/state/zanmarchy"; printf '%s' "$1" >"$h/.local/state/zanmarchy/journal"; }
+mkdir -p "$h/.config/zanmarchy"; printf 'tok=PRIVATE-V\n' >"$h/.config/zanmarchy/values"
+for dest in "~/.config/zanmarchy/values" "~/.config/zanmarchy/override/x" "~/.config/zanmarchy/"; do
+  src=files/a; [[ $dest == */ ]] && src=files/dir/
+  manifest base "own | $src | $dest | 0644 | copy | all"
+  zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+  check "plan: refuses $dest in the private folder" "1 manifest" "$rc $(json 'd["errors"][0]["id"]')"
+  has "plan: ... and says why" "holds private values" "$out"
+  check "plan: ... and shows none of it" "" "$(grep -F PRIVATE-V <<<"$out$err")"
+done
+printf -- '-- PRIVATE-INIT\n' >"$h/.config/zanmarchy/init.lua"
+manifest base "own | files/init.lua | ~/.config/zanmarchy/init.lua | 0644 | copy | all"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: init.lua in the private folder is never diffed" "0 True None" "$rc $(field '~/.config/zanmarchy/init.lua' private) $(field '~/.config/zanmarchy/init.lua' diff)"
+rm "$h/.config/zanmarchy/init.lua"
+
+# An override that is a link, or below one, is refused and never read.
+mkdir -p "$h/.config/p" "$h/.config/zanmarchy/override/.config/p" "$work/linked/.config/p"
+printf 'PRIVATE-OLD\n' >"$h/.config/p/o"; chmod 0644 "$h/.config/p/o"
+printf 'PRIVATE-LINKED\n' >"$fake/linked-o"
+ln -s "$fake/linked-o" "$h/.config/zanmarchy/override/.config/p/o"
+journal "# zanmarchy journal 1
+$(jhash 'PRIVATE-OLD\n')  private  ~/.config/p/o
+"
+manifest base "own | files/a | ~/.config/p/o | 0644 | copy | all"
+for flag in "" --json; do
+  zm ZANMARCHY_REPO="$work/repo" plan --profile laptop $flag
+  check "plan $flag: a linked override shows no content" "" "$(grep -F -e PRIVATE-OLD -e PRIVATE-LINKED <<<"$out$err")"
+done
+check "plan: a linked override is refused, not skipped" \
+  "leave the machine override ~/.config/zanmarchy/override/.config/p/o can't be used: ~/.config/zanmarchy/override/.config/p/o is a link. Replace it with a plain file or remove it" \
+  "$(outcome '~/.config/p/o')"
+rm -rf "$h/.config/zanmarchy/override" "$fake/linked-o"
+ln -s "$work/linked" "$h/.config/zanmarchy/override"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+has "plan: an override below a link is refused" "~/.config/zanmarchy/override is a link" "$(outcome '~/.config/p/o')"
+rm "$h/.config/zanmarchy/override"
+
+# The journal.
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: render changed to copy, the journal still keeps it private" "update True None" \
+  "$(field '~/.config/p/o' outcome) $(field '~/.config/p/o' private) $(field '~/.config/p/o' diff)"
+check "plan: ... and shows none of it" "" "$(grep -F PRIVATE-OLD <<<"$out$err")"
+journal "# zanmarchy journal 1
+$(jhash 'PRIVATE-OLD\n')  -  ~/.config/p/o"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: a journal's last line without a newline counts" "update" "$(field '~/.config/p/o' outcome)"
+chmod 000 "$h/.local/state/zanmarchy/journal"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: an unreadable journal is an error" "1 journal" "$rc $(json 'd["errors"][0]["id"]')"
+chmod 0644 "$h/.local/state/zanmarchy/journal"
+journal "$(jhash 'x\n')  -  ~/.config/p/o
+"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop
+has "plan: a journal without its version line is an error" "does not start with '# zanmarchy journal 1'" "$out"
+journal "# zanmarchy journal 1
+garbage
+$(jhash 'x\n')  ~/.config/p/o
+"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop
+check "plan: lines not understood are counted" "1" "$rc"
+has "plan: ... in the message" "has 2 lines that are not understood" "$out"
+rm -rf "$h/.local"
+
+# Rendering: one pass, NUL bytes, an unreadable destination.
+printf 'j=@@k@@\nk=PRIVATE-K\n' >"$h/.config/zanmarchy/values"
+printf '@@j@@ @@k@@\n' >"$work/repo/files/rj"; printf 'a\0@@j@@\n' >"$work/repo/files/rn"
+git -C "$work/repo" add -A
+printf '@@k@@ PRIVATE-K\n' >"$h/.config/p/rj"; chmod 0644 "$h/.config/p/rj"
+manifest base "own | files/rj | ~/.config/p/rj | 0644 | render | all" "own | files/rn | ~/.config/p/rn | 0644 | render | all" \
+  "own | files/a | ~/.config/p/o | 0644 | copy | all"
+journal "# zanmarchy journal 1
+$(jhash '@@k@@ PRIVATE-K\n')  private  ~/.config/p/rj
+"
+chmod 000 "$h/.config/p/o"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: a value holding @@k@@ is kept as it is" "unchanged" "$(field '~/.config/p/rj' outcome)"
+check "plan: a render source with a NUL byte" "leave files/rn holds a NUL byte, so it can't be rendered" "$(outcome '~/.config/p/rn')"
+check "plan: an unreadable destination" "leave it can't be read, so it is not compared None" "$(outcome '~/.config/p/o') $(field '~/.config/p/o' diff)"
+check "plan: ... and no error on stderr" "" "$err"
+chmod 0644 "$h/.config/p/o"
+rm -rf "$h/.local"
+
+# Layer 4 over layer 3: a machine override file beats a profile entry.
+manifest base "own | files/a | ~/.config/q/pa | 0644 | copy | all" "own | files/dir/b | ~/.config/q/pa | 0600 | copy | laptop"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: without an override the profile entry wins" "files/dir/b False" "$(field '~/.config/q/pa' source) $(field '~/.config/q/pa' private)"
+mkdir -p "$h/.config/zanmarchy/override/.config/q"; printf 'PRIVATE-MACHINE\n' >"$h/.config/zanmarchy/override/.config/q/pa"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
+check "plan: a machine override beats the profile entry" "~/.config/zanmarchy/override/.config/q/pa True 0600" \
+  "$(field '~/.config/q/pa' source) $(field '~/.config/q/pa' private) $(field '~/.config/q/pa' mode)"
+check "plan: ... and its content never shows" "" "$(grep -F PRIVATE-MACHINE <<<"$out$err")"
+rm -rf "$h/.config/zanmarchy/override"
+
+# A detected profile (#21's zm_detect_profile on fake hardware): only after the checks,
+# and shown.
+detect=(ZANMARCHY_SYSFS="$work/sys" ZANMARCHY_SESSION_DIR="$work/sessions")
+zm ZANMARCHY_REPO="$work/repo" "${detect[@]}" plan --json
+check "plan: a detected profile is shown" "0 desktop detected" "$rc $(json 'd["data"]["profile"], d["data"]["profile_source"]' | tr -d "(),'")"
+zm ZANMARCHY_REPO="$work/repo" "${detect[@]}" plan
+has "plan: ... in the text too" "profile desktop (detected)" "$out"
+zm ZANMARCHY_REPO="$work/repo" "${detect[@]}" ZANMARCHY_SESSION_DIR="$work/sessions-none" plan --json
+check "plan: with no graphical session it detects headless" "0 headless" "$rc $(json 'd["data"]["profile"]')"
+printf 'bogus\n' >"$h/.config/zanmarchy/profile"
+zm ZANMARCHY_REPO="$work/repo" "${detect[@]}" plan --json
+check "plan: a bad profile override is an error" "1 profile" "$rc $(json 'd["errors"][0]["id"]')"
+manifest base "own | files/a | ~/.ssh/config | 0644 | copy | all"
+zm ZANMARCHY_REPO="$work/repo" "${detect[@]}" plan --json
+check "plan: no detection before the manifests pass" "1 manifest " "$rc $(json 'd["errors"][0]["id"]') $err"
+rm "$h/.config/zanmarchy/profile"
+# HOME unreadable: a refused manifest still stops cleanly, so nothing in it was read.
+mkdir -p "$h/.ssh"; chmod 000 "$h/.config" "$h/.ssh"
+zm ZANMARCHY_REPO="$work/repo" plan --profile laptop
+check "plan: refuses with ~/.config and ~/.ssh unreadable, reading nothing" "1 " "$rc $err"
+chmod 0755 "$h/.config" "$h/.ssh"
+rm -rf "$h/.config" "$h/.local" "$h/.ssh"
 
 # --- usage
 zm frobnicate

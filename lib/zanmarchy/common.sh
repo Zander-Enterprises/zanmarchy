@@ -59,6 +59,12 @@ zm_off_limits() {
   return 1
 }
 
+# True if "~/..." is in ~/.config/zanmarchy, the private folder, other than the init.lua
+# module the marked hyprland.lua line loads (docs/apply.md).
+zm_private_folder() {
+  [[ $1 == '~/.config/zanmarchy' || $1 == '~/.config/zanmarchy/'* ]] && [[ $1 != '~/.config/zanmarchy/init.lua' ]]
+}
+
 # True if Omarchy seeds the path ("~/..."): it is in /etc/skel or Omarchy's shipped config.
 zm_omarchy_seeds() {
   local below=${1#\~/}
@@ -111,8 +117,10 @@ zm_check_entry() {
     own | seed | never) ;;
     *) zm_err "$where" "unknown class '$class': use own, seed or never" ;;
   esac
-  [[ $dest == '~/'?* && /$dest/ != */../* && /$dest/ != */./* ]] ||
-    zm_err "$where" "bad destination '$dest': it starts with ~/ and has no . or .. parts"
+  # One spelling per path, so the never-manage and private-folder checks can compare
+  # strings: no empty part (//), no . and no .. anywhere.
+  [[ $dest == '~/'?* && $dest != *//* && /$dest/ != */../* && /$dest/ != */./* ]] ||
+    zm_err "$where" "bad destination '$dest': it starts with ~/ and has no empty, . or .. parts"
   [[ $profiles =~ ^(all|(laptop|desktop|headless)(,(laptop|desktop|headless))*)$ ]] ||
     zm_err "$where" "bad profiles '$profiles': use all, or a comma-separated list of laptop, desktop, headless"
   if [[ $class == never ]]; then
@@ -126,7 +134,7 @@ zm_check_entry() {
   if [[ ($source == */ && $dest != */) || ($source != */ && $dest == */) ]]; then
     zm_err "$where" "the source and destination must both end in / or neither"
   fi
-  if [[ -z $source || $source == /* || /$source/ == */../* || /$source/ == */./* ]]; then
+  if [[ -z $source || $source == /* || $source == *//* || /$source/ == */../* || /$source/ == */./* ]]; then
     zm_err "$where" "bad source '$source': a path from the repository root"
   fi
   ((${#ZM_ERRORS[@]} == before)) || return 1
@@ -147,6 +155,12 @@ zm_check_entry() {
       120000) zm_err "$where" "$file is a link; a source must be a real file"; continue ;;
       160000) zm_err "$where" "submodule $file is not checked out"; continue ;;
     esac
+    # The index can't see what is on disk: every part of the path in the checkout must
+    # be a real folder or file, never a link, or a link to a private file could be read.
+    if ! zm_real_source "$repo" "$file"; then
+      zm_err "$where" "$file is $ZM_SOURCE_PROBLEM in the checkout; a source must be a real file"
+      continue
+    fi
     if [[ $source == */ ]]; then
       target=$dest${file#"$source"}
     elif [[ $file == "$source" ]]; then
@@ -156,10 +170,15 @@ zm_check_entry() {
       break
     fi
     zm_off_limits "$target" && zm_err "$where" "$target is on the never-manage list"
+    zm_private_folder "$target" && zm_err "$where" "$target is in ~/.config/zanmarchy, which holds private values; nothing but its init.lua is installed there"
     [[ $class == own ]] && zm_omarchy_seeds "$target" && zm_err "$where" "$target is 'own', but Omarchy seeds it; use seed or never"
     ZM_FILES+=("${#ZM_ENTRIES[@]}|$target")
   done < <(GIT_LITERAL_PATHSPECS=1 git -C "$repo" ls-files -s -z --recurse-submodules -- "$source" 2>/dev/null)
   ((count)) || zm_err "$where" "source $source matches no file tracked by git"
+  # What is read must be what git tracks.
+  if ((count)) && ((${#ZM_ERRORS[@]} == before)) && ! GIT_LITERAL_PATHSPECS=1 git -C "$repo" diff --quiet -- "$source" 2>/dev/null; then
+    zm_err "$where" "$source differs from what git tracks; add or undo the change first"
+  fi
   if ((${#ZM_ERRORS[@]} != before)); then
     # Drop this entry's files; it is not added.
     local -a keep=()
@@ -167,6 +186,19 @@ zm_check_entry() {
     ZM_FILES=("${keep[@]}")
     return 1
   fi
+}
+
+# zm_real_source REPO FILE: true if every part of FILE below REPO is a real folder or
+# file, not a link. Otherwise sets ZM_SOURCE_PROBLEM.
+zm_real_source() {
+  local path=$1 part
+  local -a parts
+  IFS=/ read -r -a parts <<<"$2"
+  for part in "${parts[@]}"; do
+    path+=/$part
+    if [[ -L $path ]]; then ZM_SOURCE_PROBLEM="a link (at ${path#"$1"/})"; return 1; fi
+  done
+  [[ -f $path ]] || { ZM_SOURCE_PROBLEM="not a file"; return 1; }
 }
 
 # Profiles an entry applies to, one per line.
