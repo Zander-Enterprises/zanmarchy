@@ -1,0 +1,57 @@
+// Tests for the breadcrumb, the folder notice and the section-list check.
+import { expect, test } from "vitest";
+import { breadcrumb, folderNotice, problems, sameLocation } from "./location";
+import { sections, type Section } from "./navigation";
+import { viewOf } from "./fixtures/view";
+
+const view = viewOf("Doctor view");
+const doctor: Section = { id: "doctor", label: "Doctor", view };
+
+test("the navigation list has no problems", () => {
+  expect(problems(sections)).toEqual([]);
+});
+
+test("a section list with a bad id, a reused id or an empty label has problems", () => {
+  expect(
+    problems([
+      doctor,
+      { id: "Doctor Two", label: "Two", view },
+      { id: "doctor", label: "Again", view },
+      { id: "blank", label: "  ", view },
+    ]),
+  ).toEqual([
+    'section 2: id "Doctor Two" is not lowercase letters, digits and dashes',
+    'section 3: id "doctor" is used twice',
+    "section 4: label is empty",
+  ]);
+});
+
+test("the breadcrumb of a section is its label", () => {
+  expect(breadcrumb(doctor, null, "x")).toEqual(["Doctor"]);
+});
+
+test("the breadcrumb of a session starts with its folder", () => {
+  expect(breadcrumb(undefined, { kind: "home" }, "Fix sleep")).toEqual(["Home", "Fix sleep"]);
+  expect(
+    breadcrumb(undefined, { kind: "project", path: "~/Documents/Projects/Moonseed/" }, "A"),
+  ).toEqual(["Moonseed", "A"]);
+  expect(breadcrumb(undefined, null, "New session")).toEqual(["New session"]);
+});
+
+test("the folder notice says a Home session has broad access", () => {
+  expect(folderNotice({ kind: "home" })).toBe("~/ · Home · Broad access");
+  expect(folderNotice({ kind: "project", path: "~/Documents/Projects/Moonseed" })).toBe(
+    "~/Documents/Projects/Moonseed · Project folder",
+  );
+  expect(folderNotice(null)).toBe("No session folder");
+});
+
+test("two locations are the same place only when kind and section match", () => {
+  const session = { kind: "session" } as const;
+  const one = { kind: "section", id: "one" } as const;
+  expect(sameLocation(session, { kind: "session" })).toBe(true);
+  expect(sameLocation(one, { kind: "section", id: "one" })).toBe(true);
+  expect(sameLocation(one, { kind: "section", id: "two" })).toBe(false);
+  expect(sameLocation(one, session)).toBe(false);
+  expect(sameLocation(session, one)).toBe(false);
+});
