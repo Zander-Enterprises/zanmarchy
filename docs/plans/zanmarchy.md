@@ -12,8 +12,8 @@ branch: claude/plan-zanmarchy
 
 > **Status: draft.** This plan is not a source of truth until the owner marks
 > it `active`. Where it disagrees with `README.md` or `AGENTS.md`, those files
-> win until Z1 lands. Phases 0–7 are published as issues #1–#91; Phase 8 is
-> not published yet.
+> win until Z1 lands. Phases 0–7 are published as issues #1–#91, Phase 8 as
+> #95–#118 and Phase 9 (computer use) as #136–#144.
 
 ## Terms used in this plan
 
@@ -55,6 +55,14 @@ branch: claude/plan-zanmarchy
   checked, and `hyprctl configerrors` is checked after it (`AGENTS.md`).
 - **EICAR** is the industry's harmless test file that every antivirus
   reports as a virus.
+- **Computer use** means a model that sees the screen and works apps for the
+  owner: it clicks, types and opens things. **Skydive** is OpenAI's version
+  (Phase 9).
+- **MCP** (Model Context Protocol) is the standard way an engine calls a tool
+  server. computer-use-linux is one such server (P-D24).
+- **AT-SPI** is the desktop's accessibility interface. Screen readers use it,
+  and through it a program can read and press an app's buttons and fields by
+  name.
 
 ## Why this exists
 
@@ -253,9 +261,9 @@ engineering. The risk is in what touches login (apply, updates, Super+Space)
 and what depends on others (the CLIs' terms, a scanner, local models on weak
 hardware).
 
-- **Effort (assumed ⚠️, one issue per sitting):** 116 issues, 6 of them
+- **Effort (assumed ⚠️, one issue per sitting):** 125 issues, 7 of them
   decisions and one deferred (MD3): Phase 0 has 2, Phase 1 22, Phase 2 24, Phase 3 11, Phase 4 12,
-  Phase 5 6, Phase 6 9, Phase 7 6, Phase 8 24.
+  Phase 5 6, Phase 6 9, Phase 7 6, Phase 8 24, Phase 9 9.
 - **Running cost:** nothing new per month. Claude and Codex use existing
   subscriptions; models run locally. Disk: each model is several GB,
   shown by `models install --all --dry-run` before anything downloads.
@@ -281,6 +289,18 @@ hardware).
      and MD2 is deferred the way MD3 is.
   5. *WebKitGTK misbehaves on Hyprland:* workarounds in docs/LOCAL-DEV.md
      (R1), tried on the laptop.
+  6. *Computer use sends input to the wrong window, as a test did on
+     2026-12-16:* no global input. Every action names a window on Rook's own
+     workspace, and the gate checks it just before sending. The stop chord
+     does not go through Rook. Tests run only in a nested compositor (CO1–CO5,
+     Safety).
+  7. *The computer-use server escapes its sandbox:* R6b does not fully contain
+     it. It needs the Wayland socket and Hyprland's control socket, so the
+     pinned code could use a virtual keyboard itself, or `dispatch exec` a
+     program outside the sandbox and scope. The answer is a pinned version
+     built from reviewed source (CO2), a bus filtered to the accessibility bus,
+     no input programs or devices in the sandbox, and Rook's workspace rules.
+     The trust that remains is written down, not hidden.
 
 ## Decisions taken
 
@@ -335,6 +355,8 @@ into the rows below.
 | P-D20 | Where shared Hyprland settings live (owner, 2026-12-21) | `~/.config/hypr/zanmarchy/`, loaded by `require("hypr.zanmarchy.init")`; Omarchy's bootstrap reloads every `hypr.*` module. `~/.config/zanmarchy` stays the private-values folder on Rook's deny list, and apply installs nothing in it (`docs/apply.md`, option A) | `~/.config/zanmarchy/init.lua` with an exception in Rook's deny list: a hole in a secrets rule every engine and sandbox must copy, and `zanmarchy.*` is not reloaded. `~/.local/state`, `~/.local/lib` or moving the private values: see `docs/apply.md` |
 | P-D21 | The security AI's model (owner, 2026-12-21, from the laptop planning session; to confirm in review) | Cisco Foundation AI's **Foundation-Sec-1.1-8B-Instruct**, from its official Q4_K_M GGUF (`fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF`, one file of 4,920,780,160 bytes, about 4.6 GiB). M2's follow-up ships a Modelfile in `models/` that builds it under a local name. Its `FROM` is the sha256-checked local GGUF. It sets `TEMPLATE` (the GGUF has none; the model uses `<|system|>`/`<|user|>`/`<|assistant|>`), `PARAMETER stop "<|end_of_text|>"`, `PARAMETER num_gpu 0` and `PARAMETER num_ctx 8192`. So it runs on the CPU for any caller and never competes with chat for the 6 GiB GPU. Memory is the weights (about 4.6 GiB) plus the f16 KV cache at 128 KiB per token: about 1 GiB at 8k, against 8 GiB at its full 64k. S8 also sends `num_ctx` and `num_gpu: 0` with each request. Ollama loads the model when there is something to read and unloads it once the answer is written (`keep_alive: 0`). Its licence is the Llama 3.1 Community License for Meta's weights plus Apache 2.0 for Cisco's changes (the model's `NOTICE.md`). Both allow running it on the owner's PCs, and the repository ships no weights | A general model such as the 4B chat model: not trained on security text, and it would share the GPU with chat. The Reasoning variant: it writes a long reasoning trace before each answer, which is slow on a CPU, and its card gives 32,768 tokens of context against Instruct's 64k. The first 8B Instruct (2025): 1.1 replaces it. A bare `hf.co/` pull: no chat template. Ollama tags made by the community: not published by Cisco. Q8_0: 8.5 GB for little gain in reading alerts |
 | P-D22 | Automatic quarantine (owner, 2026-12-21; Zan's answers of the same day in PR #134) | A **confirmed ClamAV match** is quarantined without asking, because quarantine can be undone. This applies to S5's on-demand scans and S6's scheduled scans alike; afterwards the owner is told. Every other action needs the owner's approval. **Confirmed** is an allowlist: a signature from ClamAV's official signed `main`, `daily` or `bytecode` databases, with no `.UNOFFICIAL` suffix and no `Heuristics.`, `PUA.` or `YARA.` prefix. Anything else only raises an alert. Heuristic and PUA matches are never quarantined automatically. Fixed code in S7a does the move, and it works on file descriptors, never a path read twice. It opens the file under the scanned folder with `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)` and `O_NOFOLLOW`, then requires a regular file owned by the owner, with one link, on the quarantine's filesystem. It hashes that descriptor and rescans the same bytes with ClamAV, and checks that `st_ctime` is unchanged. It moves with `renameat2(..., RENAME_NOREPLACE)` and checks the stored inode afterwards. A hard-linked file or one on another filesystem is never moved, because the move would become copy plus unlink, so it gets an alert instead; with the owner's approval it can be locked in place (`fchmod` to 0, old mode recorded, undone by restore). Nothing is ever deleted. S5 takes no path from ClamAV's text: it lists the files itself, refuses names with control characters, and matches output only against exact paths it passed. Root-owned files are refused. Restore never overwrites and never follows a symlink: if the original place is unsafe or taken, it restores into `$XDG_DATA_HOME/rook/restored/`, so the bytes always come back. A restore records the file's hash in the released list, so a later scan alerts on that content instead of quarantining it again. Only S7a's restore writes that list. R6a stops every engine from writing it or the quarantine folder. The security AI cannot start, widen, stop or undo a quarantine: it has no tools, and no code reads its answer to decide anything. ClamAV still does the detecting; the model only reads text | Approving every quarantine (the plan until now): a known-bad file stays usable until the owner looks. Only scans the owner starts: a scheduled scan would leave a known-bad file in place until the owner returns. A denylist of weak signature names: new or third-party families would count as confirmed. Letting the model choose: it reads text an attacker can write. Deleting: it cannot be undone |
+| P-D23 | Computer use in Rook (owner, 2026-12-21) | Zan's four answers: (1) **local only**: only Ollama models on the PC see the screen, never Claude, Codex or ChatGPT; (2) **built into Rook**: Rook drives the computer-use-linux MCP server through its own engine and owns stopping, approvals and the overlay; (3) **push-to-talk**, no wake word; (4) it acts **only on its own dedicated workspace** at first, never on games, fullscreen windows or password dialogs. More than one monitor is not needed yet. Zan's answers on #136: the first apps are **a browser with a separate profile, the file manager, a text editor and settings apps**. Deletes and settings changes still need approval. The exact desktop-file IDs are in hard requirement 3. **Chords** (Zan, 2026-12-21): **hold Super+Alt+V to talk** and **Super+Shift+Escape to stop**. Neither is bound by Omarchy's defaults or on the owner's desktop (`hyprctl binds -j`). They replace the first picks on #136, Super+Alt+Space and Super+Escape, which are Omarchy's Apps and System menu binds. No Omarchy bind is replaced, and Omarchy's own dictation (Alt+Space, or hold Right Alt) is left as it is. Assumed ⚠️, not asked: the **desktop goes first** (CO7), because its 16 GB GPU fits an 8–9B vision model and the laptop's 6 GiB does not leave room for one beside a game or chat | Opensky or Freefall running beside Rook: a second app with its own stop, approvals and sign-in. Opensky also reuses the Codex sign-in, which P-D6 forbids. On Hyprland, Freefall can act only through AT-SPI; it cannot click or type at coordinates, because its Wayland input needs the RemoteDesktop portal. A cloud model seeing the screen: answer 1. A wake word: answer 3. Acting on any window: answer 4, and the 2026-12-16 incident (Safety) |
+| P-D24 | How Rook reaches the screen | **computer-use-linux** (MIT, Rust, by agent-sh), pinned and built from source. Rook runs it as a child process (P-D10) inside R6b's sandbox and in its own systemd scope. It is reached only through Rook's computer gate (CO3), with its Hyprland background mode on and its uinput pointer, `ydotool`, shell and code tools off. OpenCode plans with a local vision model (P-D5) | Rook's own capture and input code: it would rebuild AT-SPI trees, window targeting and the overlay. Clones that write to `/dev/uinput` or read `/dev/input` (Open Skydive needs the `input` group): global input is how keys reach a game. The RemoteDesktop portal: `xdg-desktop-portal-hyprland` 1.4.1 does not offer it, and a grant reaches every window. Embedding the crate as a library in Rook: the server would then run with Rook's rights, outside the sandbox |
 
 ## What exists today
 
@@ -358,6 +380,7 @@ layout and symlink installer; it is history, not how Zanmarchy installs.
 | 5 Updates | U1 `zanmarchy update` | Reminder, Rook and CLI must never start two updates |
 | 6 Shell | SH1 plugin scaffold | Taskbar and menu are both plugins installed by apply |
 | 7 Public | P1 clear current findings | A gate that already fails proves nothing |
+| 9 Computer use | CO1 nested test desktop; CO2 pinned, sandboxed server; CO3 computer gate | Nothing may act on a real window before the tests, the sandbox and the gate exist |
 
 ### Apply (Phase 1)
 
@@ -535,6 +558,9 @@ never reads the home folder (S2).
 | Pull requests and checks | memory only | — | Forgejo, GitHub | Rook's Git screen; shown as untrusted text | only what the owner submits to that host | until Rook closes | G10, G11 |
 | Git screen settings (last host and repository, Forgejo's address, and the GitHub-only repositories the owner confirmed) | `$XDG_DATA_HOME/rook/git.json` | 0600 | Rook | Rook | no | kept | G2 |
 | Discarded files | the desktop's Trash | the owner's | Rook, before a discard | owner | no | until the owner empties it | G8 |
+| Computer-use frames and push-to-talk audio | memory only | — | computer-use-linux, the microphone while the key is held | the local vision model through Ollama, the local whisper server | no; refused for `claude` and `codex` (P-D23) | until the step is answered | CO2, CO3, CO4 |
+| Computer-use journal (action, target window, gate answer, approvals; no screenshots, typed text masked) | `$XDG_DATA_HOME/rook/computer/` | 0700, files 0600 | Rook's computer gate only; engines cannot write it (R6a) | Rook, owner | no | capped (ST3) | CO3 |
+| Computer-use browser profile (cookies, history, cache; no saved passwords, autofill or sync) | `$XDG_DATA_HOME/rook/computer-browser/`, outside the journal folder so ST3's cap never trims it | 0700 | Chromium, started by Rook (CO5) | that Chromium only; engines cannot read or write it (R6a) | only to the sites a session visits, as with any browser | until the owner clears it from Rook; never capped | CO5, R6a |
 
 ### Updates (Phase 5)
 
@@ -668,6 +694,190 @@ Views are built on the unstyled shell (R4), so they do not wait for the
 design. ChatGPT designs the Git screens from an addendum to the Rook prompt;
 G22 accepts the result and G23 applies it.
 
+### Computer use in Rook (Phase 9)
+
+The owner asked for this on 2026-12-21: an open-source take on OpenAI's
+**Skydive** (launched 2026-12-14 in the ChatGPT app for macOS, and on Windows
+from 2026-12-18; no Linux), so that *"local models use the device like that
+too"*. Skydive watches the screen, takes voice or text, and drives the mouse
+and keyboard. It stops on Esc twice, and it pauses before sending a message or
+deleting files. The research, with its sources, is in the owner's private notes
+(`research/computer-use-2026-12.md`). It found no clone that is both a week
+old or more and controls Hyprland with local models alone. So Rook builds the
+feature itself, from parts it already has (P-D23, P-D24).
+
+**How it fits together.** The owner asks in Rook: a button, typed text,
+`rook --ask`, or push-to-talk. Rook's local engine (OpenCode over Ollama,
+P-D5) plans the steps with a vision model. Its only tools for the screen are
+the ones Rook's **computer gate** (CO3) offers. Rook runs one MCP server
+underneath that gate: **computer-use-linux** (MIT, Rust; CO2). That server
+reads the accessibility tree (AT-SPI), takes screenshots with `grim`, lists
+windows with `hyprctl`, and, in its Hyprland background mode, sends keys to a
+*named* window through Hyprland's `send_key_state` and captures that window
+with `grim -T`. So it never uses "whatever has focus". The engine never talks
+to the server directly. Each call passes the gate, which checks where the
+call lands, asks the owner when the step matters, and writes the journal.
+
+```
+owner (button, text, push-to-talk) ──> Rook ──> OpenCode + local vision model
+                                         │              │ tool call
+                                         │              v
+               stop chord ──> systemd scope    computer gate (CO3): where, what, ask?
+               (CO5, kills it)        │                 │
+                                      └───── computer-use-linux MCP server (CO2)
+                                                        │ AT-SPI, grim -T, send_key_state
+                                                        v
+                                    windows on Rook's own workspace only
+```
+
+**Hard requirements.** Each is tested in the nested test desktop (CO1), and
+an issue is not done while one fails.
+
+1. **Only on request.** A computer session starts only from the owner's
+   button, text, `rook --ask` or push-to-talk. Nothing starts it at login, on
+   a timer, from a wake word or from another program. Each session has one
+   task and a time limit. When the task is done, the session ends.
+2. **Local only** (P-D23). Only an Ollama model on this PC sees the screen,
+   and R2's "loopback and not a cloud model" check runs before every
+   session. The `claude` and `codex` adapters never receive computer tools or
+   screenshots, and Auto routing (R20) never picks them for a computer task.
+   Frames and audio are held in memory and never stored.
+3. **Its own workspace only** (P-D23). Rook opens and works on one Hyprland
+   workspace of its own. Every action names a window, and the gate checks it
+   against `hyprctl clients -j` just before sending: the window must be on that
+   workspace, not fullscreen, and its class must not be on the deny list.
+   **An AT-SPI target counts as a window too.** The gate maps the element's
+   application to its Hyprland window by process ID (and title when one process
+   has several windows). If that does not give exactly one window, the call is
+   refused, and the same checks then run on that window.
+   The deny list covers:
+   - **Rook itself**: its class, its process ID and its helpers (the overlay,
+     the whisper server). So a session can never press Rook's own Approve button.
+   - games and their launchers (Steam, gamescope, Proton and Wine);
+   - password managers, polkit agents, pinentry and the lock screen;
+   - terminals.
+
+   A call with no target window is refused. A session does not
+   start while a fullscreen window has focus on any monitor, which also keeps
+   the GPU free for a game.
+   **Allowed apps** (Zan on #136; desktop-file IDs taken from Omarchy's defaults):
+   - **the browser**, `chromium.desktop` (Omarchy's default). Rook always starts
+     it with `--user-data-dir=$XDG_DATA_HOME/rook/computer-browser/` and
+     `--force-renderer-accessibility`. Without that flag, Chromium shows almost
+     nothing through AT-SPI. The profile is never the owner's signed-in one,
+     and has no saved passwords, autofill or sync. It lives outside the journal
+     folder, so the journal's size cap never trims it. The separate profile
+     also runs as a separate process, which keeps the process-ID mapping above
+     unambiguous.
+   - **the file manager**, `org.gnome.Nautilus.desktop`.
+   - **the text editor**, `sublime_text.desktop` (Sublime Text, Zan's choice).
+     Omarchy's default editor, `nvim`, runs in a terminal, and terminals are
+     denied. Sublime Text draws its editing area itself, so text there goes in
+     as keys through `send_key_state`, not through AT-SPI. CO7 records how well
+     that works.
+   - **settings apps**: `aether.desktop` (themes), `system-config-printer.desktop`
+     and `fcitx5-configtool.desktop` (input methods). These are the windowed
+     settings apps Omarchy installs. Omarchy's other settings are shell panels or
+     terminal programs, so the gate cannot reach them. `uuctl.desktop` (systemd
+     units) and `ckb-next.desktop` (keyboard driver) are not allowed.
+
+   Every settings change is an approval card (requirement 6). **Every change
+   made in `aether.desktop` needs one**, even a small one: it rewrites the
+   theme and Hyprland files and reloads them, so it changes the whole desktop,
+   not only Rook's workspace. The card says so. A polkit or
+   password prompt pauses the session and hands that step to the owner
+   (requirement 5).
+4. **No global input.** No `/dev/uinput`, no `ydotool`, no `wtype`, and no
+   RemoteDesktop portal grant that would reach every window. Environment
+   variables alone do not enforce this. The sandbox (CO2) leaves out
+   `/dev/uinput`, the `wtype` and `ydotool` programs and
+   `$XDG_RUNTIME_DIR/.ydotool_socket`. It reaches the session bus only through
+   `xdg-dbus-proxy`, filtered to the accessibility bus, so the server cannot
+   start systemd units either. Two things stay trusted to the pinned code (see
+   Risks):
+   - the Wayland socket, which `grim` needs;
+   - Hyprland's control socket, which `send_key_state` and `hyprctl clients`
+     need, and through which `dispatch exec` could start a program outside the
+     sandbox.
+
+   Keys go to one window through `send_key_state`. Text goes in through AT-SPI (set the value or insert the
+   text) where the app supports it. Clicks are AT-SPI actions on elements.
+   Coordinate clicks wait until there is a route that reaches one window or
+   one nested compositor only. Until then, canvas-only apps are out of reach,
+   and the plan accepts that.
+5. **Never passwords.** The gate refuses to type into a field whose AT-SPI
+   role is a password field, or whose role it cannot read. It also refuses
+   every window on the deny list and anything that asks for a password,
+   passphrase or one-time code. The session pauses and hands that step to the
+   owner.
+6. **The owner confirms** before anything is sent, posted, bought, paid,
+   deleted, submitted, moved out of the workspace, or changed in settings or
+   accounts. The confirmation is an approval card (R11) that shows the exact
+   action and the target window. Only the owner's click or key in Rook answers
+   it: never the model, never the MCP server, and never input the session
+   itself sends.
+7. **A stop the agent cannot block.** A Hyprland bind, installed by apply in
+   `~/.config/hypr/zanmarchy/computer.lua`, runs `systemctl --user stop` on
+   the session's scope. Rook starts the MCP server and the session's work in
+   that scope (`systemd-run --user --scope`). The bind sets Hyprland 0.56's
+   bind options `dont_inhibit` (an app cannot block it), `submap_universal`
+   (it fires in every submap) and `allow_input_capture` (it fires while an app
+   captures input). These options are in `HL.BindOptions` in
+   `/usr/share/hypr/stubs/hl.meta.lua`. It works while Rook is frozen, because
+   it does not go through Rook. After the scope stops, Rook (if it is
+   responding) sends a key-up through `send_key_state` for every key the journal
+   shows as still down. Upstream notes that a failed batch can leave a key down.
+   If Rook is frozen, that release does not happen, and the plan records this
+   as a limit. **The stop chord is Super+Shift+Escape**, and push-to-talk is
+   held on **Super+Alt+V** (Zan, P-D23). Neither is an Omarchy bind, so the
+   stop chord never also opens a menu. The agent has no shell, `hyprctl`, config-writing or bind tools, so it
+   cannot remove the bind. A button in Rook and Esc twice in Rook's view also
+   stop it. If the owner switches to Rook's workspace or clicks a window there,
+   the session pauses until the owner chooses Resume.
+8. **Always visible, and Rook owns it** (P-D23 answer 2). For the whole
+   session, Rook runs its own overlay helper, a click-through layer-shell
+   surface on every output. It shows a screen-edge glow and a status line
+   ("Rook is using its workspace", the stop chord, the time left). It has no
+   buttons, so there is nothing in it to press. The session refuses to start,
+   and pauses, while the helper does not confirm that it is shown. It checks
+   this with a heartbeat. computer-use-linux's own per-action indicator is
+   extra: it appears only during bursts of actions. Rook sets
+   `COMPUTER_USE_LINUX_INDICATOR=1` and `COMPUTER_USE_LINUX_INDICATOR_HIDE_TEXT=1`
+   for it. Screenshots for the model are window captures (`grim -T`), so they
+   leave both overlays out; the owner always sees them.
+9. **A journal.** Each session records each action, its target window, the
+   gate's answer and every approval in `$XDG_DATA_HOME/rook/computer/`.
+   Screenshots are not saved.
+10. **Tests never touch the owner's desktop.** Hyprland 0.56.2 has no
+    headless-only mode: it always adds DRM when it can reach it, and its own
+    test suite runs in a QEMU VM. So tests run a **nested Hyprland** on its
+    Wayland backend, inside a headless Sway (`WLR_BACKENDS=headless`) that the
+    test starts and owns (CO1). The harness sets `HYPRLAND_NO_SD_VARS=1`, so the
+    owner's user manager is never given this desktop's variables. It also
+    exposes no `/dev/dri/card*` node, so the nested Hyprland cannot take the
+    seat or a VT. A VM is the fallback. The harness refuses to run
+    when its `WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE` or `DISPLAY`
+    belong to the owner's session. No test opens `/dev/uinput` or runs
+    `ydotool`. A canary window in the harness fails the run if any key reaches
+    it. A trial on a real desktop is an owner step (CO7). It runs on Rook's
+    workspace, with no game running.
+
+**What comes first, and why.**
+
+1. *Safety rails* (CO1, CO2, CO3): the nested test desktop, the pinned and
+   sandboxed server, and the gate. Nothing acts on a real window before these
+   exist.
+2. *Voice* (CO4): push-to-talk through a local whisper server, also useful for
+   ordinary chat.
+3. *The session and its view* (CO5, CO6): the workspace, the stop chord, the
+   indicator and the screen.
+4. *Proof and pinning* (CO7, CO8): a trial on the desktop, then on the laptop,
+   and the chosen model added to the manifest.
+
+Not planned: computer use for the `claude` or `codex` engines, a wake word,
+work outside Rook's workspace, more than one monitor, and Opensky, Freefall or
+any other clone running beside Rook.
+
 ## Sequencing
 
 W0 is serial: W0a (A1), then W0b (A2). After it, three tracks run in parallel (P-D1):
@@ -678,7 +888,7 @@ files never share a wave** (the Touches column). Paths in Touches that start
 with `src/` or `src-tauri/` are inside `rook/app/`; they are proposed, and
 the issue may refine them. **Exception:** append-only registration points
 (the module lists in `src-tauri/src/lib.rs` and `src-tauri/src/git/mod.rs`,
-`docs/rook-git.md`, where each issue adds its own section,
+`docs/rook-git.md` and `docs/computer-use.md`, where each issue adds its own section,
 `rook/app/Cargo.toml`, the navigation
 list in `src/lib/shell/`) are not counted as overlaps; within a wave they
 merge in ID order and the later branch merges `main` first.
@@ -698,11 +908,12 @@ is 7.
 | 6 Shell | SH1 | Both plugins pass `omarchy-plugin-validate` and their model tests; on the laptop Super+Space opens the new menu, the emergency launcher still opens when the shell does not answer (tested without freezing a desktop in use) and `hyprctl configerrors` is clean |
 | 7 Going public | P1 | The release gate passes on the fresh-history export; the clean-user test passes; the owner creates the GitHub repository and runs promote (D8) |
 | 8 Git in Rook | G1, G2, G3, G10 | `rook/verify` passes; in tests, no action pushes to GitHub for a Forgejo-first repository, and none of the actions that always ask runs without a fresh confirmation; no ignored file is overwritten; no engine can reach the Git backend or write a Git directory, hook or Git config; on the laptop the owner commits, pushes and merges a pull request on a disposable Forgejo repository, pushes to a disposable GitHub-only repository after confirming it once, and restores a discarded file from the Trash (G24) |
+| 9 Computer use in Rook | CO1, CO2, CO3 | `rook/verify` passes; in the nested test desktop, every action outside Rook's workspace, with no target window, on a fullscreen or deny-listed window, or into a password field is refused; the stop chord ends a session within one second while Rook is frozen; no test touches the owner's session, `/dev/uinput` or `ydotool`; a `claude` or `codex` session has no computer tools; on the desktop the owner ran CO7's tasks with a local model and nothing outside Rook's workspace changed |
 
 ## Issue breakdown
 
-Phases 0–7 are published (#1–#91). Phase 8 is proposed; its milestone and
-issues do not exist yet. Forgejo has no sub-issues, so each phase becomes a milestone (`Phase N — Name`) and labels carry the
+Phases 0–7 are published (#1–#91), Phase 8 as #95–#118 and Phase 9 as
+#136–#144. Forgejo has no sub-issues, so each phase becomes a milestone (`Phase N — Name`) and labels carry the
 rest; "Blocked by" goes into each issue body. The labels: `decision`, `design` (UI
 work), `foundation`, `owner-only` (the issue contains an owner step, such as sudo or a rollout; the builder still does the rest),
 `login-risk`, `privacy`, `docs`, `area:apply`, `area:rook`, `area:security`,
@@ -833,6 +1044,15 @@ does not run them.
 | G22 | Decision — the design handoff for the Git screens is received and accepted | 8 | S | — | decision, owner-only, design | — | W1 |
 | G23 | Git 23 — Restyle the Git screens from the design handoff | 8 | M | R5, G22, G7, G13, G14, G15, G16, G17, G18, G19, G20 | area:rook, design | `src/lib/git/` | W10 |
 | G24 | Git 24 — Laptop trial with a real Forgejo repository and a real GitHub repository | 8 | S | G23, G21, R18 | area:rook, owner-only | `docs/rook-git.md` | W11 |
+| CO0 | Decision — The push-to-talk and stop chords, and the first apps allowed on Rook's workspace | 9 | S | — | decision, owner-only | — | W1 |
+| CO1 | Computer 1 — Nested test desktop: a nested Hyprland inside a headless Sway that the tests start and own, a canary window, and a refusal to run against the owner's session | 9 | M | — | area:rook, foundation, owner-only | `tests/nested-desktop`, `docs/computer-use.md` | W1 |
+| CO4 | Computer 4 — Push-to-talk voice through a local whisper server on loopback, started by Rook only while needed | 9 | M | CO0, R2, R8 | area:rook, owner-only | `src-tauri/src/voice/`, `docs/computer-use.md`, `docs/rook-runtime.md` | W3 |
+| CO2 | Computer 2 — computer-use-linux MCP server: a pinned build run by Rook in its own systemd scope, inside R6b's sandbox with no uinput, wtype or ydotool and a filtered bus, with shell and code tools off | 9 | M | CO1, R2, R6b, A12 | area:rook, foundation | `src-tauri/src/computer/server.rs`, `apps/packages`, `docs/computer-use.md` | W5 |
+| CO3 | Computer 3 — The computer gate: every tool call, AT-SPI targets included, checked against Rook's workspace, a named window, and no Rook, fullscreen, game or password field; risky steps become approval cards; local engines only; a journal | 9 | M | CO2, R7, R11, ST3 | area:rook, foundation | `src-tauri/src/computer/gate.rs`, `src-tauri/src/computer/journal.rs`, `src-tauri/src/policy/`, `src-tauri/src/storage/caps.rs` | W7 |
+| CO5 | Computer 5 — Computer session: start on request, Rook's own Hyprland workspace and allowed apps, a stop chord the agent cannot block, Rook's own overlay for the whole session, pause when the owner looks, a time limit | 9 | M | CO0, CO3, A19, R8 | area:rook, login-risk | `src-tauri/src/computer/session.rs`, `src-tauri/src/computer/overlay.rs`, `src-tauri/src/policy/`, `config/hypr/zanmarchy/computer.lua`, `config/apply.d/hypr` | W8 |
+| CO6 | Computer 6 — Computer view: start a task, live status and journal, approval cards in place, and the push-to-talk button | 9 | M | CO4, CO5, R5, R9b, R11 | area:rook, design | `src/lib/computer/` | W9 |
+| CO7 | Computer 7 — Trial on the desktop, then the laptop: fixed tasks on Rook's workspace with local vision models, results recorded | 9 | S | CO6, OL1, R18 | area:rook, owner-only | `docs/computer-use.md` | W10 |
+| CO8 | Models — Add the computer-use model chosen in CO7, and the whisper weights, to the model manifest and lockfile with pinned checksums | 9 | S | CO7, M2 | area:rook | `models/` | W11 |
 
 ## Safety
 
@@ -840,7 +1060,7 @@ does not run them.
   built in the repository, tested against fake HOMEs and fixtures, tried by
   the owner on the laptop (pilot), and rolled out only on the owner's word
   (D2). `~/dotfiles` stays where it is until then (decision 4).
-- **login-risk** issues (F1, A4–A10, A16, A17, A19, A20, R13, U2, U3, SH1, SH8): `login-guard
+- **login-risk** issues (F1, A4–A10, A16, A17, A19, A20, R13, U2, U3, SH1, SH8, CO5): `login-guard
   status` before, `hyprctl configerrors` after, on the laptop only. A10
   changes only the repository's source of login-guard; the installed copy
   is replaced by an owner-run step on the laptop and is never disabled
@@ -850,7 +1070,8 @@ does not run them.
   set` or `reset`, and never removes a copy or a logo already on a PC.
 - **sudo and system installs are owner-only** (decision 5): A13, A16, A17,
   OL1, CU1, M2's real run, S2, S5's ClamAV install, S6, U1's re-run of
-  install-zempire (an owner step in its body), U3, D2 and D8 hand the owner exact commands.
+  install-zempire (an owner step in its body), U3, D2, D8, CO4's whisper
+  install, CO1's Sway install and CO7 hand the owner exact commands.
   Packages that need no sudo (cargo, npm, pip in a venv) may be installed by
   the builder. WebKitGTK and other system packages for R1 are owner-only.
 - **Rook never uses pkexec, sudo or a polkit rule** without a separate
@@ -876,7 +1097,19 @@ does not run them.
   repository or host.
 - **Never test by freezing, locking or sending keys to a desktop someone is
   using** (`AGENTS.md`); U4 and SH8 find another way or record the test as
-  not done.
+  not done. *Why:* on 2026-12-16 a test's keystrokes went into a game that
+  was running on the desktop in use. Injected input lands on whatever window
+  has focus, on any workspace, so a test cannot assume its own window gets
+  the keys. Which test and which input tool were involved is not written down
+  anywhere ⚠️; the owner may add it.
+- **Computer use** (Phase 9) follows its ten hard requirements (Design,
+  "Computer use in Rook"). It starts only when the owner asks. Only a local
+  Ollama model sees the screen. It acts only on Rook's own workspace, on a
+  named window, never on a game, a fullscreen window or a password field.
+  It uses no global input (`/dev/uinput`, `ydotool`). The owner confirms every
+  send, delete, payment or settings change. A Hyprland stop chord that does
+  not go through Rook ends it. Its tests run only in a nested compositor the
+  test starts (CO1).
 - **No private values in new files** (`AGENTS.md`): every pull request runs
   `tests/privacy-check` and adds no finding.
 - **Nothing goes to GitHub** until the release gate passes on the export
@@ -895,6 +1128,10 @@ does not run them.
 - In Rook's Git screen: running `promote`, a host sign-in, Git tools for
   engines, and history rewriting (Phase 8's "Not planned" list).
 - A custom OS image: no owner decision asks for one now.
+- In computer use (P-D23): screen access for `claude`, `codex` or any cloud
+  model, a wake word, acting outside Rook's workspace, more than one monitor,
+  global input through `/dev/uinput`, `ydotool` or the RemoteDesktop portal,
+  and Opensky, Freefall or any other clone running beside Rook.
 - Porting the unmerged custom Tailscale bar plugin, unless Z2 shows that
   Omarchy's own widget lacks something the owner uses (finding 8).
 
@@ -918,6 +1155,24 @@ does not run them.
 - That `git` and SSH work from Rook as in a terminal, with the owner's agent
   and any prompts; tests cannot show it, only the laptop trial (G24).
 - That the Dev PC and the second desktop hold nothing this plan misses (Z2).
+- That a nested Hyprland 0.56 runs on its Wayland backend inside a headless
+  Sway with no DRM node visible, rendering in software (CO1). Hyprland has no
+  headless-only mode. The fallback is a VM, as Hyprland's own tests use.
+- That computer-use-linux's background mode works with the owner's keyboard
+  layout. Upstream supports only a US layout there, and a non-US main keymap
+  makes it refuse the whole call (CO2, CO7).
+- That computer-use-linux's Hyprland backend works on a real session. Its
+  README says that backend is covered by parser and contract tests and was
+  validated by hand only on GNOME and niri (CO2, CO7).
+- That the apps the owner wants on Rook's workspace expose enough through
+  AT-SPI to be driven without coordinate clicks (CO7).
+- That a local 8–9B vision model (`qwen3.5:9b` or `qwen3-vl:8b-instruct`)
+  completes CO7's tasks well enough on the desktop's 16 GB GPU, and what the
+  laptop can run (CO7).
+- That the stop bind with `dont_inhibit`, `submap_universal` and
+  `allow_input_capture` fires in a nested Hyprland while an app blocks
+  shortcuts or captures input. The options exist in Hyprland 0.56.2's Lua stubs
+  but have not been run (CO5).
 
 ## Open threads
 
@@ -934,7 +1189,9 @@ For the owner:
 
 **Approved by the owner on 2026-12-20: the 91 issues of Phases 0–7, their eight
 milestones and the labels.** Phase 8 was added at the owner's request the same
-day; its rows are not published yet. This table is generated from the Issue breakdown, which wins if
+day and published as #95–#118. Phase 9 was added on 2026-12-21 and published
+as #136–#144, in milestone "Phase 9 — Computer use in Rook". The owner has
+not reviewed its breakdown yet. This table is generated from the Issue breakdown, which wins if
 the two ever differ. "Issue" is filled in the moment each issue is created.
 
 | ID | Title | Milestone | Labels | Blocked by | Wave | Issue |
@@ -1055,8 +1312,52 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | G22 | Decision — the design handoff for the Git screens is received and accepted | Phase 8 — Git in Rook | decision, owner-only, design, size:S | — | W1 | #95 |
 | G23 | Git 23 — Restyle the Git screens from the design handoff | Phase 8 — Git in Rook | area:rook, design, size:M | R5, G22, G7, G13, G14, G15, G16, G17, G18, G19, G20 | W10 | #117 |
 | G24 | Git 24 — Laptop trial with a real Forgejo repository and a real GitHub repository | Phase 8 — Git in Rook | area:rook, owner-only, size:S | G23, G21, R18 | W11 | #118 |
+| CO0 | Decision — The push-to-talk and stop chords, and the first apps allowed on Rook's workspace | Phase 9 — Computer use in Rook | decision, owner-only, size:S | — | W1 | #136 |
+| CO1 | Computer 1 — Nested test desktop: a nested Hyprland inside a headless Sway that the tests start and own, a canary window, and a refusal to run against the owner's session | Phase 9 — Computer use in Rook | area:rook, foundation, owner-only, size:M | — | W1 | #137 |
+| CO4 | Computer 4 — Push-to-talk voice through a local whisper server on loopback, started by Rook only while needed | Phase 9 — Computer use in Rook | area:rook, owner-only, size:M | CO0, R2, R8 | W3 | #138 |
+| CO2 | Computer 2 — computer-use-linux MCP server: a pinned build run by Rook in its own systemd scope, inside R6b's sandbox with no uinput, wtype or ydotool and a filtered bus, with shell and code tools off | Phase 9 — Computer use in Rook | area:rook, foundation, size:M | CO1, R2, R6b, A12 | W5 | #139 |
+| CO3 | Computer 3 — The computer gate: every tool call, AT-SPI targets included, checked against Rook's workspace, a named window, and no Rook, fullscreen, game or password field; risky steps become approval cards; local engines only; a journal | Phase 9 — Computer use in Rook | area:rook, foundation, size:M | CO2, R7, R11, ST3 | W7 | #140 |
+| CO5 | Computer 5 — Computer session: start on request, Rook's own Hyprland workspace and allowed apps, a stop chord the agent cannot block, Rook's own overlay for the whole session, pause when the owner looks, a time limit | Phase 9 — Computer use in Rook | area:rook, login-risk, size:M | CO0, CO3, A19, R8 | W8 | #141 |
+| CO6 | Computer 6 — Computer view: start a task, live status and journal, approval cards in place, and the push-to-talk button | Phase 9 — Computer use in Rook | area:rook, design, size:M | CO4, CO5, R5, R9b, R11 | W9 | #142 |
+| CO7 | Computer 7 — Trial on the desktop, then the laptop: fixed tasks on Rook's workspace with local vision models, results recorded | Phase 9 — Computer use in Rook | area:rook, owner-only, size:S | CO6, OL1, R18 | W10 | #143 |
+| CO8 | Models — Add the computer-use model chosen in CO7, and the whisper weights, to the model manifest and lockfile with pinned checksums | Phase 9 — Computer use in Rook | area:rook, size:S | CO7, M2 | W11 | #144 |
 
 ## Iteration log
+
+- **2026-12-21, review of PR #145** — The review found these, and they are
+  fixed:
+  - Hyprland 0.56.2 cannot run headless, so CO1 nests Hyprland inside a
+    headless Sway, with `HYPRLAND_NO_SD_VARS=1` and no DRM node.
+  - The gate now denies Rook's own windows and maps AT-SPI targets to windows,
+    so a session cannot answer its own approvals.
+  - Rook owns a persistent overlay for the whole session.
+  - The sandbox now leaves out `/dev/uinput`, `wtype`, `ydotool` and its
+    socket, and filters the bus.
+  - The stop bind uses `dont_inhibit`, `submap_universal` and
+    `allow_input_capture`.
+  - Smaller fixes: CO3 is blocked by ST3, two Touches cells were updated, and
+    CO1 is `owner-only`. The Freefall wording is corrected.
+
+  Zan's answers on #136 (the browser with a separate profile, the file
+  manager, a text editor, settings apps) are in P-D23 and hard requirement 3.
+  The IDs come from Omarchy's defaults. A re-review moved the browser profile
+  out of the journal folder, into its own data-map row. It also added
+  `--force-renderer-accessibility` to Chromium, and made every Aether change
+  ask first. Zan's first chords were Omarchy's
+  Apps and System menu binds, so Zan then chose free ones: hold Super+Alt+V
+  to talk and Super+Shift+Escape to stop. Sublime Text is confirmed as the
+  editor. CO0 (#136) is answered.
+
+- **2026-12-21, computer use in Rook (Phase 9)** — The owner asked for an
+  open-source take on OpenAI's Skydive, with local models using the PC. Zan's
+  answers were: local models only; built into Rook through computer-use-linux;
+  push-to-talk; and only Rook's own workspace, never games, fullscreen windows
+  or password dialogs (P-D23, P-D24). It is assumed ⚠️ that the desktop goes
+  first. Phase 9 adds nine issues, CO0–CO8 (#136–#144). They reuse R2's
+  locality check, R6b's sandbox, R7's OpenCode engine, R8's single instance,
+  R11's approval cards and M2's install queue, and duplicate none of them. The
+  Safety section now gives the reason for the "never send keys" rule (the
+  2026-12-16 incident). The council has not reviewed this phase.
 
 - **2026-12-21, review of PR #134** — Zan decided that scheduled scans (S6)
   also quarantine confirmed signature matches on their own, and that
