@@ -1,0 +1,7 @@
+[
+  {"name":"Qwen3.5 4B","purpose":"chat and tools","runner":"ollama","source":"qwen3.5:4b-q4_K_M","download_gib":3,"memory_gib":5},
+  {"name":"Qwen3.5 9B","purpose":"chat","runner":"ollama","source":"qwen3.5:9b","download_gib":6,"memory_gib":8},
+  {"name":"Qwen3-Coder 30B","purpose":"code","runner":"ollama","source":"qwen3-coder:30b","download_gib":19,"memory_gib":22},
+  {"name":"Z-Image Turbo","purpose":"image generation","runner":"comfyui","source":"diffusion_models/z_image_turbo_bf16.safetensors","download_gib":12,"memory_gib":16},
+  {"name":"FLUX.2 Klein 4B","purpose":"image generation and editing","runner":"comfyui","source":"diffusion_models/flux-2-klein-4b.safetensors","download_gib":8,"memory_gib":12}
+]

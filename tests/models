@@ -1,0 +1,203 @@
+#!/bin/bash
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+work=$(mktemp -d -p /tmp)
+failed=0
+check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
+has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: no [$2] in [$3]"; failed=1; fi; }
+trap 'rm -rf "$work"' EXIT
+fake=$work/fake
+mkdir -p "$fake"/{home,tmp,run}
+# Run from a copy of the checkout, so nothing under /home is bound into the sandbox
+# (a worktree's git folder lives there). tests/profiles checks the copy's rules.
+# shellcheck source=checkout.sh
+source "$REPO/tests/checkout.sh"
+copy_checkout "$REPO" "$work/checkout" || exit 1
+REPO=$work/checkout
+# Hide a real Ollama install so its models never reach the results.
+extra=()
+for d in /var/lib/ollama /usr/share/ollama; do [[ -e $d ]] && extra+=(--tmpfs "$d"); done
+sandboxed() {
+  bwrap --ro-bind / / --tmpfs /sys --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /home \
+    --ro-bind "$REPO" "$REPO" "${extra[@]}" --ro-bind "$work" "$work" --bind "$fake" "$fake" \
+    --unshare-all --die-with-parent "$@"
+}
+sandboxed true || exit 1
+
+home=$fake/home
+repo=$home/repo
+gpu=6144
+models=$home/text
+zm() {
+  sandboxed env -i HOME="$home" PATH="$home/bin:/usr/bin" TMPDIR="$fake/tmp" XDG_RUNTIME_DIR="$fake/run" \
+    XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" \
+    XDG_CACHE_HOME="$home/.cache" ZANMARCHY_REPO="$repo" ${models+OLLAMA_MODELS="$models"} ZANMARCHY_SYSFS="$home/sys" \
+    COMFYUI_MODELS="$home/images" ZANMARCHY_MEMINFO="$home/memory" ${gpu+ZANMARCHY_GPU_MIB="$gpu"} \
+    "$REPO/bin/zanmarchy" models "$@" >"$work/out" 2>"$work/err"
+  rc=$? out=$(<"$work/out")
+}
+snapshot() { tar --sort=name -cf - -C "$home" . | sha256sum; }
+sha() { sha256sum <"$1" | cut -d ' ' -f1; }
+summary() {
+  jq -er 'select(.command=="models" and .ok == (.errors == [])) |
+    [.schema_version, (if .ok then "True" else "False" end), .data.models[].state] | join(" ")' <<<"$out"
+
+}
+
+dir=$repo/models
+mkdir -p "$repo/config/apply.d" "$dir" "$home/images"
+echo 'MemTotal: 31457280 kB' >"$home/memory"
+mkdir -p "$home/bin"
+cat >"$home/bin/systemctl" <<'STUB'
+#!/bin/bash
+case $* in
+  "show ollama.service -p Environment --value") cat "$HOME/unit" ;;
+  "show ollama.service -p User --value") echo 123 ;;
+  *) exit 2 ;;
+esac
+STUB
+cat >"$home/bin/getent" <<'STUB'
+#!/bin/bash
+[[ $* == "passwd 123" ]] || exit 2
+echo ":::::$HOME/service:"
+STUB
+printf '#!/bin/bash\nexit 2\n' >"$home/bin/ollama"
+printf '#!/bin/bash\nexit 1\n' >"$home/bin/nvidia-smi"
+chmod +x "$home/bin/"*
+echo "OLLAMA_MODELS=$home/unused" >"$home/unit"
+cp "$REPO"/models/{manifest,lock}.json "$dir/"
+zm status --json
+check "shipped list" "1 True missing missing missing missing missing" "$(summary)"
+
+cat >"$dir/manifest.json" <<'JSON'
+[
+ {"name":"Small","purpose":"chat","runner":"ollama","source":"tiny:v1","download_gib":2,"memory_gib":4},
+ {"name":"Large","purpose":"image","runner":"comfyui","source":"large.bin","download_gib":8,"memory_gib":12}
+]
+JSON
+echo '{"tiny:v1":"unpinned","large.bin":"unpinned"}' >"$dir/lock.json"
+before=$(snapshot)
+zm install --all --dry-run
+check "preview" 0 "$rc"
+has "small fits" "Small: 2 GiB, needs 4 GiB, fits" "$out"
+has "large exceeds GPU" "Large: 8 GiB, needs 12 GiB, too_big" "$out"
+has "total" "Total for missing models: 10 GiB" "$out"
+zm install --dry-run --all --json
+check "empty preview" "1 True missing missing" "$(summary)"
+check "unchanged HOME" "$before" "$(snapshot)"
+zm install --all
+check "no real queue" 2 "$rc"
+unset gpu
+zm status --json
+check "no GPU source" true "$(jq '.data | .gpu_gib==null and .gpu_source==null and .gpus==[]' <<<"$out")"
+dev=$home/sys/class/drm/card7/device
+mkdir -p "$dev"
+echo 0x1002 >"$dev/vendor"
+echo 0 >"$dev/boot_vga"
+echo 2147483648 >"$dev/mem_info_vram_total"
+zm status --json
+check "dedicated AMD and offload" true "$(jq '.data | .gpu_source=="drm" and .gpu_gib==2 and .gpus[0].mib==2048 and [.models[].fit]==["fits_with_offload","too_big"]' <<<"$out")"
+echo 1 >"$dev/boot_vga"
+echo 34359738368 >"$dev/mem_info_vram_total"
+cat >"$home/bin/nvidia-smi" <<'STUB'
+#!/bin/bash
+[[ $* == "--query-gpu=memory.total --format=csv,noheader,nounits" ]] || exit 2
+printf '%s\n' 4096 16384 8192
+[[ ! -e $HOME/fail ]]
+STUB
+chmod +x "$home/bin/nvidia-smi"
+unset gpu
+zm status --json
+check "hybrid excludes APU" true "$(jq '.data | .gpu_gib==16 and .gpu_source=="nvidia-smi" and (.gpus|length)==4 and .gpus[0].mib==null' <<<"$out")"
+echo 0 >"$dev/boot_vga"
+zm status --json
+check "largest across vendors" 32 "$(jq .data.gpu_gib <<<"$out")"
+echo 1 >"$dev/boot_vga"
+gpu=invalid
+zm status --json
+check "invalid override suppresses detection" null "$(jq .data.gpu_gib <<<"$out")"
+unset gpu
+touch "$home/fail"
+zm status
+check "failed NVIDIA query is advisory" 0 "$rc"
+has "failed NVIDIA query" "Large: 8 GiB, needs 12 GiB, unknown" "$out"
+gpu=''
+zm status
+has "unknown GPU" unknown "$out"
+gpu=6144
+echo 'MemTotal: 2097152 kB' >"$home/memory"
+zm status
+has "small exceeds RAM" "Small: 2 GiB, needs 4 GiB, too_big" "$out"
+
+manifest=$home/text/manifests/fixture/library/tiny/v1
+blobs=$home/text/blobs
+mkdir -p "$(dirname "$manifest")" "$blobs"
+echo '{}' >"$work/config"
+echo weights >"$work/layer"
+config=$(sha "$work/config")
+layer=$(sha "$work/layer")
+cp "$work/config" "$blobs/sha256-$config"
+cp "$work/layer" "$blobs/sha256-$layer"
+echo "{\"config\":{\"digest\":\"sha256:$config\"},\"layers\":[{\"digest\":\"sha256:$layer\"}]}" >"$manifest"
+echo pixels >"$home/images/large.bin"
+zm status --json
+check installed "1 True installed installed" "$(summary)"
+zm verify --json
+check unpinned "1 False unpinned unpinned" "$(summary)"
+check "unpinned fails" 1 "$rc"
+has "unpinned message" "unpinned, can't verify" "$out"
+echo broken >"$blobs/sha256-$layer"
+zm verify --json
+check "unpinned damaged layer" "1 False damaged unpinned" "$(summary)"
+cp "$work/layer" "$blobs/sha256-$layer"
+echo >>"$blobs/sha256-$config"
+zm verify --json
+check "unpinned damaged config" "1 False damaged unpinned" "$(summary)"
+cp "$work/config" "$blobs/sha256-$config"
+unset models
+echo "OTHER=value OLLAMA_MODELS=$home/text" >"$home/unit"
+zm status --json
+check "service environment" "1 True installed installed" "$(summary)"
+: >"$home/unit"
+mkdir -p "$home/service/.ollama"
+ln -s "$home/text" "$home/service/.ollama/models"
+zm status --json
+check "service home" "1 True installed installed" "$(summary)"
+models=$home/text
+chmod 000 "$models/manifests"
+zm status --json
+chmod 755 "$models/manifests"
+check "unreadable directory" "1 False unreadable installed" "$(summary)"
+cat >"$dir/lock.json" <<JSON
+{"tiny:v1":"sha256:$(sha "$manifest")","large.bin":"sha256:$(sha "$home/images/large.bin")"}
+JSON
+zm verify --json
+check verified "1 True ok ok" "$(summary)"
+echo broken >"$blobs/sha256-$layer"
+zm verify --json
+check "damaged layer" "1 False damaged ok" "$(summary)"
+cp "$work/layer" "$blobs/sha256-$layer"
+echo >>"$manifest"
+echo broken >"$home/images/large.bin"
+zm verify --json
+check "changed manifest and image" "1 False wrong_version damaged" "$(summary)"
+
+cloud_check() {
+  zm "$@" --json
+  check "reject cloud in $*" 1 "$rc"
+  has "cloud reason" rejected_cloud "$out"
+}
+echo '{"remote_host":"fixture"}' >"$blobs/sha256-$config"
+cloud_check status
+cp "$work/config" "$blobs/sha256-$config"
+sed -i '1s/^{/{"remote_model":"tiny",/' "$manifest"
+cloud_check verify
+sed -i '1s/{"remote_model":"tiny",/{/' "$manifest"
+cp "$dir/manifest.json" "$work/original"
+for tag in tiny:cloud tiny:v1-cloud; do
+  sed "s/tiny:v1/$tag/" "$work/original" >"$dir/manifest.json"
+  cloud_check install --all --dry-run
+done
+sed 's/"name":"Small"/"name":"Small","remote_model":"tiny"/' "$work/original" >"$dir/manifest.json"
+cloud_check status
+exit "$failed"

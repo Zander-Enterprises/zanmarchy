@@ -25,9 +25,10 @@ Commands:
   plan [--profile laptop|desktop|headless]
             Show what apply would change, file by file with diffs. Changes nothing.
             Without --profile it uses the detected profile.
+  models    status | verify | install --all --dry-run (offline estimates)
   help      Show this help.
 
-  apply, verify, rollback, apps, update, models and storage are not
+  apply, verify, rollback, apps, update and storage are not
   written yet.
 
 --json prints one JSON object on stdout instead of text; docs/apply.md
@@ -133,10 +134,11 @@ case $command in
     zm_profile "$json"
     ;;
   plan) plan ;;
+  models) source "$here/../lib/zanmarchy/models.sh" && zm_models "${args[@]}" ;;
   help)
     ((${#args[@]} == 0)) || usage_error "help takes no arguments"
     if ((json)); then
-      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"profile\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
+      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"profile\",\"models\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
     else
       usage
     fi
