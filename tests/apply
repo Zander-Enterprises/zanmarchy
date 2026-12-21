@@ -1,0 +1,281 @@
+#!/bin/bash
+# Check `zanmarchy` against a fake HOME. Each run happens in a bubblewrap sandbox
+# where only a temporary folder is writable: HOME, the XDG folders and TMPDIR all
+# point into it, and anything written elsewhere fails. The sandbox has no network and
+# no IPC, and /run, /tmp and /home are empty except for the checkout and this test's
+# folders, so the session bus, Hyprland and systemd --user can't be reached. Changes
+# nothing on this PC and writes nothing to the real HOME.
+
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+work=$(mktemp -d -p /tmp)
+# Sockets for the self-check and a checkout copy go in /tmp, which the sandbox hides.
+# Nothing is written to the real HOME. Both are removed at the end.
+outside=$(mktemp -d -p /tmp) intmp=$(mktemp -d -p /tmp) listener=''
+trap '[[ -n $listener ]] && kill "$listener" 2>/dev/null; rm -rf "$work" "$outside" "$intmp"' EXIT
+failed=0
+check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
+has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: no [$2] in [$3]"; failed=1; fi; }
+
+for file in "$REPO/bin/zanmarchy" "$REPO/lib/zanmarchy/common.sh"; do bash -n "$file" || failed=1; done
+command -v bwrap >/dev/null || { echo "FAIL  bwrap (bubblewrap) is needed to keep writes in the fake HOME"; exit 1; }
+
+# --- the harness
+fake=$work/fake
+mkdir -p "$fake"/{home,tmp,run} "$work/bin" "$work/broken"
+printf '#!/bin/bash\necho 9.9.9\n' >"$work/bin/omarchy-version"
+printf '#!/bin/bash\nexit 1\n' >"$work/broken/omarchy-version"
+chmod +x "$work/bin/omarchy-version" "$work/broken/omarchy-version"
+# zm [ENV=VALUE...] ARGS...: runs bin/zanmarchy. Sets $out, $err and $rc.
+zm() {
+  local -a env=(HOME="$fake/home" XDG_CONFIG_HOME="$fake/home/.config" XDG_DATA_HOME="$fake/home/.local/share"
+    XDG_STATE_HOME="$fake/home/.local/state" XDG_CACHE_HOME="$fake/home/.cache" XDG_RUNTIME_DIR="$fake/run"
+    TMPDIR="$fake/tmp" PATH="$work/bin:/usr/bin" ZANMARCHY_SKEL_DIR="$work/skel" ZANMARCHY_OMARCHY_CONFIG="$work/shipped")
+  while [[ ${1:-} == *=* ]]; do env+=("$1"); shift; done
+  sandboxed env -i "${env[@]}" "$REPO/bin/zanmarchy" "$@" >"$work/out" 2>"$work/err"
+  rc=$? out=$(<"$work/out") err=$(<"$work/err")
+}
+sandboxed() {
+  bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /home \
+    --ro-bind "$REPO" "$REPO" --ro-bind "$work" "$work" --bind "$fake" "$fake" \
+    --unshare-all --die-with-parent "$@"
+}
+snapshot() { (cd "$fake" && find . -printf '%p %s %m %T@\n' | sort); }
+
+# The sandbox itself: a write outside the fake HOME fails, one inside works.
+sandboxed touch "$REPO/.apply-test" 2>/dev/null
+check "harness: a write to the checkout fails" 1 "$([[ -e $REPO/.apply-test ]] && echo 0 || echo 1)"
+rm -f "$REPO/.apply-test"
+sandboxed touch "$work/outside" 2>/dev/null
+check "harness: a write next to the fake HOME fails" 1 "$([[ -e $work/outside ]] && echo 0 || echo 1)"
+sandboxed touch "$fake/home/inside"
+check "harness: a write in the fake HOME works" 0 "$([[ -e $fake/home/inside ]] && echo 0 || echo 1)"
+rm -f "$fake/home/inside"
+
+# Nothing outside can be reached: a Unix socket in /tmp, an abstract one and a TCP port,
+# all opened here for the test. The same probe outside the sandbox proves they listen.
+python3 - "$outside/sock" "$outside/port" <<'PY' &
+import socket, sys, os
+socks = []
+for family, addr in ((socket.AF_UNIX, sys.argv[1]), (socket.AF_UNIX, "\0zanmarchy-apply-%d" % os.getpid()), (socket.AF_INET, ("127.0.0.1", 0))):
+    s = socket.socket(family); s.bind(addr); s.listen(8); socks.append(s)
+open(sys.argv[2] + ".tmp", "w").write("%d %d" % (os.getpid(), socks[2].getsockname()[1]))
+os.rename(sys.argv[2] + ".tmp", sys.argv[2])
+while True:
+    for s in socks:
+        s.setblocking(False)
+        try: s.accept()[0].close()
+        except BlockingIOError: pass
+    import time; time.sleep(0.05)
+PY
+listener=$!
+for _ in {1..100}; do [[ -s $outside/port ]] && break; sleep 0.05; done
+read -r pypid port <"$outside/port"
+probe() {
+  "$@" python3 -c '
+import socket, sys
+for family, addr in ((socket.AF_UNIX, sys.argv[1]), (socket.AF_UNIX, "\0" + sys.argv[2]), (socket.AF_INET, ("127.0.0.1", int(sys.argv[3])))):
+    s = socket.socket(family); s.settimeout(2)
+    try: s.connect(addr); print("open", end=" ")
+    except OSError: print("shut", end=" ")
+' "$outside/sock" "zanmarchy-apply-$pypid" "$port" 2>/dev/null
+}
+check "harness: the probe reaches the sockets outside the sandbox" "open open open " "$(probe)"
+check "harness: no socket outside is reachable from inside" "shut shut shut " "$(probe sandboxed)"
+# The real home is hidden: an entry in it that is not on the way to the checkout or
+# the test's folders can't be seen. Read-only; nothing is written there.
+home_entry=''
+for e in "$HOME"/.bashrc "$HOME"/.* "$HOME"/*; do
+  [[ -e $e && $e != */. && $e != */.. && $REPO/ != "$e"/* && $work/ != "$e"/* ]] && { home_entry=$e; break; }
+done
+if [[ -n $home_entry ]]; then
+  check "harness: the real home is not visible" "hidden" "$(sandboxed sh -c '[ -e "$1" ] && echo visible || echo hidden' sh "$home_entry")"
+else
+  echo "skip  harness: the real home is not visible: no entry found in HOME"
+fi
+check "harness: /run/user is not visible" "hidden" "$(sandboxed sh -c "[ -e /run/user/$(id -u) ] && echo visible || echo hidden")"
+
+# A stand-in repository with its own manifests.
+mkrepo() {
+  rm -rf "$work/repo"
+  mkdir -p "$work/repo/config/apply.d" "$work/repo/files/dir/sub"
+  cp "$REPO/config/apply.d/never-manage.list" "$work/repo/config/apply.d/"
+  echo a >"$work/repo/files/a"; echo b >"$work/repo/files/dir/b"; echo c >"$work/repo/files/dir/sub/c"
+  ln -s a "$work/repo/files/link"
+  git -C "$work/repo" init -q && git -C "$work/repo" add -A
+}
+mkdir -p "$work/skel/.config/seeded" "$work/shipped/shipped"
+touch "$work/skel/.config/seeded/f" "$work/shipped/shipped/f"
+# manifest NAME LINES...: writes config/apply.d/NAME in the stand-in repository.
+manifest() { printf '%s\n' "${@:2}" >"$work/repo/config/apply.d/$1"; }
+json() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1" <<<"$out" 2>&1; }
+
+# --- doctor on this checkout, which has no manifests yet
+before=$(snapshot) status=$(git -C "$REPO" status --porcelain)
+zm doctor
+check "doctor: no manifests is not an error" 0 "$rc"
+has "doctor: says there are no manifests" "no manifests" "$out"
+has "doctor: reads omarchy-version" "Omarchy 9.9.9" "$out"
+check "doctor: nothing on stderr" "" "$err"
+zm doctor --json
+check "doctor --json: exit code" 0 "$rc"
+check "doctor --json: parses, with a schema_version" "1 doctor True" "$(json 'd["schema_version"], d["command"], d["ok"]' | tr -d "(),'")"
+check "doctor --json: the envelope's fields" "command data errors ok schema_version" "$(json '" ".join(sorted(d))')"
+check "doctor --json: the version" "9.9.9" "$(json 'd["data"]["omarchy_version"]')"
+check "doctor: wrote nothing in the fake HOME" "$before" "$(snapshot)"
+check "doctor: changed nothing in the checkout" "$status" "$(git -C "$REPO" status --porcelain)"
+
+zm PATH="$work/broken:/usr/bin" doctor --json
+check "doctor: no Omarchy version is a warning, not a failure" "0 True warn None" \
+  "$(echo "$rc" "$(json 'd["ok"], d["data"]["checks"][1]["status"], d["data"]["omarchy_version"]' | tr -d "(),'")")"
+
+# A checkout under /tmp, which the sandbox empties, still runs.
+cp -a "$REPO"/{bin,lib,config} "$intmp/" && git -C "$intmp" init -q && git -C "$intmp" add -A
+saved=$REPO REPO=$intmp
+zm doctor --json
+REPO=$saved
+check "a checkout under /tmp runs" "0 $intmp" "$rc $(json 'd["data"]["repository"]')"
+
+# --- finding the checkout
+cp -r "$REPO/bin" "$REPO/lib" "$work/"
+mkdir -p "$fake/home/.local/state/zanmarchy"
+installed() { sandboxed env -i HOME="$fake/home" PATH="$work/bin:/usr/bin" "$@" "$work/bin/zanmarchy" doctor --json 2>/dev/null; }
+check "installed copy, no checkout known: fails" false "$(installed | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["ok"]).lower())')"
+echo "$REPO" >"$fake/home/.local/state/zanmarchy/repo"
+check "installed copy: reads the checkout from ~/.local/state/zanmarchy/repo" "$REPO" \
+  "$(installed | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["repository"])')"
+mkrepo
+check "ZANMARCHY_REPO wins" "$work/repo" \
+  "$(installed ZANMARCHY_REPO="$work/repo" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["repository"])')"
+rm -rf "$fake/home/.local"
+
+# --- manifests
+mkrepo
+manifest base "# comment" "" \
+  "own  | files/a     | ~/.config/x/a  | 0644 | copy   | all" \
+  "own  | files/dir/  | ~/.config/x/d/ | 0644 | copy   | laptop,desktop" \
+  "own  | files/dir/b | ~/.config/x/d/b | 0755 | copy  | laptop" \
+  "seed | files/a     | ~/.config/y    | 0600 | render | all" \
+  "seed | files/a     | ~/.config/y    | 0644 | copy   | headless" \
+  "never| -           | ~/.config/z/   | -    | -      | all" \
+  "never| -           | ~/.config/x/d/b| -    | -      | headless"
+cp "$REPO/config/apply.d/example.sample" "$work/repo/config/apply.d/"
+before=$(snapshot)
+zm ZANMARCHY_REPO="$work/repo" doctor --json
+check "valid manifest with allowed overlaps" "0 True 7" "$(echo "$rc" "$(json 'd["ok"], d["data"]["entries"]' | tr -d "(),'")")"
+check "valid manifest: wrote nothing" "$before" "$(snapshot)"
+
+# rejects NAME "expected message" LINES...: the manifest fails with that message.
+rejects() {
+  mkrepo
+  manifest bad "${@:3}"
+  zm ZANMARCHY_REPO="$work/repo" doctor
+  if ((rc == 1)) && [[ $out == *"$2"* ]]; then echo "ok    rejects $1"; else
+    echo "FAIL  rejects $1: exit $rc, no [$2] in [$out]"; failed=1
+  fi
+}
+rejects "five fields" "config/apply.d/bad:1: expected six fields" "own|files/a|~/x|0644|copy"
+rejects "a trailing |" "bad:2: expected six fields" "" "own|files/a|~/x|0644|copy|all|"
+rejects "an unknown class" "unknown class 'mine'" "mine|files/a|~/x|0644|copy|all"
+rejects "a three-digit mode" "bad mode '644': use four octal digits" "own|files/a|~/x|644|copy|all"
+rejects "a mode not starting with 0" "bad mode '1755'" "own|files/a|~/x|1755|copy|all"
+rejects "an unknown method" "unknown method 'link'" "own|files/a|~/x|0644|link|all"
+rejects "an unknown profile" "bad profiles 'server'" "own|files/a|~/x|0644|copy|server"
+rejects "a destination outside home" "bad destination '/etc/x'" "own|files/a|/etc/x|0644|copy|all"
+rejects "a destination with .." "bad destination '~/../x'" "own|files/a|~/../x|0644|copy|all"
+rejects "a never entry with a source" "has '-' as source" "never|files/a|~/x|-|-|all"
+rejects "a slash mismatch" "both end in /" "own|files/dir/|~/x|0644|copy|all"
+rejects "a folder without a slash" "is a folder" "own|files/dir|~/x|0644|copy|all"
+rejects "an untracked source" "matches no file tracked by git" "own|files/none|~/x|0644|copy|all"
+rejects "a link as source" "is a link" "own|files/link|~/x|0644|copy|all"
+rejects "a never-manage path" "~/.ssh/config is on the never-manage list" "own|files/a|~/.ssh/config|0644|copy|all"
+rejects "a never-manage name in a folder" "~/x/api_token/b is on the never-manage list" "own|files/dir/|~/x/api_token/|0644|copy|all"
+rejects "own on an /etc/skel seed" "is 'own', but Omarchy seeds it" "own|files/a|~/.config/seeded/f|0644|copy|all"
+rejects "own on a shipped seed" "is 'own', but Omarchy seeds it" "own|files/a|~/.config/shipped/f|0644|copy|all"
+rejects "two entries, same destination" "also has an entry at config/apply.d/bad:1" "own|files/a|~/x|0644|copy|all" "seed|files/a|~/x|0644|copy|all"
+rejects "two profile entries, same destination" "also has an entry" "own|files/a|~/x|0644|copy|laptop,desktop" "own|files/a|~/x|0644|copy|desktop"
+rejects "own on a never file" "~/x is 'never' at config/apply.d/bad:1" "never|-|~/x|-|-|all" "own|files/a|~/x|0644|copy|all"
+rejects "own below a never folder" "~/x/sub/c is 'never'" "never|-|~/x/|-|-|all" "own|files/dir/|~/x/|0644|copy|all"
+rejects "a laptop own does not beat a never for all" "is 'never'" "never|-|~/x|-|-|all" "own|files/a|~/x|0644|copy|laptop"
+mkrepo
+manifest bad "own|files/a|~/x|0644|copy|all"
+manifest also "own|files/a|~/x|0644|copy|all"
+zm ZANMARCHY_REPO="$work/repo" doctor --json
+check "an overlap across two manifests: --json" "1 False manifest" "$(echo "$rc" "$(json 'd["ok"], d["errors"][0]["id"]' | tr -d "(),'")")"
+mkrepo
+manifest Bad.name "garbage"
+manifest bad.sample "garbage"
+zm ZANMARCHY_REPO="$work/repo" doctor
+check "other file names are not manifests" 0 "$rc"
+
+# A submodule set up in the stand-in repository, never checked out.
+mkrepo
+git -C "$work/repo" update-index --add --cacheinfo 160000,0123456789abcdef0123456789abcdef01234567,sub
+printf '[submodule "sub"]\n\tpath = sub\n\turl = ./nowhere\n' >"$work/repo/.gitmodules"
+manifest bad "own|sub/|~/x/|0644|copy|all"
+zm ZANMARCHY_REPO="$work/repo" doctor
+has "rejects a submodule that is not checked out" "submodule sub is not checked out" "$out"
+
+# A submodule checked out at another commit than the one recorded.
+mkrepo
+git init -q "$work/subsrc"
+for n in 1 2; do echo "$n" >"$work/subsrc/f"; git -C "$work/subsrc" add f
+  git -C "$work/subsrc" -c user.name=t -c user.email=t@example.com commit -qm "$n"; done
+git -C "$work/repo" -c protocol.file.allow=always submodule -q add "$work/subsrc" sub
+git -C "$work/repo/sub" checkout -q HEAD~1
+manifest bad "own|sub/|~/x/|0644|copy|all"
+zm ZANMARCHY_REPO="$work/repo" doctor
+has "rejects a submodule at another commit" "submodule sub is not checked out at the commit" "$out"
+git -C "$work/repo/sub" checkout -q -
+zm ZANMARCHY_REPO="$work/repo" doctor
+check "accepts a submodule at the recorded commit" 0 "$rc"
+
+# Sources are paths, not git patterns.
+mkrepo
+echo g >"$work/repo/files/g1"; git -C "$work/repo" add files/g1
+manifest bad "own|files/g[1]|~/x|0644|copy|all"
+zm ZANMARCHY_REPO="$work/repo" doctor
+has "a source is a literal path" "source files/g[1] matches no file tracked by git" "$out"
+
+# A byte that is not UTF-8 still gives JSON that parses.
+mkrepo
+printf 'own\377|files/a|~/x|0644|copy|all\n' >"$work/repo/config/apply.d/bad"
+zm ZANMARCHY_REPO="$work/repo" doctor --json
+has "invalid UTF-8 in a manifest: --json parses" "unknown class" "$(json 'd["errors"][0]["message"]')"
+
+# A relative ZANMARCHY_REPO with CDPATH set.
+mkrepo
+sandboxed --chdir "$work" env -i HOME="$fake/home" PATH="$work/bin:/usr/bin" CDPATH="$work" ZANMARCHY_REPO=repo \
+  "$REPO/bin/zanmarchy" doctor --json >"$work/out" 2>/dev/null
+out=$(<"$work/out")
+check "CDPATH does not change the checkout" "$work/repo" "$(json 'd["data"]["repository"]')"
+
+# --- usage
+zm frobnicate
+check "an unknown command exits 2" 2 "$rc"
+has "an unknown command prints help" "Usage: zanmarchy" "$err"
+zm frobnicate --json
+check "an unknown command with --json" "usage False" "$(json 'd["errors"][0]["id"], d["ok"]' | tr -d "(),'")"
+zm
+check "no command exits 2" 2 "$rc"
+zm --help
+check "--help exits 0" 0 "$rc"
+has "--help prints help" "doctor" "$out"
+zm help --json
+check "help --json" "0 help True doctor" "$(echo "$rc" "$(json 'd["command"], d["ok"], d["data"]["commands"][0]' | tr -d "(),'")")"
+zm doctor --help
+check "doctor --help shows help" "0 Usage" "$rc $(head -c5 <<<"$out")"
+zm doctor extra
+check "doctor takes no arguments" 2 "$rc"
+
+# Never as root. unshare maps the user to root in a new namespace; nothing else changes.
+if unshare -r true 2>/dev/null; then
+  sandboxed unshare -r env -i HOME="$fake/home" PATH=/usr/bin "$REPO/bin/zanmarchy" doctor >/dev/null 2>"$work/err"
+  rc=$?
+  check "refuses to run as root" "1 zanmarchy: zanmarchy runs as the user, never as root or with sudo" "$rc $(<"$work/err")"
+else
+  echo "skip  refuses to run as root: unshare -r is not allowed here"
+fi
+
+check "the fake HOME holds nothing at the end" "" "$(cd "$fake" && find . -mindepth 2)"
+exit $failed

@@ -1,0 +1,127 @@
+#!/bin/bash
+# zanmarchy: install this repository onto an Omarchy PC as real files.
+# Runs as the user, never with sudo. Docs: docs/apply.md
+
+set -uo pipefail
+here=$(CDPATH='' cd -- "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" >/dev/null && pwd)
+# In a checkout: bin/../lib. Installed: ~/.local/bin/../lib.
+lib=$here/../lib/zanmarchy/common.sh
+if [[ ! -r $lib ]]; then
+  echo "zanmarchy: cannot find $lib" >&2
+  exit 1
+fi
+# shellcheck source=../lib/zanmarchy/common.sh
+source "$lib"
+
+usage() {
+  cat <<'EOF'
+Usage: zanmarchy <command> [--json]
+
+Commands:
+  doctor    Check that zanmarchy can run here. Reports; changes nothing.
+  help      Show this help.
+
+  plan, apply, verify, rollback, apps, update, models and storage are not
+  written yet.
+
+--json prints one JSON object on stdout instead of text; docs/apply.md
+describes it.
+EOF
+}
+
+json=0 command='' args=() wants_help=0
+for arg in "$@"; do
+  case $arg in
+    --json) json=1 ;;
+    -h | --help) wants_help=1 ;;
+    *) if [[ -z $command ]]; then command=$arg; else args+=("$arg"); fi ;;
+  esac
+done
+
+((wants_help)) && command=help args=()
+
+usage_error() {
+  usage >&2
+  echo "zanmarchy: $1" >&2
+  ((json)) && zm_envelope "${command:-}" false null "usage|$1"
+  exit 2
+}
+
+if ((EUID == 0)); then
+  message="zanmarchy runs as the user, never as root or with sudo"
+  echo "zanmarchy: $message" >&2
+  ((json)) && zm_envelope "${command:-}" false null "root|$message"
+  exit 1
+fi
+
+doctor() {
+  local repo version checks=() errors=() c status manifests=0 entries=0 e
+  ((${#args[@]} == 0)) || usage_error "doctor takes no arguments"
+
+  if repo=$(zm_find_repo "$here"); then
+    checks+=("repository|ok|$repo")
+  else
+    repo=''
+    checks+=("repository|fail|no checkout found; set ZANMARCHY_REPO to the repository folder")
+  fi
+
+  if version=$(omarchy-version 2>/dev/null) && [[ -n $version ]]; then
+    checks+=("omarchy|ok|Omarchy $version")
+  else
+    version=''
+    checks+=("omarchy|warn|omarchy-version gave no version; is this an Omarchy PC?")
+  fi
+
+  if [[ -n $repo ]]; then
+    if zm_load_never_list "$repo"; then
+      checks+=("never-manage|ok|${#ZM_NEVER[@]} rules in config/apply.d/never-manage.list")
+    else
+      checks+=("never-manage|fail|config/apply.d/never-manage.list is missing, unreadable or empty")
+    fi
+    zm_read_manifests "$repo"
+    manifests=${#ZM_MANIFESTS[@]} entries=${#ZM_ENTRIES[@]}
+    if ((${#ZM_ERRORS[@]})); then
+      for e in "${ZM_ERRORS[@]}"; do checks+=("manifest|fail|$e"); done
+    elif ((manifests == 0)); then
+      checks+=("manifests|ok|no manifests in config/apply.d yet")
+    else
+      checks+=("manifests|ok|$entries entries in $manifests manifests")
+    fi
+  fi
+
+  for c in "${checks[@]}"; do
+    IFS='|' read -r _ status _ <<<"$c"
+    [[ $status == fail ]] && errors+=("${c%%|*}|${c#*|*|}")
+  done
+
+  if ((json)); then
+    local data list='' sep=''
+    for c in "${checks[@]}"; do
+      IFS='|' read -r id status message <<<"$c"
+      list+="$sep{\"id\":$(zm_json_str "$id"),\"status\":\"$status\",\"message\":$(zm_json_str "$message")}"
+      sep=,
+    done
+    data="{\"repository\":$([[ -n $repo ]] && zm_json_str "$repo" || echo null)"
+    data+=",\"omarchy_version\":$([[ -n $version ]] && zm_json_str "$version" || echo null)"
+    data+=",\"manifests\":$manifests,\"entries\":$entries,\"checks\":[$list]}"
+    zm_envelope doctor "$( ((${#errors[@]})) && echo false || echo true)" "$data" "${errors[@]}"
+  else
+    zm_print_checks "${checks[@]}"
+  fi
+  ((${#errors[@]} == 0))
+}
+
+case $command in
+  doctor) doctor ;;
+  help)
+    ((${#args[@]} == 0)) || usage_error "help takes no arguments"
+    if ((json)); then
+      zm_envelope help true "{\"commands\":[\"doctor\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
+    else
+      usage
+    fi
+    exit 0
+    ;;
+  '') usage_error "no command given" ;;
+  *) usage_error "unknown command '$command'" ;;
+esac

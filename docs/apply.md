@@ -2,7 +2,8 @@
 
 `zanmarchy apply` will install this repository onto a PC as real files. This page
 defines the manifest it reads, who owns each file, and what it must never touch.
-The command itself is not written yet. Omarchy facts were read from 4.6.1.
+Only its first subcommand, [`doctor`](#the-zanmarchy-command), is written so far.
+Omarchy facts were read from 4.6.1.
 
 ## Manifest
 
@@ -19,7 +20,7 @@ spaces inside it are kept. Blank lines and lines starting with `#` are ignored.
 | class | `own`, `seed` or `never` (below) |
 | source | Path from the repository root. Must be a real file tracked by git, not a link, so an ignored private file is never installed. A trailing `/` means every tracked file below it. A source that matches no file is an error |
 | destination | Starts with `~/`, without `..`. For `own` and `seed` it ends in `/` exactly when the source does. For `never`, a trailing `/` covers everything below that folder; without it, that one file |
-| mode | Octal, such as `0644`. For a folder it applies to every file in it; a file that differs gets its own entry as well |
+| mode | Exactly four octal digits starting with `0`, such as `0644`; `644` is an error. For a folder it applies to every file in it; a file that differs gets its own entry as well |
 | method | `copy`, or `render`: replace each `@@name@@` with the value of `name` in `~/.config/zanmarchy/values` (`name=value` lines, never run as code). A missing value skips that file and says so; the rest continues |
 | profiles | `all`, or a comma-separated list of `laptop`, `desktop`, `headless` |
 
@@ -33,8 +34,10 @@ A malformed line, or any error named here, stops the run before anything is writ
 - An entry for a file beats an entry for a folder that contains it. So
   `plugins/x/` at `0644` and `plugins/x/run.sh` at `0755` work together. Between two
   folders, the deeper one wins.
-- For the same destination, an entry that names a profile beats one for `all`. Any
-  other two entries for the same destination are an error.
+- For the same destination, an `own` or `seed` entry that names a profile beats one
+  for `all`. Any other two entries for the same destination are an error.
+- A `never` entry is never beaten. `never … all` with `own … laptop` on one path is an
+  error. `never … laptop` with `own … desktop` is allowed, because no profile has both.
 
 **Submodules.** `agents/zans-skills` is a submodule, and git lists only its link by
 default. A folder source inside one is listed with `git ls-files --recurse-submodules`.
@@ -46,6 +49,70 @@ error, never an empty folder.
 skips that file, says so and carries on. A dangling link is not "missing" to `seed`. On a
 PC that still runs from the dotfiles, `~/.config/hypr` leads into that checkout, so
 nothing in it is written until #33 settles how a linked folder becomes a real one.
+
+## The `zanmarchy` command
+
+`bin/zanmarchy` is bash, with shared functions in `lib/zanmarchy/common.sh`. It runs as
+the user and refuses to run as root, so it never uses sudo.
+
+| Subcommand | Does |
+|---|---|
+| `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, and every manifest checked against the rules above. No manifests yet is not an error. A missing Omarchy version is a warning |
+| `help` | This list. `--help` after any subcommand shows it too. With `--json`, `data` holds `commands` and the `usage` text. Any other subcommand prints the list on stderr and exits 2 |
+
+Exit codes: `0` ok, `1` something failed, `2` usage.
+
+### The `--json` envelope
+
+With `--json`, a subcommand prints exactly one JSON object on stdout, and nothing else
+there. Every subcommand uses this envelope; a later Rust rewrite must keep it.
+
+```json
+{
+  "schema_version": 1,
+  "command": "doctor",
+  "ok": true,
+  "data": {},
+  "errors": [{ "id": "manifest", "message": "config/apply.d/hypr:3: bad mode '644': ..." }]
+}
+```
+
+- `schema_version` is an integer. Adding a field keeps it. Removing or renaming a field,
+  or changing what one means, raises it. Readers ignore fields they don't know.
+- `command` is the subcommand, or `""` when none was given.
+- `ok` is `false` exactly when the exit code is not `0`, and then `errors` says why.
+- `data` belongs to the subcommand, and is `null` when it never ran (a usage error, or
+  root). Each subcommand documents its own.
+- `errors` is a list of `id` and `message`, empty when `ok` is `true`.
+
+`doctor`'s `data`: `repository` (a path, or `null`), `omarchy_version` (or `null`),
+`manifests` and `entries` (counts), and `checks`, a list of `id`, `status` (`ok`,
+`warn` or `fail`) and `message`. Each `fail` is also in `errors`.
+
+### Where the command and the checkout are
+
+- **On the PATH.** Apply's own module (#22) installs `bin/zanmarchy` as a real file in
+  `~/.local/bin/` and `lib/zanmarchy/` in `~/.local/lib/zanmarchy/`. The command finds
+  its library at `../lib/zanmarchy/` from where it sits, which works in a checkout and
+  installed. Omarchy's bash setup puts `~/.local/bin` on the PATH; anything started
+  outside a shell, such as a systemd unit or the update hook, calls
+  `~/.local/bin/zanmarchy` by its full path.
+- **The checkout.** The first of these that is set is used, and the others are not
+  tried: `$ZANMARCHY_REPO`; the checkout the command sits in (a folder above it with
+  `config/apply.d` and `.git`); the path on the one line of
+  `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/repo`, which apply writes. If that one
+  has no `config/apply.d`, `doctor` fails and says to set `ZANMARCHY_REPO`, even when a
+  later one would have worked.
+- A manifest's source is a literal path, never a git pattern.
+
+`tests/apply` runs the command in a bubblewrap sandbox where only a temporary folder is
+writable, with HOME, the XDG folders and TMPDIR inside it. A write anywhere else fails.
+The sandbox has no network and no IPC, so abstract and TCP sockets are blocked. `/run`,
+`/tmp` and `/home` are empty except for the checkout and the test's own folders, so the
+session bus, Hyprland's sockets, systemd `--user` and sockets in the real home are hidden.
+A socket file in a folder that stays visible could still be reached. The test checks
+this first, with sockets of its own in `/tmp`, and checks that a file in the real
+home can't be seen. It writes nothing to the real home.
 
 ## Who owns a file
 
