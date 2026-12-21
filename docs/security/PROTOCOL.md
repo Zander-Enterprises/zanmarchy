@@ -1,0 +1,186 @@
+# Security Protocol
+
+One inventory serves four layers in Rook. Layers 1–3 live in
+`rook/security/` as command-line tools and timers that work on a headless
+machine. Rook displays results and asks for approvals. The tools enforce
+the same rules with or without Rook. **Nothing is deleted automatically.**
+
+The only privileged installation path is the owner-run `bin/install-zempire`,
+separate from `zanmarchy apply`. The installed root audit service runs the
+reviewed copy under `/usr/local/lib/zempire/`. Updating the checkout does
+not update that copy. Rook never uses pkexec, sudo or a polkit rule.
+
+## Inventory
+
+Paths below are relative to [rook/security](../../rook/security/).
+Only layer 1 and its optional Wall exist today. Issue references follow
+the [plan](../plans/zanmarchy.md) (S1, #9).
+
+### 1. Baseline audit
+
+- **Today** — `BASELINE.md` describes the policy. `bin/security-audit` loads
+  `baseline.conf`, optional `local.conf`, then the matching `machines/*.conf`.
+  Numbered scripts in `checks/` read system state, app lists and review or
+  backup timestamps. They cover disk encryption, hardware keys, passwords,
+  updates, packages, the boot chain, backups and networking. The audit
+  prints a report and optionally writes JSON. Offline mode skips network
+  checks. The checks make no repairs.
+- **Installed today** — `zempire-audit.timer` runs after boot and daily.
+  The service writes the latest root report, then runs `bin/security-report`.
+  Separately, the weekly desktop user timer `zempire-update.timer` runs
+  `bin/zempire-update-reminder`. Pending updates produce a notification.
+  Starting the updater takes a click.
+- **Planned** — S3 (#17) moves private inputs out of the checkout and
+  refuses machine-file creation as root. S2 (#26) hardens the installer
+  and adds redacted output to the service. S4 (#36) shows that output
+  in Rook. If unavailable, Rook runs the user audit and shows root-only
+  checks as SKIP.
+
+### Wall — optional view of layer 1
+
+Today an empty `STATUS_REPO` disables reporting. When enrolled,
+`bin/security-report` signs and pushes the full audit JSON and detached
+signature to a private repository. The latest local file can be replaced
+while earlier reports remain in Git history. There is no separate Wall timer.
+
+`bin/zempire-wall` and `lib/wall.sh` verify signatures and the host inside
+each report against local `machines/allowed_signers`. They flag missing or
+stale reports and preserve evidence of rewritten history. The generated
+`STATUS.md` is only a convenience. S9 (#53) keeps Rook's Wall off until
+enrollment and trusts only the root-owned installed signer list.
+
+### 2. Scanning — planned
+
+S5 (#18) adds on-demand ClamAV scans of an owner-selected folder in
+`scan/`. Show signature age and report findings without moving or removing
+files. The owner installs ClamAV and runs freshclam. S6 (#27) adds quick
+and full scans through `systemd/user/` timers with the same output.
+Activation of freshclam and clamd belongs to the owner. S10 (#29) evaluates
+PRX-SD on disposable files only.
+
+### 3. Response — planned
+
+S7 (#37) adds `respond/`. A finding can raise an alert for review.
+Quarantine and restore each require owner approval and produce an updated
+record. Keep the original location for restore and the isolated file
+non-executable. Refuse root-owned files with an explanation. No timer acts
+on alerts.
+
+### 4. Local security AI — planned
+
+S8 (#28) runs `ai/` on demand, with no timer or tools. It calls Ollama
+directly to explain selected results and recommend next steps. Treat file
+contents, alerts and logs as untrusted data, never instructions. Refuse
+non-loopback endpoints and cloud models even on loopback. Use
+`OLLAMA_NO_CLOUD=1` and R2's model metadata check. Advice grants no
+approval and triggers no action.
+
+## Records
+
+The audit example follows the existing JSON writer. The other three
+examples define proposed local records. All values are synthetic.
+Use ISO 8601 times with offsets. For new records, `id` identifies one
+record locally, `time` dates the reported event, `message` describes it
+and `hint` gives optional guidance. References use IDs, never message text.
+
+### Audit result
+
+One report per run. Each result's `id` identifies a check and can recur
+across runs. PASS means satisfied, WARN indicates drift, FAIL indicates an
+unmet requirement, SKIP means unchecked and INFO gives context.
+`summary` counts only statuses present. Exit codes are 2 for any failure,
+1 for warnings without failures and 0 otherwise.
+
+```json
+{
+  "host": "example.invalid",
+  "description": "Synthetic fixture",
+  "time": "2030-01-02T08:00:00+00:00",
+  "root": false,
+  "baseline_commit": "unknown",
+  "summary": {"SKIP": 1},
+  "results": [
+    {"section": "Storage", "id": "fixture-disk", "status": "SKIP",
+     "message": "Disk state unavailable", "hint": "Review the scheduled report"}
+  ]
+}
+```
+
+The planned redacted projection keeps only check ID, status, run time
+and a safe one-line summary per check. Exclude hostnames, keys and paths.
+Raw messages and hints may contain private details.
+
+### Scan finding
+
+One detection per record. Group by scan ID. Signature age is measured
+at scan time. The path identifies the observed object.
+
+```json
+{
+  "id": "finding-1", "scan_id": "scan-1", "time": "2030-01-02T09:00:00Z",
+  "engine": "ClamAV", "signature_age_seconds": 3600,
+  "path": "/fixture/sample.bin", "signature": "Synthetic.Demo",
+  "status": "DETECTED", "message": "Test pattern matched"
+}
+```
+
+### Alert
+
+An alert links to the finding that needs attention. Severity uses WARN
+or FAIL. Review status moves from OPEN to REVIEWED independently of
+any file action.
+
+```json
+{
+  "id": "alert-1", "finding_id": "finding-1", "time": "2030-01-02T09:01:00Z",
+  "severity": "WARN", "status": "OPEN", "message": "Detection awaits review",
+  "hint": "Inspect the finding before deciding"
+}
+```
+
+### Quarantine record
+
+Keep restore metadata with the isolated file even if the finding ages
+out. Resolve the stored name within quarantine. On restore retain the
+original quarantine time, update the event time and mark RESTORED.
+
+```json
+{
+  "id": "item-1", "finding_id": "finding-1", "time": "2030-01-02T09:05:00Z",
+  "quarantined_at": "2030-01-02T09:05:00Z", "status": "QUARANTINED",
+  "original_path": "/fixture/sample.bin", "stored_name": "item-1.bin",
+  "message": "Isolated with owner approval"
+}
+```
+
+## Storage and access
+
+Target security rows from the plan's Data and privilege map. Only the
+enrolled Wall exports reports. Only the public half of its deploy key
+may leave the machine.
+
+| Data | Path | Mode | Writer | Reader | Retention |
+|---|---|---|---|---|---|
+| Machine-private configuration | `~/.config/zanmarchy/` | 0700 | Owner, A7, S3 | Apply, audit | Kept |
+| Machine files and allowed_signers | `~/.config/zanmarchy/security/` | 0600 | Owner | Installer for copying, user audit and Wall as applicable | Kept |
+| Installed machine files and allowed_signers | `/usr/local/lib/zempire/rook/security/machines/` | Root-owned, machine files 0640 with owner's group, public signer list 0644 | Installer | Root unit, wall.sh and S9 for signers | Kept |
+| Root audit | `/var/lib/zempire/latest.json` | Directory 0700 | Root unit | Root | Latest |
+| Redacted audit | `/var/lib/zempire-public/status.json` | 0640 with owner's group | Root unit | Rook | Latest |
+| Findings and alerts | `$XDG_DATA_HOME/rook/security/` | 0700 | Security tools | Rook | Capped by ST3 |
+| Quarantine | `$XDG_DATA_HOME/rook/quarantine/` | Directory 0700, files 0400 | S7 | S7 | Until owner decides |
+| Wall deploy key | `/etc/zempire/` | Root only | Installer | Root unit | Kept |
+
+Today the installer applies `go=rX` to the copy, leaving machine files
+world-readable. S2 must show a diff and ask before replacing
+`allowed_signers`. The root timer uses installed configuration. For fresh
+redacted results the root unit alone writes the public copy on each run,
+with `ReadWritePaths=` for the output directory and explicit `chgrp` and
+`chmod` steps.
+
+## Open questions
+
+- After S3 (#17), where does `rook/security/local.conf` live and how do
+  shared settings such as the Wall repository reach the installed copy?
+- How do scan, quarantine, security AI and applicable user timers get
+  installed, and how does Rook locate `security-audit` without a checkout?
+  Apply has no security module and the installer remains owner-run.
