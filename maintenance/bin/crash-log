@@ -1,0 +1,104 @@
+#!/bin/bash
+# crash-log: keep the kernel's last words across a hard reset (pstore).
+#
+#   crash-log status     is a crash log kept? Exit 0 yes, 1 no. Reads only
+#   crash-log list       crash logs saved so far (newest first)
+#   crash-log commands   the owner's sudo steps to turn it on, and to undo them
+#
+# Never uses sudo and changes nothing. With pstore off, or this script missing,
+# the PC behaves exactly as before.
+#
+# How it works once on: the kernel's EFI pstore backend writes the end of the
+# kernel log into EFI variables when the kernel panics. At the next boot
+# systemd-pstore.service moves each record to /var/lib/systemd/pstore and frees
+# the EFI space. A hang that never panics leaves nothing, unless lockups are
+# made to panic (the optional last step in `crash-log commands`).
+
+set -uo pipefail
+
+SYSFS=${CRASH_LOG_SYSFS:-/sys}
+CMDLINE=${CRASH_LOG_CMDLINE:-/proc/cmdline}
+ARCHIVE=${CRASH_LOG_ARCHIVE:-/var/lib/systemd/pstore}
+PARAM=efi_pstore.pstore_disable=0
+DROPIN=/etc/limine-entry-tool.d/zanmarchy-pstore.conf
+SYSCTL=/etc/sysctl.d/90-zanmarchy-lockup-panic.conf
+
+backend_on() { [[ $(cat "$SYSFS/module/efi_pstore/parameters/pstore_disable" 2>/dev/null) == N ]]; }
+param_set() { grep -qw -- "$PARAM" "$CMDLINE" 2>/dev/null; }
+archiver_on() { [[ $(systemctl is-enabled systemd-pstore.service 2>/dev/null) == enabled ]]; }
+
+status() {
+  local ready=0 backend
+  if [[ ! -d $SYSFS/module/efi_pstore ]]; then
+    echo "efi-pstore  not in this kernel (or not an EFI boot)"; ready=1
+  elif backend_on; then
+    echo "efi-pstore  on"
+  elif param_set; then
+    echo "efi-pstore  off, although the kernel command line asks for it"; ready=1
+  else
+    echo "efi-pstore  off (the kernel default; see: crash-log commands)"; ready=1
+  fi
+  backend=$(cat "$SYSFS/module/pstore/parameters/backend" 2>/dev/null)
+  echo "backend     ${backend:-(none)}"
+  [[ -n $backend && $backend != "(null)" ]] || ready=1
+  if archiver_on; then echo "archiver    systemd-pstore.service enabled"
+  else echo "archiver    systemd-pstore.service not enabled"; ready=1; fi
+  echo "saved logs  $(count)"
+  return $ready
+}
+
+count() {
+  local n
+  [[ -d $ARCHIVE ]] || { echo 0; return; }
+  [[ -r $ARCHIVE && -x $ARCHIVE ]] || { echo "unknown (needs root to read $ARCHIVE)"; return; }
+  n=$(find "$ARCHIVE" -mindepth 1 -type f 2>/dev/null | wc -l)
+  echo "$n"
+}
+
+list() {
+  [[ -d $ARCHIVE ]] || { echo "no crash logs saved"; return 0; }
+  [[ -r $ARCHIVE && -x $ARCHIVE ]] || { echo "needs root: sudo ls -lt $ARCHIVE"; return 1; }
+  local out
+  out=$(find "$ARCHIVE" -mindepth 1 -type f -printf '%TY-%Tm-%Td %TH:%TM  %s bytes  %P\n' 2>/dev/null | sort -r)
+  [[ -n $out ]] && echo "$out" || echo "no crash logs saved"
+}
+
+commands() {
+  local here repo
+  here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+  repo=$(cd "$here/../.." && pwd)
+  [[ -f $repo/maintenance/boot/zanmarchy-pstore.conf ]] || repo="<zanmarchy checkout>"
+  cat <<STEPS
+# Owner steps. This changes the kernel command line, so it touches the boot path.
+# 1. Before:
+login-guard status
+# 2. Turn on the EFI pstore backend and the archiver:
+sudo install -m644 $repo/maintenance/boot/zanmarchy-pstore.conf $DROPIN
+sudo limine-update
+sudo systemctl enable systemd-pstore.service
+# 3. Reboot when convenient, then check:
+login-guard status
+hyprctl configerrors
+crash-log status
+#
+# Undo 2:
+sudo rm $DROPIN
+sudo limine-update
+sudo systemctl disable systemd-pstore.service
+# If the PC will not boot, pick an older snapshot entry in the Limine menu.
+#
+# Optional, only on the owner's word: make CPU lockups panic, so a hang leaves a log.
+sudo install -m644 $repo/maintenance/sysctl/90-zanmarchy-lockup-panic.conf $SYSCTL
+sudo sysctl --load $SYSCTL
+# Undo:
+sudo rm $SYSCTL
+sudo sysctl -w kernel.softlockup_panic=0 kernel.hardlockup_panic=0
+STEPS
+}
+
+case ${1:-} in
+  status) status ;;
+  list) list ;;
+  commands) commands ;;
+  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

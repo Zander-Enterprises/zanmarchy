@@ -20,8 +20,13 @@ install -m644 "$HERE"/systemd/update-safety-check.{service,timer} "$HOME/.config
 systemctl --user daemon-reload
 systemctl --user enable -q --now update-safety-check.timer
 
+# Reports whether a crash log survives a hard reset (pstore); changes nothing.
+# Turning pstore on is an owner step: `crash-log commands` prints it.
+install -m755 "$HERE/bin/crash-log" "$HOME/.local/bin/crash-log"
+
 # Corsair keyboards on ckb-next: re-plug the keyboard when the driver loses it
-# after sleep. Root service, so this asks for sudo. Only where ckb-next is used.
+# after sleep, and a udev rule that keeps its USB autosuspend off. Root service,
+# so this asks for sudo. Only where ckb-next is used.
 if systemctl cat ckb-next-daemon.service >/dev/null 2>&1; then
   "$HERE/bin/keyboard-guard" install
 fi

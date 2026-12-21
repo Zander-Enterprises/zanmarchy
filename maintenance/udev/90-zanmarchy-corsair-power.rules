@@ -1,0 +1,5 @@
+# Installed by `keyboard-guard install` to /etc/udev/rules.d/. Removed by `keyboard-guard remove`.
+# Keep USB runtime autosuspend off for the Corsair K95 RGB Platinum XT (1b1c:1b89),
+# so a power tool can't turn it on. If this file is missing, the kernel default
+# stays, which is the same value today.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1b1c", ATTR{idProduct}=="1b89", TEST=="power/control", ATTR{power/control}="on"

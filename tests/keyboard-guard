@@ -14,20 +14,23 @@ bash -n "$REPO/maintenance/bin/keyboard-guard" || failed=1
 mkdir -p "$work/bin"
 printf '#!/bin/bash\ncat "%s/journal"\n' "$work" >"$work/bin/journalctl"
 printf '#!/bin/bash\necho "$*" >>"%s/systemctl"\n' "$work" >"$work/bin/systemctl"
-printf '#!/bin/bash\n' >"$work/bin/sleep"
+printf '#!/bin/bash\n[[ -f "%s/onsleep" ]] && bash "%s/onsleep"\nexit 0\n' "$work" "$work" >"$work/bin/sleep"
+printf '#!/bin/bash\necho "$*" >>"%s/runuser"\n' "$work" >"$work/bin/runuser"
 chmod +x "$work"/bin/*
 
-device() {  # folder vendor
+device() {  # folder vendor product
   mkdir -p "$work/usb/$1"
   echo "$2" >"$work/usb/$1/idVendor"
+  echo "$3" >"$work/usb/$1/idProduct"
   echo 1 >"$work/usb/$1/authorized"
   echo "Keyboard $1" >"$work/usb/$1/product"
 }
 
 run() {  # journal lines...
   rm -rf "$work/usb" "$work/systemctl" "$work/log"
-  device 3-1 1b1c
-  device 1-4 046d
+  device 3-1 1b1c 1b89
+  device 3-2 1b1c 1b3c
+  device 1-4 046d c31c
   printf '%s\n' "$@" >"$work/journal"
   PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
     KEYBOARD_GUARD_SETTLE=0 "$REPO/maintenance/bin/keyboard-guard" watch 2>/dev/null
@@ -48,6 +51,8 @@ check "two failures: restarts the driver" "restart ckb-next-daemon.service" "$(c
 check "two failures: re-plugs the Corsair only" 1 "$(replugs)"
 check "Corsair plugged back in" 1 "$(cat "$work/usb/3-1/authorized")"
 check "other keyboard untouched" 0 "$(grep -c '1-4' "$work/log")"
+check "other Corsair device (a mouse) not re-plugged" 0 "$(grep -c '3-2' "$work/log")"
+check "other Corsair device still plugged in" 1 "$(cat "$work/usb/3-2/authorized")"
 
 run "$F" "$F" "$F" "$F" "$F" "$F"
 check "keeps failing: third time falls back to a plain keyboard" \
@@ -56,6 +61,114 @@ check "keeps failing: third time falls back to a plain keyboard" \
 rm -rf "$work/usb"; mkdir -p "$work/usb"; : >"$work/log"
 PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
   "$REPO/maintenance/bin/keyboard-guard" replug 2>/dev/null
-check "no Corsair plugged in: says so" 1 "$(grep -c 'no Corsair' "$work/log")"
+check "no K95 plugged in: says so" 1 "$(grep -c 'no Corsair K95' "$work/log")"
+
+mkdir -p "$work/usb"; device 3-2 1b1c 1b3c; : >"$work/log"
+PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
+  "$REPO/maintenance/bin/keyboard-guard" replug 2>/dev/null
+check "only a Corsair mouse plugged in: left alone" "1 1" "$(echo $(cat "$work/usb/3-2/authorized"; grep -c 'no Corsair K95' "$work/log"))"
+
+# install and remove, into a fake root, with stand-ins for sudo, systemctl and udevadm.
+root=$work/root
+printf '#!/bin/bash\n"$@"\n' >"$work/bin/sudo"
+printf '#!/bin/bash\necho "udevadm $*" >>"%s/systemctl"\n' "$work" >"$work/bin/udevadm"
+chmod +x "$work/bin/sudo" "$work/bin/udevadm"
+rm -f "$work/systemctl"
+PATH=$work/bin:$PATH KEYBOARD_GUARD_ROOT=$root "$REPO/maintenance/bin/keyboard-guard" install >/dev/null 2>&1
+check "install: script, unit and udev rule are real files" "755 644 644" \
+  "$(stat -c %a "$root/usr/local/bin/keyboard-guard" "$root/etc/systemd/system/keyboard-guard.service" \
+     "$root/etc/udev/rules.d/90-zanmarchy-corsair-power.rules" 2>/dev/null | paste -sd' ')"
+check "install: no link into the checkout" 0 "$(find "$root" -type l | wc -l)"
+check "install: reloads udev without re-triggering the keyboard" \
+  "udevadm control --reload,daemon-reload,enable --now keyboard-guard.service" "$(calls)"
+rm -f "$work/systemctl"
+PATH=$work/bin:$PATH KEYBOARD_GUARD_ROOT=$root "$REPO/maintenance/bin/keyboard-guard" remove >/dev/null 2>&1
+check "remove: takes all three out" 0 "$(find "$root" -type f | wc -l)"
+check "remove: stops the service first" "disable --now keyboard-guard.service,udevadm control --reload,daemon-reload" "$(calls)"
+
+# status reports the autosuspend setting of each Corsair device.
+rm -rf "$work/usb"; device 3-1 1b1c 1b89; device 1-4 046d c31c
+mkdir -p "$work/usb/3-1/power"; echo on >"$work/usb/3-1/power/control"
+st=$(PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log KEYBOARD_GUARD_ROOT=$root \
+  "$REPO/maintenance/bin/keyboard-guard" status 2>/dev/null)
+check "status: autosuspend off for the Corsair" 1 "$(grep -c '^Keyboard 3-1: autosuspend off$' <<<"$st")"
+check "status: other keyboards not listed" 0 "$(grep -c '1-4' <<<"$st")"
+check "status: udev rule not installed" 1 "$(grep -c '^udev rule not installed$' <<<"$st")"
+
+# The udev rule matches only the K95 by vendor and product, and only sets power/control.
+rule=$REPO/maintenance/udev/90-zanmarchy-corsair-power.rules
+check "udev rule: one rule" 1 "$(grep -vc '^\s*\(#\|$\)' "$rule")"
+check "udev rule: K95 only" 1 "$(grep -c 'ATTR{idVendor}=="1b1c", ATTR{idProduct}=="1b89"' "$rule")"
+check "udev rule: sets nothing but power/control" 1 "$(grep -o '[A-Z]*{[a-z/_]*}="' "$rule" | wc -l)"
+if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
+  udevadm verify --no-style "$rule" >/dev/null 2>&1; check "udev rule: udevadm verify passes" 0 $?
+else
+  echo "skip  udev rule: udevadm verify not available"
+fi
+
+# Plugging back in fails: retry, and never leave the keyboard off silently.
+# The fake sleep runs onsleep: its first call (after unplugging) makes `authorized`
+# unwritable; FIXED_AT makes it writable again on that call.
+if ((EUID == 0)); then
+  echo "skip  plug-in retry tests: root can write a read-only file"
+else
+  cat >"$work/onsleep" <<ONSLEEP
+n=\$(( \$(cat "$work/sleeps" 2>/dev/null || echo 0) + 1 )); echo \$n >"$work/sleeps"
+((n == 1)) && chmod 444 "$work/usb/3-1/authorized"
+((n == \${FIXED_AT:-0})) && chmod 644 "$work/usb/3-1/authorized"
+exit 0
+ONSLEEP
+  mkdir -p "$work/run/1000"
+  python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$work/run/1000/bus"
+  replug_once() {  # FIXED_AT
+    rm -rf "$work/usb" "$work/sleeps" "$work/runuser"; : >"$work/log"
+    device 3-1 1b1c 1b89
+    FIXED_AT=$1 PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
+      KEYBOARD_GUARD_RUNDIR=$work/run "$REPO/maintenance/bin/keyboard-guard" replug 2>/dev/null
+  }
+  replug_once 3
+  check "plug-in fails twice: retried until it is back on" 1 "$(cat "$work/usb/3-1/authorized")"
+  check "plug-in fails twice: each failure logged" 2 "$(grep -c 'could not plug' "$work/log")"
+  check "plug-in recovers: no alarm" "0 0" "$(echo $(grep -c ERROR "$work/log"; cat "$work/runuser" 2>/dev/null | wc -l))"
+  replug_once 0
+  check "plug-in never works: keyboard still off" 0 "$(cat "$work/usb/3-1/authorized")"
+  check "plug-in never works: tried 5 times" 5 "$(grep -c 'could not plug' "$work/log")"
+  check "plug-in never works: logged as an error" 1 "$(grep -c 'ERROR: the keyboard .* is still switched off' "$work/log")"
+  check "plug-in never works: desktop notification to the logged-in user" 1 \
+    "$(grep -c "^-u $(id -un) -- env DBUS_SESSION_BUS_ADDRESS=unix:path=$work/run/1000/bus notify-send -u critical .*plug it back in" "$work/runuser" 2>/dev/null)"
+  rm -f "$work/onsleep"
+
+  # A stuck notification daemon must not stall the guard: notify-send gets ~5 s.
+  printf '#!/bin/bash\necho "$*" >>"%s/runuser"\nexec /usr/bin/sleep 30\n' "$work" >"$work/bin/runuser"
+  cat >"$work/onsleep" <<ONSLEEP
+n=\$(( \$(cat "$work/sleeps" 2>/dev/null || echo 0) + 1 )); echo \$n >"$work/sleeps"
+((n == 1)) && chmod 444 "$work/usb/3-1/authorized"
+exit 0
+ONSLEEP
+  start=$SECONDS
+  replug_once 0
+  check "stuck notification daemon: gives up within 10 s" 1 "$(( SECONDS - start < 10 ))"
+  check "stuck notification daemon: says it could not notify" 1 "$(grep -c 'could not notify user 1000' "$work/log")"
+  rm -f "$work/onsleep"
+fi
+
+# Stopped mid-replug: the signal arrives during the pause after unplugging.
+# onsleep runs under the fake sleep, so it signals the fake sleep's parent: only
+# the keyboard-guard this test started.
+cat >"$work/onsleep" <<ONSLEEP
+n=\$(( \$(cat "$work/sleeps" 2>/dev/null || echo 0) + 1 )); echo \$n >"$work/sleeps"
+((n == 1)) && kill -s "\$STOP_SIGNAL" "\$(awk '{print \$4}' /proc/\$PPID/stat)"
+exit 0
+ONSLEEP
+for sig in TERM INT; do
+  rm -rf "$work/usb" "$work/sleeps"; : >"$work/log"
+  device 3-1 1b1c 1b89
+  STOP_SIGNAL=$sig PATH=$work/bin:$PATH KEYBOARD_GUARD_SYSFS=$work/usb KEYBOARD_GUARD_LOG=$work/log \
+    "$REPO/maintenance/bin/keyboard-guard" replug 2>/dev/null
+  rc=$?
+  check "stopped by $sig mid-replug: keyboard switched back on" 1 "$(cat "$work/usb/3-1/authorized")"
+  check "stopped by $sig mid-replug: exits as stopped" "$([[ $sig == TERM ]] && echo 143 || echo 130)" "$rc"
+done
+rm -f "$work/onsleep" "$work/sleeps"
 
 exit $failed

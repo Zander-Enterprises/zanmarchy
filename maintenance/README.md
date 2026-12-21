@@ -4,6 +4,7 @@
 maintenance/install   # this PC, this user; safe to re-run
 tests/launcher        # logic tests: no windows, no keypresses
 tests/keyboard-guard  # logic tests: fake USB devices, touches no real one
+tests/crash-log       # logic tests: fake sysfs and systemctl, reads no real pstore
 ```
 
 Everything is installed as real copies outside the repo, so moving the repo or
@@ -31,6 +32,39 @@ the lock screen password included. The lock screen looks broken but isn't:
 (3,300+ errors over 10 hours, until the keyboard was unplugged and replugged).
 That error never appears while the keyboard works.
 
+It happened again on 2026-12-20, from 12:16 to 18:37 and from 20:04 to 20:28,
+while keyboard-guard was not installed. The same daemon process ran throughout;
+each time the keyboard came back, it was the daemon's own reconnect on a later
+wake (`System has woken from sleep`, then `Setup finished`). So setting the
+keyboard up again can work; it fails only some of the time, right after a wake.
+That is why there is no separate "restart ckb-next on every resume" unit: it
+would run at the same moment as the daemon's own reconnect, which is the step
+that fails. keyboard-guard restarts the driver only once the failure shows, about
+20 seconds after the wake at the daemon's rate of one error every 11 seconds,
+and re-plugs the keyboard first.
+
+USB runtime autosuspend is already off for the keyboard (`power/control` is `on`
+on the PC with it). The udev rule keeps it that way, so it is a guard against a
+power tool changing it, not the fix.
+
+## A crash log across hard resets
+
+Three times (2026-12-14, 15 and 16) the PC stopped with no shutdown and no kernel
+message, because the kernel log lives in memory until it is written to disk.
+pstore keeps the last part of it in firmware storage instead. On the desktop the
+kernel has the EFI backend built in but off (`efi_pstore.pstore_disable=Y`),
+`systemd-pstore.service` is disabled, and nothing has been saved. ramoops needs
+memory set aside at boot and keeps it only across a warm reset; pstore-blk needs
+a spare partition. EFI needs neither.
+
+`crash-log status` says whether it is on; `crash-log list` shows saved logs;
+`crash-log commands` prints the owner's sudo steps and their undo. They add one
+kernel parameter through a Limine drop-in (`boot/zanmarchy-pstore.conf`), so
+`login-guard status` comes before and after. A panic then leaves a log. A hang
+leaves one only if lockups are made to panic, the optional last step
+(`sysctl/90-zanmarchy-lockup-panic.conf`), which turns a lockup the kernel might
+have survived into a stop. A power loss leaves nothing either way.
+
 ## What covers it
 
 | Tool | What it does |
@@ -38,7 +72,9 @@ That error never appears while the keyboard works.
 | `shell-watchdog` | Pings the shell every second. No answer for 8+ seconds: kills it so it relaunches. Starts a missing shell. If the session was locked, has the new shell lock it again. `shell-watchdog status` lists recoveries |
 | `emergency-launcher` | Covers the seconds until then. Super+Space opens the normal menu and also checks the shell; no answer in 0.7s opens an app list in a terminal (foot + fzf), which needs nothing from the shell. Super+Ctrl+Alt+Space opens it any time |
 | `login-guard` | Keeps logins working when `~/dotfiles` is moved, deleted or broken |
-| `keyboard-guard` | Root service, installed only where ckb-next runs. When the Corsair driver logs two fatal errors within a minute, re-plugs the keyboard in software and restarts the driver. A third time within 10 minutes it stops the driver, so the keyboard types as a plain one without RGB or macros. `keyboard-guard status` lists what it did; `keyboard-guard remove` takes it out |
+| `keyboard-guard` | Root service, installed only where ckb-next runs. When the Corsair driver logs two fatal errors within a minute, re-plugs the keyboard in software (the K95, `1b1c:1b89`, only; no other Corsair device) and restarts the driver. If the keyboard won't switch back on, it retries five times, then logs an error and sends a critical desktop notification to replug it by hand (given 5 seconds, so a stuck notification daemon can't stall it). If the guard is stopped, restarted or removed mid-re-plug, it switches the keyboard back on before it exits. A third time within 10 minutes it stops the driver, so the keyboard types as a plain one without RGB or macros. `keyboard-guard status` lists what it did; `keyboard-guard remove` takes it out |
+| `udev/90-zanmarchy-corsair-power.rules` | Installed and removed with keyboard-guard. Keeps USB autosuspend off for the K95 (`1b1c:1b89`) |
+| `crash-log` | Reports whether a kernel log survives a hard reset, lists saved logs, prints the owner's steps. Changes nothing |
 | `update-safety-check` | Weekly report on whether `omarchy update` is safe. Installs nothing |
 
 `hypr/super-space.lua` is loaded with `pcall` and replaces the normal binding as
@@ -57,3 +93,12 @@ its last step, so a mistake in it leaves Omarchy's own Super+Space in place.
   1) was not run on the real keyboard.
 - That the K95 types as a plain keyboard once `ckb-next-daemon` is stopped (the
   last step). Expected, since the kernel driver takes it back, but not tried.
+- The udev rule on the real keyboard: `udevadm verify` passes and the tests read
+  it, but it has not been loaded by udev.
+- pstore on the real PC: that `efi_pstore.pstore_disable=0` turns the backend on
+  with this firmware, that a panic writes a record, and that
+  `systemd-pstore.service` moves it. No panic was caused to find out.
+- Whether an oops, and not only a panic, is saved.
+- The retry and the desktop notification when the keyboard can't be switched
+  back on: tested with a fake USB tree and stand-ins for `runuser`, never on
+  the real keyboard or desktop.

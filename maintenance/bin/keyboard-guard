@@ -7,10 +7,15 @@
 # Unplugging and replugging the keyboard fixes it. This does that in software.
 #
 #   keyboard-guard watch     run by keyboard-guard.service (root)
-#   keyboard-guard replug    re-plug every Corsair USB device now (root)
+#   keyboard-guard replug    re-plug the K95 now (root)
 #   keyboard-guard status    what it has done
-#   keyboard-guard install   install the root service (asks for sudo)
-#   keyboard-guard remove    remove it (asks for sudo)
+#   keyboard-guard install   install the root service and the udev rule (asks for sudo)
+#   keyboard-guard remove    remove both (asks for sudo)
+#
+# The udev rule (maintenance/udev/90-zanmarchy-corsair-power.rules) keeps USB
+# runtime autosuspend off for the K95 (1b1c:1b89), so nothing else (TLP,
+# powertop) can turn it on. It does not change what happens across a system
+# suspend; the steps below handle that.
 #
 # Steps when the driver fails twice within WINDOW seconds:
 #   1st and 2nd time: re-plug the keyboard, restart the driver.
@@ -23,6 +28,7 @@
 set -uo pipefail
 
 VENDOR=1b1c                       # Corsair
+PRODUCT=1b89                      # K95 RGB Platinum XT; no other Corsair device is re-plugged
 UNIT=ckb-next-daemon.service
 PATTERN='\[F\]|Reset failed'      # never logged while the keyboard works
 WINDOW=60
@@ -31,27 +37,73 @@ LOG=${KEYBOARD_GUARD_LOG:-/var/log/keyboard-guard.log}
 PAUSE=${KEYBOARD_GUARD_PAUSE:-2}
 SETTLE=${KEYBOARD_GUARD_SETTLE:-15}
 SYSFS=${KEYBOARD_GUARD_SYSFS:-/sys/bus/usb/devices}
+RETRIES=${KEYBOARD_GUARD_RETRIES:-5}  # tries to plug the keyboard back in
+RUNDIR=${KEYBOARD_GUARD_RUNDIR:-/run/user}
+ROOT=${KEYBOARD_GUARD_ROOT:-}       # tests install into a fake root
+RULE=90-zanmarchy-corsair-power.rules
 
 log() { echo "$(date -Is) $*" | tee -a "$LOG" >&2; }
 
 corsair_devices() {
   local d
   for d in "$SYSFS"/*; do
-    [[ -f $d/idVendor && -f $d/authorized ]] || continue
-    [[ $(<"$d/idVendor") == "$VENDOR" ]] && echo "$d"
+    [[ -f $d/idVendor && -f $d/idProduct && -f $d/authorized ]] || continue
+    [[ $(<"$d/idVendor") == "$VENDOR" && $(<"$d/idProduct") == "$PRODUCT" ]] && echo "$d"
   done
+}
+
+# Tell whoever is logged in to the desktop. Best effort: the log already has it.
+notify_owner() {
+  local bus uid user
+  for bus in "$RUNDIR"/*/bus; do
+    [[ -S $bus ]] || continue
+    uid=$(basename "$(dirname "$bus")")
+    user=$(stat -c %U "$(dirname "$bus")" 2>/dev/null) || continue
+    # A stuck notification daemon or bus must not stall the watch loop.
+    timeout -k 2 5 runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+      notify-send -u critical -a keyboard-guard "Keyboard switched off" "$1" 2>/dev/null ||
+      log "could not notify user $uid"
+  done
+}
+
+# Plug the device back in, retrying; never leave the keyboard off without saying so.
+plug_in() {
+  local d=$1 try
+  for ((try = 1; try <= RETRIES; try++)); do
+    echo 1 >"$d/authorized" 2>/dev/null && return 0
+    log "could not plug $d back in (try $try of $RETRIES)"
+    sleep 1
+  done
+  log "ERROR: the keyboard at $d is still switched off. Unplug it and plug it back in."
+  notify_owner "keyboard-guard could not switch the keyboard back on. Unplug it and plug it back in."
+  return 1
+}
+
+# If the guard is stopped (TERM, INT) or exits between unplugging and plugging
+# back in, switch the keyboard back on first. Stopping, restarting or removing
+# the guard must never leave the keyboard off.
+PENDING=
+restore_pending() {
+  [[ -n $PENDING ]] || return 0
+  echo 1 >"$PENDING/authorized" 2>/dev/null || log "ERROR: could not switch $PENDING back on while stopping"
+  PENDING=
 }
 
 replug() {
   local d found=0
+  # Set here, not at the top: `watch` runs this in a pipeline subshell.
+  trap restore_pending EXIT
+  trap 'restore_pending; exit 143' TERM
+  trap 'restore_pending; exit 130' INT
   for d in $(corsair_devices); do
     found=1
     log "re-plugging $(cat "$d/product" 2>/dev/null || echo "$d") ($d)"
-    echo 0 >"$d/authorized" || log "could not unplug $d"
+    PENDING=$d
+    echo 0 >"$d/authorized" || { log "could not unplug $d"; PENDING=; continue; }
     sleep "$PAUSE"
-    echo 1 >"$d/authorized" || log "could not plug $d back in"
+    plug_in "$d" && PENDING=
   done
-  ((found)) || log "no Corsair USB device found"
+  ((found)) || log "no Corsair K95 ($VENDOR:$PRODUCT) found"
 }
 
 recover() {
@@ -97,19 +149,29 @@ case ${1:-} in
   replug) replug ;;
   status)
     systemctl is-active keyboard-guard.service 2>/dev/null || true
+    for d in $(corsair_devices); do
+      echo "$(cat "$d/product" 2>/dev/null || echo "$d"): autosuspend $(
+        [[ $(cat "$d/power/control" 2>/dev/null) == on ]] && echo off || echo on)"
+    done
+    [[ -f $ROOT/etc/udev/rules.d/$RULE ]] && echo "udev rule installed" || echo "udev rule not installed"
     tail -n 20 "$LOG" 2>/dev/null || echo "nothing done yet"
     ;;
   install)
     here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-    sudo install -m755 "$here/keyboard-guard" /usr/local/bin/keyboard-guard
-    sudo install -m644 "$here/../systemd/keyboard-guard.service" /etc/systemd/system/keyboard-guard.service
+    sudo install -Dm755 "$here/keyboard-guard" "$ROOT/usr/local/bin/keyboard-guard"
+    sudo install -Dm644 "$here/../systemd/keyboard-guard.service" "$ROOT/etc/systemd/system/keyboard-guard.service"
+    # Applies when the keyboard is next plugged in or at boot; nothing is re-triggered now.
+    sudo install -Dm644 "$here/../udev/$RULE" "$ROOT/etc/udev/rules.d/$RULE"
+    sudo udevadm control --reload || true
     sudo systemctl daemon-reload
     sudo systemctl enable --now keyboard-guard.service
     ;;
   remove)
     sudo systemctl disable --now keyboard-guard.service
-    sudo rm -f /usr/local/bin/keyboard-guard /etc/systemd/system/keyboard-guard.service
+    sudo rm -f "$ROOT/usr/local/bin/keyboard-guard" "$ROOT/etc/systemd/system/keyboard-guard.service" \
+      "$ROOT/etc/udev/rules.d/$RULE"
+    sudo udevadm control --reload || true
     sudo systemctl daemon-reload
     ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -328,6 +328,7 @@ Owner decisions this plan relies on, paraphrased:
 | 21, 22 | Taskbar and Super+Space menu as QML plugins | SH1–SH8 |
 | 23 | Rook Storage is disktree inside Rook, with attribution | ST1–ST3 |
 | 24 | Sublime Text is the default text editor everywhere, in place of Neovim; `nano` without a display; evaluation copy, no licence | A12, A13; P-D25 |
+| 25 | Three stability items: every agent loads the global AGENTS.md whatever the project; the keyboard after wake; a kernel log kept across hard resets | A21, F2, F3; P-D26 |
 
 Answers the owner gave on 2026-12-20 to this plan's questions are folded
 into the rows below.
@@ -359,6 +360,7 @@ into the rows below.
 | P-D23 | Computer use in Rook (owner, 2026-12-21) | Zan's four answers: (1) **local only**: only Ollama models on the PC see the screen, never Claude, Codex or ChatGPT; (2) **built into Rook**: Rook drives the computer-use-linux MCP server through its own engine and owns stopping, approvals and the overlay; (3) **push-to-talk**, no wake word; (4) it acts **only on its own dedicated workspace** at first, never on games, fullscreen windows or password dialogs. More than one monitor is not needed yet. Zan's answers on #136: the first apps are **a browser with a separate profile, the file manager, a text editor and settings apps**. Deletes and settings changes still need approval. The exact desktop-file IDs are in hard requirement 3. **Chords** (Zan, 2026-12-21): **hold Super+Alt+V to talk** and **Super+Shift+Escape to stop**. Neither is bound by Omarchy's defaults or on the owner's desktop (`hyprctl binds -j`). They replace the first picks on #136, Super+Alt+Space and Super+Escape, which are Omarchy's Apps and System menu binds. No Omarchy bind is replaced, and Omarchy's own dictation (Alt+Space, or hold Right Alt) is left as it is. Assumed ⚠️, not asked: the **desktop goes first** (CO7), because its 16 GB GPU fits an 8–9B vision model and the laptop's 6 GiB does not leave room for one beside a game or chat | Opensky or Freefall running beside Rook: a second app with its own stop, approvals and sign-in. Opensky also reuses the Codex sign-in, which P-D6 forbids. On Hyprland, Freefall can act only through AT-SPI; it cannot click or type at coordinates, because its Wayland input needs the RemoteDesktop portal. A cloud model seeing the screen: answer 1. A wake word: answer 3. Acting on any window: answer 4, and the 2026-12-16 incident (Safety) |
 | P-D24 | How Rook reaches the screen | **computer-use-linux** (MIT, Rust, by agent-sh), pinned and built from source. Rook runs it as a child process (P-D10) inside R6b's sandbox and in its own systemd scope. It is reached only through Rook's computer gate (CO3), with its Hyprland background mode on and its uinput pointer, `ydotool`, shell and code tools off. OpenCode plans with a local vision model (P-D5) | Rook's own capture and input code: it would rebuild AT-SPI trees, window targeting and the overlay. Clones that write to `/dev/uinput` or read `/dev/input` (Open Skydive needs the `input` group): global input is how keys reach a game. The RemoteDesktop portal: `xdg-desktop-portal-hyprland` 1.4.1 does not offer it, and a grant reaches every window. Embedding the crate as a library in Rook: the server would then run with Rook's rights, outside the sandbox |
 | P-D25 | Default text editor (owner, 2026-12-21; Zan's answers of the same day in PR #146) | **Sublime Text** (`sublime-text-4`) is the editor wherever there is a display, on every PC, in place of Neovim; **`nano`** is the editor where there is none (SSH, TTY, the headless profile). Nothing under `/usr/share/omarchy` is edited, and every override fails safe: if its file is missing, Omarchy's behaviour comes back. (1) **Omarchy's own choice**: the `editor` row of `apps/default-apps.conf` runs `omarchy-default-editor sublime_text`, which stores `subl` in `~/.local/state/omarchy/defaults/editor`, so `omarchy-launch-editor`, Super+Shift+N, Setup > Config and the Notes extension open Sublime Text. `default-app apply` runs it only when `pacman -Q sublime-text-4` succeeds, because the command otherwise opens a terminal to install the package. (2) **Text-file handlers**: that row points all 28 text types at `sublime_text.desktop` through `xdg-mime`: its own 16 plus the 12 that Omarchy's `default/applications/mimeapps.list` puts on `nvim.desktop` and the row lacked (`text/english`, `text/x-makefile`, `text/x-c++hdr`, `text/x-java`, `text/x-moc`, `text/x-pascal`, `text/x-tcl`, `text/x-tex`, `text/x-c`, `text/x-c++`, `application/xml`, `text/xml`). (3) **`EDITOR` and `VISUAL` in the desktop session**: a Zanmarchy-owned `~/.config/uwsm/env.d/50-zanmarchy-editor` exports both as `subl -w`. uwsm's `prepare-env.sh` sources the user's `env.d` after Omarchy's `10-omarchy` (in `/usr/share/uwsm/env.d`), so it wins without touching `~/.config/uwsm/default`, the user's own file. `-w` waits for the tab to close, which `git commit`, `crontab -e` and `sudoedit` need. (4) **Bash, and logins with no display**: a Zanmarchy-owned `~/.config/bash/zanmarchy/editor.bash`, sourced by one marked line in `~/.bashrc` after Omarchy's `rc` line (the P-D8 pattern), decides there is **no display** when `SSH_CONNECTION` or `SSH_TTY` is set (so `ssh -X` and `-Y`, which set `DISPLAY`, still count as SSH) or when neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. With a display and `subl` present it sets `EDITOR`, `VISUAL` and `SUDO_EDITOR` to `subl -w`, and the no-wait editor to `subl`; with no display and `nano` present it sets all of them to `nano`; otherwise it leaves Omarchy's value. It also covers Omarchy's hard-coded Neovim and the commands that read `$EDITOR`: `n()` is redefined: with arguments it opens them in the no-wait editor; with none it opens the folder in Sublime Text (`subl .`), or, with no display, lists the folder (`ls -A`) and asks for a file name to open in `nano`, opening nothing on an empty answer, because `nano` cannot open a folder. `tds` and `hds` are rewritten at load time from `declare -f`, replacing their literal `nvim .` with `n`, so their pane gets the same behaviour; if the text is not found, the function is left as Omarchy's and `zanmarchy verify` reports it. `tdl` and `hdl` send `$EDITOR .` to a pane, which would block on `subl -w` and fail in `nano`, so the file wraps them to send `n` instead. `eff` (`$EDITOR "$(ff)"`) is redefined to use the no-wait editor, so it returns at once on the desktop as it did before; with no display it opens `nano`, which waits as any terminal editor does. Known limits: a shell keeps the `EDITOR` it started with, so a shell started on the desktop and reached later over SSH (an old tmux pane) opens `git commit` on the desktop and waits there; new tmux panes in a session attached over SSH get the SSH values through tmux's default `update-environment`. Until A13 installs `nano`, a TTY or SSH login keeps Omarchy's `omarchy-launch-editor --inline`, which starts `subl` detached with no display and fails at once instead of hanging. **Packages**: `sublime-text-4` comes from Omarchy's pacman repository and `nano` from Arch's, so both installs need sudo and are owner steps (A13); `nano` is not installed on this PC today. **Licence**: Sublime Text stays on the evaluation copy (owner); it is proprietary, free to evaluate with no time limit, and unregistered copies show a purchase reminder now and then. Neovim is not uninstalled (decision 20) | Keeping Omarchy's `EDITOR="omarchy-launch-editor --inline"`: with Sublime Text chosen it starts `subl` detached and returns at once, so `git commit` sees an unchanged message and aborts. Editing `/usr/share/omarchy`: Omarchy updates overwrite it. Writing `~/.config/uwsm/default`: it is the user's own file. Copying Omarchy's `tds`/`hds` bodies: they would drift from Omarchy's on update. Neovim without a display: the owner chose `nano`. Buying a licence: the owner keeps the evaluation copy |
+| P-D26 | Three stability items (owner, 2026-12-21) | **(1) Global agent rules.** `agents/AGENTS.md` is rendered by A14's module to `~/.config/agents/AGENTS.md` and, as real files, to the file each agent reads on every profile: `~/.claude/CLAUDE.md` (Claude Code), `~/.codex/AGENTS.md` (Codex) and `~/.qwen/QWEN.md` (Qwen Code). Today all three are links into `~/dotfiles/.config/agents/AGENTS.md`; they become real files at the pilot switch-over, never through a link (A4). `zanmarchy doctor` gains `agents-global`, which finds the file each agent really reads (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, a Codex `AGENTS.override.md`, Qwen's `contextFileName`) (also `context.fileName`, used by newer versions) and compares hashes only. The line in `agents/AGENTS.md` that says the file lives in the dotfiles and to edit it there changes in the same change to say where it lives in this repository (A21). **(2) Keyboard after wake.** Install `keyboard-guard` on the PC with the Corsair K95 (`1b1c:1b89`), with a udev rule that sets its `power/control` to `on`; `keyboard-guard install` and `remove` carry the rule (F2). Runtime autosuspend is already off there, so the rule is a pin, not the fix. No restart of ckb-next on every resume: each recovery on 2026-12-17 and 2026-12-20 was the daemon's own reconnect on a later wake, and a restart at resume would race the reconnect that fails; keyboard-guard restarts only once `[F]` lines show, after a software re-plug of the K95 alone. If the keyboard will not switch back on, it retries, logs an error and sends a desktop notification, so it is never left off silently. **(3) Crash logs.** EFI pstore: the kernel has it built in but off (`CONFIG_EFI_VARS_PSTORE_DEFAULT_DISABLE=y`), so a Limine drop-in adds `efi_pstore.pstore_disable=0` and `systemd-pstore.service` is enabled to archive records to `/var/lib/systemd/pstore`. `crash-log` reports and lists, never uses sudo. Making soft and hard lockups panic, so a hang leaves a log too, is an optional owner step, off unless Zan says so (F3). Every sudo step is the owner's, with its undo, and F3's is login-risk | A `link` class pointing the agents at the checkout: the repository rule is real files, and a moved checkout would leave every agent with no rules. Leaving the links into `~/dotfiles`: they break when the dotfiles retire (D2). A unit that restarts ckb-next after every resume: see (2). Only the udev rule: autosuspend is already off, so it alone changes nothing. ramoops: needs `memmap=` memory set aside and keeps it only across a warm reset. pstore-blk: needs a spare partition. `kernel.panic` reboots and `hung_task_panic`: a slow disk or driver would restart the PC and lose work |
 
 ## What exists today
 
@@ -412,7 +414,10 @@ with `EDITOR` and `VISUAL` set to `subl -w`, and a Zanmarchy-owned bash file
 that picks `nano` without a display and covers Omarchy's hard-coded `nvim`
 in `n()`, `tds` and `hds`; A13 installs `sublime-text-4` and `nano`. `bin/apps-sync`
 stays only until A13 replaces it, and F1 first makes it refuse an empty list
-and never remove anything. Apply never uses sudo, so the stability module
+and never remove anything. The agents module (A14) renders the one global
+`AGENTS.md` to `~/.config/agents/AGENTS.md`, `~/.claude/CLAUDE.md`,
+`~/.codex/AGENTS.md` and `~/.qwen/QWEN.md` on every profile, and `doctor`
+checks that the file each agent really reads matches (A21, P-D26). Apply never uses sudo, so the stability module
 turns `maintenance/install`'s sudo steps into owner commands (A9). Every
 existing hook is classified in A8, except boot-branding, which A8 deletes
 (P-D14). Every `--json` output uses one envelope with a
@@ -920,8 +925,8 @@ is 7.
 
 ## Issue breakdown
 
-Phases 0–7 are published (#1–#91), Phase 8 as #95–#118 and Phase 9 as
-#136–#144. Forgejo has no sub-issues, so each phase becomes a milestone (`Phase N — Name`) and labels carry the
+Phases 0–7 are published (#1–#91), Phase 8 as #95–#118, Phase 9 as
+#136–#144, and A21, F2 and F3 (P-D26) as #149–#151. Forgejo has no sub-issues, so each phase becomes a milestone (`Phase N — Name`) and labels carry the
 rest; "Blocked by" goes into each issue body. The labels: `decision`, `design` (UI
 work), `foundation`, `owner-only` (the issue contains an owner step, such as sudo or a rollout; the builder still does the rest),
 `login-risk`, `privacy`, `docs`, `area:apply`, `area:rook`, `area:security`,
@@ -941,13 +946,15 @@ does not run them.
 | Z1 | Docs — README order of work, going-public rule and maintenance/README.md paths follow owner decisions | 0 | S | — | docs | `README.md`, `maintenance/README.md` | W1 |
 | Z2 | Decision — inventory the Dev PC, the second desktop and the unmerged dotfiles branches for work the repo misses | 0 | S | — | decision, owner-only | — | W1 |
 | F1 | Fix — `bin/apps-sync` refuses a missing or empty list and never removes packages | 1 | S | — | area:apply, login-risk | `bin/apps-sync` | W1 |
+| F2 | Fix — Keyboard after wake: install keyboard-guard and a udev rule keeping the K95's USB autosuspend off | 1 | S | — | owner-only | `maintenance/bin/keyboard-guard`, `maintenance/udev/`, `tests/keyboard-guard`, `maintenance/README.md` | W1 |
+| F3 | Fix — Keep the kernel log across hard resets: EFI pstore, systemd-pstore and `crash-log` | 1 | S | — | owner-only, login-risk | `maintenance/bin/crash-log`, `maintenance/boot/`, `maintenance/sysctl/`, `maintenance/install`, `tests/crash-log` | W1 |
 | A3 | Apply 3 — `zanmarchy plan`: preview every file apply would write, with diffs, writing nothing | 1 | M | A2 | area:apply | `lib/zanmarchy/engine.sh`, `tests/apply` | W1 |
 | A4 | Apply 4 — `zanmarchy apply`: back up, write real files atomically, journal hashes and the Omarchy version; a second apply changes nothing | 1 | M | A3 | area:apply, login-risk | `lib/zanmarchy/engine.sh`, `tests/apply` | W2 |
 | A5 | Apply 5 — `zanmarchy verify` and `zanmarchy rollback`, which never overwrite a later edit and keep login-guard active | 1 | M | A4 | area:apply, login-risk | `lib/zanmarchy/engine.sh`, `tests/apply` | W3 |
 | A6 | Apply 6 — Profiles laptop/desktop/headless by detected capability | 1 | M | A2 | area:apply, login-risk | `profiles/`, `config/apply.d/profiles` | W1 |
 | A7 | Apply 7 — Private values move to local includes in `~/.config/zanmarchy` (git identity, monitors, agent hosts, remote-control name) | 1 | M | A4 | area:apply, privacy, login-risk | `config/git/`, `config/hypr/`, `agents/AGENTS.md`, `config/apply.d/private` | W3 |
 | A8 | Apply 8 — Runtime-written files (the theme) stay outside the checkout; the boot-branding hook, script and logo are removed from the repo with every reference to them (P-D14); each remaining hook is classified (setup-fingerprint reviewed) | 1 | M | A4 | area:apply, login-risk | `config/omarchy/theme`, `config/omarchy/hooks/`, `config/omarchy/branding/boot-logo.png`, `maintenance/bin/boot-branding`, `os/omarchy/legacy-install.sh`, `docs/desktop.md`, `rook/security/docs/runbooks/secure-boot-bitlocker.md`, `config/apply.d/omarchy` | W4 |
-| A9 | Apply 9 — The stability tools, without boot-branding (P-D14), become an apply module with no sudo (package and keyboard-guard steps become owner commands) and no edit or reload of `hyprland.lua` | 1 | M | A4 | area:apply, login-risk | `maintenance/`, `config/apply.d/maintenance` | W3 |
+| A9 | Apply 9 — The stability tools, without boot-branding (P-D14), become an apply module with no sudo (package and keyboard-guard steps become owner commands) and no edit or reload of `hyprland.lua` | 1 | M | A4, F2, F3 | area:apply, login-risk | `maintenance/`, `config/apply.d/maintenance` | W3 |
 | A10 | Apply 10 — login-guard guards Zanmarchy-applied files: new repo marker and require pattern, fake-HOME `tests/login-guard`; installed copy replaced by an owner-run step on the laptop | 1 | M | A4, A11 | area:apply, login-risk | `maintenance/bin/login-guard`, `tests/login-guard` | W4 |
 | A11 | Apply 11 — Root cause of why moving `~/dotfiles` broke login, from code, logs, a fake HOME or a VM only (docs/login.md) | 1 | S | — | area:apply | `docs/login.md` | W1 |
 | A12 | Apply 12 — App manifest (user and system apps, profiles, exclusions), the default-apps mapping and the `bin/` helpers; `zanmarchy apps plan` (read-only) | 1 | M | A2, F1 | area:apply | `apps/`, `lib/zanmarchy/apps.sh` | W2 |
@@ -955,9 +962,10 @@ does not run them.
 | A14 | Apply 14 — Agents module: one global AGENTS.md (with a correct description of `forgejo-api`), the shared skills for every agent, and the headless replacement for `agents/install-claude-sessions.sh` | 1 | M | A4 | area:apply | `agents/`, `config/apply.d/agents` | W4 |
 | A19 | Apply 19 — Move `config/hypr` content, the Super+Space block and the MEGAsync rule behind one marked `require("hypr.zanmarchy.init")` line; create `monitors.lua` once if missing | 1 | M | A4, A12 | area:apply, login-risk | `config/hypr/`, `config/apply.d/hypr` | W4 |
 | A20 | Apply 20 — `zanmarchy edit --json <path>` and `zanmarchy undo <id>`, so the journal keeps one writer | 1 | S | A5 | area:apply, login-risk | `lib/zanmarchy/engine.sh`, `tests/apply` | W4 |
+| A21 | Agents — Every agent loads the global AGENTS.md: manifest entries for Claude Code, Codex and Qwen Code, and a doctor check | 1 | S | A14 | area:apply | `config/apply.d/agents`, `lib/zanmarchy/common.sh`, `tests/apply`, `docs/apply.md` | W5 |
 | A15 | Apply 15 — Review the 37 launchers; account-linked URLs move to local files | 1 | S | A7 | area:apply, privacy | `apps/launchers/` | W4 |
 | A16 | Apply 16 — Pilot step 1 on the laptop: config and apply chain (plan, owner-run apply, verify, rollback rehearsal, login checks) | 1 | S | A5, A6, A7, A8, A9, A10, A19 | area:apply, owner-only, login-risk | — | W5 |
-| A17 | Apply 17 — Pilot step 2 on the laptop: app installs and the agents module | 1 | S | A16, A13, A14 | area:apply, owner-only, login-risk | — | W6 |
+| A17 | Apply 17 — Pilot step 2 on the laptop: app installs and the agents module | 1 | S | A16, A13, A14, A21 | area:apply, owner-only, login-risk | — | W6 |
 | A18 | Apply 18 — Rename the idle plugin's id off its personal prefix, after the pilot | 1 | S | A16 | area:shell | `config/omarchy/plugins/` | W6 |
 | D2 | Decision — when to roll Zanmarchy out to the other PCs and retire `~/dotfiles` | 1 | S | A17 | decision, owner-only | — | W7 |
 | D4 | Decision — the Rook design handoff from ChatGPT (tokens, components, screens) is received and accepted | 2 | S | — | decision, owner-only, design | — | W1 |
@@ -1068,7 +1076,7 @@ does not run them.
   built in the repository, tested against fake HOMEs and fixtures, tried by
   the owner on the laptop (pilot), and rolled out only on the owner's word
   (D2). `~/dotfiles` stays where it is until then (decision 4).
-- **login-risk** issues (F1, A4–A10, A16, A17, A19, A20, R13, U2, U3, SH1, SH8, CO5): `login-guard
+- **login-risk** issues (F1, F3, A4–A10, A16, A17, A19, A20, R13, U2, U3, SH1, SH8, CO5): `login-guard
   status` before, `hyprctl configerrors` after, on the laptop only. A10
   changes only the repository's source of login-guard; the installed copy
   is replaced by an owner-run step on the laptop and is never disabled
@@ -1079,7 +1087,9 @@ does not run them.
 - **sudo and system installs are owner-only** (decision 5): A13, A16, A17,
   OL1, CU1, M2's real run, S2, S5's ClamAV install, S6, U1's re-run of
   install-zempire (an owner step in its body), U3, D2, D8, CO4's whisper
-  install, CO1's Sway install and CO7 hand the owner exact commands.
+  install, CO1's Sway install and CO7 hand the owner exact commands, and
+  so do F2 (keyboard-guard and its udev rule) and F3 (the pstore boot
+  parameter and the optional lockup sysctl), each with its undo.
   Packages that need no sudo (cargo, npm, pip in a venv) may be installed by
   the builder. WebKitGTK and other system packages for R1 are owner-only.
 - **Rook never uses pkexec, sudo or a polkit rule** without a separate
@@ -1207,7 +1217,9 @@ For the owner:
 milestones and the labels.** Phase 8 was added at the owner's request the same
 day and published as #95–#118. Phase 9 was added on 2026-12-21 and published
 as #136–#144, in milestone "Phase 9 — Computer use in Rook". The owner has
-not reviewed its breakdown yet. This table is generated from the Issue breakdown, which wins if
+not reviewed its breakdown yet. A21, F2 and F3 come from the owner's three
+stability items of 2026-12-21 (decision 25, P-D26) and were published as
+#149–#151. This table is generated from the Issue breakdown, which wins if
 the two ever differ. "Issue" is filled in the moment each issue is created.
 
 | ID | Title | Milestone | Labels | Blocked by | Wave | Issue |
@@ -1217,13 +1229,15 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | Z1 | Docs — README order of work, going-public rule and maintenance/README.md paths follow owner decisions | Phase 0 — Unified repository | docs, size:S | — | W1 | #2 |
 | Z2 | Decision — inventory the Dev PC, the second desktop and the unmerged dotfiles branches for work the repo misses | Phase 0 — Unified repository | decision, owner-only, size:S | — | W1 | #3 |
 | F1 | Fix — `bin/apps-sync` refuses a missing or empty list and never removes packages | Phase 1 — Apply and the pilot | area:apply, login-risk, size:S | — | W1 | #4 |
+| F2 | Fix — Keyboard after wake: install keyboard-guard and a udev rule keeping the K95's USB autosuspend off | Phase 1 — Apply and the pilot | owner-only, size:S | — | W1 | #150 |
+| F3 | Fix — Keep the kernel log across hard resets: EFI pstore, systemd-pstore and `crash-log` | Phase 1 — Apply and the pilot | owner-only, login-risk, size:S | — | W1 | #151 |
 | A3 | Apply 3 — `zanmarchy plan`: preview every file apply would write, with diffs, writing nothing | Phase 1 — Apply and the pilot | area:apply, size:M | A2 | W1 | #20 |
 | A4 | Apply 4 — `zanmarchy apply`: back up, write real files atomically, journal hashes and the Omarchy version; a second apply changes nothing | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A3 | W2 | #33 |
 | A5 | Apply 5 — `zanmarchy verify` and `zanmarchy rollback`, which never overwrite a later edit and keep login-guard active | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4 | W3 | #42 |
 | A6 | Apply 6 — Profiles laptop/desktop/headless by detected capability | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A2 | W1 | #21 |
 | A7 | Apply 7 — Private values move to local includes in `~/.config/zanmarchy` (git identity, monitors, agent hosts, remote-control name) | Phase 1 — Apply and the pilot | area:apply, privacy, login-risk, size:M | A4 | W3 | #43 |
 | A8 | Apply 8 — Runtime-written files (the theme) stay outside the checkout; the boot-branding hook, script and logo are removed from the repo with every reference to them (P-D14); each remaining hook is classified (setup-fingerprint reviewed) | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4 | W4 | #44 |
-| A9 | Apply 9 — The stability tools, without boot-branding (P-D14), become an apply module with no sudo (package and keyboard-guard steps become owner commands) and no edit or reload of `hyprland.lua` | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4 | W3 | #45 |
+| A9 | Apply 9 — The stability tools, without boot-branding (P-D14), become an apply module with no sudo (package and keyboard-guard steps become owner commands) and no edit or reload of `hyprland.lua` | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4, F2, F3 | W3 | #45 |
 | A10 | Apply 10 — login-guard guards Zanmarchy-applied files: new repo marker and require pattern, fake-HOME `tests/login-guard`; installed copy replaced by an owner-run step on the laptop | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4, A11 | W4 | #46 |
 | A11 | Apply 11 — Root cause of why moving `~/dotfiles` broke login, from code, logs, a fake HOME or a VM only (docs/login.md) | Phase 1 — Apply and the pilot | area:apply, size:S | — | W1 | #5 |
 | A12 | Apply 12 — App manifest (user and system apps, profiles, exclusions), the default-apps mapping and the `bin/` helpers; `zanmarchy apps plan` (read-only) | Phase 1 — Apply and the pilot | area:apply, size:M | A2, F1 | W2 | #22 |
@@ -1231,9 +1245,10 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | A14 | Apply 14 — Agents module: one global AGENTS.md (with a correct description of `forgejo-api`), the shared skills for every agent, and the headless replacement for `agents/install-claude-sessions.sh` | Phase 1 — Apply and the pilot | area:apply, size:M | A4 | W4 | #48 |
 | A19 | Apply 19 — Move `config/hypr` content, the Super+Space block and the MEGAsync rule behind one marked `require("hypr.zanmarchy.init")` line; create `monitors.lua` once if missing | Phase 1 — Apply and the pilot | area:apply, login-risk, size:M | A4, A12 | W4 | #49 |
 | A20 | Apply 20 — `zanmarchy edit --json <path>` and `zanmarchy undo <id>`, so the journal keeps one writer | Phase 1 — Apply and the pilot | area:apply, login-risk, size:S | A5 | W4 | #55 |
+| A21 | Agents — Every agent loads the global AGENTS.md: manifest entries for Claude Code, Codex and Qwen Code, and a doctor check | Phase 1 — Apply and the pilot | area:apply, size:S | A14 | W5 | #149 |
 | A15 | Apply 15 — Review the 37 launchers; account-linked URLs move to local files | Phase 1 — Apply and the pilot | area:apply, privacy, size:S | A7 | W4 | #56 |
 | A16 | Apply 16 — Pilot step 1 on the laptop: config and apply chain (plan, owner-run apply, verify, rollback rehearsal, login checks) | Phase 1 — Apply and the pilot | area:apply, owner-only, login-risk, size:S | A5, A6, A7, A8, A9, A10, A19 | W5 | #57 |
-| A17 | Apply 17 — Pilot step 2 on the laptop: app installs and the agents module | Phase 1 — Apply and the pilot | area:apply, owner-only, login-risk, size:S | A16, A13, A14 | W6 | #66 |
+| A17 | Apply 17 — Pilot step 2 on the laptop: app installs and the agents module | Phase 1 — Apply and the pilot | area:apply, owner-only, login-risk, size:S | A16, A13, A14, A21 | W6 | #66 |
 | A18 | Apply 18 — Rename the idle plugin's id off its personal prefix, after the pilot | Phase 1 — Apply and the pilot | area:shell, size:S | A16 | W6 | #67 |
 | D2 | Decision — when to roll Zanmarchy out to the other PCs and retire `~/dotfiles` | Phase 1 — Apply and the pilot | decision, owner-only, size:S | A17 | W7 | #79 |
 | D4 | Decision — the Rook design handoff from ChatGPT (tokens, components, screens) is received and accepted | Phase 2 — Rook core | decision, owner-only, design, size:S | — | W1 | #6 |
@@ -1340,6 +1355,14 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 
 ## Iteration log
 
+- **2026-12-21, stability items** — Zan approved three items (decision 25,
+  P-D26). Every agent loads the global AGENTS.md as a real file, checked by
+  `doctor` (A21, #149, which blocks A17). The keyboard after wake gets
+  keyboard-guard and a udev rule (F2, #150); the timeline of 2026-12-14 to
+  2026-12-21 showed it was never installed. A kernel log kept across hard
+  resets through EFI pstore, with `crash-log` (F3, #151). F2 and F3 block A9,
+  which carries their files into the maintenance module. The scripts, rule,
+  drop-in and tests land with this change; every sudo step is the owner's.
 - **2026-12-21, default editor** — Zan decided that Sublime Text is the
   default text editor everywhere, in place of Neovim (decision 24, P-D25).
   The work joins A12 (#22): Omarchy's editor choice, the text-file handlers
