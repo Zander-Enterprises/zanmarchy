@@ -1,0 +1,77 @@
+.rook .disk{--shade1:#171717;--shade2:#252525;--shade3:#343434;--shade4:#484848;display:grid;gap:12px;grid-template-rows:auto auto minmax(300px,1fr) auto;height:100%;font-size:13px;min-width:0;padding:18px 22px;overflow:auto}
+.rook .disk :is(button,select){cursor:pointer;font-size:13px}
+.rook .disk :disabled{cursor:not-allowed}
+.rook .disk .btn{min-height:30px;padding:4px 9px}
+.rook .disk .address{min-width:0;flex:1}
+.rook .disk .searchbox{padding:6px 10px;width:clamp(112px,15vw,212px);border:var(--line);background:var(--surface);border-radius:var(--r)}
+.rook .disk .bodygrid{display:grid;grid-template-columns:minmax(0,1fr) clamp(211px,19vw,285px);min-height:0;gap:16px}
+.rook .disk .map{position:relative;background:var(--canvas);border-radius:9px;overflow:hidden;isolation:isolate}
+.rook .disk .tile{position:absolute;overflow:hidden;display:flex;align-items:stretch;flex-direction:column;border:2px solid var(--canvas);border-radius:7px;background:var(--tile);padding:0;text-align:left;color:var(--primary);line-height:1.35;transition:background var(--ease)}
+.rook .disk .tile:hover{box-shadow:inset 0 0 0 1px var(--secondary)}
+.rook .disk .tile:is([aria-pressed=true],:focus-visible){outline:2px solid white;outline-offset:-3px;z-index:1}
+.rook .disk .tile:focus-visible{outline-style:dashed}
+.rook .disk .tile:has(.children){padding:4px}
+.rook .disk .tilehead{display:flex;align-items:center;gap:4px;justify-content:space-between;padding:7px;overflow:hidden;flex:none;max-width:100%;font-size:13px}
+.rook .disk .tilehead b,.rook .disk .miniName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rook .disk .children{flex:1;min-height:0;position:relative;display:block;pointer-events:none}
+.rook .disk .leaf{border:1px solid var(--surface);position:absolute;border-radius:4px;padding:6px;overflow:hidden;display:flex;flex-direction:column;font-size:12px;color:white;background:var(--inner)}
+.rook .disk .hatch,.rook .disk .leaf.hatch{background-image:repeating-linear-gradient(135deg,transparent 0 6px,#ffffff18 6px 7px)}
+.rook .disk .mark{border-bottom:3px solid white}
+.rook .disk .legend{width:15px;height:15px;display:inline-block;border:var(--outline);border-radius:3px}
+.rook .disk .inspector{display:flex;flex-direction:column;gap:14px;overflow:auto;padding:3px 4px;min-width:0}
+.rook .disk .stat{font-size:30px;letter-spacing:-.05em;font-weight:510}
+.rook .disk .file{overflow-wrap:anywhere}
+.rook .disk .inspector .row{padding:6px 0;gap:6px}
+.rook .disk .inspector .grow{min-width:0}
+.rook .disk .inspector section{border-top:var(--line);padding-top:10px}
+.rook .disk .inspector .nav{padding:4px;width:100%;justify-content:space-between}
+.rook .disk .inspector .meterline{margin-top:auto}
+.rook .disk .metertrack{display:flex;height:8px;overflow:hidden;border-radius:var(--r);background:var(--edge);margin:10px 0}
+.rook .disk .metertrack span:first-child{background:var(--secondary)}
+.rook .disk .metertrack span+span{background:var(--primary)}
+.rook .disk .diskfoot{border-top:var(--line);padding-top:10px}
+.rook .disk dialog{background:var(--surface);border:var(--outline);border-radius:var(--lg);width:min(470px,90vw);padding:20px;color:var(--primary);max-height:82vh}
+.rook .disk dialog::backdrop{background:var(--veil)}
+.rook .disk .listmode{overflow:auto}
+.rook .disk .listmode .nav{width:100%;justify-content:space-between;text-align:left}
+.rook .disk .unit{font:12px var(--mono);white-space:nowrap}
+.rook .disk .dim{opacity:.28}
+.rook .disk .scale{background:var(--soft);padding:3px;border-radius:var(--r);gap:2px}
+.rook .disk .scale .btn{border:none;min-height:26px}
+.rook .disk .scale [aria-pressed=true]{background:var(--shade4)}
+.rook .disk .path{display:flex;align-items:center;gap:4px;flex:1;min-width:0;overflow:auto}
+.rook .disk .path button{white-space:nowrap;padding:4px}
+.rook .disk .filetype{font:11px var(--mono);text-transform:uppercase;color:var(--secondary);letter-spacing:.07em}
+@media(max-width:1100px){.rook .disk{padding:12px;gap:8px}.rook .disk .bodygrid{gap:8px;grid-template-columns:minmax(0,1fr) 198px}.rook .disk .inspector{gap:8px}.rook .disk .tilehead{padding:5px;font-size:12px;flex-wrap:wrap}.rook .disk .unit{font-size:11px}.rook .disk .leaf{padding:4px}.rook .disk .stat{font-size:24px}.rook .disk .btn{padding-inline:6px}}
+.rook .disk .tinylock{width:13px;height:13px;flex:none}
+.rook .disk .tilevalue{font:12px var(--mono);margin:0 7px 5px;white-space:nowrap}
+.rook .disk .controls{gap:7px}
+.rook .disk [data-note]:empty{display:none}
+.rook .disk [data-note]:not(:empty){padding:5px 9px;border:var(--outline);border-radius:6px}
+.rook .disk .tilehead{padding-bottom:1px}
+.rook .disk dialog [data-default]{background:white;color:black;font-weight:600}
+.rook .disk .leaf{pointer-events:none}
+.rook .disk .tilehead,.rook .disk .tilevalue{pointer-events:none}
+.rook .disk .controls label{display:flex;align-items:center;white-space:nowrap}
+.rook .disk .controls .searchbox{flex:1}
+.rook .disk .path .btn{border:none}
+.rook .disk .tile:focus-visible{outline-offset:-5px}
+.rook .disk .meterline{position:sticky;bottom:0;background:var(--canvas);padding-bottom:4px}
+.rook .disk .inspector small{display:block}
+.rook .disk .inspector .unit{font-size:11px}
+.rook .disk .inspector .nav{font-size:12px;min-height:27px}
+.rook .disk{flex:1;min-height:0}
+.rook .disk .leaf b{display:block}
+.rook .disk .tile .leaf .leaf{border-color:var(--edge)}
+.rook .disk .tile.mark{outline:2px solid white;outline-offset:-4px}
+@media(max-width:1050px){.rook .disk .controls label,.rook .disk select,.rook .disk .btn,.rook .disk small{font-size:12px}.rook .disk .controls .flex{gap:4px}.rook .disk .controls .searchbox{min-width:80px}.rook .disk .tilevalue{font-size:11px;margin:0 5px}.rook .disk .inspector .nav{font-size:11px}}
+
+.rook .disk .keys,.rook .disk .keyitem{display:flex;align-items:center;flex-wrap:wrap;gap:5px 14px}
+.rook .disk .keyitem{display:inline-flex;gap:6px;color:var(--secondary);font-size:12px;white-space:nowrap}
+.rook .disk .keyitem i{width:10px;height:10px;border-radius:2px;background:var(--swatch)}
+.rook .disk .tile{border-top:3px solid var(--stripe)}
+.rook .disk .leaf{box-shadow:inset 0 0 0 500px var(--tint)}
+.rook .disk .leaf.hatch,.rook .disk .hatch{background-image:repeating-linear-gradient(135deg,transparent 0 6px,#ffffff16 6px 7px)}
+.rook .disk .tile .leaf{border-color:#0007}
+.rook .disk .listmode .keyitem{margin-right:8px}
+@media(max-width:1100px){.rook .disk .keys{gap:3px 10px}.rook .disk .keyitem{font-size:11px}}
