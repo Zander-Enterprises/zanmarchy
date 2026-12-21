@@ -27,7 +27,7 @@ All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
 │   └── starship.toml   # Shell prompt
 ├── .local/bin/
 │   ├── default-app     # Sets/launches default apps, installs missing ones
-│   ├── apps-sync       # Records installed apps / makes a machine match them
+│   ├── apps-sync       # Records installed apps / installs the recorded ones a machine is missing
 │   ├── zans-skills     # Installs Zan's skills for Claude Code, Codex, Qwen Code
 │   ├── hypr-errors-ai  # Notifies on Hyprland config errors; click opens Claude Code to fix them
 │   ├── claude-keep-sessions  # Pins every Claude Code background session; --respawn restarts stopped ones
@@ -70,8 +70,8 @@ git clone --recurse-submodules ssh://git@ez-se-01.tail04fc49.ts.net:2222/zan/dot
 - turns on `login-guard` and links the agent rules
 - registers the wallpaper portal backend (reloads D-Bus, restarts xdg-desktop-portal)
 - applies the theme in `omarchy/theme` and the first image in `omarchy/backgrounds/<theme>/`
-- runs `apps-sync apply`: installs the recorded apps and removes the ones not
-  listed (asks first), then `mise install`
+- runs `apps-sync apply`: installs the recorded apps that are missing (asks
+  first, removes nothing), then `mise install`
 - keeps Claude Code background sessions until `claude rm`: enables the
   `claude-supervisor` service (takes over on next boot) and the
   `claude-keep-sessions` timer, enables linger, and sets `cleanupPeriodDays`
@@ -160,8 +160,8 @@ sends one notification if any defaults are missing.
 
 ## Installed Apps
 
-`apps/` records every app on the machine so another machine can be made to match
-it, including dropping the Omarchy defaults that were uninstalled here:
+`apps/` records every app on the machine so another machine can install the ones
+it is missing. Omarchy defaults that were uninstalled here stay on the other machine:
 
 - `apps/packages` — explicitly installed repo packages
 - `apps/aur` — explicitly installed AUR packages
@@ -169,15 +169,18 @@ it, including dropping the Omarchy defaults that were uninstalled here:
   `Claude Code.desktop` opens the CLI in a terminal in `~/Work`; it's named so
   searching "claude" lists it before `Claude Web` (equal matches sort by name)
 - `apps/ignore` — kernel, driver, firmware and bootloader patterns; these depend
-  on the hardware and are never recorded, installed or removed
+  on the hardware and are never recorded or installed
 
 Commands:
 
-- `apps-sync` — show what `apply` would install and remove
+- `apps-sync` — show what `apply` would install
 - `apps-sync save` — record this machine's apps (then commit and push)
-- `apps-sync apply` — install what's missing, uninstall unlisted packages and
-  delete unlisted web apps/TUIs. Asks once first. Unlisted packages that a listed
-  app still depends on are kept as dependencies.
+- `apps-sync apply` — install what's missing. Asks once first. Never removes
+  anything: uninstall an app you no longer want yourself. Launchers and icons already
+  there are kept as they are, even if the list has a different version.
+
+`apps-sync` and `apply` stop with an error if a list is missing or empty, so `save`
+stops too, keeping the old lists, on a machine with no AUR packages or no web apps/TUIs.
 
 After installing or removing apps, run `apps-sync save` and commit. On the other
 machine, `git pull` then `apps-sync apply` (or re-run `install.sh`).

@@ -1,4 +1,4 @@
-# Hardware-specific packages: apps-sync never records, installs or removes these,
+# Hardware-specific packages: apps-sync never records or installs these,
 # so each machine keeps the kernel, drivers and firmware Omarchy picked for it.
 # Shell glob patterns, one per line.
 

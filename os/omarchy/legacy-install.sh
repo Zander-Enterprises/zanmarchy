@@ -135,8 +135,8 @@ hyprctl reload >/dev/null && hyprctl configerrors
 # initramfs the first time; sudo asks). hooks/post-update.d keeps it after updates.
 boot-branding || echo "Skipped applying the ZANDER OS boot logo"
 
-# Match the apps recorded in apps/: install what's missing, remove what isn't
-# listed (asks first). Then the CLI tools pinned in mise/config.toml.
+# Match the apps recorded in apps/: install what's missing (asks first,
+# removes nothing). Then the CLI tools pinned in mise/config.toml.
 apps-sync apply || echo "Skipped syncing apps"
 mise install || echo "Skipped installing mise tools"
 
