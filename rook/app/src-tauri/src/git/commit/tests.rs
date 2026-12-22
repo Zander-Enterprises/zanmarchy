@@ -303,7 +303,14 @@ fn a_failing_hook_returns_its_output_and_changes_nothing() {
     let refused = commit(&r.reader(), &seen, &typed, Some(&mut progress));
     let output = "first line\n\n  Permission denied (publickey).\nlast line\n";
     assert_eq!(refused, Err(CommitError::Failed(output.into())));
-    assert!(refused.unwrap_err().to_string().ends_with(output));
+    let told = refused.unwrap_err().to_string();
+    assert!(told.starts_with("The commit was not made"), "{told}");
+    // The page shows the first line as Rook's words, the rest as the hook's.
+    assert_eq!(
+        told.split_once('\n').map(|(_, rest)| rest),
+        Some(output),
+        "{told}"
+    );
     assert_eq!(lines.last().map(String::as_str), Some("last line"));
     let after = (head(&r), r.git_folder().remove(&r.repo.join(".git/index")));
     assert_eq!(after, before);
@@ -588,6 +595,22 @@ fn a_stop_that_leaves_doubt_says_so() {
     assert!(shown.contains("could not tell"), "{shown}");
 }
 
+/// "Not made" is only said when it is known.
+#[test]
+fn a_failure_after_which_the_last_commit_is_unreadable_says_so() {
+    let r = staged("fail-unsure");
+    hook(&r, "pre-commit", "echo no >&2\nexit 1");
+    let git = r.git_after("case \"$*\" in *'HEAD^{tree}') echo unreadable >&2; exit 1;; esac");
+    let reader = Reader::new(&git, &r.repo);
+    let seen = ready(&reader);
+    let refused = commit(&reader, &seen, &message("title", ""), None).unwrap_err();
+    assert!(matches!(refused, CommitError::Unsure(_)), "{refused:?}");
+    let shown = refused.to_string();
+    assert!(shown.contains("could not tell"), "{shown}");
+    // With what the hook wrote.
+    assert!(shown.ends_with("no"), "{shown}");
+}
+
 #[test]
 fn endless_output_is_cut_in_the_middle() {
     let r = staged("hook-floods");
@@ -602,6 +625,52 @@ fn endless_output_is_cut_in_the_middle() {
     assert!(output.len() < 1_100_000, "{}", output.len());
     assert!(output.starts_with("first\n") && output.ends_with("\nlast\n"));
     assert!(output.contains("left out the middle"));
+}
+
+/// The start of the address goes with what is left out, and without it nothing
+/// tells that the rest holds a token.
+#[test]
+fn a_cut_inside_an_address_shows_no_part_of_its_token() {
+    let r = staged("hook-floods-address");
+    hook(
+        &r,
+        "pre-commit",
+        "echo first >&2\n{ printf 'https://me:'; head -c 3000000 /dev/zero | tr '\\0' x\n\
+         echo 's3cret@example.com/r end'; echo last; } >&2\nexit 1",
+    );
+    let seen = ready(&r.reader());
+    let mut lines = Vec::new();
+    let mut progress = |line: &str| lines.push(line.to_string());
+    let title = message("title", "");
+    let refused = commit(&r.reader(), &seen, &title, Some(&mut progress));
+    let Err(CommitError::Failed(output)) = refused else {
+        panic!("the hook did not stop it");
+    };
+    assert!(!output.contains("s3cret"), "{}", output.len());
+    assert!(output.starts_with("first\n") && output.ends_with(" end\nlast\n"));
+    // Not `assert_eq!`, which would print megabytes.
+    assert!(lines == ["first", "last"], "{} lines", lines.len());
+}
+
+#[test]
+fn a_stopped_first_commit_is_known_not_to_be_made() {
+    let r = TestRepo::new("stop-first");
+    r.write("f", "1\n");
+    r.git(&["add", "f"]);
+    hook(&r, "pre-commit", "echo checking >&2\nexec sleep 60");
+    let cancel = Cancel::new();
+    let reader = r.reader().cancel(&cancel);
+    let seen = ready(&reader);
+    let mut progress = |line: &str| {
+        if line == "checking" {
+            cancel.cancel();
+        }
+    };
+    let title = message("title", "");
+    let refused = commit(&reader, &seen, &title, Some(&mut progress));
+    assert_eq!(refused, Err(stopped(GitError::Cancelled, "checking\n")));
+    assert_eq!(r.reader().head(), Ok(None));
+    assert_eq!(left_behind(&r), Vec::<PathBuf>::new());
 }
 
 /// A `gpg` that notes how it is called, then does `body`.

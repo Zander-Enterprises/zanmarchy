@@ -75,12 +75,12 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(kind: ProblemKind, message: impl Into<String>) -> Problem {
+    pub(super) fn new(kind: ProblemKind, message: impl Into<String>) -> Problem {
         let message = message.into();
         Problem { kind, message }
     }
 
-    fn other(message: impl ToString) -> Problem {
+    pub(super) fn other(message: impl ToString) -> Problem {
         Problem::new(ProblemKind::Other, message.to_string())
     }
 }
@@ -169,7 +169,7 @@ pub struct ScreenView {
 }
 
 impl Desk {
-    fn new(open: impl Fn() -> Result<Tools, Problem> + Send + Sync + 'static) -> Desk {
+    pub(super) fn new(open: impl Fn() -> Result<Tools, Problem> + Send + Sync + 'static) -> Desk {
         Desk {
             open: Box::new(open),
             tools: Mutex::new(None),
@@ -310,7 +310,7 @@ impl Tools {
     }
 }
 
-fn id_of(repo: &Path) -> String {
+pub(super) fn id_of(repo: &Path) -> String {
     hex(repo.as_os_str().as_bytes())
 }
 
@@ -384,7 +384,7 @@ pub fn plugin<R: tauri::Runtime>() -> TauriPlugin<R> {
     plugin_with(Desk::new(Tools::open_default))
 }
 
-fn plugin_with<R: tauri::Runtime>(desk: Desk) -> TauriPlugin<R> {
+pub(super) fn plugin_with<R: tauri::Runtime>(desk: Desk) -> TauriPlugin<R> {
     tauri::plugin::Builder::new("rook-git")
         .setup(|app, _| {
             app.manage(Arc::new(desk));
@@ -446,7 +446,7 @@ pub async fn git_confirm_github_only(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
@@ -520,7 +520,7 @@ esac"#
         }
     }
 
-    fn tools(root: &Path, git: &Arc<Git>) -> Tools {
+    pub(in crate::git) fn tools(root: &Path, git: &Arc<Git>) -> Tools {
         let rule = Rule::open(remember::path(&root.join("data")));
         Tools::new(Arc::clone(git), rule, root.join("home"))
     }

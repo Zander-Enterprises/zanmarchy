@@ -7,7 +7,7 @@ use std::fmt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::read::{Name, Reader, Stamp, odd, text};
 use super::run::{Args, GitError};
@@ -16,7 +16,7 @@ use super::run::{Args, GitError};
 pub const CHANGE_LIMIT: usize = 10_000;
 
 /// Which changes of a file: last commit to index, or index to working folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Area {
     Staged,

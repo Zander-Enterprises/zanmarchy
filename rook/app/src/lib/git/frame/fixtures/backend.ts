@@ -69,11 +69,16 @@ export class GitBackend {
 
   constructor(view: ScreenView) {
     this.replies.git_look = () => view;
-    mockIPC((command, args) => {
-      const given = (args ?? {}) as Record<string, unknown>;
-      this.calls.push({ command, args: given });
-      return this.replies[command]?.(given);
-    });
+    // The Changes view goes on waiting, unless a test is about it.
+    this.replies.git_changes_look = () => new Promise(() => {});
+    mockIPC(
+      (command, args) => {
+        const given = (args ?? {}) as Record<string, unknown>;
+        this.calls.push({ command, args: given });
+        return this.replies[command]?.(given);
+      },
+      { shouldMockEvents: true },
+    );
   }
 
   count(command: string): number {

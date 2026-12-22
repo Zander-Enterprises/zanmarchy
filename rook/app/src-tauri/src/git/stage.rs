@@ -1,7 +1,7 @@
 //! Stages and unstages whole files, hunks and single lines. Only the index
 //! changes, never a working file. The rules are in docs/rook-git.md.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::diff::FileDiff;
@@ -11,8 +11,9 @@ use super::lines::{
 };
 use super::patch::{Hunk, Line, whole_file};
 use super::read::{NO_FILE, Name, Reader, Record, SUBMODULE, index_entries, odd, text};
+use super::replace::is_leftover;
 use super::run::{Args, GitError};
-use super::status::{Area, Kind};
+use super::status::{Area, Change, Kind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageError {
@@ -108,6 +109,93 @@ pub fn carry_over(reader: &Reader<'_>, seen: &FileDiff, pick: Pick<'_>) -> Resul
     Ok(index.keep()?)
 }
 
+/// Why this diff can't be staged as a whole, as far as it says so itself.
+pub fn no_file(seen: &FileDiff) -> Option<StageError> {
+    if seen.change.conflict.is_some() {
+        return Some(StageError::Cannot(Why::Conflicted));
+    }
+    // A new commit of a submodule that is recorded already is fine.
+    let is_submodule = |mode: &Option<String>| mode.as_deref() == Some(SUBMODULE);
+    let is_new = is_submodule(&seen.new_mode) && !is_submodule(&seen.old_mode);
+    (seen.area == Area::Unstaged && is_new).then_some(StageError::Cannot(Why::NestedRepository))
+}
+
+/// Why no hunk or line of this diff can be picked, as far as it says so itself.
+pub fn no_lines(seen: &FileDiff) -> Option<StageError> {
+    if seen.change.conflict.is_some() {
+        return Some(StageError::Cannot(Why::Conflicted));
+    }
+    if is_kind_changed(seen) {
+        return Some(NoPick::KindChanged.into());
+    }
+    if let Err(why) = shown(seen) {
+        return Some(why.into());
+    }
+    let is_renamed = seen.area == Area::Unstaged && seen.from.is_some();
+    is_renamed.then_some(NoPick::Renamed.into())
+}
+
+/// How many names one call of Git gets, since it can't take any number.
+const NAMES_AT_ONCE: usize = 200;
+
+/// Stages all of `seen`, the files the owner was shown, as they are now. It
+/// returns those it left out: files in conflict, repositories of their own, and
+/// files that a Rook which was killed left. Any other file stays unstaged too.
+///
+/// `open` is what the owner was shown line by line: nothing is staged if that
+/// file isn't the same any more. Of the others they saw only the names.
+pub fn stage_all(
+    reader: &Reader<'_>,
+    seen: &[Change],
+    open: &[FileDiff],
+) -> Result<Vec<Name>, StageError> {
+    let index = PrivateIndex::take(reader)?;
+    let status = reader.status()?;
+    let now: HashMap<&Name, &Change> = status.changes.iter().map(|c| (&c.path, c)).collect();
+    let mut shown = seen.iter().chain(open.iter().map(|diff| &diff.change));
+    if shown.any(|change| now.get(&change.path) != Some(&change)) {
+        return Err(StageError::Stale);
+    }
+    for diff in open {
+        as_seen(reader, diff)?;
+    }
+    let (mut left_out, mut gone, mut there) = (Vec::new(), Vec::new(), Vec::new());
+    for change in seen {
+        // Git ends the name of an untracked repository with a `/`. The other
+        // case took the place of a file.
+        let is_repository = change.path.bytes().ends_with(b"/")
+            || change.submodule && change.unstaged == Some(Kind::TypeChanged);
+        if change.conflict.is_some() || is_repository || is_leftover(&change.path) {
+            left_out.push(change.path.clone());
+            continue;
+        }
+        match change.unstaged {
+            None => {}
+            Some(Kind::Deleted) => gone.push(&change.path),
+            Some(Kind::Renamed) => {
+                gone.extend(&change.from);
+                there.push(&change.path);
+            }
+            Some(_) => there.push(&change.path),
+        }
+    }
+    // First those that are gone: a folder may have taken a file's place.
+    for names in gone.chunks(NAMES_AT_ONCE) {
+        let args = Args::new("update-index").opt("--force-remove");
+        index.change(&names.iter().fold(args, |args, name| args.path(name)))?;
+    }
+    for names in there.chunks(NAMES_AT_ONCE) {
+        let args = Args::new("update-index").opt("--add").opt("--remove");
+        index.change(&names.iter().fold(args, |args, name| args.path(name)))?;
+    }
+    // Nothing locks the working files: see `carry_over`.
+    for diff in open {
+        as_seen(reader, diff)?;
+    }
+    index.keep()?;
+    Ok(left_out)
+}
+
 /// Git's record of the change, if it is still the one that was seen.
 fn as_seen(reader: &Reader<'_>, seen: &FileDiff) -> Result<Option<Record>, StageError> {
     match reader.fingerprinted(&seen.change, seen.area)? {
@@ -119,10 +207,8 @@ fn as_seen(reader: &Reader<'_>, seen: &FileDiff) -> Result<Option<Record>, Stage
 /// `update-index` takes exactly the named file. `add` and `reset` would also
 /// take the files of a folder that has the same name.
 fn stage_file(index: &PrivateIndex, seen: &FileDiff) -> Result<(), StageError> {
-    // A new commit of a submodule that is recorded already is fine.
-    let is_submodule = |mode: &Option<String>| mode.as_deref() == Some(SUBMODULE);
-    if is_submodule(&seen.new_mode) && !is_submodule(&seen.old_mode) {
-        return cannot(Why::NestedRepository);
+    if let Some(why) = no_file(seen) {
+        return Err(why);
     }
     if let (Some(Kind::Renamed), Some(from)) = (seen.change.unstaged, &seen.change.from) {
         forget(index, from)?;
@@ -160,8 +246,8 @@ fn change_lines(
     record: Option<Record>,
     pick: Pick<'_>,
 ) -> Result<(), StageError> {
-    if is_kind_changed(seen) {
-        return Err(NoPick::KindChanged.into());
+    if let Some(why) = no_lines(seen) {
+        return Err(why);
     }
     match shown(seen)? {
         Shown::Hunks(hunks) => {
@@ -184,9 +270,6 @@ fn tracked_lines(
     pick: Pick<'_>,
 ) -> Result<(), StageError> {
     let area = seen.area;
-    if area == Area::Unstaged && record.from.is_some() {
-        return Err(NoPick::Renamed.into());
-    }
     let all = changes(hunks);
     let picked = picked(&all, pick)?;
     let old = content(reader, &record.old_mode, &record.old_id)?;

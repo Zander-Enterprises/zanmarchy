@@ -552,6 +552,125 @@ fn staging_runs_only_the_hook_for_a_changed_index() {
 }
 
 #[test]
+fn stage_all_takes_every_kind_of_change_and_leaves_out_what_it_must() {
+    let r = TestRepo::new("stage-all");
+    let text = "1\n2\n3\n4\n5\n6\n";
+    for name in ["edited", "gone", "partly", "becomes-folder", "old"] {
+        r.write(name, format!("{name}\n{text}"));
+    }
+    r.commit_all();
+    r.write("edited", "new\n");
+    fs::remove_file(r.repo.join("gone")).unwrap();
+    r.write("partly", "one\n");
+    r.git(&["add", "partly"]);
+    r.write("partly", "two\n");
+    fs::remove_file(r.repo.join("becomes-folder")).unwrap();
+    r.write("becomes-folder/inner", "in\n");
+    fs::rename(r.repo.join("old"), r.repo.join("moved")).unwrap();
+    r.git(&["add", "--intent-to-add", "moved"]);
+    r.write("-n", "odd name\n");
+    r.write("folder/.rook-discard-0a", "the owner's old file\n");
+    r.nested("nested");
+
+    let mut left_out = stage_all(&r.reader(), &r.status().changes, &[]).unwrap();
+    left_out.sort();
+    let expected = [&b"folder/.rook-discard-0a"[..], b"nested/"];
+    assert_eq!(left_out, expected.map(Name::new));
+    let moved = format!("old\n{text}");
+    let content = [
+        ("-n", "odd name\n"),
+        ("becomes-folder/inner", "in\n"),
+        ("edited", "new\n"),
+        ("moved", moved.as_str()),
+        ("partly", "two\n"),
+    ];
+    let staged = index(&r).into_iter().map(|(_, name, text)| (name, text));
+    let expected = content.map(|(name, text)| (name.to_string(), text.to_string()));
+    assert_eq!(staged.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn stage_all_takes_no_file_that_was_not_shown_and_none_in_conflict() {
+    let r = TestRepo::new("stage-all-seen");
+    r.write("f", "1\n");
+    r.commit_all();
+    r.write("f", "2\n");
+    let shown = r.status().changes;
+    r.write("appeared", "secret\n");
+    assert_eq!(stage_all(&r.reader(), &shown, &[]), Ok(Vec::new()));
+    assert_eq!(in_index(&r, "f").unwrap(), "2\n");
+    assert_eq!(in_index(&r, "appeared"), None);
+
+    // One of those shown is another change now.
+    r.write("f", "3\n");
+    let shown = r.status().changes;
+    fs::remove_file(r.repo.join("f")).unwrap();
+    let before = state(&r);
+    let refused = stage_all(&r.reader(), &shown, &[]);
+    assert_eq!(refused, Err(StageError::Stale));
+    assert_eq!(state(&r), before);
+
+    let r = TestRepo::new("stage-all-conflict");
+    r.write("f", "1\n");
+    r.commit_all();
+    r.git(&["switch", "--quiet", "--create=other"]);
+    r.write("f", "theirs\n");
+    r.commit_all();
+    r.git(&["switch", "--quiet", "main"]);
+    r.write("f", "ours\n");
+    r.commit_all();
+    r.try_git(&["merge", "other"]).unwrap_err();
+    // An open file that is left out holds nothing up, as long as it is the same.
+    let open = [seen(&r, b"f", Area::Unstaged)];
+    let left_out = stage_all(&r.reader(), &r.status().changes, &open).unwrap();
+    assert_eq!(left_out, [Name::new(b"f")]);
+    assert!(r.change("f").conflict.is_some());
+}
+
+#[test]
+fn stage_all_leaves_out_a_repository_in_the_place_of_a_file() {
+    let r = TestRepo::new("stage-all-in-place");
+    r.write("place", "1\n");
+    r.write("f", "1\n");
+    r.commit_all();
+    fs::remove_file(r.repo.join("place")).unwrap();
+    r.nested("place");
+    r.write("f", "2\n");
+    let change = r.change("place");
+    assert!(change.submodule && change.unstaged == Some(Kind::TypeChanged));
+    let left_out = stage_all(&r.reader(), &r.status().changes, &[]).unwrap();
+    assert_eq!(left_out, [Name::new(b"place")]);
+    assert_eq!(in_index(&r, "place").unwrap(), "1\n");
+    assert_eq!(in_index(&r, "f").unwrap(), "2\n");
+}
+
+/// What the screen is told before a click is what a click would answer.
+#[test]
+fn a_diff_says_itself_why_it_can_not_be_picked_from() {
+    let r = TestRepo::new("says-why");
+    r.write("mode", "1\n");
+    r.commit_all();
+    fs::set_permissions(r.repo.join("mode"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("mode", r.repo.join("link")).unwrap();
+    r.nested("nested");
+    r.write("f", "a\n");
+    let lines = |why: NoPick| Some(StageError::Cannot(Why::Lines(why)));
+    let nested = Some(StageError::Cannot(Why::NestedRepository));
+    let cases = [
+        ("mode", None, lines(NoPick::NoLines)),
+        ("link", None, lines(NoPick::KindChanged)),
+        ("nested/", nested, lines(NoPick::NoLines)),
+        ("f", None, None),
+    ];
+    for (name, file, lines) in cases {
+        let diff = seen(&r, name.as_bytes(), Area::Unstaged);
+        assert_eq!((no_file(&diff), no_lines(&diff)), (file, lines), "{name}");
+        let staged = carry_over(&r.reader(), &diff, Pick::File);
+        assert_eq!(staged.err(), no_file(&diff), "{name}");
+    }
+}
+
+#[test]
 fn a_changed_mode_is_not_staged_with_a_line() {
     let r = TestRepo::new("mode-and-line");
     r.write("f", "a\n");
@@ -779,6 +898,9 @@ fn a_file_changed_while_git_reads_it_is_not_staged() {
         );
         assert!(is_refused, "{name}: {refused:?}");
     }
+    let open = [seen(&r, b"f", Area::Unstaged)];
+    let refused = stage_all(&reader, &r.status().changes, &open);
+    assert_eq!(refused, Err(StageError::Stale));
     assert_eq!(state(&r), before);
 }
 

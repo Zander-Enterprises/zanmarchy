@@ -24,7 +24,11 @@ The composer's row ends with Stop, while an answer is written, and Send.
 | Composer | Enter sends, Shift+Enter makes a new line. Enter that ends an input method's word doesn't send, and Enter held down sends once. While nothing can be sent, Enter does nothing and the text stays; the hint under the box, read out with it, says why. After text from `rook --ask` came, Enter doesn't send until you press Send or empty the box, and Send does nothing for the first second. Both do nothing for a second after another session came on the screen, if the box holds text or you were typing; if you type on, until you pause for a second. |
 | List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions |
 | Git page | Host: the keys of a native select. Repository: Enter or Space opens the list, typing in its search narrows it, Tab goes to the repositories, Enter or Space chooses one |
-| Escape | In the folder choice of a new session or a relink, the Git page's repository list and its GitHub-only question: closes it and changes nothing. Elsewhere it does nothing |
+| Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Right to the file's Stage or Unstage button and Left back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
+| The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
+| Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
+| Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
+| Escape | In the folder choice of a new session or a relink, the Git page's repository list and its GitHub-only question: closes it and changes nothing. In a diff it takes away the marks. Elsewhere it does nothing |
 
 ## Where focus goes
 
@@ -51,6 +55,14 @@ The composer's row ends with Stop, while an answer is written, and Send.
 - **Try again on the Git page:** stays, or moves to the host switcher if the button
   goes away.
 - **The GitHub-only question:** to Cancel, and back to what opened it.
+- **Opening a changed file:** stays in the list.
+- **Staging or unstaging lines or a part:** to the changed line that is now in the
+  place of the one that had the focus. If there is none, to that side of the diff, or
+  to the view if the side has gone.
+- **Staging a file from the list:** stays on its button.
+- **Commit, Stop and I have looked:** to the title, because the button is turned off or
+  goes away.
+- **Show more files, and Show more lines:** to the first one that was added.
 
 ## What a screen reader is told
 
@@ -60,7 +72,12 @@ with broad access, and whether it is answering. An answer's text isn't read out 
 is in the conversation to be read.
 
 On the Git page: the chosen repository and host after each change, how many
-repositories a search leaves, and what is wrong with a host.
+repositories a search leaves, and what is wrong with a host. In its Changes view: what
+was staged, that a file is open, changed or has no changes any more, why something was
+refused, that something else changed what is staged, that a commit runs or stops, and
+what became of it. Title, description and Commit are read out with the reason why Commit
+is off, and Commit with what goes into it. Of what a failed hook
+wrote only the first line is read out; the rest is a stop of its own.
 
 ## Motion
 

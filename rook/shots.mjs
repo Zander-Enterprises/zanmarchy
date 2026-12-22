@@ -146,10 +146,140 @@ const git = {
   },
   "?git-origin": { repositories: [fromGitHub], forgejo: { reached: true, problem: null }, last },
 };
+// The same page with other changes: see `looks`.
+for (const state of ["?git-conflict", "?git-elsewhere", "?git-many"]) git[state] = git["?git"];
 for (const state of Object.keys(git)) views[state] = view;
+// Its Changes view: files in every state, and the two sides of some of them.
+const named = (shown) => ({ shown, id: shown });
+const change = (name, staged, unstaged, more = {}) => ({
+  path: named(name),
+  from: null,
+  staged,
+  unstaged,
+  conflict: null,
+  submodule: false,
+  ...more,
+});
+const person = { name: "Robin Example", email: "robin@example.com" };
+const changesLook = {
+  number: 1,
+  status: {
+    branch: named("main"),
+    commit: "c0ffee",
+    upstream: null,
+    operation: null,
+    total: 5,
+    changes: [
+      change("README.md", "modified", null),
+      change("assets/moon.bin", null, "modified"),
+      change("src/orbit.ts", "modified", "modified"),
+      change("src/tides.ts", "renamed", null, { from: named("src/waves.ts") }),
+      change("src/very/long/folder/names/that/go/on/and/on/until/they/no/longer/fit/in/one/line/crater.ts", null, "untracked"),
+    ],
+  },
+  to_commit: { branch: named("main"), commit: "c0ffee", files: 4, author: person, committer: person, staged: "1" },
+  refused: null,
+  on_default_branch: true,
+};
+// With a file in conflict, the backend lets nothing be committed.
+const conflictLook = {
+  ...changesLook,
+  status: {
+    ...changesLook.status,
+    operation: "merge",
+    total: 6,
+    changes: [...changesLook.status.changes, change("notes/ideas.txt", null, null, { conflict: "both_modified" })],
+  },
+  to_commit: null,
+  refused: "A merge is half finished here: finish or stop it first.",
+};
+// More files than are shown at first, 5 of them with "docs" in their name.
+const manyChanges = Array.from({ length: 300 }, (_, at) => change(`${at < 5 ? "docs" : "src"}/page-${at}.md`, null, "modified"));
+const manyLook = {
+  ...changesLook,
+  status: { ...changesLook.status, total: manyChanges.length, changes: manyChanges },
+  to_commit: { ...changesLook.to_commit, files: 0 },
+};
+/** What each look of a state gets. Its last one is for all that follow. */
+const looks = {
+  "?git-many": [manyLook],
+  "?git": [changesLook],
+  "?git-conflict": [conflictLook],
+  "?git-elsewhere": [changesLook, { ...changesLook, number: 2, to_commit: { ...changesLook.to_commit, staged: "2" } }],
+};
+/** A part of a diff from texts such as "+new", "-old" and " same". */
+const part = (start, texts) => {
+  let [old, now] = [start - 1, start - 1];
+  const lines = texts.map((text) => {
+    const kind = { "+": "added", "-": "removed" }[text[0]] ?? "context";
+    if (kind !== "added") old++;
+    if (kind !== "removed") now++;
+    const numbers = { old: kind === "added" ? null : old, new: kind === "removed" ? null : now };
+    return { kind, ...numbers, text: text.slice(1), windows_ending: false, no_newline: false };
+  });
+  return { old_start: start, old_lines: old - start + 1, new_start: start, new_lines: now - start + 1, lines, cut: false };
+};
+const side = (name, area, content, no_lines = null) => ({
+  path: named(name),
+  from: null,
+  area,
+  old_mode: "100644",
+  new_mode: "100644",
+  content,
+  no_file: null,
+  no_lines,
+});
+const text = (...hunks) => ({ kind: "text", hunks, cut: false });
+const orbit = [
+  part(3, [
+    " export function orbit(moon: Moon): Path {",
+    "-  const speed = moon.speed;",
+    "+  const speed = moon.speed * TIDE;",
+    "+  if (speed === 0) return [];",
+    "   return pathOf(moon, speed);",
+    " }",
+  ]),
+  part(40, [" // The far side", "-// is dark.", `+// ${"is only dark half of the time, ".repeat(6)}as the near side is.`]),
+];
+const changedFiles = {
+  "src/orbit.ts": {
+    unstaged: side("src/orbit.ts", "unstaged", text(...orbit)),
+    staged: side("src/orbit.ts", "staged", text(part(1, ['+import { TIDE } from "./tides";', " "]))),
+  },
+  "assets/moon.bin": {
+    unstaged: side("assets/moon.bin", "unstaged", { kind: "binary", old: 2048, new: 4096 }, "This change has no lines to choose from."),
+    staged: null,
+  },
+};
+const refusal = {
+  kind: "other",
+  message: "This file has changed since it was shown, so nothing was done: look at it again.",
+};
+const hookFailure = {
+  kind: "other",
+  message: `The commit was not made: a hook or Git stopped it. A hook is a program, often a check, that this repository runs at every commit. Your message is kept. Fix what is said below, stage it again, and commit.
+Checking 4 files…
+src/orbit.ts:5: TIDE is not used
+src/tides.ts:12: a line is longer than 100 characters
+2 problems found
+`,
+};
 const bridge = `const views = ${JSON.stringify(views)};
 const git = ${JSON.stringify(git)};
-window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command) => {
+const changedFiles = ${JSON.stringify(changedFiles)};
+const looks = ${JSON.stringify(looks)}[location.search] ?? [];
+window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command, args) => {
+  if (command === "plugin:event|unlisten") return null;
+  if (command === "git_changes_open") return 1;
+  if (command === "git_changes_look" && looks.length > 0) return looks.length > 1 ? looks.shift() : looks[0];
+  if (command === "git_changes_stage") throw ${JSON.stringify(refusal)};
+  if (command === "git_commit") throw ${JSON.stringify(hookFailure)};
+  if (command === "git_changes_refresh" || command === "git_changes_close") return null;
+  if (command === "git_changes_file" && changedFiles[args.file]) {
+    const change = { path: { shown: args.file, id: args.file }, from: null, staged: null, unstaged: null, conflict: null, submodule: false };
+    return { number: 1, change, ...changedFiles[args.file] };
+  }
   if (command === "session_list" && views[location.search]) {
     return ${JSON.stringify(sessions)}.map((entry) => entry.session === 1 ? { ...entry, folder: views[location.search].folder } : entry);
   }
@@ -246,11 +376,13 @@ await call("Runtime.enable");
 
 /**
  * Opens a page at a window size, clicks the button named `click` (or several, in
- * order) and chooses `choose` in the first select, if they are given, presses Tab
- * `tabs` times, types `typed` in the text box with an Enter after it, if there is
- * any, scrolls the content to `top`, if it is given, and saves a picture.
+ * order), then the first element of each CSS selector in `press`, searches the
+ * changed files for `search`, commits with the title `commit`, and chooses `choose` in the first select, if they are given,
+ * presses Tab `tabs` times, types `typed` in the text box with an Enter after it,
+ * if there is any, scrolls the content to `top`, if it is given, and saves a picture.
  */
-async function shot(name, path, width, height, { click = "", choose = "", tabs = 0, typed = "", top } = {}) {
+async function shot(name, path, width, height, options = {}) {
+  const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top } = options;
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   // Through about:blank, so a change of #frame alone still loads the page.
@@ -260,6 +392,21 @@ async function shot(name, path, width, height, { click = "", choose = "", tabs =
   await evaluate("document.fonts.ready.then(() => true)");
   for (const label of [click].flat().filter(Boolean)) {
     await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
+    await pause(200);
+  }
+  for (const selector of press) {
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await pause(200);
+  }
+  if (search) {
+    await evaluate(`document.querySelector("[aria-label='Changed files'] input").focus()`);
+    await call("Input.insertText", { text: search });
+    await pause(200);
+  }
+  if (commit) {
+    await evaluate(`document.querySelector("[aria-label=Commit] input").focus()`);
+    await call("Input.insertText", { text: commit });
+    await evaluate(`document.querySelector("[aria-label=Commit] button").click()`);
     await pause(200);
   }
   if (choose) {
@@ -324,6 +471,27 @@ try {
   await shot("app-600-git-list", "/?git", 600, 700, { click: ["Git", "Repository: moonseed"] });
   await shot("app-1000-git-unreached", "/?git-unreached", 1000, 700, { click: "Git" });
   await shot("app-1000-git-origin", "/?git-origin", 1000, 700, { click: "Git" });
+  // The third file is partly staged, the second is binary.
+  const fileAt = (place) => `[aria-label="Changed files"] li:nth-child(${place}) button`;
+  const partly = [fileAt(3), "[data-line]"];
+  const split = [...partly, "input[type=checkbox]"];
+  await shot("app-1000-git-changes", "/?git", 1000, 900, { click: "Git", top: 300 });
+  await shot("app-1000-git-changes-conflict", "/?git-conflict", 1000, 900, { click: "Git", top: 300 });
+  await shot("app-1000-git-changes-opened", "/?git", 1000, 900, { click: "Git", press: [fileAt(3)], top: 300 });
+  await shot("app-1000-git-changes-lines", "/?git", 1000, 900, { click: "Git", press: partly, top: 700 });
+  await shot("app-1440-git-changes-split", "/?git", 1440, 900, { click: "Git", press: split, top: 600 });
+  await shot("app-600-git-changes-split", "/?git", 600, 700, { click: "Git", press: split, top: 900 });
+  await shot("app-1000-git-changes-binary", "/?git", 1000, 900, { click: "Git", press: [fileAt(2)], top: 700 });
+  await shot("app-1000-git-changes-many", "/?git-many", 1000, 900, { click: "Git", top: 200 });
+  await shot("app-1000-git-changes-search", "/?git-many", 1000, 900, { click: "Git", search: "docs", top: 200 });
+  // Marks a line, and then opens another file.
+  await shot("app-1000-git-changes-unmarked", "/?git", 1000, 900, { click: "Git", press: [...partly, fileAt(2)], top: 300 });
+  // The stand-in refuses to stage, and its hook stops every commit.
+  const stage = [fileAt(3), "[data-side=unstaged] button"];
+  await shot("app-1000-git-changes-refused", "/?git", 1000, 900, { click: "Git", press: stage, top: 700 });
+  // Something else staged before the button was pressed.
+  await shot("app-1000-git-changes-elsewhere", "/?git-elsewhere", 1000, 900, { click: "Git", press: stage, top: 1100 });
+  await shot("app-1000-git-commit-failed", "/?git", 1000, 900, { click: "Git", commit: "Counts the tide", top: 700 });
   await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
   // The stand-in knows no chat_send, so this fails.

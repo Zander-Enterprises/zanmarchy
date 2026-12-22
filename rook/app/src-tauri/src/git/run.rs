@@ -1383,6 +1383,8 @@ fn supervise(
     let started = Instant::now();
     let mut stderr_text = Vec::new();
     let mut pending = Vec::new();
+    // Whether a word or a line was cut off, and its rest is still to come.
+    let (mut skips_word, mut skips_line) = (false, false);
     let mut ended_at: Option<Instant> = None;
     let mut status = None;
     let mut stopped: Option<(GitError, Instant)> = None;
@@ -1397,18 +1399,19 @@ fn supervise(
     loop {
         match err_rx.recv_timeout(TICK) {
             Ok(bytes) => {
-                stderr_text.extend_from_slice(&bytes);
-                pending.extend_from_slice(&bytes);
+                stderr_text.extend_from_slice(after_cut(&bytes, &mut skips_word, is_space));
+                pending.extend_from_slice(after_cut(&bytes, &mut skips_line, ends_line));
                 // Only a new line break can finish a line. Searching all of a
                 // very long line again for each chunk would fall behind Git.
-                if bytes.iter().any(|b| matches!(b, b'\n' | b'\r')) {
+                if bytes.iter().any(|&b| ends_line(b)) {
                     report_lines(&mut pending, &mut options.progress, false);
                 }
                 if options.hooks && stderr_text.len() > 2 * HOOK_OUTPUT {
-                    leave_out_middle(&mut stderr_text);
+                    skips_word = leave_out_middle(&mut stderr_text);
                 }
                 if options.hooks && pending.len() > HOOK_OUTPUT {
                     pending.clear();
+                    skips_line = true;
                 }
             }
             Err(RecvTimeoutError::Disconnected) if status.is_some() => break,
@@ -1504,13 +1507,42 @@ fn supervise(
 }
 
 /// Keeps the first and the last half of `HOOK_OUTPUT`: a hook names what it
-/// checked first, and what failed last.
-fn leave_out_middle(text: &mut Vec<u8>) {
-    let half = HOOK_OUTPUT / 2;
-    if text.len() > HOOK_OUTPUT {
-        let note = b"\n[Rook left out the middle of this output]\n";
-        text.splice(half..text.len() - half, note.iter().copied());
+/// checked first, and what failed last. It cuts only at white space: `redact`
+/// does not know the rest of an address by itself, and a token could be in it.
+/// True when the last word was cut off, so what still comes of it must go too.
+fn leave_out_middle(text: &mut Vec<u8>) -> bool {
+    if text.len() <= HOOK_OUTPUT {
+        return false;
     }
+    let half = HOOK_OUTPUT / 2;
+    let later = text.len() - half;
+    let first_end = text[..half].iter().rposition(|&b| is_space(b));
+    let last_start = text[later..].iter().position(|&b| is_space(b));
+    let cut = first_end.map_or(0, |at| at + 1)..last_start.map_or(text.len(), |at| later + at);
+    let note = b"\n[Rook left out the middle of this output]\n";
+    text.splice(cut, note.iter().copied());
+    last_start.is_none()
+}
+
+fn is_space(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+}
+
+fn ends_line(byte: u8) -> bool {
+    matches!(byte, b'\n' | b'\r')
+}
+
+/// While `skips`, only what comes from the next `end` on, which ends the
+/// skipping.
+fn after_cut<'a>(bytes: &'a [u8], skips: &mut bool, end: fn(u8) -> bool) -> &'a [u8] {
+    if !*skips {
+        return bytes;
+    }
+    let Some(at) = bytes.iter().position(|&b| end(b)) else {
+        return &[];
+    };
+    *skips = false;
+    &bytes[at..]
 }
 
 /// Passes each finished line (ended by `\n` or the `\r` of a progress meter)
@@ -3028,6 +3060,24 @@ mod tests {
                 Options::default(),
             )
             .unwrap();
+    }
+
+    /// Half an address is not known as one, so `redact` would let its token by.
+    #[test]
+    fn the_middle_is_not_cut_out_within_an_address() {
+        let address = b"https://me:s3cret@example.com/r";
+        let half = HOOK_OUTPUT / 2;
+        // Both places where a cut would fall are in the middle of `s3cret`.
+        let mut text = vec![b' '; half - 14];
+        text.extend(address);
+        text.extend(vec![b' '; HOOK_OUTPUT]);
+        text.extend(address);
+        text.extend(vec![b' '; half + 14 - address.len()]);
+        assert!(!leave_out_middle(&mut text));
+        let left = String::from_utf8(redact_bytes(&text)).unwrap();
+        assert!(left.contains("[Rook left out the middle"));
+        assert!(!left.contains("s3c"), "the end of the first half");
+        assert!(!left.contains("ret@"), "the start of the last half");
     }
 
     #[test]

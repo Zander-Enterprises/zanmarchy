@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use serde::Deserialize;
+
 use super::diff::{Content, FileDiff};
 use super::patch::{Hunk, Line, LineKind};
 use super::read::{LINK, NO_FILE, Reader};
@@ -11,7 +13,7 @@ use super::status::Kind;
 
 /// One line of a diff, by its place in `FileDiff`: the hunk, then the line in
 /// it. The lines of `Content::RawText` count as hunk 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct LineAt {
     pub hunk: usize,
     pub line: usize,

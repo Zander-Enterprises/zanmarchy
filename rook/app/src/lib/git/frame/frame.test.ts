@@ -5,6 +5,7 @@ import { type Component, flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import { later } from "../../chat/fixtures/backend";
 import Shell from "../../shell/Shell.svelte";
+import { lookOf } from "../changes/fixtures/backend";
 import AskingView from "./fixtures/AskingView.svelte";
 import {
   ELSEWHERE,
@@ -93,11 +94,12 @@ function press(key: string) {
 }
 
 test("Git is a section, with places for changes, history and pull requests", async () => {
-  new GitBackend(screenOf([MOONSEED], "forgejo", MOONSEED));
+  const backend = new GitBackend(screenOf([MOONSEED], "forgejo", MOONSEED));
+  backend.replies.git_changes_look = () => lookOf([]);
   show(Shell);
   click("Git");
   await vi.waitFor(() => expect(where()).toBe("Moonseed on Forgejo"));
-  expect($("h1")?.textContent).toBe("Changes: not built yet");
+  await vi.waitFor(() => expect($("h1")?.textContent).toBe("Changes"));
   click("History");
   expect($("h1")?.textContent).toBe("History: not built yet");
   click("Pull requests");

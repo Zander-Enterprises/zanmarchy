@@ -71,9 +71,9 @@ pub enum CommitError {
     Stale,
     /// The commit must be signed and could not be. With all that was said.
     NotSigned(String),
-    /// A hook or Git said no. With everything they wrote.
+    /// A hook or Git said no, and there is no commit. With everything they wrote.
     Failed(String),
-    /// It was stopped, and whether there is a commit could not be read.
+    /// It ended badly, and whether there is a commit could not be read.
     Unsure(GitError),
     Git(GitError),
 }
@@ -106,7 +106,10 @@ impl fmt::Display for CommitError {
                 );
             }
             CommitError::Failed(output) => {
-                return write!(f, "A hook or Git stopped the commit.\n{output}");
+                return write!(
+                    f,
+                    "The commit was not made: a hook or Git stopped it. A hook is a program, often a check, that this repository runs at every commit. Your message is kept. Fix what is said below, stage it again, and commit.\n{output}"
+                );
             }
             CommitError::Unsure(e) => {
                 return write!(
@@ -237,8 +240,8 @@ fn commit_within(
         };
         match is_made {
             Some(true) => {}
-            None if matches!(e, GitError::Stopped { .. }) => return Err(CommitError::Unsure(e)),
-            _ => return Err(refused(&after, e)),
+            Some(false) => return Err(refused(&after, e)),
+            None => return Err(CommitError::Unsure(e)),
         }
         notes.push(match e {
             GitError::Failed { message, .. } => message,
@@ -271,7 +274,14 @@ fn commit_within(
 }
 
 fn head_and_tree(reader: &Reader<'_>) -> Result<(String, String), GitError> {
-    Ok((reader.head_or_empty()?, tree_of(reader, "HEAD")?))
+    match reader.head()? {
+        Some(head) => Ok((head, tree_of(reader, "HEAD")?)),
+        // Still before the first commit: there is no `HEAD^{tree}` to ask for.
+        None => {
+            let empty = reader.empty_tree()?;
+            Ok((empty.clone(), empty))
+        }
+    }
 }
 
 fn tree_of(reader: &Reader<'_>, commit: &str) -> Result<String, GitError> {

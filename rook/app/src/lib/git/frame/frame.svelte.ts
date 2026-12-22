@@ -2,6 +2,7 @@
 // own, and what the backend says about them.
 import { invoke } from "@tauri-apps/api/core";
 import { kindOf, reasonOf } from "../../chat/protocol";
+import { oneAtATime } from "../oneAtATime";
 import type { Host, Repository, ScreenView } from "./protocol";
 
 export class Frame {
@@ -29,9 +30,6 @@ export class Frame {
   );
 
   #isClosed = false;
-  #looking: Promise<void> | null = null;
-  /** The one look that waits for the running one, for all who asked meanwhile. */
-  #nextLook: Promise<void> | null = null;
   /** Choices are saved one after the other, so the last one stays. */
   #saving: Promise<void> = Promise.resolve();
 
@@ -48,25 +46,10 @@ export class Frame {
    * Reads the repositories again, by a look that starts after this call. It
    * contacts no server; only the first one that succeeds then asks Forgejo.
    */
-  look(): Promise<void> {
-    if (this.#nextLook) return this.#nextLook;
-    if (!this.#looking) return this.#startLook();
-    this.#nextLook = this.#looking.then(() => {
-      this.#nextLook = null;
-      return this.#startLook();
-    });
-    return this.#nextLook;
-  }
-
-  #startLook(): Promise<void> {
-    if (this.#isClosed) return Promise.resolve();
-    this.#looking = this.#read().finally(() => {
-      this.#looking = null;
-    });
-    return this.#looking;
-  }
+  look = oneAtATime(() => this.#read());
 
   async #read(): Promise<void> {
+    if (this.#isClosed) return;
     try {
       const view = await invoke<ScreenView>("git_look");
       if (this.#isClosed) return;

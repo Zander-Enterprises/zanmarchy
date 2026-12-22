@@ -58,8 +58,9 @@ too; put such settings in `~/.ssh/config` instead.
 **Environment.** Every inherited `GIT_*` variable is removed, so `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS` and the others cannot
 point Git at another repository or add settings. So are `SSH_ASKPASS`, `DISPLAY`,
-`WAYLAND_DISPLAY` and `GPG_TTY`, so that nothing Git starts opens a window or a
-terminal prompt. Only a commit keeps `DISPLAY` and `WAYLAND_DISPLAY` (G4, below).
+`WAYLAND_DISPLAY` and `GPG_TTY`, so nothing Git starts is given a display or a
+terminal to ask on. That is no wall: a program could still find the desktop by itself.
+Only a commit gets `DISPLAY` and `WAYLAND_DISPLAY` (G4, below).
 `GIT_CEILING_DIRECTORIES` is the folder above the repository, so Git never
 finds a repository further up. Git splits that list at `:`, so a repository
 whose path holds a `:` above it is refused. `LC_ALL=C` keeps Git's messages in
@@ -706,7 +707,8 @@ For the screen (#107): call `look` again after each staging or unstaging. The
   screen still has it after a failure.
 - **Hooks** always run. They get up to ten minutes, together with the rest of
   the commit, and can be stopped. A failing hook's output comes back whole up to
-  1 MiB; beyond that, the middle is left out and marked. Tokens in addresses are
+  1 MiB; beyond that, the middle is left out and marked. The cut is made at white
+  space, so that no half of an address, with its token, stays. Tokens in addresses are
   removed, as everywhere. Hooks see the private index through `GIT_INDEX_FILE`,
   while `index.lock` exists, just as they do with `git commit --all`. So a hook
   that stages something and then fails leaves nothing staged.
@@ -733,7 +735,7 @@ For the screen (#107): call `look` again after each staging or unstaging. The
   hook runs, the commit exists. Rook compares HEAD and says that it was made,
   with a note. Once there is a commit, the private index always becomes the real
   one, and a problem after that is a note, never an error. If the commit can't be
-  read back after a stop, Rook says that it could not tell (`Unsure`), and the
+  read back after a stop or a failure, Rook says that it could not tell (`Unsure`), and the
   index stays as it was.
 
 **What remains open.**
@@ -749,7 +751,7 @@ For the screen (#107): call `look` again after each staging or unstaging. The
 The tests are in `git/index.rs`, `git/stage/tests.rs`, `git/commit/tests.rs` and
 `git/run.rs`. They pass on git 2.56.1, on temporary repositories inside
 `tests/walled`. The tests of stops, locks and changes in between also passed ten
-times in a row. The main safeguards were taken out in four batches, several at a
+times in a row before the last fixes of #99 (d11c46b), and five times on them. The main safeguards were taken out in four batches, several at a
 time, and tests failed for each batch. Six more were taken out one at a time, and
 the test for each failed: SIGINT set back, the first comparison with what was shown,
 `Unsure`, the note about an empty commit, `\r\n` for an added line break, and the
@@ -1234,8 +1236,8 @@ The tests do not cover:
 
 The frame is the page behind "Git" in the sidebar: a host switcher, a repository
 switcher, what the chosen repository may do on the chosen host, and places for the
-changes (#107), the history (#109) and the pull requests (#113). Those places say
-that they are not built yet. The page is in `rook/app/src/lib/git/frame/`, its
+changes (G13, below), the history (#109) and the pull requests (#113). The last two
+say that they are not built yet. The page is in `rook/app/src/lib/git/frame/`, its
 commands in `src-tauri/src/git/screen.rs`. It has no design of its own; #117 applies
 that.
 
@@ -1311,6 +1313,108 @@ itself, but for drafts, which may live outside if they are kept by repository ID
 **Not tested:** the page in a real window or with a screen reader; a real Forgejo;
 whether a Rook started from the desktop finds `forgejo-api`; a very long list of
 repositories.
+
+## The Changes view (G13)
+
+The view lists the changed files, shows both sides of the chosen one, stages and
+unstages by file, part (hunk) or line, and commits. The page is in
+`rook/app/src/lib/git/changes/`, its commands in `src-tauri/src/git/changes.rs`. Its
+keys are in `rook/app/src/lib/shell/interaction.md`. #117 gives it its design. In a
+narrow window "Side by side" stays one column and says so. What an action did, or why
+it was refused, stays in view at the bottom of the page. An open file stands between the
+list and the commit box and scrolls by itself, so the box is near however long it is.
+
+### Commands
+
+| Command | Does |
+|---|---|
+| `git_changes_open` | watches this repository instead of the one before; returns a number for `git_changes_close` |
+| `git_changes_close` | ends the watching, unless another view has opened since |
+| `git_changes_refresh` | asks the watch to tell the page, when the window gets the focus |
+| `git_changes_look` | the whole `Status`, what would be committed or why nothing can be, and whether this is the default branch |
+| `git_changes_file` | both sides of one file, found by its ID in a new status; null if it has no changes any more |
+| `git_changes_stage` | stages or unstages the file, a hunk or lines |
+| `git_changes_stage_all` | stages every file of a look, and returns those it left out |
+| `git_commit`, `git_commit_stop` | commits what a look showed as staged; asks that commit to stop |
+
+None contacts a server itself. A commit runs the owner's hooks, which may.
+
+The event `rook://git-changes` holds the repository's ID and means "look again". It
+also comes after each action, whether it worked or not.
+
+**Only what was shown.** The backend keeps the last look and the last file it sent,
+each under a number. An action names that number, so the page can't ask for anything
+it wasn't shown, and the checks of G4 then compare it with what is there. Another
+number is refused, and the page looks again. The same content keeps its number.
+
+**Staged by something else.** An agent's `git add` changes what Commit would take. The
+page compares `to_commit.staged`, which stands for all staged content, in every look. If
+it changed without one of the page's own actions, a note beside Commit says so until a
+commit is made, the owner presses "I have looked", or a look finds nothing staged. Staging
+more doesn't clear it, since that is no sign that the owner saw it. If it changes again
+before the owner has looked, the note says so and counts. The note says "probably", because the page can't
+always tell: after a look that failed it calls its own staging a change too, rather than
+hide one. The page looks once before each action, so that an earlier `git add` isn't
+taken for its own. One that comes while a staging or commit of Rook runs is not told
+apart, nor one that comes before the first look that works after it; that look can be
+late if the owner has left the view. A file that is newly staged by it shows in the list and in the count beside
+Commit. New content of a file that was already staged shows nowhere, unless that file is
+open.
+
+**One action at a time.** Stage and Unstage of files in the list wait for their turn.
+Lines, parts, "Stage file" and "Stage all" depend on what is on the page, so while
+another action runs they do nothing and say so. What still waits when the owner leaves
+the view is not done. The second click of a double click and Enter held down do nothing,
+since the button may mean something else by then. Stage beside a file opens it. If lines
+were marked in the file that was open, their marks are gone then, and the page says so.
+
+**Stage all** takes only files in the list. While a search hides some of them the button
+is not there, and a search typed before it has begun stops it: the owner would stage
+files that are not in front of them. A long list shows 200 files at a time, and the
+button then says how many it takes. That number can be a little high, since only the
+backend knows Rook's leftover files; the message afterwards has the right one. It refuses if the open file isn't as it was
+shown; of the others only the names were shown. It leaves out files in conflict,
+repositories Git doesn't know yet, and every name for which `replace::is_leftover` is
+true, and the page names them. If the list is cut off and more files are staged than
+it shows, Commit is off with that reason.
+
+**The default branch** is worked out without a server: from `refs/remotes/*/HEAD`,
+which a clone notes, or else `main` and `master`. It is only a note beside the button.
+
+**Closing Rook** stops a commit under way and waits up to 15 seconds, so that no
+`index.lock` stays (`Changes::shut`). A Rook that is killed can't do that. Logging out, or
+`SIGTERM`, probably skips it too: `shut` runs on Tauri's exit event, and nothing here
+turns that signal into one. This has not been tried.
+
+### What lives outside the view
+
+The title and description, a commit under way, how the last one ended, what was last seen
+staged and the note about it are kept by repository ID (`commit.svelte.ts`), because the view goes away with every other
+repository or host and with a look that fails. They are gone when Rook closes. A message is
+emptied only once its commit is made.
+
+### For the next issues
+
+- **#108:** `git_changes_look` already sends `upstream` with ahead and behind. That is the
+  distance to the upstream, which can be another branch than the one Rook pulls and
+  pushes. For those, use `distance` (G6), which has no command yet.
+- **#111:** the last commit, with Amend and Undo, goes under the commit box, after
+  `CommitForm` in `ChangesView.svelte`. To put the old message back after an undo, take
+  the box with `boxOf(id)` from `commit.svelte.ts`, and only if the owner has typed none.
+- **#112:** discard goes into `FileList.svelte` and `DiffSide.svelte`, but away from Stage
+  and Unstage, so that one is not hit for the other. Leftover files are in the list like
+  any new file until then.
+- **#117:** the message at the bottom of the page is drawn over what is behind it. A
+  control reached with Tab must not end up under it, or the owner can't see where the
+  focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is
+  one way.
+- **#109:** `DiffLines.svelte` without `marked` only shows lines.
+- **#155:** there is no permission list for the app's own commands yet, so these nine
+  have no entry.
+
+**Not tested:** the page in a real window, in WebKitGTK or with a screen reader, and so
+also whether it counts a double click as one when the button changes in between; real hooks such as `pre-commit`; how fast a list of thousands of files is; closing the real
+window during a commit.
 
 ## Reading pull requests and checks (G10)
 
@@ -1400,7 +1504,7 @@ escapes. So a branch in a `Text` is for showing. It must not become an argument.
   for it again. `Pull::from_fork` tells a fork's branch from one of the same name here.
   Which merge methods a repository allows is not read yet.
 - **#113 (the page):** give the first fetch address of the side's remote to `RepoName::of`.
-  `Rule::remote_of`, which finds that remote, comes with #206. The checks of each pull
+  `Rule::remote_of` (`rule.rs`) finds that remote. The checks of each pull
   request are a call of their own, and on GitHub that is two to four runs of `gh`; load
   them after the list. `Pull::page` is safe to open in the browser. `Failure::why` already
   says what to do next, and `HostProblem.svelte` adds advice of its own: show one of them.
