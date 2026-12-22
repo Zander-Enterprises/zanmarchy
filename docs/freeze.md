@@ -21,6 +21,11 @@ a password *before* unlocking is a separate keyboard problem.
 | nvidia-utils | unknown | 615.78.08-1 |
 | linux-omarchy | unknown | 7.2.15-1 |
 
+Later on Dec 21 the desktop was updated to Omarchy 4.6.1-1, quickshell
+0.3.2.r7.g2b4501a-15, qt6-base and qt6-declarative 6.12.1-1, Hyprland
+0.57.2-12.1, nvidia-utils 620.85.02-2 and linux-omarchy 1:7.3.10-4. The hang
+has not been re-tested on these.
+
 The first incident's main thread was waiting during window destruction.
 Selected frames from Dec 16 Quickshell crash metadata, innermost first,
 with intervening frames omitted:

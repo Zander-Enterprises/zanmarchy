@@ -83,7 +83,9 @@ git clone --recurse-submodules ssh://git@ez-se-01.tail04fc49.ts.net:2222/zan/dot
 - installs missing default apps (asks first) and makes them the system defaults
 
 Run it from a terminal so the default-app install prompt can ask. Afterwards,
-close and reopen Nautilus so right-click "Set as Background" uses the portal.
+if Nautilus is installed, close and reopen it so its right-click "Set as
+Background" uses the portal. Folio, the default file manager, documents no such
+entry (0.8.7).
 Edit `hypr/monitors.lua` for this machine's displays (`hyprctl monitors`).
 
 ## Updating Configs

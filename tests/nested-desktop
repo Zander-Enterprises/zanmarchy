@@ -109,6 +109,8 @@ check "/dev/uinput opened inside: run fails" 6 "$?"
 check "no owner runtime dir inside" 0 "$?"
 "${real_env[@]}" "$harness" verify-config 2>&1 | grep -q 'config ok'
 check "nested Hyprland config parses" 0 "$?"
+"${real_env[@]}" "$harness" sandbox-check -- sh -c '! touch /probe && touch "$HOME/probe" /tmp/probe' 2>/dev/null
+check "sandbox root is read-only, its own folders are writable" 0 "$?"
 
 # An fd open in the caller (a terminal's Wayland socket, say) is closed before the sandbox.
 echo inherited-secret >"$work/secret"

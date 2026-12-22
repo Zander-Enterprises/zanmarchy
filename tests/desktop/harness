@@ -127,7 +127,11 @@ args=(--unshare-all --die-with-parent --new-session --clearenv
   --setenv XDG_CONFIG_HOME "$work/config" --setenv XDG_DATA_HOME "$work/data"
   --setenv XDG_CACHE_HOME "$work/cache" --setenv XDG_STATE_HOME "$work/state"
   --setenv PATH "$work/guard:/usr/bin" --setenv LANG C.UTF-8
-  --setenv NESTED_DESKTOP_DIR "$work" --setenv NESTED_DESKTOP_HOST_UID "$UID")
+  --setenv NESTED_DESKTOP_DIR "$work" --setenv NESTED_DESKTOP_HOST_UID "$UID"
+  # Last, after every mount point is made. `Hyprland --verify-config` (0.57.2)
+  # has no instance folder, so it tries to make its event socket in /; where that
+  # works it crashes (SIGSEGV), and where / is read-only, as on a PC, it goes on.
+  --remount-ro /)
 
 # The uinput trap: one reader per open. Runs outside, so nothing inside can stop
 # it. It dies with the harness, even on kill -9 (--pdeathsig), and its command

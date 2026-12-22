@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # xdg-desktop-portal Wallpaper backend for Omarchy.
 #
-# Nautilus' right-click "Set as Background" (and any other app using the
-# Wallpaper portal) ends up here. The image is copied into the current theme's
+# Apps that use the Wallpaper portal end up here, for example Nautilus'
+# right-click "Set as Background". The image is copied into the current theme's
 # user backgrounds folder and applied with `omarchy-theme-bg-set`, so it shows
 # up in the background switcher and survives the original file being deleted.
 

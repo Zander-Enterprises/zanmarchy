@@ -48,7 +48,8 @@ for keys, app in pairs({
 end
 
 -- Workspace binds: Hyprland 0.56.2's Lua parser registers Omarchy's "code:NN"
--- keys with keycode 0, so they never fire. Rebind them using plain number keys.
+-- keys with keycode 0, so they never fire (not re-tested on 0.57.2). Rebind
+-- them using plain number keys.
 for workspace = 1, 10 do
   local code = "code:" .. tostring(workspace + 9)
   local key = tostring(workspace % 10)

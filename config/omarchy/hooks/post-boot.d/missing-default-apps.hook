@@ -9,5 +9,5 @@ missing=$(~/.local/bin/default-app | awk '$NF == "missing" { print $1 }' | paste
 if [[ -n $missing ]]; then
   omarchy-notification-send -u critical -g 󰏔 "Default apps not installed" \
     "Click to install: $missing" \
-    --exec "omarchy-launch-floating-terminal-with-presentation $HOME/.local/bin/default-app install-missing"
+    --exec omarchy-launch-floating-terminal-with-presentation "$HOME/.local/bin/default-app" install-missing
 fi

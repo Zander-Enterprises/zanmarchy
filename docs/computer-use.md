@@ -32,7 +32,9 @@ session's variables (below). It then:
    namespaces. The sandbox has `/usr`, `/etc`, a read-only `/sys`, the repo
    (read-only) and that folder. `/run`, `/tmp` and `/home` are empty, so the
    owner's runtime folder, Wayland and Hyprland sockets, session and system
-   buses, and `seatd` aren't there. `/dev` has no `dri`, `input` or `tty0`–`ttyN`;
+   buses, and `seatd` aren't there. `/dev` has no `dri`, `input` or `tty0`–`ttyN`.
+   `/` itself is read-only. `Hyprland --verify-config` 0.57.2 tries to create
+   its event socket in `/`, and crashes if that succeeds;
 4. checks inside the sandbox that it is isolated, and stops if it isn't;
 5. starts its own session bus, then Sway with `WLR_BACKENDS=headless` and
    software rendering, then a nested Hyprland on Sway's Wayland socket with

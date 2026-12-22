@@ -799,7 +799,9 @@ an issue is not done while one fails.
      folder, so the journal's size cap never trims it. The separate profile
      also runs as a separate process, which keeps the process-ID mapping above
      unambiguous.
-   - **the file manager**, `org.gnome.Nautilus.desktop`.
+   - **the file manager**, `folio.desktop` (Folio, Omarchy's default since 4.6;
+     it was Nautilus before). Folio is a Qt Quick app, so what it exposes
+     through AT-SPI differs from Nautilus and is not measured yet; CO7 does.
    - **the text editor**, `sublime_text.desktop` (Sublime Text, Zan's choice).
      Omarchy's default editor, `nvim`, runs in a terminal, and terminals are
      denied. Sublime Text draws its editing area itself, so text there goes in
@@ -849,7 +851,7 @@ an issue is not done while one fails.
 7. **A stop the agent cannot block.** A Hyprland bind, installed by apply in
    `~/.config/hypr/zanmarchy/computer.lua`, runs `systemctl --user stop` on
    the session's scope. Rook starts the MCP server and the session's work in
-   that scope (`systemd-run --user --scope`). The bind sets Hyprland 0.56's
+   that scope (`systemd-run --user --scope`). The bind sets Hyprland 0.57's
    bind options `dont_inhibit` (an app cannot block it), `submap_universal`
    (it fires in every submap) and `allow_input_capture` (it fires while an app
    captures input). These options are in `HL.BindOptions` in
@@ -878,9 +880,10 @@ an issue is not done while one fails.
 9. **A journal.** Each session records each action, its target window, the
    gate's answer and every approval in `$XDG_DATA_HOME/rook/computer/`.
    Screenshots are not saved.
-10. **Tests never touch the owner's desktop.** Hyprland 0.56.2 has no
+10. **Tests never touch the owner's desktop.** Hyprland has no
     headless-only mode: it always adds DRM when it can reach it, and its own
-    test suite runs in a QEMU VM. So tests run a **nested Hyprland** on its
+    test suite runs in a QEMU VM (found on 0.56.2, not re-tested on 0.57.2,
+    today's version). So tests run a **nested Hyprland** on its
     Wayland backend, inside a headless Sway (`WLR_BACKENDS=headless`) that the
     test starts and owns (CO1). The harness sets `HYPRLAND_NO_SD_VARS=1`, so the
     owner's user manager is never given this desktop's variables. It also
@@ -1355,7 +1358,7 @@ does not run them.
 - That `git` and SSH work from Rook as in a terminal, with the owner's agent
   and any prompts; tests cannot show it, only the laptop trial (G24).
 - That the Dev PC and the second desktop hold nothing this plan misses (Z2).
-- That a nested Hyprland 0.56 runs on its Wayland backend inside a headless
+- That a nested Hyprland 0.57.2 runs on its Wayland backend inside a headless
   Sway with no DRM node visible, rendering in software (CO1). Hyprland has no
   headless-only mode. The fallback is a VM, as Hyprland's own tests use.
 - That computer-use-linux's background mode works with the owner's keyboard
@@ -1371,7 +1374,7 @@ does not run them.
   laptop can run (CO7).
 - That the stop bind with `dont_inhibit`, `submap_universal` and
   `allow_input_capture` fires in a nested Hyprland while an app blocks
-  shortcuts or captures input. The options exist in Hyprland 0.56.2's Lua stubs
+  shortcuts or captures input. The options exist in Hyprland 0.57.2's Lua stubs
   but have not been run (CO5).
 - That the editor overrides work in a real session (P-D25). uwsm's manual
   and its `prepare-env.sh` source the user's `env.d` after Omarchy's, but
@@ -1576,6 +1579,10 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 
 ## Iteration log
 
+- **2026-12-21, Omarchy 4.6.1 and Hyprland 0.57.2** (#177) — The desktop
+  moved from Omarchy 4.5.0 and Hyprland 0.56.2. Folio replaces Nautilus as the
+  file manager in hard requirement 3. Hyprland 0.57.2's Lua stubs still have
+  the three stop-bind options; whether they work is still unproven.
 - **2026-12-21, review of PR #168** — The review (comment 6710) confirmed
   the Tauri findings and asked for these, now done:
   - The manager's defaults, which Zan can override in HB0 (#153), are in

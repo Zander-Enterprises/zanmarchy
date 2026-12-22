@@ -107,7 +107,8 @@ guard's size check.
 ## Repeat the isolated checks
 
 Run this Bash block from the repo root on Omarchy (tested with
-Hyprland 0.56.2-4 and uwsm 0.27.1-1). It tests each link on its own,
+Hyprland 0.56.2-4 and uwsm 0.27.1-1; not re-tested on Omarchy 4.6.1's
+Hyprland 0.57.2, so the codes below may differ there). It tests each link on its own,
 with three separate copies standing in for the shared agent rules.
 Only Hyprland gets real config files. The empty monitor file avoids
 hardware settings.

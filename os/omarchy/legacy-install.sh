@@ -83,7 +83,7 @@ link .config/agents/AGENTS.md .claude/CLAUDE.md
 link .config/agents/AGENTS.md .codex/AGENTS.md
 link .config/agents/AGENTS.md .qwen/QWEN.md
 
-# Wallpaper portal (makes Nautilus' right-click "Set as Background" work)
+# Wallpaper portal (for apps that use it, such as Nautilus' "Set as Background")
 python3 -c 'import gi' 2>/dev/null || omarchy pkg add python-gobject
 link .local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.omarchy.service
 link .config/systemd/user/xdg-desktop-portal.service.d/omarchy-wallpaper.conf
@@ -155,4 +155,4 @@ zans-skills || echo "Skipped installing Zan's skills"
 default-app install-missing || echo "Skipped installing missing default apps"
 default-app apply
 
-echo "Done. Close and reopen Nautilus for \"Set as Background\" to pick up the portal."
+echo "Done. If Nautilus is installed, close and reopen it for \"Set as Background\" to pick up the portal."

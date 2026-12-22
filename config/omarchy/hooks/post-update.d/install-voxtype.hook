@@ -2,8 +2,11 @@
 
 set -e
 
-if omarchy-done ensure voxtype-install-invitation; then
+# Omarchy 4.6 renamed the install command. If it is ever gone again, do nothing,
+# and keep the one-time marker so the invitation can still come later.
+if command -v omarchy-install-dictation-voxtype >/dev/null &&
+  omarchy-done ensure voxtype-install-invitation; then
   omarchy-notification-send -u critical -g  "Install Dictation with Voxtype" \
     "Click to install voice dictation for Omarchy." \
-    --exec omarchy-launch-floating-terminal-with-presentation omarchy-voxtype-install
+    --exec omarchy-launch-floating-terminal-with-presentation omarchy-install-dictation-voxtype
 fi

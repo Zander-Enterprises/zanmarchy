@@ -1,0 +1,61 @@
+#!/bin/bash
+# Check that the voxtype and missing-apps hooks and the file-manager default use
+# the commands and apps Omarchy 4.6 ships, with stand-ins that record their calls.
+# It starts the hooks and default-app, so it runs walled off (tests/pidns.sh).
+
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+work=$(mktemp -d)
+[[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'rm -rf "${work:?}"' EXIT
+failed=0
+check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
+
+# The PATH holds only these stand-ins and the tools the scripts need, so no
+# real omarchy command can be found.
+mkdir "$work/bin"
+for tool in awk bash paste realpath sed; do ln -s "$(type -P "$tool")" "$work/bin/$tool"; done
+stand_in() { printf '#!/bin/bash\necho "%s $*" >>"%s/calls"\n' "$1" "$work" >"$work/bin/$1"; chmod +x "$work/bin/$1"; }
+for name in omarchy-done omarchy-notification-send omarchy-launch-files xdg-mime pacman; do stand_in "$name"; done
+# Like the real one, it refuses a whole command passed to --exec as one string.
+cat >>"$work/bin/omarchy-notification-send" <<'STUB'
+while (($#)) && [[ $1 != --exec ]]; do shift; done
+(($# == 2)) && [[ $2 == *[[:space:]]* ]] && { echo "--exec takes the command as separate words" >&2; exit 1; }
+exit 0
+STUB
+run() {
+  : >"$work/calls"
+  PATH=$work/bin DEFAULT_APPS_CONF=$REPO/apps/default-apps.conf "$@" >"$work/out" 2>&1
+  echo $?
+}
+
+# Without the install command the hook must not even spend its one-time marker
+# (omarchy-done ensure), or the invitation would never come back.
+hook=$REPO/config/omarchy/hooks/post-update.d/install-voxtype.hook
+check "voxtype hook, install command missing: exits cleanly" 0 "$(run bash "$hook")"
+check "voxtype hook, install command missing: does nothing" "" "$(<"$work/calls")"
+stand_in omarchy-install-dictation-voxtype
+check "voxtype hook, install command there: passes" 0 "$(run bash "$hook")"
+check "voxtype hook: checks its one-time marker first" "omarchy-done ensure voxtype-install-invitation" "$(head -n1 "$work/calls")"
+check "voxtype hook: a click runs the installer Omarchy 4.6 ships" 1 \
+  "$(grep -c -- '--exec omarchy-launch-floating-terminal-with-presentation omarchy-install-dictation-voxtype$' "$work/calls")"
+
+# The missing-apps hook reads default-app's status from HOME; this one lists one missing app.
+mkdir -p "$work/home/.local/bin"
+printf '#!/bin/bash\necho "files Files folio missing"\n' >"$work/home/.local/bin/default-app"
+chmod +x "$work/home/.local/bin/default-app"
+hook=$REPO/config/omarchy/hooks/post-boot.d/missing-default-apps.hook
+check "missing-apps hook: the notification is accepted" 0 "$(HOME=$work/home run bash "$hook")"
+check "missing-apps hook: a click installs the missing apps" 1 \
+  "$(grep -c -- "--exec omarchy-launch-floating-terminal-with-presentation $work/home/.local/bin/default-app install-missing\$" "$work/calls")"
+
+# The file manager is Folio.
+check "default-app apply files: passes" 0 "$(run bash "$REPO/bin/default-app" apply files)"
+check "default-app apply files: folders open in Folio" "pacman -Q -- folio|xdg-mime default folio.desktop inode/directory" \
+  "$(paste -sd'|' "$work/calls")"
+check "default-app launch files: passes" 0 "$(run bash "$REPO/bin/default-app" launch files)"
+check "default-app launch files: Omarchy's launcher" "omarchy-launch-files " "$(tail -n1 "$work/calls")"
+exit $failed

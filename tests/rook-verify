@@ -1,6 +1,8 @@
 #!/bin/bash
 # Check that rook/verify fails when any one of its five checks fails, with
 # stand-ins for node, npm, cargo and tests/walled. Builds nothing.
+# The last block uses the real tests/walled, to show that a faked "already
+# walled" variable isn't believed.
 # It starts rook/verify and the stand-ins, so it runs walled off (tests/pidns.sh).
 
 set -uo pipefail
@@ -8,6 +10,11 @@ REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 # shellcheck source=pidns.sh
 source "$REPO/tests/pidns.sh"
 pidns_enter "${BASH_SOURCE[0]}" "$@"
+# Started by tests/walled, this inherits its "walled" mark; set it here too, so a
+# direct run proves the same. Then clear it: this is a wall of its own now, and
+# each case below says whether its rook/verify starts walled.
+export ZANMARCHY_WALLED=1
+unset ZANMARCHY_WALLED
 
 work=$(mktemp -d)
 [[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
@@ -98,4 +105,22 @@ touch "$installed"
 check "walled, packages installed: passes" 0 "$(walled_verify "")"
 check "walled: runs the five checks only" "cargo fmt --all --check" "$(head -n1 "$work/calls")"
 check "walled: five calls" 5 "$(wc -l <"$work/calls")"
+
+# The variables that say "already walled" are never believed on their own. An
+# X11 socket's name in reach is one sign verify has that it isn't walled off.
+mkdir -p /tmp/.X11-unix && touch /tmp/.X11-unix/X0
+check "faked ZANMARCHY_WALLED, desktop in reach: stops" 1 "$(walled_verify "")"
+check "faked ZANMARCHY_WALLED: says why" 1 "$(grep -c 'not walled off.*X11 socket' "$work/out")"
+check "faked ZANMARCHY_WALLED: runs no check" 0 "$(wc -l <"$work/calls")"
+rm -f /tmp/.X11-unix/X0
+# The real tests/walled, in a folder of its own: a faked "inside" stops it, and
+# a faked "walled" still gets a new PID namespace.
+mkdir -p "$work/real/tests"
+cp "$REPO"/tests/{walled,pidns.sh} "$work/real/tests/"
+ZANMARCHY_PIDNS=1 "$work/real/tests/walled" touch "$work/ran" >"$work/out" 2>&1
+check "faked ZANMARCHY_PIDNS: tests/walled stops, runs nothing" "1 no" "$? $([[ -e $work/ran ]] && echo yes || echo no)"
+outer=$(readlink /proc/self/ns/pid)
+inner=$(ZANMARCHY_WALLED=1 "$work/real/tests/walled" readlink /proc/self/ns/pid 2>"$work/out")
+check "faked ZANMARCHY_WALLED: tests/walled still builds a wall" "a new namespace" \
+  "$([[ $inner == pid:* && $inner != "$outer" ]] && echo "a new namespace" || echo "[$inner] in [$outer]")"
 exit $failed
