@@ -1,0 +1,300 @@
+//! A stand-in engine for the chat: for each prompt it plays a list of steps.
+//! It starts no process and opens no file. `engines::fake` is for the token
+//! gate, and can't write an answer in pieces, hang in the middle or crash.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::engines::chosen::Chosen;
+use crate::engines::fake::TOOLS;
+use crate::engines::{self, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper};
+use crate::policy::Tool;
+
+/// The model a session gets that has none pinned.
+pub const ASKED: &str = "asked-model";
+/// The longest message it takes.
+pub const MAX_MESSAGE: usize = 2 * 1024;
+
+#[derive(Clone, Debug)]
+pub enum Does {
+    /// Says which model writes the answer.
+    Model(&'static str),
+    Say(&'static str),
+    /// Says this many bytes at once.
+    SayBytes(usize),
+    /// Waits for `Stage::go`, or a stop.
+    Wait,
+    /// Waits for `Stage::go`. From here on it notices no stop, and does the
+    /// rest of its steps after one too.
+    WaitDeaf,
+    /// Asks to read this file.
+    Read(String),
+    /// Asks to write this many bytes to `note.txt`.
+    Write(usize),
+    /// Asks to run a command, this many times.
+    Commands(usize),
+    Crash,
+    Panic,
+    /// Completes the answer, by this model.
+    Done(Option<&'static str>),
+}
+
+/// What the engine shall do, and what happened to it.
+#[derive(Default)]
+struct Script {
+    plays: VecDeque<Vec<Does>>,
+    /// The next start fails with this.
+    broken: Option<&'static str>,
+    /// Starting waits for `go`.
+    slow_start: bool,
+    /// Sending waits for `go`, as for the GPU's turn.
+    slow_send: bool,
+    /// Every session that runs has ended, as when the engine was started again.
+    lost: bool,
+    /// The prompts that were stopped, by number.
+    stopped: Vec<usize>,
+    go: usize,
+    log: Log,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Log {
+    /// The folder of each start.
+    pub starts: Vec<PathBuf>,
+    /// The start each prompt went to, counted from 1, its model and its text.
+    pub prompts: Vec<(usize, String, String)>,
+    pub stops: usize,
+    /// How often it waits or waited.
+    pub waits: usize,
+    /// One for each answered tool call: whether it was a yes.
+    pub answers: Vec<bool>,
+    /// Sessions that were ended.
+    pub ended: usize,
+}
+
+/// Shared by the test and the engine.
+#[derive(Clone, Default)]
+pub struct Stage(Arc<(Mutex<Script>, Condvar)>);
+
+impl Stage {
+    fn lock(&self) -> MutexGuard<'_, Script> {
+        self.0.0.lock().unwrap()
+    }
+
+    /// Adds what it does for the next prompt.
+    pub fn plays(&self, steps: impl IntoIterator<Item = Does>) {
+        self.lock().plays.push_back(steps.into_iter().collect());
+    }
+
+    pub fn breaks(&self, why: &'static str) {
+        self.lock().broken = Some(why);
+    }
+
+    pub fn starts_slowly(&self) {
+        self.lock().slow_start = true;
+    }
+
+    pub fn sends_slowly(&self, slowly: bool) {
+        self.lock().slow_send = slowly;
+    }
+
+    pub fn loses_its_sessions(&self) {
+        self.lock().lost = true;
+    }
+
+    /// Ends one wait.
+    pub fn go(&self) {
+        self.lock().go += 1;
+        self.0.1.notify_all();
+    }
+
+    /// Forgets each `go` that ended no wait.
+    pub fn clear_go(&self) {
+        self.lock().go = 0;
+    }
+
+    pub fn log(&self) -> Log {
+        self.lock().log.clone()
+    }
+
+    pub fn chosen(&self, pinned: Option<&str>) -> Chosen {
+        Chosen {
+            engine: Box::new(Actor(self.clone())),
+            model: pinned.unwrap_or(ASKED).to_string(),
+            max_message: MAX_MESSAGE,
+        }
+    }
+
+    /// Waits for `go`, or until `stopped` holds. At most ten seconds, so that
+    /// a broken stop fails the test.
+    fn wait(&self, stopped: impl Fn(&Script) -> bool) {
+        let mut script = self.lock();
+        script.log.waits += 1;
+        let limit = Duration::from_secs(10);
+        let (mut script, late) = self
+            .0
+            .1
+            .wait_timeout_while(script, limit, |s| s.go == 0 && !stopped(s))
+            .unwrap();
+        if late.timed_out() {
+            drop(script);
+            panic!("nothing ended the wait");
+        }
+        script.go = script.go.saturating_sub(1);
+    }
+}
+
+struct Actor(Stage);
+
+impl Engine for Actor {
+    fn name(&self) -> &'static str {
+        "stand-in"
+    }
+
+    fn tools(&self) -> &'static [Tool] {
+        &TOOLS
+    }
+
+    /// It never asks whether it is still wanted, as if it couldn't be ended.
+    fn start(
+        &mut self,
+        start: &Start,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn EngineSession>, EngineError> {
+        let folder = start.folder().to_path_buf();
+        let (number, slow) = {
+            let mut script = self.0.lock();
+            if let Some(why) = script.broken.take() {
+                return Err(EngineError::Failed(why.into()));
+            }
+            script.lost = false;
+            script.log.starts.push(folder.clone());
+            (script.log.starts.len(), script.slow_start)
+        };
+        if slow {
+            self.0.wait(|_| false);
+        }
+        Ok(Box::new(Acting {
+            stage: self.0.clone(),
+            number,
+            folder,
+            steps: VecDeque::new(),
+            request: 0,
+            deaf: false,
+        }))
+    }
+}
+
+struct Acting {
+    stage: Stage,
+    number: usize,
+    folder: PathBuf,
+    steps: VecDeque<Does>,
+    /// The number of its last prompt.
+    request: usize,
+    deaf: bool,
+}
+
+impl EngineSession for Acting {
+    fn folder(&mut self, _: &dyn Fn() -> bool) -> Result<PathBuf, EngineError> {
+        Ok(self.folder.clone())
+    }
+
+    fn send(
+        &mut self,
+        model: &str,
+        prompt: &str,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Stopper, EngineError> {
+        let slow = self.stage.lock().slow_send;
+        if slow {
+            self.stage.wait(|_| false);
+        }
+        if ended() {
+            return Err(EngineError::Stopped);
+        }
+        self.deaf = false;
+        let mut script = self.stage.lock();
+        if script.lost {
+            return Err(EngineError::Failed("this session has ended".into()));
+        }
+        script
+            .log
+            .prompts
+            .push((self.number, model.into(), prompt.into()));
+        self.request = script.log.prompts.len();
+        self.steps = script.plays.pop_front().unwrap_or_default().into();
+        drop(script);
+        let (stage, request) = (self.stage.clone(), self.request);
+        Ok(Arc::new(move || {
+            let mut script = stage.lock();
+            script.log.stops += 1;
+            script.stopped.push(request);
+            stage.0.1.notify_all();
+        }))
+    }
+
+    fn next_event(&mut self) -> Result<Event, EngineError> {
+        let request = self.request;
+        loop {
+            let step = self.steps.pop_front();
+            if let Some(Does::WaitDeaf) = step {
+                self.stage.wait(|_| false);
+                self.deaf = true;
+                continue;
+            }
+            if !self.deaf && self.stage.lock().stopped.contains(&request) {
+                return Err(EngineError::Stopped);
+            }
+            let tool = |name: &str, input: Value| Event::Tool {
+                id: RequestId("1".into()),
+                name: name.into(),
+                input,
+            };
+            return Ok(match step {
+                Some(Does::Model(name)) => Event::Model(name.into()),
+                Some(Does::Say(text)) => Event::Text(text.into()),
+                Some(Does::SayBytes(count)) => Event::Text("x".repeat(count)),
+                Some(Does::Wait) => {
+                    self.stage.wait(|script| script.stopped.contains(&request));
+                    continue;
+                }
+                Some(Does::Read(path)) => tool("read", json!({ "filePath": path })),
+                Some(Does::Write(count)) => tool(
+                    "write",
+                    json!({ "filePath": "note.txt", "content": "x".repeat(count) }),
+                ),
+                Some(Does::Commands(count)) => {
+                    if count > 1 {
+                        self.steps.push_front(Does::Commands(count - 1));
+                    }
+                    tool("bash", json!({ "command": "true" }))
+                }
+                Some(Does::Panic) => panic!("the stand-in panics on purpose"),
+                Some(Does::Done(model)) => Event::Done {
+                    model: model.map(str::to_string),
+                },
+                Some(Does::Crash) | None => {
+                    return Err(EngineError::Failed("the engine has crashed".into()));
+                }
+                Some(Does::WaitDeaf) => continue,
+            });
+        }
+    }
+
+    fn answer(&mut self, _: &RequestId, answer: engines::Answer) -> Result<(), EngineError> {
+        let yes = matches!(answer, engines::Answer::Allow(_));
+        self.stage.lock().log.answers.push(yes);
+        Ok(())
+    }
+}
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        self.stage.lock().log.ended += 1;
+    }
+}

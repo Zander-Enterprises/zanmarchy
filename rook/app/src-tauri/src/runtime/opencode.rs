@@ -2,8 +2,8 @@
 //! prompt can only reach the one model Rook just found to be local. See
 //! "OpenCode" in docs/rook-runtime.md.
 
-use std::ffi::OsString;
-use std::fs::{self, Permissions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -18,15 +18,19 @@ use crate::engines::KEPT_ENV;
 use crate::random::random_hex;
 use crate::store::file;
 
+mod cleanup;
+
 /// OpenCode's fixed port on loopback.
 pub const PORT: u16 = 4096;
 
 /// Where OpenCode reads a config that outranks every other one.
 pub const SYSTEM_CONFIG: &str = "/etc/opencode";
 
-/// The versions whose source was read for the options, the API and the policy
-/// order used here. Another may treat the config differently, so it is refused.
-const KNOWN_VERSIONS: [&str; 2] = ["2.5.1", "2.6.6"];
+/// The versions Rook uses, each with where the pass of its real token gate is
+/// recorded. Their source was also read for the options, the API and the policy
+/// order used here. Any other is refused, and nothing in Rook skips that. A
+/// version is added only together with its record: see docs/rook-engines.md.
+const KNOWN_VERSIONS: [(&str, &str); 1] = [("2.6.6", "issue #35, comment 7220")];
 
 /// Rook's own provider name. OpenCode's built-in `ollama` provider would also
 /// offer Ollama's cloud models.
@@ -111,7 +115,7 @@ pub(super) fn program(var: impl Fn(&str) -> Option<OsString>) -> Program {
 pub struct OpenCode<'a> {
     children: &'a Children,
     launch: Launch,
-    _turn: Turn<'a>,
+    turn: Turn,
 }
 
 impl OpenCode<'_> {
@@ -122,6 +126,11 @@ impl OpenCode<'_> {
 
     pub fn launch(&self) -> &Launch {
         &self.launch
+    }
+
+    /// The turn, for a request that goes on. `opencode_held` takes it back.
+    pub fn into_turn(self) -> Turn {
+        self.turn
     }
 
     /// Sends one of the requests in `ROUTES` with the server's password, and
@@ -167,10 +176,12 @@ impl Launch {
         let get = |path| self.client.call(children, "GET", path, None, limit);
         let info = get("/api/info")?;
         let version = info["version"].as_str().unwrap_or_default();
-        if !KNOWN_VERSIONS.contains(&version) {
+        let known = KNOWN_VERSIONS.map(|(known, _)| known);
+        if !known.contains(&version) {
             return Err(RuntimeError::Start(format!(
-                "OpenCode {version:?} is not a version Rook knows ({})",
-                KNOWN_VERSIONS.join(", ")
+                "OpenCode {version:?} has no recorded pass of Rook's token gate, the test that \
+                 it can't read your sign-ins; Rook needs version {}",
+                known.join(" or ")
             )));
         }
         self.setup.check_provider(&get("/api/provider")?)?;
@@ -364,6 +375,14 @@ fn elsewhere(endpoint: &str) -> RuntimeError {
     ))
 }
 
+/// The turn for a model on this machine.
+fn local(model: ChatModel) -> Result<Turn, RuntimeError> {
+    match model {
+        ChatModel::Ready(turn) => Ok(turn),
+        ChatModel::LeavesMachine { endpoint } => Err(elsewhere(&endpoint)),
+    }
+}
+
 fn foreign_server(addr: Loopback) -> RuntimeError {
     RuntimeError::Start(format!(
         "a program that Rook didn't start answers on {addr}; close it first"
@@ -376,8 +395,22 @@ impl Runtime {
     /// for another model, and checks it each time. If a check fails, OpenCode
     /// is stopped and nothing is sent to it.
     pub fn opencode(&self, model: &str, context: u32) -> Result<OpenCode<'_>, RuntimeError> {
+        self.opencode_unless(model, context, &|| false)
+    }
+
+    /// The same, but gives up, and starts nothing, once `ended` says so.
+    pub(crate) fn opencode_unless(
+        &self,
+        model: &str,
+        context: u32,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<OpenCode<'_>, RuntimeError> {
         let model = ollama::full_name(model);
-        let turn = self.local_turn(&model)?;
+        let turn = local(self.use_chat_model_unless(&model, ended)?)?;
+        // Ollama may have taken a while to unload another model.
+        if ended() {
+            return Err(RuntimeError::TurnNotWanted);
+        }
         let endpoint = self.ollama.endpoint();
         let setup = Setup {
             model,
@@ -390,7 +423,7 @@ impl Runtime {
             Ok(launch) => Ok(OpenCode {
                 children: &self.children,
                 launch,
-                _turn: turn,
+                turn,
             }),
             Err(error) => {
                 self.stop_opencode();
@@ -404,14 +437,23 @@ impl Runtime {
     /// answer in time is not used, but runs on: it may just be busy, and
     /// stopping it would end every conversation in it.
     pub fn opencode_again(&self, launch: &Launch) -> Result<OpenCode<'_>, RuntimeError> {
-        let turn = self.local_turn(&launch.setup.model)?;
+        self.opencode_again_unless(launch, &|| false)
+    }
+
+    /// The same, but gives up waiting for the turn once `ended` says so.
+    pub(crate) fn opencode_again_unless(
+        &self,
+        launch: &Launch,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<OpenCode<'_>, RuntimeError> {
+        let turn = local(self.use_chat_model_unless(&launch.setup.model, ended)?)?;
         // The password is new for each start.
         let same = |l: &Launch| l.client.authorization == launch.client.authorization;
         match self.check_running(same) {
             Ok(Some(launch)) => Ok(OpenCode {
                 children: &self.children,
                 launch,
-                _turn: turn,
+                turn,
             }),
             Ok(None) => Err(RuntimeError::NotRunning(
                 "the OpenCode this conversation began in has ended, most often because \
@@ -423,6 +465,17 @@ impl Runtime {
                 self.stop_opencode();
                 Err(error)
             }
+        }
+    }
+
+    /// Goes on with `launch` and the `turn` that was held since it was checked.
+    /// Nothing else could load a model or start another OpenCode meanwhile, so
+    /// it isn't checked again.
+    pub(crate) fn opencode_held(&self, launch: &Launch, turn: Turn) -> OpenCode<'_> {
+        OpenCode {
+            children: &self.children,
+            launch: launch.clone(),
+            turn,
         }
     }
 
@@ -440,13 +493,6 @@ impl Runtime {
         given
             .filter(|(name, _)| KEPT_ENV.iter().any(|kept| *name == **kept))
             .eq(env)
-    }
-
-    fn local_turn(&self, model: &str) -> Result<Turn<'_>, RuntimeError> {
-        match self.use_chat_model(model)? {
-            ChatModel::Ready(turn) => Ok(turn),
-            ChatModel::LeavesMachine { endpoint } => Err(elsewhere(&endpoint)),
-        }
     }
 
     /// The version of the OpenCode Rook runs, or nothing.
@@ -501,6 +547,9 @@ impl Runtime {
         let data = self.config.data.as_deref().ok_or_else(|| {
             RuntimeError::Start("neither XDG_DATA_HOME nor HOME names a folder".into())
         })?;
+        for failed in cleanup::sweep(&data.join("opencode")) {
+            say_kept(&failed);
+        }
         // 256 bits, new for each launch.
         let password = random_hex::<32>()
             .map_err(|e| RuntimeError::Start(format!("no password for OpenCode: {e}")))?;
@@ -529,11 +578,17 @@ impl Runtime {
 
     /// Forgets the server Rook stopped, and removes its folder if it `ended`.
     /// If not, for example because another thread is still stopping it, the
-    /// folder stays: OpenCode must not run on without its config.
+    /// folder stays, locked until Rook exits: OpenCode must not run on without
+    /// its config.
     pub(super) fn forget_opencode(&self, ended: bool) {
-        let launched = lock(&self.opencode).take();
-        if let Some(launched) = launched.filter(|_| ended) {
+        let Some(launched) = lock(&self.opencode).take() else {
+            return;
+        };
+        if ended {
             launched.folder.remove();
+        } else {
+            // Never closed, so the lock ends with Rook's process.
+            std::mem::forget(launched.folder.lock);
         }
     }
 
@@ -605,8 +660,8 @@ pub(crate) fn refuse_mercurial(folder: &Path) -> Result<(), RuntimeError> {
 struct LaunchFolder {
     /// The real path, without links.
     root: PathBuf,
-    /// What Rook made in it, outermost first.
-    made: Vec<PathBuf>,
+    /// Shows any Rook that the folder is in use.
+    lock: File,
 }
 
 impl LaunchFolder {
@@ -623,19 +678,16 @@ impl LaunchFolder {
         make(data)?;
         make(&all)?;
         let name = random_hex::<16>().map_err(|e| at(&all, e))?;
-        let root = all.canonicalize().map_err(|e| at(&all, e))?.join(name);
+        let root = all.canonicalize().map_err(|e| at(&all, e))?.join(&name);
         // OpenCode starts in `work`, so it looks there before any session.
         refuse_mercurial(&root.join("work"))?;
-        let mut folder = LaunchFolder {
-            root,
-            made: Vec::new(),
-        };
+        make(&root)?;
+        let lock = cleanup::mark(&root, &name).map_err(|e| at(&root, e))?;
+        let folder = LaunchFolder { root, lock };
         for dir in [
-            "", "config", CONFIG_DIR, "data", "state", "cache", "tmp", "work",
+            "config", CONFIG_DIR, "data", "state", "cache", "tmp", "work",
         ] {
-            let dir = folder.root.join(dir);
-            make(&dir)?;
-            folder.made.push(dir);
+            make(&folder.root.join(dir))?;
         }
         // Read-only, because OpenCode loads a changed config while it runs.
         let dir = folder.root.join(CONFIG_DIR);
@@ -647,21 +699,36 @@ impl LaunchFolder {
         Ok(folder)
     }
 
-    /// Removes the config and the folders Rook made, except those that still
-    /// hold something: what OpenCode wrote stays. Call it only once OpenCode
-    /// has ended, since it would run on without its config. Does nothing if a
-    /// link now leads elsewhere.
+    /// Frees the folder, as the end of this Rook does.
+    fn release(self) {
+        // Not only by closing it: a program that is just being started holds a
+        // copy for a moment.
+        let _ = self.lock.unlock();
+    }
+
+    /// Deletes the folder and all that OpenCode wrote there, chat copies
+    /// included. Call it only once OpenCode has ended. If it fails, the folder
+    /// stays, and the next launch tries again.
     fn remove(self) {
-        let config = self.root.join(CONFIG_DIR);
-        if config.canonicalize().ok().as_ref() != Some(&config) {
+        let root = self.root.clone();
+        self.release();
+        let (Some(all), Some(name)) = (root.parent(), root.file_name().and_then(OsStr::to_str))
+        else {
             return;
-        }
-        let _ = fs::set_permissions(&config, Permissions::from_mode(file::DIR_MODE));
-        let _ = fs::remove_file(config.join(CONFIG_FILE));
-        for dir in self.made.iter().rev() {
-            let _ = fs::remove_dir(dir);
+        };
+        let mut left = cleanup::MAX_ENTRIES;
+        let done = cleanup::open_all(all)
+            .map_err(cleanup::Kept::from)
+            .and_then(|all| cleanup::clear(&all, name, &mut left));
+        if let Err(why) = done {
+            say_kept(&format!("{name}: {why}"));
         }
     }
+}
+
+/// Tells the owner, in Rook's output, that a launch folder could not be deleted.
+fn say_kept(which: &str) {
+    eprintln!("rook: a copy of a chat that OpenCode made was kept, in {which}");
 }
 
 /// Gives `program` the folders of this launch, so it never reads the owner's

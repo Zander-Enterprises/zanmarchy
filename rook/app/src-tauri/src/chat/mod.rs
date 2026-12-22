@@ -1,0 +1,809 @@
+//! The chat without a screen: it sends the owner's message to an engine, passes
+//! the answer on while it is written, stops or repeats it, and saves it all in
+//! the conversation store. It knows only the `Engine` trait. See
+//! docs/rook-chat.md.
+//!
+//! One lock guards everything, so whoever takes it first decides how an answer
+//! ends. Nothing slow happens under it but the store: no engine, no stopper and
+//! no listener is ever called with it held.
+
+pub mod app;
+mod prompt;
+#[cfg(test)]
+mod tests;
+pub mod view;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::engines::chosen::Chosen;
+use crate::engines::{Conversation, EngineError, Step, Stopper};
+use crate::policy::{Mode, Policy, Refusal};
+use crate::store::{Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError};
+use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, FolderView, Message, State, What};
+use view::{Private, Refused};
+
+/// The longest answer. A longer one is ended there.
+pub const MAX_ANSWER: usize = 1024 * 1024;
+/// The most refused tool calls in one answer. An engine that goes on is ended.
+const MAX_REFUSED: usize = 200;
+/// The longest name or reason an engine can put in an event.
+const MAX_NOTE: usize = 4 * 1024;
+/// How often a growing answer is saved, for the case that Rook dies.
+const SAVE_EVERY: Duration = Duration::from_secs(2);
+
+/// Picks the engine for a session with this pinned model.
+type PickEngine = dyn Fn(Option<&str>) -> Chosen + Send + Sync;
+type ReadVar = dyn Fn(&str) -> Option<OsString> + Send + Sync;
+
+/// What the chat needs from the rest of Rook.
+pub struct Desk {
+    /// Called when a conversation is first needed, and again if it failed.
+    pub open_store: Box<dyn Fn() -> Result<Store, StoreError> + Send + Sync>,
+    /// It starts nothing.
+    pub engine: Box<PickEngine>,
+    /// Reads one variable of Rook's environment.
+    pub var: Box<ReadVar>,
+    /// Gets every event, one at a time and in order. It may be slow.
+    pub tell: Box<dyn Fn(&ChatEvent) + Send + Sync>,
+    pub save_every: Duration,
+}
+
+/// All of Rook's chats. Its functions may take a while, `stop` up to 15
+/// seconds, so call them off the main thread. Only `close` is quick.
+pub struct Chats {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    desk: Desk,
+    now: Mutex<Now>,
+    /// Told of every change that a waiting thread could wait for.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Now {
+    store: Option<Store>,
+    live: HashMap<SessionId, Live>,
+    /// Events the listener hasn't had yet.
+    events: VecDeque<ChatEvent>,
+    kept: Option<Kept>,
+    closing: bool,
+}
+
+/// What a session does now. The store has the rest.
+#[derive(Default)]
+struct Live {
+    /// The number of its last event.
+    seq: u64,
+    /// The same when a view of it was last given out.
+    seen: u64,
+    writing: Option<Writing>,
+    /// What its thread does next. While the thread still ends an answer that
+    /// was stopped, the following one waits here.
+    next: Option<Job>,
+    has_thread: bool,
+}
+
+/// The answer that is being written.
+struct Writing {
+    answer: MessageId,
+    engine: &'static str,
+    /// The model that writes it, once the engine has said so.
+    model: Option<String>,
+    text: String,
+    refused: Vec<Refused>,
+    card: Option<Card>,
+    /// None until the engine has the prompt.
+    stopper: Option<Stopper>,
+    saved: Instant,
+}
+
+struct Job {
+    answer: MessageId,
+    chosen: Chosen,
+    /// As the session has it.
+    folder: PathBuf,
+    /// Where that led when the owner asked. The engine works only there.
+    real_folder: PathBuf,
+    /// The message before the question, which an engine that is asked for more
+    /// must have written. None for a retry, which always starts afresh.
+    after: Option<MessageId>,
+    question: String,
+    /// The question with what was said before, for an engine that wasn't there.
+    with_history: String,
+}
+
+/// The conversation that gave the last complete answer. The engine remembers
+/// it, so the next question needs no history. There is one for all sessions.
+struct Kept {
+    session: SessionId,
+    answer: MessageId,
+    engine: &'static str,
+    model: String,
+    real_folder: PathBuf,
+    conversation: Conversation,
+}
+
+/// How an answer ends.
+struct Ending {
+    state: Progress,
+    /// None for the one that was reported before, if any.
+    model: Option<String>,
+    problem: Option<String>,
+}
+
+impl Ending {
+    fn stopped(problem: Option<&str>) -> Ending {
+        Ending {
+            state: Progress::Stopped,
+            model: None,
+            problem: problem.map(str::to_string),
+        }
+    }
+
+    fn failed(problem: String) -> Ending {
+        Ending {
+            state: Progress::Failed,
+            model: None,
+            problem: Some(problem),
+        }
+    }
+}
+
+/// An answer that just ended.
+struct Ended {
+    stopper: Option<Stopper>,
+    saved: bool,
+}
+
+impl Chats {
+    pub fn new(desk: Desk) -> io::Result<Chats> {
+        let inner = Arc::new(Inner {
+            desk,
+            now: Mutex::default(),
+            changed: Condvar::new(),
+        });
+        let teller = Arc::clone(&inner);
+        thread::Builder::new()
+            .name("rook-chat-events".into())
+            .spawn(move || teller.tell_events())?;
+        Ok(Chats { inner })
+    }
+
+    /// A session as it is now. Without an ID it is the one used last, or a new
+    /// one in the home folder if there is none.
+    pub fn open(&self, id: Option<i64>) -> Result<ChatView, ChatError> {
+        self.inner.open(id.map(SessionId))
+    }
+
+    /// Sends the owner's message and returns the ID of the answer.
+    pub fn send(&self, id: i64, text: String) -> Result<i64, ChatError> {
+        if text.trim().is_empty() {
+            return Err(ChatError::new(ErrorKind::Empty, "there is nothing to send"));
+        }
+        Inner::ask(&self.inner, SessionId(id), Some(text))
+    }
+
+    /// Asks the last question again, if its answer isn't complete. The old
+    /// answer stays in the history.
+    pub fn retry(&self, id: i64) -> Result<i64, ChatError> {
+        Inner::ask(&self.inner, SessionId(id), None)
+    }
+
+    /// Ends `answer` and tells the engine. False if it has ended already: then
+    /// nothing changes, and no other answer is stopped.
+    pub fn stop(&self, id: i64, answer: i64) -> bool {
+        let ending = Ending::stopped(None);
+        let ended = self.inner.end(SessionId(id), MessageId(answer), ending);
+        let Some(ended) = ended else { return false };
+        if let Some(stopper) = ended.stopper {
+            stopper();
+        }
+        true
+    }
+
+    /// Ends every answer as stopped, with "no" for an open card, and takes no
+    /// more. It doesn't wait for the engines, which end with Rook.
+    pub fn close(&self) {
+        let mut now = self.inner.lock();
+        now.closing = true;
+        let writing: Vec<_> = now
+            .live
+            .iter()
+            .filter_map(|(id, live)| Some((*id, live.writing.as_ref()?.answer)))
+            .collect();
+        let mut stoppers = Vec::new();
+        for (id, answer) in writing {
+            let ended = now.end(id, answer, Ending::stopped(Some("Rook was closed")));
+            stoppers.extend(ended.and_then(|ended| ended.stopper));
+        }
+        drop(now);
+        self.inner.changed.notify_all();
+        if !stoppers.is_empty() {
+            // Each may take 15 seconds. If the thread can't start, the engines
+            // still end with Rook.
+            let _ = thread::Builder::new().spawn(move || stoppers.iter().for_each(|stop| stop()));
+        }
+    }
+}
+
+impl Drop for Chats {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, now: MutexGuard<'a, Now>) -> MutexGuard<'a, Now> {
+        let woken = self.changed.wait(now);
+        woken.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands the events to the listener until Rook closes. A slow one holds up
+    /// nothing else, and the text that waits for it is joined (`Now::tell`).
+    fn tell_events(&self) {
+        let mut now = self.lock();
+        loop {
+            if let Some(event) = now.events.pop_front() {
+                drop(now);
+                (self.desk.tell)(&event);
+                now = self.lock();
+            } else if now.closing {
+                return;
+            } else {
+                now = self.wait(now);
+            }
+        }
+    }
+
+    fn open(&self, id: Option<SessionId>) -> Result<ChatView, ChatError> {
+        let mut now = self.lock();
+        let store = now.store(&self.desk)?;
+        let id = match id {
+            Some(id) => id,
+            None => match store.sessions()?.first() {
+                Some(last) => last.id,
+                None => store.create_session(&self.home()?, "")?,
+            },
+        };
+        let session = store.session(id)?.ok_or(ChatError::no_session(id))?;
+        let mut messages: Vec<Message> =
+            store.messages(id)?.into_iter().map(Message::from).collect();
+        let live = now.live.entry(id).or_default();
+        live.seen = live.seq;
+        let seq = live.seq;
+        let (mut card, mut refused) = (None, Vec::new());
+        if let Some(writing) = &live.writing {
+            let answer = messages.iter_mut().find(|m| m.id == writing.answer.0);
+            if let Some(answer) = answer {
+                answer.state = State::Running;
+                answer.text = Private(writing.text.clone());
+                answer.engine = Some(writing.engine.to_string());
+                answer.model = writing.model.clone();
+            }
+            card = writing.card.clone();
+            refused = writing.refused.clone();
+        }
+        // The folder is looked at below, which may be slow.
+        drop(now);
+        Ok(ChatView {
+            session: id.0,
+            seq,
+            folder: FolderView::of(&session.folder),
+            messages,
+            card,
+            refused,
+        })
+    }
+
+    fn home(&self) -> Result<Folder, ChatError> {
+        let home = (self.desk.var)("HOME").map(PathBuf::from);
+        let home = home.ok_or(ChatError::from(StoreError::NoDataFolder))?;
+        Ok(Folder::Home(home))
+    }
+
+    /// Begins an answer: to `text`, or to the last question again. Nothing is
+    /// saved unless it begins.
+    fn ask(inner: &Arc<Inner>, id: SessionId, text: Option<String>) -> Result<i64, ChatError> {
+        let session = inner.lock().may_ask(&inner.desk, id)?;
+        // Looking at the folder may be slow, so without the lock.
+        let real_folder = inner.usable(&session.folder)?;
+        let chosen = (inner.desk.engine)(session.pinned_model.as_deref());
+
+        let mut now = inner.lock();
+        // Another request may have been quicker.
+        now.may_ask(&inner.desk, id)?;
+        let store = now.store(&inner.desk)?;
+        let mut said = store.messages(id)?;
+        let is_retry = text.is_none();
+        let question = match text {
+            Some(text) => text,
+            None => prompt::take_unanswered(&mut said).ok_or(ChatError::new(
+                ErrorKind::NothingToRetry,
+                "the last answer is complete, so there is nothing to retry",
+            ))?,
+        };
+        // Of a retry too: the model may be another one now.
+        let limit = chosen.max_message;
+        if question.len() > limit {
+            let message = format!(
+                "this message is too long for {}, which can take {} KiB",
+                chosen.model,
+                limit / 1024
+            );
+            return Err(ChatError::new(ErrorKind::TooLong, message));
+        }
+        let new = (!is_retry).then_some(question.as_str());
+        let (asked, answer) = store.begin_answer(id, new)?;
+        let answer_id = answer.id;
+        let job = Job {
+            answer: answer_id,
+            folder: session.folder.path().to_path_buf(),
+            real_folder,
+            after: said.last().map(|last| last.id).filter(|_| !is_retry),
+            with_history: prompt::with_history(&said, &question),
+            question,
+            chosen,
+        };
+        let engine = job.chosen.engine.name();
+        let live = now.live.entry(id).or_default();
+        live.writing = Some(Writing {
+            answer: answer_id,
+            engine,
+            model: None,
+            text: String::new(),
+            refused: Vec::new(),
+            card: None,
+            stopper: None,
+            saved: Instant::now(),
+        });
+        live.next = Some(job);
+        let needs_thread = !std::mem::replace(&mut live.has_thread, true);
+        let mut answer = Message::from(answer);
+        answer.state = State::Running;
+        answer.engine = Some(engine.to_string());
+        let question = asked.map(Message::from);
+        now.tell(id, What::Started { question, answer });
+        if needs_thread {
+            let worker = Arc::clone(inner);
+            let thread = thread::Builder::new().name("rook-chat".into());
+            if let Err(error) = thread.spawn(move || worker.work(id)) {
+                now.live.entry(id).or_default().has_thread = false;
+                let problem = format!("Rook could not start a thread: {error}");
+                now.end(id, answer_id, Ending::failed(problem));
+            }
+        }
+        drop(now);
+        inner.changed.notify_all();
+        Ok(answer_id.0)
+    }
+
+    /// The real path of a session's folder. If it is missing, the session can't
+    /// be used: no other folder ever takes its place, least of all Home.
+    fn usable(&self, folder: &Folder) -> Result<PathBuf, ChatError> {
+        let path = folder.path();
+        if !path.is_dir() {
+            return Err(ChatError::new(ErrorKind::FolderMissing, missing(path)));
+        }
+        let real = Policy::new(&self.desk.var)
+            .and_then(|policy| policy.session_folder(path))
+            .map_err(|why| ChatError::new(ErrorKind::Refused, why.to_string()))?;
+        let home = self.home()?.path().canonicalize();
+        if matches!(folder, Folder::Project(_)) && home.is_ok_and(|home| home == real) {
+            let message = "this project's folder leads to your home folder, so it is not used";
+            return Err(ChatError::new(ErrorKind::Refused, message));
+        }
+        Ok(real)
+    }
+
+    /// Whether the engine may still get the question of `answer`: nothing has
+    /// ended it, and `folder` leads where it did when the owner asked.
+    fn may_send(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        folder: &Path,
+        real_folder: &Path,
+    ) -> Result<(), EngineError> {
+        self.lock().writing(id, answer)?;
+        let why = match folder.canonicalize() {
+            Ok(now) if now == real_folder && now.is_dir() => return Ok(()),
+            Ok(_) => "this conversation's folder leads somewhere else now, so nothing was sent; \
+                      retry to go on there"
+                .into(),
+            Err(_) => missing(folder),
+        };
+        Err(EngineError::Refused(Refusal::new(why)))
+    }
+
+    /// A session's thread: it writes one answer after another, and ends when
+    /// none is wanted. So a retry never runs beside the answer it replaces.
+    fn work(&self, id: SessionId) {
+        while let Some(job) = self.next_job(id) {
+            let answer = job.answer;
+            let talked = catch_unwind(AssertUnwindSafe(|| self.talk(id, job)));
+            let ending = match talked {
+                Ok(Ok(())) => continue,
+                Ok(Err(EngineError::Stopped)) => Ending::stopped(None),
+                Ok(Err(error)) => Ending::failed(error.to_string()),
+                Err(_) => {
+                    let problem = "Rook made a mistake while it talked to the engine";
+                    Ending::failed(problem.into())
+                }
+            };
+            // Does nothing if the owner's stop came first.
+            self.end(id, answer, ending);
+        }
+    }
+
+    fn next_job(&self, id: SessionId) -> Option<Job> {
+        let mut now = self.lock();
+        let live = now.live.entry(id).or_default();
+        let job = live.next.take();
+        live.has_thread = job.is_some();
+        job
+    }
+
+    /// Has the engine write one answer, until it is complete. Any error, a stop
+    /// included, drops the conversation, which ends the request at the engine
+    /// and means "no" for a tool call that waits.
+    fn talk(&self, id: SessionId, mut job: Job) -> Result<(), EngineError> {
+        let mut conversation = self.ask_engine(id, &mut job)?;
+        let model = loop {
+            let step = conversation.step();
+            if let Some(model) = conversation.model() {
+                self.lock().writing(id, job.answer)?.model = Some(model.to_string());
+            }
+            match step? {
+                Step::Text(text) => self.add_text(id, job.answer, &text)?,
+                Step::Refused { tool, why, .. } => {
+                    self.add_refused(id, job.answer, &tool, &why.to_string())?;
+                }
+                Step::Ask => {
+                    let card = conversation.card().and_then(Card::of).ok_or_else(|| {
+                        EngineError::Failed("its tool call is too large to show".into())
+                    })?;
+                    self.wait_for_the_owner(id, job.answer, card)?;
+                }
+                // Only `decide` gives this, which nothing here calls.
+                Step::Allowed { .. } => {}
+                Step::Done { model } => break model,
+            }
+        };
+        let ending = Ending {
+            state: Progress::Complete,
+            model,
+            problem: None,
+        };
+        if self.end(id, job.answer, ending).is_some_and(|e| e.saved) {
+            let kept = Kept {
+                session: id,
+                answer: job.answer,
+                engine: job.chosen.engine.name(),
+                model: job.chosen.model,
+                real_folder: job.real_folder,
+                conversation,
+            };
+            let old = self.lock().kept.replace(kept);
+            // Ending a conversation may take a while, so not under the lock.
+            drop(old);
+        }
+        Ok(())
+    }
+
+    /// Sends the question: in the conversation the engine still knows, or in a
+    /// new one, together with what was said before.
+    fn ask_engine(&self, id: SessionId, job: &mut Job) -> Result<Conversation, EngineError> {
+        let kept = self.take_kept(id, job);
+        let answer = job.answer;
+        let (folder, real_folder) = (&job.folder, &job.real_folder);
+        // The engine asks this while it waits, and right before it gets the
+        // prompt. `why` keeps the reason.
+        let why = RefCell::new(None);
+        let ended = || {
+            let fault = self.may_send(id, answer, folder, real_folder).err();
+            let has_ended = fault.is_some();
+            if has_ended {
+                *why.borrow_mut() = fault;
+            }
+            has_ended
+        };
+        let because = |error: EngineError| why.take().unwrap_or(error);
+
+        let model = &job.chosen.model;
+        if let Some(mut conversation) = kept {
+            match conversation.send_unless(model, &job.question, &ended) {
+                Ok(stopper) => {
+                    self.can_stop(id, answer, stopper)?;
+                    return Ok(conversation);
+                }
+                // Most often its engine has ended since. A new one may do,
+                // unless nothing may be sent any more, which is seen next.
+                Err(_) => drop(conversation),
+            }
+        }
+        if ended() {
+            return Err(because(EngineError::Stopped));
+        }
+        let policy = Policy::new(&self.desk.var).map_err(EngineError::Refused)?;
+        let mut conversation = Conversation::start_unless(
+            &mut *job.chosen.engine,
+            Arc::new(policy),
+            &Folder::Project(real_folder.clone()),
+            Mode::AskAlways,
+            &self.desk.var,
+            &ended,
+        )
+        .map_err(because)?;
+        // Starting can take long.
+        if ended() {
+            return Err(because(EngineError::Stopped));
+        }
+        let stopper = conversation
+            .send_unless(model, &job.with_history, &ended)
+            .map_err(because)?;
+        self.can_stop(id, answer, stopper)?;
+        Ok(conversation)
+    }
+
+    /// The kept conversation, if it is about exactly what was said before.
+    fn take_kept(&self, id: SessionId, job: &Job) -> Option<Conversation> {
+        let mut now = self.lock();
+        let kept = now.kept.take_if(|kept| kept.session == id)?;
+        drop(now);
+        let fits = job.after == Some(kept.answer)
+            && job.chosen.engine.name() == kept.engine
+            && job.chosen.model == kept.model
+            && job.real_folder == kept.real_folder;
+        fits.then_some(kept.conversation)
+    }
+
+    /// Lets the owner's stop reach the engine. One that came before this is
+    /// passed on here.
+    fn can_stop(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        stopper: Stopper,
+    ) -> Result<(), EngineError> {
+        let mut now = self.lock();
+        if let Ok(writing) = now.writing(id, answer) {
+            writing.stopper = Some(stopper);
+            return Ok(());
+        }
+        drop(now);
+        stopper();
+        Err(EngineError::Stopped)
+    }
+
+    fn add_text(&self, id: SessionId, answer: MessageId, text: &str) -> Result<(), EngineError> {
+        let mut now = self.lock();
+        let writing = now.writing(id, answer)?;
+        let room = MAX_ANSWER - writing.text.len();
+        let fits = clip(text, room);
+        writing.text.push_str(fits);
+        if writing.saved.elapsed() >= self.desk.save_every {
+            writing.saved = Instant::now();
+            now.save_part(id);
+        }
+        if !fits.is_empty() {
+            now.tell(id, What::text(answer, fits));
+        }
+        drop(now);
+        self.changed.notify_all();
+        if fits.len() < text.len() {
+            let limit = MAX_ANSWER / 1024;
+            return Err(EngineError::Failed(format!(
+                "its answer is longer than {limit} KiB, so Rook ended it there"
+            )));
+        }
+        Ok(())
+    }
+
+    fn add_refused(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        tool: &str,
+        why: &str,
+    ) -> Result<(), EngineError> {
+        let mut now = self.lock();
+        let writing = now.writing(id, answer)?;
+        if writing.refused.len() == MAX_REFUSED {
+            return Err(EngineError::Failed(format!(
+                "it went on after {MAX_REFUSED} refused tool calls"
+            )));
+        }
+        let call = Refused {
+            tool: Private(clip(tool, MAX_NOTE).to_string()),
+            why: Private(clip(why, MAX_NOTE).to_string()),
+        };
+        writing.refused.push(call.clone());
+        let answer = answer.0;
+        now.tell(id, What::Refused { answer, call });
+        drop(now);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Shows the card and waits. Nothing can approve it before #59, whose
+    /// answer goes to `Conversation::decide` from here. So it ends only with
+    /// the answer itself, by a stop or as Rook closes, and always as a "no".
+    fn wait_for_the_owner(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        card: Card,
+    ) -> Result<(), EngineError> {
+        let mut now = self.lock();
+        now.writing(id, answer)?.card = Some(card.clone());
+        let ask = What::Ask {
+            answer: answer.0,
+            card,
+        };
+        now.tell(id, ask);
+        self.changed.notify_all();
+        loop {
+            now.writing(id, answer)?;
+            now = self.wait(now);
+        }
+    }
+
+    fn end(&self, id: SessionId, answer: MessageId, ending: Ending) -> Option<Ended> {
+        let ended = self.lock().end(id, answer, ending);
+        self.changed.notify_all();
+        ended
+    }
+}
+
+impl Now {
+    fn store(&mut self, desk: &Desk) -> Result<&mut Store, ChatError> {
+        if self.store.is_none() {
+            self.store = Some((desk.open_store)()?);
+        }
+        self.store
+            .as_mut()
+            .ok_or(ChatError::new(ErrorKind::Internal, "the store is not open"))
+    }
+
+    /// The session, if a new answer may begin in it.
+    fn may_ask(&mut self, desk: &Desk, id: SessionId) -> Result<Session, ChatError> {
+        if self.closing {
+            return Err(ChatError::new(ErrorKind::Closing, "Rook is closing"));
+        }
+        let live = self.live.get(&id);
+        if live.is_some_and(|live| live.writing.is_some()) {
+            return Err(ChatError::new(
+                ErrorKind::Busy,
+                "an answer is still being written here; stop it or wait",
+            ));
+        }
+        let session = self.store(desk)?.session(id)?;
+        session.ok_or(ChatError::no_session(id))
+    }
+
+    /// `answer`, if it is still being written. If not, the owner or the end of
+    /// Rook has stopped it.
+    fn writing(&mut self, id: SessionId, answer: MessageId) -> Result<&mut Writing, EngineError> {
+        let live = self.live.get_mut(&id);
+        live.and_then(|live| live.writing.as_mut())
+            .filter(|writing| writing.answer == answer)
+            .ok_or(EngineError::Stopped)
+    }
+
+    /// Queues an event. Text is added to text that still waits, so a listener
+    /// that is slow or stuck costs no more memory than the answer itself. But
+    /// not to text that a view already holds, or it would be missed there.
+    fn tell(&mut self, id: SessionId, what: What) {
+        let live = self.live.entry(id).or_default();
+        if let What::Text { text: more, .. } = &what {
+            let mut waiting = self.events.iter_mut().rev();
+            if let Some(ChatEvent {
+                seq,
+                what: What::Text { text, .. },
+                ..
+            }) = waiting.find(|event| event.session == id.0)
+                && *seq > live.seen
+            {
+                text.0.push_str(&more.0);
+                return;
+            }
+        }
+        live.seq += 1;
+        self.events.push_back(ChatEvent {
+            session: id.0,
+            seq: live.seq,
+            what,
+        });
+    }
+
+    /// Saves the text so far. If that fails, the end of the answer says so.
+    fn save_part(&mut self, id: SessionId) {
+        let writing = self.live.get(&id).and_then(|live| live.writing.as_ref());
+        if let (Some(writing), Some(store)) = (writing, self.store.as_mut()) {
+            let part = Answer {
+                content: &writing.text,
+                state: Progress::Unfinished,
+                engine: Some(writing.engine),
+                model: writing.model.as_deref(),
+                problem: None,
+            };
+            let _ = store.save_answer(writing.answer, &part);
+        }
+    }
+
+    /// The one place where an answer ends: it is saved, and the window is told.
+    /// None if it has ended before, so the first one to come here decides.
+    fn end(&mut self, id: SessionId, answer: MessageId, mut ending: Ending) -> Option<Ended> {
+        self.writing(id, answer).ok()?;
+        let live = self.live.get_mut(&id)?;
+        let writing = live.writing.take()?;
+        // If its thread hasn't begun it, it never will.
+        live.next = None;
+        if let Some(problem) = &mut ending.problem {
+            problem.truncate(problem.floor_char_boundary(MAX_NOTE));
+        }
+        let engine = Some(writing.engine);
+        ending.model = ending.model.or(writing.model);
+        let whole = Answer {
+            content: &writing.text,
+            state: ending.state,
+            engine,
+            model: ending.model.as_deref(),
+            problem: ending.problem.as_deref(),
+        };
+        let saved = match self.store.as_mut() {
+            Some(store) => store.save_answer(answer, &whole).map_err(|e| e.to_string()),
+            None => Ok(false),
+        };
+        let lost = match saved {
+            Ok(true) => None,
+            Ok(false) => Some("this conversation was deleted".to_string()),
+            Err(error) => Some(error),
+        };
+        let saved = lost.is_none();
+        if let Some(why) = lost {
+            ending.state = Progress::Failed;
+            ending.problem = Some(format!("the answer could not be saved: {why}"));
+        }
+        self.tell(
+            id,
+            What::Ended {
+                answer: answer.0,
+                state: ending.state.into(),
+                engine: engine.map(str::to_string),
+                model: ending.model,
+                problem: ending.problem.map(Private),
+            },
+        );
+        Some(Ended {
+            stopper: writing.stopper,
+            saved,
+        })
+    }
+}
+
+fn missing(folder: &Path) -> String {
+    format!(
+        "this conversation's folder is missing: {}. Bring it back to go on here.",
+        folder.display()
+    )
+}
+
+/// The start of `text`, at most `limit` bytes.
+fn clip(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
+}

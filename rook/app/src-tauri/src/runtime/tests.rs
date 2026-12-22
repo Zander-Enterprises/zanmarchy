@@ -480,12 +480,12 @@ fn a_loaded_model_without_a_name_is_an_error() {
 }
 
 #[test]
-fn a_panic_that_poisoned_the_model_lock_blocks_no_later_job() {
+fn a_panic_with_the_turn_held_blocks_no_later_job() {
     let (runtime, ollama, _comfyui) = with_fakes(&[CHAT], false);
     std::thread::scope(|scope| {
         let holder = scope.spawn(|| {
-            let _held = runtime.models.lock().unwrap();
-            panic!("on purpose: poisons the lock");
+            let _turn = runtime.turn();
+            panic!("on purpose: with the turn held");
         });
         assert!(holder.join().is_err());
     });

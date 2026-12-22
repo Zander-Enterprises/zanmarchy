@@ -1,0 +1,1120 @@
+//! The chat without a window, against a stand-in engine and with a fake home.
+//! Nothing here starts a process.
+
+pub mod engine;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Barrier;
+
+use serde_json::json;
+
+use super::*;
+use crate::policy::testing::Scratch;
+use crate::store;
+use engine::{ASKED, Does, MAX_MESSAGE, Stage};
+
+/// A fake home with a project, a store in it, and the engine's stage.
+pub struct Room {
+    scratch: Scratch,
+    pub stage: Stage,
+    told: Arc<(Mutex<Vec<ChatEvent>>, Condvar)>,
+    /// While this is locked, the listener is stuck.
+    ears: Arc<Mutex<()>>,
+}
+
+impl Room {
+    pub fn new(name: &str) -> Room {
+        let scratch = Scratch::new(&format!("chat-{name}"));
+        let room = Room {
+            stage: Stage::default(),
+            told: Arc::default(),
+            ears: Arc::default(),
+            scratch,
+        };
+        // The scratch folder removes only what it made itself.
+        room.scratch.file(&room.db(), "");
+        let private = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(room.scratch.data(), private).unwrap();
+        room
+    }
+
+    fn db(&self) -> PathBuf {
+        self.scratch.data().join(store::file::FILE_NAME)
+    }
+
+    pub fn desk(&self) -> Desk {
+        let (db, stage) = (self.db(), self.stage.clone());
+        let (told, ears) = (Arc::clone(&self.told), Arc::clone(&self.ears));
+        Desk {
+            open_store: Box::new(move || Store::open(&db)),
+            engine: Box::new(move |pinned| stage.chosen(pinned)),
+            var: Box::new(self.scratch.var(&[])),
+            tell: Box::new(move |event| {
+                drop(ears.lock().unwrap());
+                told.0.lock().unwrap().push(event.clone());
+                told.1.notify_all();
+            }),
+            save_every: Duration::ZERO,
+        }
+    }
+
+    fn chats(&self) -> Chats {
+        Chats::new(self.desk()).unwrap()
+    }
+
+    /// A new session in the project.
+    pub fn session(&self) -> i64 {
+        self.session_in(self.scratch.project())
+    }
+
+    fn session_in(&self, project: PathBuf) -> i64 {
+        let folder = Folder::Project(project);
+        let mut store = Store::open(&self.db()).unwrap();
+        store.create_session(&folder, "").unwrap().0
+    }
+
+    /// What the store holds, read afresh.
+    pub fn saved(&self, id: i64) -> Vec<store::Message> {
+        let store = Store::open(&self.db()).unwrap();
+        store.messages(SessionId(id)).unwrap()
+    }
+
+    /// Waits until the events so far satisfy `enough`, and returns them.
+    fn events(&self, enough: impl Fn(&[ChatEvent]) -> bool) -> Vec<ChatEvent> {
+        let limit = Duration::from_secs(10);
+        let told = self.told.0.lock().unwrap();
+        let (told, late) = self
+            .told
+            .1
+            .wait_timeout_while(told, limit, |told| !enough(told))
+            .unwrap();
+        assert!(!late.timed_out(), "the events never came: {told:?}");
+        told.clone()
+    }
+
+    /// Waits for the end of `answer`: how it ended, by which model, and why.
+    fn end_of(&self, answer: i64) -> (State, Option<String>, String) {
+        let find = |events: &[ChatEvent]| {
+            events.iter().find_map(|event| match &event.what {
+                What::Ended {
+                    answer: ended,
+                    state,
+                    model,
+                    problem,
+                    ..
+                } if *ended == answer => {
+                    let problem = problem.clone().map(|problem| problem.0);
+                    Some((*state, model.clone(), problem.unwrap_or_default()))
+                }
+                _ => None,
+            })
+        };
+        find(&self.events(|events| find(events).is_some())).unwrap()
+    }
+
+    /// Waits until `text` was sent for `answer`.
+    fn hears(&self, answer: i64, text: &str) {
+        self.events(|events| said(events, answer) == text);
+    }
+
+    /// Waits until the engine did what `enough` looks for.
+    fn engine_did(&self, enough: impl Fn(&engine::Log) -> bool) {
+        for _ in 0..1000 {
+            if enough(&self.stage.log()) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the engine never did it: {:?}", self.stage.log());
+    }
+}
+
+/// The text of `answer` in `events`.
+fn said(events: &[ChatEvent], answer: i64) -> String {
+    let text = |event: &ChatEvent| match &event.what {
+        What::Text { answer: by, text } if *by == answer => Some(text.0.clone()),
+        _ => None,
+    };
+    events.iter().filter_map(text).collect()
+}
+
+fn complete(text: &'static str) -> [Does; 2] {
+    [Does::Say(text), Does::Done(Some("m"))]
+}
+
+/// `text` as the engine's log has it, sent to its start number `start`.
+fn prompt(start: usize, text: &str) -> (usize, String, String) {
+    (start, ASKED.to_string(), text.to_string())
+}
+
+fn kind<T>(result: Result<T, ChatError>) -> ErrorKind {
+    match result {
+        Ok(_) => panic!("it should be refused"),
+        Err(error) => error.kind,
+    }
+}
+
+#[test]
+fn an_answer_is_streamed_in_order_and_saved_with_the_model_that_gave_it() {
+    let room = Room::new("stream");
+    let chats = room.chats();
+    let id = room.session();
+    // The engine reports another model than the one it was asked for.
+    room.stage.plays([
+        Does::Say("one "),
+        Does::Wait,
+        Does::Say("two "),
+        Does::Wait,
+        Does::Say("three"),
+        Does::Done(Some("other-model")),
+    ]);
+    let answer = chats.send(id, "count".into()).unwrap();
+    room.hears(answer, "one ");
+    room.stage.go();
+    room.hears(answer, "one two ");
+    room.stage.go();
+    let end = room.end_of(answer);
+    assert_eq!(
+        end,
+        (State::Complete, Some("other-model".into()), String::new())
+    );
+
+    let events = room.events(|_| true);
+    assert_eq!(said(&events, answer), "one two three");
+    let numbers: Vec<_> = events.iter().map(|event| event.seq).collect();
+    assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>());
+    let What::Started {
+        question: Some(question),
+        answer: started,
+    } = &events[0].what
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(question.text.0, "count");
+    assert_eq!((started.id, started.state), (answer, State::Running));
+
+    let saved = room.saved(id);
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].content, "count");
+    assert_eq!(saved[1].content, "one two three");
+    assert_eq!(saved[1].state, Progress::Complete);
+    assert_eq!(saved[1].engine.as_deref(), Some("stand-in"));
+    assert_eq!(saved[1].model.as_deref(), Some("other-model"));
+    let log = room.stage.log();
+    assert_eq!(log.starts, [room.scratch.project()]);
+    assert_eq!(log.prompts, [prompt(1, "count")]);
+}
+
+#[test]
+fn an_engine_that_names_no_model_gets_none() {
+    let room = Room::new("nameless");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Say("hi"), Does::Done(None)]);
+    let answer = chats.send(id, "hello".into()).unwrap();
+    assert_eq!(room.end_of(answer).1, None);
+    assert_eq!(room.saved(id)[1].model, None);
+}
+
+#[test]
+fn a_stop_keeps_the_part_and_reaches_the_engine() {
+    let room = Room::new("stop");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage
+        .plays([Does::Say("half"), Does::Wait, Does::Say(" more")]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.hears(answer, "half");
+    assert!(chats.stop(id, answer));
+    assert_eq!(room.stage.log().stops, 1);
+    let end = room.end_of(answer);
+    assert_eq!(end, (State::Stopped, None, String::new()));
+    let last = room.saved(id).pop().unwrap();
+    assert_eq!(
+        (last.content.as_str(), last.state),
+        ("half", Progress::Stopped)
+    );
+    // The conversation is given up as well.
+    room.engine_did(|log| log.ended == 1);
+    assert_eq!(said(&room.events(|_| true), answer), "half");
+}
+
+#[test]
+fn a_late_stop_changes_nothing_and_ends_no_other_answer() {
+    let room = Room::new("latestop");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays(complete("done"));
+    let first = chats.send(id, "a".into()).unwrap();
+    room.end_of(first);
+    assert!(!chats.stop(id, first));
+
+    room.stage
+        .plays([Does::Say("next"), Does::Wait, Does::Done(None)]);
+    let second = chats.send(id, "b".into()).unwrap();
+    room.hears(second, "next");
+    assert!(!chats.stop(id, first));
+    room.stage.go();
+    assert_eq!(room.end_of(second).0, State::Complete);
+    assert_eq!(room.saved(id)[1].state, Progress::Complete);
+    assert_eq!(room.stage.log().stops, 0);
+}
+
+#[test]
+fn a_stop_that_races_the_end_leaves_one_end() {
+    let room = Room::new("race");
+    let chats = room.chats();
+    let id = room.session();
+    for _ in 0..50 {
+        room.stage
+            .plays([Does::Say("x"), Does::Wait, Does::Done(Some("m"))]);
+        let answer = chats.send(id, "go".into()).unwrap();
+        room.hears(answer, "x");
+        let together = Barrier::new(2);
+        let stopped = thread::scope(|scope| {
+            scope.spawn(|| {
+                together.wait();
+                room.stage.go();
+            });
+            together.wait();
+            chats.stop(id, answer)
+        });
+        let state = room.end_of(answer).0;
+        let expected = if stopped {
+            State::Stopped
+        } else {
+            State::Complete
+        };
+        assert_eq!(state, expected);
+        let last = room.saved(id).pop().unwrap();
+        assert_eq!(State::from(last.state), state);
+        let ends = |event: &&ChatEvent| matches!(event.what, What::Ended { answer: by, .. } if by == answer);
+        assert_eq!(room.events(|_| true).iter().filter(ends).count(), 1);
+        // A `go` that came after the stop must not end the next wait.
+        room.stage.clear_go();
+    }
+}
+
+#[test]
+fn a_stop_before_the_engine_has_started_sends_it_nothing() {
+    let room = Room::new("slowstart");
+    room.stage.starts_slowly();
+    let chats = room.chats();
+    let id = room.session();
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.engine_did(|log| log.waits == 1);
+    // It doesn't wait for the engine.
+    assert!(chats.stop(id, answer));
+    assert_eq!(room.end_of(answer).0, State::Stopped);
+    room.stage.go();
+    room.engine_did(|log| log.ended == 1);
+    assert!(room.stage.log().prompts.is_empty());
+}
+
+#[test]
+fn a_question_that_is_stopped_while_the_engine_waits_is_never_sent() {
+    let room = Room::new("slowsend");
+    let chats = room.chats();
+    let id = room.session();
+    // The first goes to a new conversation, the third to one that is kept.
+    for sent in [0, 1] {
+        room.stage.sends_slowly(true);
+        let waits = room.stage.log().waits;
+        let answer = chats.send(id, "never".into()).unwrap();
+        room.engine_did(|log| log.waits == waits + 1);
+        assert!(chats.stop(id, answer));
+        room.stage.go();
+        room.engine_did(|log| log.ended == sent + 1);
+        assert_eq!(room.end_of(answer).0, State::Stopped);
+        assert_eq!(room.stage.log().prompts.len(), sent);
+
+        room.stage.sends_slowly(false);
+        room.stage.plays(complete("yes"));
+        room.end_of(chats.send(id, "go".into()).unwrap());
+    }
+}
+
+#[test]
+fn a_folder_that_changes_while_the_engine_waits_gets_no_question() {
+    let room = Room::new("folderwaits");
+    let chats = room.chats();
+    let projects = room.scratch.home().join("Documents/Projects");
+    let (link, other) = (projects.join("link"), projects.join("other"));
+    room.scratch.dir(&other);
+    for (is_retry, is_gone) in [(false, true), (false, false), (true, true), (true, false)] {
+        room.scratch.link(&room.scratch.project(), &link);
+        let id = room.session_in(link.clone());
+        if is_retry {
+            room.stage.plays([Does::Crash]);
+            room.end_of(chats.send(id, "go".into()).unwrap());
+        }
+        let before = room.stage.log();
+        room.stage.sends_slowly(true);
+        let answer = match is_retry {
+            true => chats.retry(id).unwrap(),
+            false => chats.send(id, "go".into()).unwrap(),
+        };
+        room.engine_did(|log| log.waits == before.waits + 1);
+        fs::remove_file(&link).unwrap();
+        if !is_gone {
+            room.scratch.link(&other, &link);
+        }
+        room.stage.go();
+        let (state, _, problem) = room.end_of(answer);
+        let why = if is_gone { "missing" } else { "somewhere else" };
+        assert_eq!(state, State::Failed);
+        assert!(problem.contains(why), "{problem}");
+        assert_eq!(room.stage.log().prompts.len(), before.prompts.len());
+        room.stage.sends_slowly(false);
+        if !is_gone {
+            fs::remove_file(&link).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_project_that_leads_to_home_is_refused() {
+    let room = Room::new("folderhome");
+    let chats = room.chats();
+    let link = room.scratch.home().join("Documents/Projects/link");
+    room.scratch.link(&room.scratch.project(), &link);
+    let id = room.session_in(link.clone());
+    room.stage.plays([Does::Crash]);
+    room.end_of(chats.send(id, "go".into()).unwrap());
+    fs::remove_file(&link).unwrap();
+    room.scratch.link(&room.scratch.home(), &link);
+    for result in [chats.send(id, "go".into()), chats.retry(id)] {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Refused);
+        assert!(error.message.contains("leads to your home"), "{error}");
+    }
+    assert_eq!(room.saved(id).len(), 2);
+    assert_eq!(room.stage.log().prompts.len(), 1);
+}
+
+#[test]
+fn another_model_or_folder_gets_a_conversation_of_its_own() {
+    let room = Room::new("changed");
+    let chats = room.chats();
+    let projects = room.scratch.home().join("Documents/Projects");
+    let (link, other) = (projects.join("link"), projects.join("other"));
+    room.scratch.dir(&other);
+    room.scratch.link(&room.scratch.project(), &link);
+    let id = room.session_in(link.clone());
+    let ask = |text: &str| {
+        room.stage.plays(complete("yes"));
+        let answer = chats.send(id, text.into()).unwrap();
+        assert_eq!(room.end_of(answer).0, State::Complete);
+        room.stage.log().prompts.pop().unwrap()
+    };
+    assert_eq!(ask("one"), prompt(1, "one"));
+    let mut store = Store::open(&room.db()).unwrap();
+    store.pin_model(SessionId(id), Some("other-model")).unwrap();
+    let (start, model, text) = ask("two");
+    assert_eq!((start, model.as_str()), (2, "other-model"));
+    assert!(text.contains("\"one\""), "{text}");
+
+    fs::remove_file(&link).unwrap();
+    room.scratch.link(&other, &link);
+    let (start, _, text) = ask("three");
+    assert_eq!(start, 3);
+    assert!(text.contains("\"two\""), "{text}");
+    assert_eq!(room.stage.log().starts[2], other);
+}
+
+#[test]
+fn an_answer_that_ends_early_names_the_model_that_wrote_it() {
+    let room = Room::new("earlymodel");
+    let chats = room.chats();
+    let id = room.session();
+    let begins = [Does::Model("m"), Does::Say("half")];
+    room.stage
+        .plays(begins.clone().into_iter().chain([Does::Wait]));
+    let stopped = chats.send(id, "go".into()).unwrap();
+    room.hears(stopped, "half");
+    let view = chats.open(Some(id)).unwrap();
+    assert_eq!(view.messages[1].model.as_deref(), Some("m"));
+    chats.stop(id, stopped);
+    room.stage.plays(begins.into_iter().chain([Does::Crash]));
+    let failed = chats.send(id, "go".into()).unwrap();
+    for (answer, state) in [(stopped, State::Stopped), (failed, State::Failed)] {
+        let end = room.end_of(answer);
+        assert_eq!((end.0, end.1.as_deref()), (state, Some("m")));
+    }
+    let saved = room.saved(id);
+    assert_eq!(saved[1].model.as_deref(), Some("m"));
+    assert_eq!(saved[3].model.as_deref(), Some("m"));
+}
+
+#[test]
+fn a_retry_asks_again_without_the_answer_that_failed() {
+    let room = Room::new("retry");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays(complete("first answer"));
+    room.end_of(chats.send(id, "first".into()).unwrap());
+    room.stage.plays([Does::Say("a bad part"), Does::Crash]);
+    let failed = chats.send(id, "second".into()).unwrap();
+    assert_eq!(room.end_of(failed).0, State::Failed);
+
+    room.stage.plays(complete("good"));
+    let again = chats.retry(id).unwrap();
+    assert_eq!(room.end_of(again).0, State::Complete);
+    let log = room.stage.log();
+    let (start, _, prompt) = log.prompts.last().unwrap();
+    assert_eq!(*start, 2, "it must be a conversation of its own");
+    assert!(prompt.ends_with("\nsecond"), "{prompt}");
+    assert!(prompt.contains("first answer") && !prompt.contains("a bad part"));
+
+    // Nothing is thrown away, and the question is there once.
+    let saved = room.saved(id);
+    let texts: Vec<_> = saved.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["first", "first answer", "second", "a bad part", "good"]
+    );
+    let started = room
+        .events(|_| true)
+        .into_iter()
+        .find_map(|e| match e.what {
+            What::Started { question, answer } if answer.id == again => Some(question),
+            _ => None,
+        });
+    assert_eq!(started, Some(None));
+    assert_eq!(kind(chats.retry(id)), ErrorKind::NothingToRetry);
+}
+
+#[test]
+fn a_retry_waits_for_the_old_answer_and_gets_none_of_it() {
+    let room = Room::new("retryearly");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([
+        Does::Say("old"),
+        Does::WaitDeaf,
+        Does::Say(" late"),
+        Does::Done(None),
+    ]);
+    let old = chats.send(id, "go".into()).unwrap();
+    room.hears(old, "old");
+    room.engine_did(|log| log.waits == 1);
+    assert!(chats.stop(id, old));
+
+    room.stage.plays(complete("new"));
+    // Taken at once, though the engine still works on the old answer.
+    let new = chats.retry(id).unwrap();
+    assert_eq!(room.stage.log().prompts.len(), 1);
+    assert_eq!(kind(chats.retry(id)), ErrorKind::Busy);
+    // Its text comes now, though it was stopped.
+    room.stage.go();
+    assert_eq!(room.end_of(new).0, State::Complete);
+    let events = room.events(|_| true);
+    assert_eq!(said(&events, old), "old");
+    assert_eq!(said(&events, new), "new");
+    let saved = room.saved(id);
+    assert_eq!(saved[1].content, "old");
+    assert_eq!(saved[1].state, Progress::Stopped);
+    assert_eq!(saved[2].content, "new");
+}
+
+#[test]
+fn a_retry_that_is_stopped_while_it_waits_never_reaches_the_engine() {
+    let room = Room::new("retrystopped");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Say("old"), Does::WaitDeaf]);
+    let old = chats.send(id, "go".into()).unwrap();
+    room.engine_did(|log| log.waits == 1);
+    assert!(chats.stop(id, old));
+    let new = chats.retry(id).unwrap();
+    assert!(chats.stop(id, new));
+    assert_eq!(room.end_of(new).0, State::Stopped);
+    room.stage.go();
+    room.engine_did(|log| log.ended == 1);
+    assert_eq!(room.stage.log().prompts.len(), 1);
+}
+
+#[test]
+fn of_two_sends_at_once_one_is_refused() {
+    let room = Room::new("twosends");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Wait, Does::Done(None)]);
+    let together = Barrier::new(2);
+    let send = |text: &str| {
+        together.wait();
+        chats.send(id, text.into())
+    };
+    let results = thread::scope(|scope| {
+        let one = scope.spawn(|| send("one"));
+        let two = scope.spawn(|| send("two"));
+        [one.join().unwrap(), two.join().unwrap()]
+    });
+    let (sent, refused): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+    assert_eq!((sent.len(), refused.len()), (1, 1));
+    for result in refused {
+        assert_eq!(kind(result), ErrorKind::Busy);
+    }
+    room.stage.go();
+    for answer in sent {
+        room.end_of(answer.unwrap());
+    }
+    assert_eq!(room.saved(id).len(), 2);
+    assert_eq!(room.stage.log().prompts.len(), 1);
+}
+
+#[test]
+fn two_sessions_answer_side_by_side() {
+    let room = Room::new("twosessions");
+    let chats = room.chats();
+    let (a, b) = (room.session(), room.session());
+    room.stage
+        .plays([Does::Say("a"), Does::Wait, Does::Done(None)]);
+    let first = chats.send(a, "x".into()).unwrap();
+    room.hears(first, "a");
+    room.stage.plays(complete("b"));
+    let second = chats.send(b, "y".into()).unwrap();
+    assert_eq!(room.end_of(second).0, State::Complete);
+    room.stage.go();
+    assert_eq!(room.end_of(first).0, State::Complete);
+    // Each counts its own events.
+    let events = room.events(|_| true);
+    for id in [a, b] {
+        let own = events.iter().filter(|event| event.session == id);
+        let numbers: Vec<_> = own.map(|event| event.seq).collect();
+        assert_eq!(numbers, [1, 2, 3]);
+    }
+}
+
+#[test]
+fn a_crash_keeps_the_part_says_why_and_the_chat_goes_on() {
+    let room = Room::new("crash");
+    let chats = room.chats();
+    let id = room.session();
+    for (step, why) in [
+        (Does::Crash, "the engine has crashed"),
+        (Does::Panic, "Rook made a mistake"),
+    ] {
+        room.stage.plays([Does::Say("half"), step]);
+        let answer = chats.send(id, "go".into()).unwrap();
+        let (state, model, problem) = room.end_of(answer);
+        assert_eq!((state, model), (State::Failed, None));
+        assert!(problem.contains(why), "{problem}");
+        let last = room.saved(id).pop().unwrap();
+        assert_eq!(last.content, "half");
+        assert_eq!(last.state, Progress::Failed);
+        assert_eq!(last.problem, Some(problem));
+    }
+    room.stage.plays(complete("fine"));
+    let answer = chats.send(id, "again".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+}
+
+#[test]
+fn an_engine_that_cant_start_is_named_as_the_cause() {
+    let room = Room::new("nostart");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.breaks("could not start: no such program");
+    let answer = chats.send(id, "go".into()).unwrap();
+    let (state, _, problem) = room.end_of(answer);
+    assert_eq!(state, State::Failed);
+    assert!(problem.contains("no such program"), "{problem}");
+    // The question is safe, and a retry can still answer it.
+    room.stage.plays(complete("now"));
+    let again = chats.retry(id).unwrap();
+    assert_eq!(room.end_of(again).0, State::Complete);
+}
+
+#[test]
+fn a_running_engine_gets_only_the_new_question() {
+    let room = Room::new("goeson");
+    let chats = room.chats();
+    let id = room.session();
+    for text in ["one", "two"] {
+        room.stage.plays(complete("yes"));
+        room.end_of(chats.send(id, text.into()).unwrap());
+    }
+    assert_eq!(room.stage.log().prompts[1], prompt(1, "two"));
+
+    // The engine was started again since, so it has forgotten.
+    room.stage.loses_its_sessions();
+    room.stage.plays(complete("yes"));
+    let answer = chats.send(id, "three".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    let (start, _, text) = room.stage.log().prompts.pop().unwrap();
+    assert_eq!(start, 2);
+    assert!(text.contains("\"two\"") && text.ends_with("\nthree"));
+}
+
+#[test]
+fn a_restart_shows_the_same_history_and_goes_on_from_it() {
+    let room = Room::new("restart");
+    let id = room.session();
+    let chats = room.chats();
+    room.stage.plays(complete("the answer"));
+    room.end_of(chats.send(id, "the question".into()).unwrap());
+    room.stage.plays([Does::Say("part"), Does::Wait]);
+    let stopped = chats.send(id, "more".into()).unwrap();
+    room.hears(stopped, "part");
+    chats.stop(id, stopped);
+    let before = chats.open(Some(id)).unwrap().messages;
+    drop(chats);
+
+    let chats = room.chats();
+    // The session used last.
+    let view = chats.open(None).unwrap();
+    assert_eq!((view.session, view.seq), (id, 0));
+    assert_eq!(view.messages, before);
+    let states: Vec<_> = view.messages.iter().map(|m| m.state).collect();
+    assert_eq!(
+        states,
+        [
+            State::Complete,
+            State::Complete,
+            State::Complete,
+            State::Stopped
+        ]
+    );
+    room.stage.plays(complete("yes"));
+    room.end_of(chats.send(id, "and now?".into()).unwrap());
+    let (_, _, prompt) = room.stage.log().prompts.pop().unwrap();
+    assert!(prompt.contains("the question") && prompt.contains("the answer"));
+}
+
+#[test]
+fn an_answer_cut_off_by_a_crash_of_rook_is_not_taken_for_a_whole_one() {
+    let room = Room::new("rookdies");
+    let id = room.session();
+    let chats = room.chats();
+    room.stage.plays([Does::Say("half"), Does::Wait]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.hears(answer, "half");
+    // What is on the disk now is all that a killed Rook leaves.
+    let left = room.db().with_file_name("left.db");
+    room.scratch.file(&left, "");
+    fs::copy(room.db(), &left).unwrap();
+    let desk = Desk {
+        open_store: Box::new(move || Store::open(&left)),
+        ..room.desk()
+    };
+    let later = Chats::new(desk).unwrap();
+    let last = later.open(Some(id)).unwrap().messages.pop().unwrap();
+    assert_eq!(
+        (last.text.0.as_str(), last.state),
+        ("half", State::Interrupted)
+    );
+    room.stage.plays(complete("whole"));
+    let again = later.retry(id).unwrap();
+    assert_ne!(again, answer);
+    assert_eq!(room.end_of(again).0, State::Complete);
+}
+
+#[test]
+fn a_question_of_the_engine_waits_and_a_stop_is_a_no() {
+    let room = Room::new("card");
+    room.scratch
+        .file(&room.scratch.project().join("note.txt"), "x");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage
+        .plays([Does::Read("note.txt".into()), Does::Say("read it")]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    let asked = |events: &[ChatEvent]| {
+        events.iter().find_map(|event| match &event.what {
+            What::Ask { card, .. } => Some(card.clone()),
+            _ => None,
+        })
+    };
+    let card = asked(&room.events(|events| asked(events).is_some())).unwrap();
+    assert_eq!(card.tool.0, "read");
+    assert_eq!(card.input.0, json!({ "filePath": "note.txt" }));
+    let note = room.scratch.project().join("note.txt");
+    assert_eq!(card.files.0, [note.display().to_string()]);
+    // A view that opens later finds it too.
+    assert_eq!(chats.open(Some(id)).unwrap().card, Some(card));
+
+    thread::sleep(Duration::from_millis(200));
+    assert!(room.stage.log().answers.is_empty(), "nobody has answered");
+    assert!(chats.stop(id, answer));
+    room.engine_did(|log| log.ended == 1);
+    assert!(!room.stage.log().answers.contains(&true));
+    assert_eq!(room.end_of(answer).0, State::Stopped);
+    assert_eq!(chats.open(Some(id)).unwrap().card, None);
+}
+
+#[test]
+fn a_call_too_large_to_show_ends_the_answer_without_a_card() {
+    let room = Room::new("cardlarge");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Write(64 * 1024)]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    let (state, _, problem) = room.end_of(answer);
+    assert_eq!(state, State::Failed);
+    assert!(problem.contains("too large to show"), "{problem}");
+    let asks = |event: &ChatEvent| matches!(event.what, What::Ask { .. });
+    assert!(!room.events(|_| true).iter().any(asks));
+    room.engine_did(|log| log.ended == 1);
+    assert!(!room.stage.log().answers.contains(&true));
+}
+
+#[test]
+fn closing_rook_with_a_card_open_is_a_no() {
+    let room = Room::new("cardclose");
+    room.scratch
+        .file(&room.scratch.project().join("note.txt"), "x");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Read("note.txt".into())]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.events(|events| events.iter().any(|e| matches!(e.what, What::Ask { .. })));
+    chats.close();
+    assert_eq!(room.end_of(answer).0, State::Stopped);
+    room.engine_did(|log| log.ended == 1);
+    assert!(!room.stage.log().answers.contains(&true));
+    assert_eq!(kind(chats.send(id, "more".into())), ErrorKind::Closing);
+}
+
+#[test]
+fn a_refused_call_is_shown_and_an_endless_row_of_them_is_ended() {
+    let room = Room::new("refused");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage
+        .plays([Does::Commands(1), Does::Say("then not"), Does::Done(None)]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    let refused = |event: &ChatEvent| matches!(&event.what, What::Refused { call, .. } if call.tool.0 == "bash");
+    assert!(room.events(|_| true).iter().any(refused));
+    assert_eq!(room.stage.log().answers, [false]);
+
+    room.stage.plays([Does::Commands(MAX_REFUSED + 1)]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    let (state, _, problem) = room.end_of(answer);
+    assert_eq!(state, State::Failed);
+    assert!(
+        problem.contains("after 200 refused tool calls"),
+        "{problem}"
+    );
+    let events = room.events(|_| true);
+    let of_this =
+        |event: &&ChatEvent| matches!(event.what, What::Refused { answer: by, .. } if by == answer);
+    assert_eq!(events.iter().filter(of_this).count(), 200);
+}
+
+#[test]
+fn a_session_whose_folder_is_missing_sends_nothing() {
+    let room = Room::new("folder");
+    let chats = room.chats();
+    let gone = room.scratch.home().join("Documents/Projects/gone");
+    let id = {
+        let mut store = Store::open(&room.db()).unwrap();
+        store.create_session(&Folder::Project(gone), "").unwrap().0
+    };
+    let view = chats.open(Some(id)).unwrap();
+    assert!(view.folder.missing);
+    assert!(view.folder.path.ends_with("/gone"));
+    assert_eq!(kind(chats.send(id, "go".into())), ErrorKind::FolderMissing);
+    assert_eq!(kind(chats.retry(id)), ErrorKind::FolderMissing);
+    assert!(room.saved(id).is_empty());
+    assert!(room.stage.log().starts.is_empty());
+}
+
+#[test]
+fn a_private_folder_is_refused_before_anything_is_saved() {
+    let room = Room::new("privatefolder");
+    let keys = room.scratch.home().join(".ssh");
+    room.scratch.dir(&keys);
+    let id = {
+        let mut store = Store::open(&room.db()).unwrap();
+        store.create_session(&Folder::Project(keys), "").unwrap().0
+    };
+    let chats = room.chats();
+    assert_eq!(kind(chats.send(id, "go".into())), ErrorKind::Refused);
+    assert!(room.saved(id).is_empty());
+}
+
+#[test]
+fn a_view_that_opens_late_misses_nothing_even_if_the_listener_is_stuck() {
+    let room = Room::new("late");
+    let chats = room.chats();
+    let id = room.session();
+    let stuck = room.ears.lock().unwrap();
+    room.stage.plays([
+        Does::Say("a"),
+        Does::Say("b"),
+        Does::Wait,
+        Does::Say("c"),
+        Does::Say("d"),
+        Does::Wait,
+        Does::Done(None),
+    ]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    // The engine isn't held up by the listener.
+    room.engine_did(|log| log.waits == 1);
+    let view = chats.open(Some(id)).unwrap();
+    let so_far = view.messages.last().unwrap();
+    assert_eq!(
+        (so_far.text.0.as_str(), so_far.state),
+        ("ab", State::Running)
+    );
+    room.stage.go();
+    room.engine_did(|log| log.waits == 2);
+    // No text is joined to what the view already holds, and the rest is.
+    let waiting = chats.inner.lock().events.len();
+    assert!(waiting <= 3, "{waiting} events wait");
+    drop(stuck);
+    room.stage.go();
+    room.end_of(answer);
+
+    let mut events = room.events(|_| true);
+    assert_eq!(said(&events, answer), "abcd");
+    events.retain(|event| event.seq > view.seq);
+    assert_eq!(events[0].seq, view.seq + 1);
+    assert_eq!(said(&events, answer), "cd");
+}
+
+#[test]
+fn a_stuck_listener_doesnt_hold_up_a_stop() {
+    let room = Room::new("stuckstop");
+    let chats = room.chats();
+    let id = room.session();
+    let stuck = room.ears.lock().unwrap();
+    room.stage.plays([Does::Say("a"), Does::Wait]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.engine_did(|log| log.waits == 1);
+    assert!(chats.stop(id, answer));
+    assert_eq!(room.saved(id)[1].state, Progress::Stopped);
+    drop(stuck);
+    assert_eq!(room.end_of(answer).0, State::Stopped);
+}
+
+#[test]
+fn what_is_too_long_or_empty_is_refused_or_cut() {
+    let room = Room::new("limits");
+    let chats = room.chats();
+    let id = room.session();
+    assert_eq!(kind(chats.send(id, " \n".into())), ErrorKind::Empty);
+    let error = chats.send(id, "x".repeat(MAX_MESSAGE + 1)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TooLong);
+    let says = |what: &str| error.message.contains(what);
+    assert!(says(ASKED) && says("2 KiB"), "{error}");
+    assert_eq!(kind(chats.send(id + 1, "x".into())), ErrorKind::NoSession);
+    assert!(room.saved(id).is_empty());
+
+    room.stage
+        .plays([Does::SayBytes(MAX_ANSWER - 1), Does::Say("üü"), Does::Wait]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    let (state, _, problem) = room.end_of(answer);
+    assert_eq!(state, State::Failed);
+    assert!(problem.contains("longer than"), "{problem}");
+    // Not in the middle of a letter.
+    assert_eq!(room.saved(id)[1].content.len(), MAX_ANSWER - 1);
+}
+
+#[test]
+fn an_answer_whose_conversation_was_deleted_is_not_called_complete() {
+    let room = Room::new("deleted");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage
+        .plays([Does::Say("x"), Does::Wait, Does::Done(None)]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.hears(answer, "x");
+    Store::open(&room.db())
+        .unwrap()
+        .delete_session(SessionId(id))
+        .unwrap();
+    room.stage.go();
+    let (state, _, problem) = room.end_of(answer);
+    assert_eq!(state, State::Failed);
+    assert!(problem.contains("could not be saved"), "{problem}");
+}
+
+#[test]
+fn a_store_that_cant_be_opened_is_an_error_and_is_tried_again() {
+    let room = Room::new("badstore");
+    let db = room.db();
+    let ready = Arc::new(Mutex::new(false));
+    let is_ready = Arc::clone(&ready);
+    let desk = Desk {
+        open_store: Box::new(move || match *is_ready.lock().unwrap() {
+            true => Store::open(&db),
+            false => Err(StoreError::Damaged("on purpose".into())),
+        }),
+        ..room.desk()
+    };
+    let chats = Chats::new(desk).unwrap();
+    assert_eq!(kind(chats.open(None)), ErrorKind::Store);
+    *ready.lock().unwrap() = true;
+    let view = chats.open(None).unwrap();
+    assert_eq!(view.folder.kind, "home");
+    assert_eq!(view.folder.path, room.scratch.home().display().to_string());
+    // The same one again, not another.
+    assert_eq!(chats.open(None).unwrap().session, view.session);
+}
+
+#[test]
+fn a_debug_print_holds_no_words_of_the_conversation() {
+    let room = Room::new("debug");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Say("secret answer"), Does::Crash]);
+    let answer = chats.send(id, "secret question".into()).unwrap();
+    room.end_of(answer);
+    let shown = format!(
+        "{:?} {:?}",
+        room.events(|_| true),
+        chats.open(Some(id)).unwrap()
+    );
+    assert!(!shown.contains("secret"), "{shown}");
+
+    let secret = || Private("secret".to_string());
+    let refused = Refused {
+        tool: secret(),
+        why: secret(),
+    };
+    let card = Card {
+        tool: secret(),
+        input: Private(json!("secret")),
+        files: Private(vec!["secret".into()]),
+    };
+    let shown = format!("{refused:?} {card:?}");
+    assert!(!shown.contains("secret"), "{shown}");
+}
+
+/// Every word docs/rook-chat.md has for a state and an error.
+#[test]
+fn states_and_error_kinds_are_named_as_documented() {
+    for (state, name) in [
+        (State::Running, "running"),
+        (State::Complete, "complete"),
+        (State::Stopped, "stopped"),
+        (State::Failed, "failed"),
+        (State::Interrupted, "interrupted"),
+    ] {
+        assert_eq!(serde_json::to_value(state).unwrap(), name);
+    }
+    for (kind, name) in [
+        (ErrorKind::Busy, "busy"),
+        (ErrorKind::Empty, "empty"),
+        (ErrorKind::TooLong, "too_long"),
+        (ErrorKind::NoSession, "no_session"),
+        (ErrorKind::FolderMissing, "folder_missing"),
+        (ErrorKind::Refused, "refused"),
+        (ErrorKind::NothingToRetry, "nothing_to_retry"),
+        (ErrorKind::Store, "store"),
+        (ErrorKind::Closing, "closing"),
+        (ErrorKind::Internal, "internal"),
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), name);
+    }
+}
+
+/// What docs/rook-chat.md promises the window.
+#[test]
+fn the_json_is_as_documented() {
+    let message = Message {
+        id: 7,
+        role: "assistant",
+        text: Private("hi".into()),
+        state: State::Interrupted,
+        engine: Some("e".into()),
+        model: None,
+        problem: None,
+        created_ms: 5,
+    };
+    let message_json = json!({
+        "id": 7, "role": "assistant", "text": "hi", "state": "interrupted",
+        "engine": "e", "model": null, "problem": null, "created_ms": 5,
+    });
+    let card = Card {
+        tool: Private("read".into()),
+        input: Private(json!({ "path": "a" })),
+        files: Private(vec!["/a".into()]),
+    };
+    let card_json = json!({ "tool": "read", "input": { "path": "a" }, "files": ["/a"] });
+    let call = Refused {
+        tool: Private("bash".into()),
+        why: Private("no".into()),
+    };
+    let call_json = json!({ "tool": "bash", "why": "no" });
+    let ended = What::Ended {
+        answer: 7,
+        state: State::Complete,
+        engine: Some("e".into()),
+        model: Some("m".into()),
+        problem: None,
+    };
+    let started = |question: Option<&Message>| What::Started {
+        question: question.cloned(),
+        answer: message.clone(),
+    };
+    for (what, mut expected) in [
+        (
+            started(None),
+            json!({ "type": "started", "question": null, "answer": message_json }),
+        ),
+        (
+            started(Some(&message)),
+            json!({ "type": "started", "question": message_json, "answer": message_json }),
+        ),
+        (
+            What::text(MessageId(7), "hi"),
+            json!({ "type": "text", "answer": 7, "text": "hi" }),
+        ),
+        (
+            What::Refused {
+                answer: 7,
+                call: call.clone(),
+            },
+            json!({ "type": "refused", "answer": 7, "call": call_json }),
+        ),
+        (
+            What::Ask {
+                answer: 7,
+                card: card.clone(),
+            },
+            json!({ "type": "ask", "answer": 7, "card": card_json }),
+        ),
+        (
+            ended,
+            json!({
+                "type": "ended", "answer": 7, "state": "complete",
+                "engine": "e", "model": "m", "problem": null,
+            }),
+        ),
+    ] {
+        expected["session"] = 1.into();
+        expected["seq"] = 2.into();
+        let event = ChatEvent {
+            session: 1,
+            seq: 2,
+            what,
+        };
+        assert_eq!(serde_json::to_value(event).unwrap(), expected);
+    }
+    let view = ChatView {
+        session: 1,
+        seq: 2,
+        folder: FolderView {
+            kind: "home",
+            path: "/h".into(),
+            missing: false,
+        },
+        messages: vec![message],
+        card: Some(card),
+        refused: vec![call],
+    };
+    let expected = json!({
+        "session": 1, "seq": 2,
+        "folder": { "kind": "home", "path": "/h", "missing": false },
+        "messages": [message_json], "card": card_json, "refused": [call_json],
+    });
+    assert_eq!(serde_json::to_value(view).unwrap(), expected);
+    let error = ChatError::new(ErrorKind::FolderMissing, "gone");
+    let expected = json!({ "kind": "folder_missing", "message": "gone" });
+    assert_eq!(serde_json::to_value(error).unwrap(), expected);
+}

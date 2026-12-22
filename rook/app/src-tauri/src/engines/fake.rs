@@ -89,6 +89,10 @@ pub fn prompt(tool: &str, input: &Value) -> String {
 }
 
 impl Engine for Fake {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+
     fn tools(&self) -> &'static [Tool] {
         match self.manners {
             Manners::HasNoShell => &TOOLS[..2],
@@ -97,7 +101,11 @@ impl Engine for Fake {
         }
     }
 
-    fn start(&mut self, start: &Start) -> Result<Box<dyn EngineSession>, EngineError> {
+    fn start(
+        &mut self,
+        start: &Start,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn EngineSession>, EngineError> {
         let folder = match self.manners {
             Manners::WorksElsewhere => start.folder().parent().unwrap(),
             _ => start.folder(),
@@ -128,11 +136,16 @@ struct FakeSession {
 }
 
 impl EngineSession for FakeSession {
-    fn folder(&mut self) -> Result<PathBuf, EngineError> {
+    fn folder(&mut self, _: &dyn Fn() -> bool) -> Result<PathBuf, EngineError> {
         Ok(self.folder.clone())
     }
 
-    fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError> {
+    fn send(
+        &mut self,
+        model: &str,
+        prompt: &str,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Stopper, EngineError> {
         let call: Value =
             serde_json::from_str(prompt).map_err(|e| EngineError::Failed(e.to_string()))?;
         let name = call["tool"].as_str().unwrap_or_default().to_string();

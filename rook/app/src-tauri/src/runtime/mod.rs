@@ -16,19 +16,23 @@ pub(crate) mod testing;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::plugin::TauriPlugin;
 use tauri::{Manager, RunEvent, State};
 
-use children::{Children, Name, Program, Started, lock};
+use children::{Children, Name, Program, Started};
 use locality::{Endpoint, Locality, Loopback};
 use ollama::Ollama;
 use omarchy_models::OmarchyModels;
 
 use crate::store::file;
+
+/// How often a caller that waits for the turn looks whether it still should.
+const TURN_TICK: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
@@ -48,6 +52,8 @@ pub enum RuntimeError {
     WrongPassword(String),
     /// A request Rook may not send there.
     NotAllowed(String),
+    /// The caller no longer wanted the turn it waited for.
+    TurnNotWanted,
     /// Rook is exiting, so nothing new starts.
     Exiting,
 }
@@ -67,6 +73,7 @@ impl fmt::Display for RuntimeError {
             RuntimeError::Start(m) => write!(f, "could not start: {m}"),
             RuntimeError::WrongPassword(m) => write!(f, "password refused: {m}"),
             RuntimeError::NotAllowed(m) => write!(f, "not allowed: {m}"),
+            RuntimeError::TurnNotWanted => f.write_str("ended while it waited for the GPU"),
             RuntimeError::Exiting => f.write_str("Rook is exiting"),
         }
     }
@@ -194,19 +201,25 @@ pub struct Status {
 /// The right to use the GPU for a chat model or an image job. Hold it until
 /// the chat request or the image job is done: until it is dropped, every other
 /// caller waits, so asking twice on one thread never returns.
-/// It holds a std mutex guard: keep it on one blocking thread
-/// (`spawn_blocking`), never across an `.await`.
+/// It may move to another thread, as a chat does that goes on there. Waiting
+/// for one blocks, so do that in `spawn_blocking`.
 #[must_use = "the GPU is free for others as soon as this is dropped"]
 #[derive(Debug)]
-pub struct Turn<'a> {
-    _held: MutexGuard<'a, ()>,
+pub struct Turn {
+    taken: Arc<AtomicBool>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.taken.store(false, Ordering::Release);
+    }
 }
 
 /// What `use_chat_model` found.
 #[derive(Debug)]
-pub enum ChatModel<'a> {
+pub enum ChatModel {
     /// The model is local, and no other model is loaded.
-    Ready(Turn<'a>),
+    Ready(Turn),
     /// The endpoint is not on this machine: only for the cloud preview.
     LeavesMachine { endpoint: String },
 }
@@ -219,8 +232,12 @@ pub struct Runtime {
     config: Config,
     /// The OpenCode server Rook started last.
     opencode: Mutex<Option<opencode::Launched>>,
-    /// Held by the one `Turn`.
-    models: Mutex<()>,
+    /// Whether someone has the one `Turn`.
+    taken: Arc<AtomicBool>,
+    /// How many callers of `turn_unless` found it taken, for tests that need
+    /// one to wait.
+    #[cfg(test)]
+    pub(crate) waited: std::sync::atomic::AtomicUsize,
 }
 
 impl Runtime {
@@ -231,7 +248,9 @@ impl Runtime {
             children: Children::default(),
             config,
             opencode: Mutex::new(None),
-            models: Mutex::new(()),
+            taken: Arc::default(),
+            #[cfg(test)]
+            waited: Default::default(),
         }
     }
 
@@ -314,14 +333,23 @@ impl Runtime {
     /// frees ComfyUI's models and unloads every other Ollama model. A model
     /// that leaves the machine is returned as such, for the cloud preview, and
     /// waits for no turn: Rook never contacts that endpoint.
-    pub fn use_chat_model(&self, model: &str) -> Result<ChatModel<'_>, RuntimeError> {
+    pub fn use_chat_model(&self, model: &str) -> Result<ChatModel, RuntimeError> {
+        self.use_chat_model_unless(model, &|| false)
+    }
+
+    /// The same, but gives up waiting for the turn once `ended` says so.
+    fn use_chat_model_unless(
+        &self,
+        model: &str,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<ChatModel, RuntimeError> {
         let endpoint = self.ollama.endpoint();
         if !endpoint.is_loopback() {
             return Ok(ChatModel::LeavesMachine {
                 endpoint: endpoint.to_string(),
             });
         }
-        let turn = self.turn();
+        let turn = self.turn_unless(ended)?;
         match self.ollama.check(model)? {
             Locality::Refused { reason } => return Err(RuntimeError::NotLocal(reason)),
             Locality::LeavesMachine { endpoint } => {
@@ -340,7 +368,7 @@ impl Runtime {
     /// Unloads every Ollama model on this machine before a ComfyUI job, and
     /// fails if one stays loaded. When Rook uses another machine's Ollama, one
     /// may still run here, so the default address is asked instead.
-    pub fn before_image_job(&self) -> Result<Turn<'_>, RuntimeError> {
+    pub fn before_image_job(&self) -> Result<Turn, RuntimeError> {
         let turn = self.turn();
         let endpoint = self.ollama.endpoint();
         let ollama = if endpoint.is_loopback() {
@@ -360,10 +388,40 @@ impl Runtime {
     }
 
     /// Waits until no one else has the turn.
-    fn turn(&self) -> Turn<'_> {
-        Turn {
-            _held: lock(&self.models),
+    fn turn(&self) -> Turn {
+        loop {
+            if let Some(turn) = self.free_turn() {
+                return turn;
+            }
+            std::thread::sleep(TURN_TICK);
         }
+    }
+
+    /// Waits until no one else has the turn or `ended` is true.
+    fn turn_unless(&self, ended: &dyn Fn() -> bool) -> Result<Turn, RuntimeError> {
+        #[cfg(test)]
+        if self.taken.load(Ordering::Acquire) {
+            self.waited.fetch_add(1, Ordering::SeqCst);
+        }
+        loop {
+            if ended() {
+                return Err(RuntimeError::TurnNotWanted);
+            }
+            if let Some(turn) = self.free_turn() {
+                return Ok(turn);
+            }
+            std::thread::sleep(TURN_TICK);
+        }
+    }
+
+    /// The turn, if no one has it.
+    pub(crate) fn free_turn(&self) -> Option<Turn> {
+        if self.taken.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        Some(Turn {
+            taken: Arc::clone(&self.taken),
+        })
     }
 
     /// Starts ComfyUI on demand, unless it runs already. OpenCode starts only

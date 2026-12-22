@@ -2,17 +2,24 @@
 //! prompts are scripts, and the token gate against that and a real OpenCode.
 //! All of it starts processes, so it runs only inside tests/walled.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 
 use super::*;
+use crate::chat::view::{Message, State};
+use crate::chat::{self, Chats};
+use crate::engines::chosen;
 use crate::engines::gate::{self, Lab, Subject, Try};
 use crate::engines::{Conversation, Decision, KEPT_ENV, Step};
 use crate::policy::Mode;
 use crate::policy::testing::Scratch;
 use crate::runtime::Config;
 use crate::runtime::opencode::tests::{Bench, CHAT, CLOUD, CONTEXT};
-use crate::store::Folder;
+use crate::store::{self, Folder, Store};
 use crate::test_wall;
 
 mod real_gate;
@@ -79,6 +86,18 @@ impl Desk {
             Mode::AskAlways,
             self.scratch.var(more),
         )
+    }
+
+    /// Starts a conversation unless it is ended, also in another thread.
+    fn starter(&self) -> impl FnOnce(&dyn Fn() -> bool) -> Result<(), EngineError> + Send + use<> {
+        let mut engine = Adapter::new(Arc::clone(&self.bench.runtime), CHAT, CONTEXT);
+        let policy = Arc::new(self.scratch.policy());
+        let folder = Folder::Project(self.scratch.project());
+        let var = self.scratch.var(&[]);
+        move |ended: &dyn Fn() -> bool| {
+            let mode = Mode::AskAlways;
+            Conversation::start_unless(&mut engine, policy, &folder, mode, var, ended).map(drop)
+        }
     }
 
     /// A conversation that was sent `script`.
@@ -335,6 +354,8 @@ fn a_question_for_another_call_or_session_gets_no_yes() {
     let step = talk.step().unwrap();
     assert!(is_refused(&step, "read"), "{step:?}");
     assert_eq!(desk.decisions(), ["reject"]);
+    // It still has the turn that the next one needs.
+    drop(talk);
 
     let mut talk = desk.sent(&stray(json!({ "sessionID": "ses_other" })));
     assert!(is_failure(talk.step(), "another session"));
@@ -478,10 +499,12 @@ fn a_crash_ends_the_conversation_and_a_new_one_starts_opencode_again() {
     ));
     assert!(desk.bench.has_crashed());
 
-    let mut talk = desk.sent(&json!({ "calls": calls }));
+    let mut talk = desk.start().ok().unwrap();
     assert_eq!(desk.bench.launches().len(), 3);
     // The old one can't go on in the new server.
     assert!(is_failure(answers.send(CHAT, "{}"), "has ended"));
+    let script = json!({ "calls": calls }).to_string();
+    talk.send(CHAT, &script).ok().unwrap();
     let (said, _) = finish(&mut talk, Decision::Approve).unwrap();
     assert!(said.contains(NOTE));
 }
@@ -558,23 +581,290 @@ fn no_yes_is_sent_after_a_stop() {
     assert!(desk.decisions().is_empty());
 }
 
+/// Runs `work`, which must wait for the turn that `turn` is, then `stop`, and
+/// returns how `work` ended, all while the turn is still taken.
+fn stopped_while_it_waits(
+    runtime: &Runtime,
+    turn: impl Sized,
+    work: impl FnOnce() -> Result<(), EngineError> + Send,
+    stop: impl FnOnce(),
+) -> Option<EngineError> {
+    let waited = || runtime.waited.load(Ordering::SeqCst);
+    let before = waited();
+    let ended = thread::scope(|scope| {
+        let (done, finished) = mpsc::channel();
+        scope.spawn(move || done.send(work()));
+        let began = Instant::now();
+        while waited() == before && began.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let waits = waited() > before;
+        stop();
+        let ended = finished.recv_timeout(Duration::from_secs(5));
+        // Dropped before the assert, or a failure would wait for ever.
+        drop(turn);
+        assert!(waits, "it didn't wait for the turn");
+        ended
+    });
+    ended.expect("the stop woke nothing").err()
+}
+
 #[test]
-fn a_stop_while_the_yes_waits_for_its_turn_still_counts() {
+fn a_stop_wakes_a_yes_that_waits_for_its_turn_and_it_is_never_sent() {
     let desk = Desk::new("stop-turn", "");
     let mut talk = desk.start().ok().unwrap();
     let script = json!({ "calls": [read("note.txt")] }).to_string();
     let stop = talk.send(CHAT, &script).ok().unwrap();
     assert!(matches!(talk.step(), Ok(Step::Ask)));
-    let runtime = Arc::clone(&desk.bench.runtime);
-    // Another conversation has the turn, so the yes can't be sent yet.
+    let runtime = &desk.bench.runtime;
+    // While the owner is asked, another conversation can have the turn.
     let turn = runtime.opencode(CHAT, CONTEXT).ok().unwrap();
-    let deciding = thread::spawn(move || talk.decide(Decision::Approve));
-    thread::sleep(TICK * 3);
-    stop();
-    drop(turn);
-    let answer = deciding.join().unwrap();
-    assert_eq!(answer.unwrap_err(), EngineError::Stopped);
+    let yes = || talk.decide(Decision::Approve).map(drop);
+    let ended = stopped_while_it_waits(runtime, turn, yes, &*stop);
+    assert_eq!(ended, Some(EngineError::Stopped));
     assert!(desk.decisions().is_empty());
+}
+
+#[test]
+fn a_prompt_that_is_stopped_while_it_waits_for_the_turn_is_never_sent() {
+    let desk = Desk::new("stop-send", "");
+    let mut talk = desk.start().ok().unwrap();
+    let runtime = &desk.bench.runtime;
+    let stopped = AtomicBool::new(false);
+    let ended = || stopped.load(Ordering::SeqCst);
+    let turn = runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let send = || talk.send_unless(CHAT, "{}", &ended).map(drop);
+    let stop = || stopped.store(true, Ordering::SeqCst);
+    let result = stopped_while_it_waits(runtime, turn, send, stop);
+    assert_eq!(result, Some(EngineError::Stopped));
+
+    // Stopped just after the turn was free: it asks once more at the end.
+    let asked = Cell::new(0);
+    let later = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 1
+    };
+    let result = talk.send_unless(CHAT, "{}", &later);
+    assert_eq!(result.err(), Some(EngineError::Stopped));
+    assert!(desk.bench.posted("/prompt").is_empty());
+    // Nothing is left behind that would hold up the next one.
+    talk.send(CHAT, "{}").ok().unwrap();
+    finish(&mut talk, Decision::Approve).unwrap();
+}
+
+#[test]
+fn a_start_that_is_stopped_never_starts_opencode() {
+    let desk = Desk::new("stop-start", "");
+    let runtime = &desk.bench.runtime;
+    let stopped = AtomicBool::new(false);
+    let ended = || stopped.load(Ordering::SeqCst);
+    // An image job has the turn, and OpenCode never ran.
+    let turn = runtime.before_image_job().unwrap();
+    let start = desk.starter();
+    let stop = || stopped.store(true, Ordering::SeqCst);
+    let result = stopped_while_it_waits(runtime, turn, || start(&ended), stop);
+    assert_eq!(result, Some(EngineError::Stopped));
+
+    // Stopped just after the turn was free.
+    let asked = Cell::new(0);
+    let later = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 1
+    };
+    assert_eq!(desk.starter()(&later), Err(EngineError::Stopped));
+    assert!(desk.bench.launches().is_empty());
+}
+
+#[test]
+fn text_comes_while_it_is_written_and_only_once() {
+    let desk = Desk::new("grows", "");
+    let mut talk = desk.sent(&json!({ "grows": ["", "He", "Hello", "Hel", "Hello you"] }));
+    for piece in ["He", "llo", " you"] {
+        // The model is known with the first piece.
+        assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == piece));
+        assert_eq!(talk.model(), Some(CHAT));
+    }
+    assert!(matches!(talk.step(), Ok(Step::Done { model: Some(model) }) if model == CHAT));
+}
+
+#[test]
+fn text_before_a_call_comes_before_its_card() {
+    for (decision, sent) in [(Decision::Approve, "once"), (Decision::Deny, "reject")] {
+        let desk = Desk::new("text-first", "");
+        let mut call = read("note.txt");
+        call["text"] = "Let me look. ".into();
+        // The model, the text and the question are found in one look.
+        let mut talk = desk.sent(&json!({ "calls": [call] }));
+        assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == "Let me look. "));
+        assert_eq!(talk.model(), Some(CHAT));
+        assert!(matches!(talk.step(), Ok(Step::Ask)));
+        talk.decide(decision).unwrap();
+        assert_eq!(desk.decisions(), [sent]);
+        // The rest is there without what was said before.
+        let (said, cards) = finish(&mut talk, decision).unwrap();
+        assert!(!said.contains("Let me look."));
+        assert_eq!(said == NOTE, sent == "once");
+        assert_eq!(cards, 0);
+    }
+}
+
+#[test]
+fn text_that_changes_instead_of_growing_ends_in_an_error() {
+    let desk = Desk::new("changes", "");
+    for (script, why) in [
+        (json!({ "grows": ["Hello", "Goodbye"] }), "changed what"),
+        // Shorter at the end, not only for a moment.
+        (json!({ "grows": ["Hello", "Hel"] }), "changed what"),
+        // It began again, so its whole text would come twice.
+        (
+            json!({ "grows": ["Hello", "Hello you"], "breaks": true }),
+            "broke off: overloaded",
+        ),
+    ] {
+        let mut talk = desk.sent(&script);
+        assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == "Hello"));
+        assert!(is_failure(talk.step(), why), "{script}");
+    }
+    // Another model's text is never passed on.
+    let mut talk = desk.sent(&json!({ "grows": ["Hello", "Hello you"], "model": "other" }));
+    assert!(is_failure(talk.step(), "another model answered"));
+    assert_eq!(talk.model(), None);
+}
+
+#[test]
+fn text_that_differs_at_one_look_only_goes_on() {
+    let desk = Desk::new("differs", "");
+    let mut talk = desk.sent(&json!({ "grows": ["Hello", "Goodbye", "Hello you"] }));
+    assert_eq!(finish(&mut talk, Decision::Approve).unwrap().0, "Hello you");
+    // Still so at the next look, while the answer runs.
+    let script = json!({ "grows": ["Hello", "Goodbye", "Goodbye"], "stays": true });
+    let mut talk = desk.sent(&script);
+    assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == "Hello"));
+    assert!(is_failure(talk.step(), "changed what"));
+}
+
+#[test]
+fn an_error_on_the_last_message_comes_after_its_text() {
+    let desk = Desk::new("error-last", "");
+    // The answer runs on, ends, or ends as failed.
+    for more in ["stays", "ends", "fails"] {
+        let script = json!({ "grows": ["Hello", "Hello you"], "errors": true, more: true });
+        let mut talk = desk.sent(&script);
+        for piece in ["Hello", " you"] {
+            assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == piece));
+        }
+        assert!(is_failure(talk.step(), "broke off: overloaded"), "{more}");
+    }
+    // Without any text, its reason is given for the end that has none.
+    let mut talk = desk.sent(&json!({ "grows": ["", ""], "errors": true, "fails": true }));
+    assert!(is_failure(talk.step(), "ended early: overloaded"));
+}
+
+#[test]
+fn the_pause_grows_with_the_time_a_look_takes_and_a_stop_ends_it() {
+    assert_eq!(pause_after(Duration::from_millis(1)), TICK);
+    assert_eq!(pause_after(TICK), TICK * 4);
+    let asked = Cell::new(0);
+    let began = Instant::now();
+    rest_until(began + Duration::from_secs(5), &|| {
+        asked.set(asked.get() + 1);
+        asked.get() > 2
+    });
+    assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+/// Asks `question` in a new session of the chat, with `pinned` as its model, and
+/// returns the answer once it has ended.
+fn asked_in_the_chat(desk: &Desk, pinned: Option<&str>, question: &Value) -> Message {
+    let db = desk.scratch.data().join(store::file::FILE_NAME);
+    let mut saved = Store::open(&db).unwrap();
+    let folder = Folder::Project(desk.scratch.project());
+    let id = saved.create_session(&folder, "").unwrap();
+    saved.pin_model(id, pinned).unwrap();
+    let runtime = Arc::clone(&desk.bench.runtime);
+    let chats = Chats::new(chat::Desk {
+        open_store: Box::new(move || Store::open(&db)),
+        engine: Box::new(move |pinned| chosen::for_chat(&runtime, pinned)),
+        var: Box::new(desk.scratch.var(&[])),
+        tell: Box::new(|_| {}),
+        save_every: Duration::ZERO,
+    })
+    .unwrap();
+    chats.send(id.0, question.to_string()).unwrap();
+    let began = Instant::now();
+    loop {
+        let answer = chats.open(Some(id.0)).unwrap().messages.pop().unwrap();
+        if answer.state != State::Running {
+            return answer;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "it never ended");
+        thread::sleep(TICK);
+    }
+}
+
+#[test]
+fn the_chat_joins_text_parts_and_names_a_refused_model() {
+    let desk = Desk::new("chat", "");
+    // The scratch folder removes only what it made itself.
+    desk.scratch
+        .file(&desk.scratch.data().join(store::file::FILE_NAME), "");
+    let private = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(desk.scratch.data(), private).unwrap();
+
+    let refused = asked_in_the_chat(&desk, Some(CLOUD), &json!({}));
+    assert_eq!(refused.state, State::Failed);
+    assert_eq!(refused.model, None);
+    assert!(refused.problem.unwrap().0.contains("not local"));
+    assert!(desk.bench.launches().is_empty());
+
+    let parts = json!({ "grows": ["one ", ["one ", "tw"], ["one ", "two"]] });
+    let answer = asked_in_the_chat(&desk, None, &parts);
+    assert_eq!(answer.state, State::Complete);
+    assert_eq!(answer.text.0, "one two");
+    assert_eq!(answer.model.as_deref(), Some(CHAT));
+}
+
+#[test]
+fn it_also_pauses_after_a_look_that_found_text() {
+    let desk = Desk::new("pauses", "");
+    let mut talk = desk.sent(&json!({ "grows": ["a", "ab", "abc"], "stays": true }));
+    assert!(matches!(talk.step(), Ok(Step::Text(_))));
+    let began = Instant::now();
+    for _ in 0..2 {
+        assert!(matches!(talk.step(), Ok(Step::Text(_))));
+    }
+    // One whole pause lies between these two looks.
+    assert!(began.elapsed() >= TICK);
+}
+
+#[test]
+fn the_turn_is_held_until_the_answer_ends_except_during_a_card() {
+    let desk = Desk::new("holds", "");
+    let is_free = || desk.bench.runtime.free_turn().is_some();
+    let script = json!({ "calls": [read("note.txt")], "grows": ["a", "ab"], "stays": true });
+    let mut talk = desk.start().ok().unwrap();
+    assert!(is_free());
+    let stop = talk.send(CHAT, &script.to_string()).ok().unwrap();
+    assert!(!is_free());
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    assert!(is_free());
+    talk.decide(Decision::Approve).unwrap();
+    assert!(!is_free());
+    assert!(matches!(talk.step(), Ok(Step::Text(_))));
+    assert!(!is_free());
+    stop();
+    assert_eq!(talk.step().unwrap_err(), EngineError::Stopped);
+    assert!(is_free());
+
+    talk.send(CHAT, "{}").ok().unwrap();
+    finish(&mut talk, Decision::Approve).unwrap();
+    assert!(is_free());
+    talk.send(CHAT, &json!({ "hangs": true }).to_string())
+        .ok()
+        .unwrap();
+    assert!(!is_free());
+    drop(talk);
+    assert!(is_free());
 }
 
 #[test]

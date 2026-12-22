@@ -31,6 +31,11 @@ pub const MIGRATIONS: &[&str] = &[
     // session (#60).
     "ALTER TABLE messages ADD COLUMN model TEXT;
     ALTER TABLE sessions ADD COLUMN pinned_model TEXT;",
+    // 3: how far an answer got, the engine that gave it and why it ended early
+    // (#50). Every message from before was saved whole.
+    "ALTER TABLE messages ADD COLUMN state TEXT NOT NULL DEFAULT 'complete';
+    ALTER TABLE messages ADD COLUMN engine TEXT;
+    ALTER TABLE messages ADD COLUMN problem TEXT;",
 ];
 
 /// Runs each migration the store has not had, one transaction per

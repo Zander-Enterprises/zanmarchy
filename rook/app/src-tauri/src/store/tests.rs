@@ -299,6 +299,58 @@ fn an_older_store_migrates_and_keeps_its_rows() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].content, "from version 1");
     assert_eq!(messages[0].model, None);
+    assert_eq!(messages[0].state, Progress::Complete);
+}
+
+#[test]
+fn an_answer_is_unfinished_until_it_ends_and_then_never_changes() {
+    let scratch = Scratch::new("answer");
+    let mut store = scratch.open();
+    let id = store.create_session(&project("a"), "a").unwrap();
+    let (question, answer) = store.begin_answer(id, Some("why?")).unwrap();
+    let part = |content, state| Answer {
+        content,
+        state,
+        engine: Some("e"),
+        model: Some("m"),
+        problem: None,
+    };
+    let half = part("be", Progress::Unfinished);
+    assert!(store.save_answer(answer.id, &half).unwrap());
+    drop(store);
+
+    // As if Rook had ended here.
+    let mut store = scratch.open();
+    let messages = store.messages(id).unwrap();
+    assert_eq!(messages[0], question.unwrap());
+    assert_eq!(messages[1].content, "be");
+    assert_eq!(messages[1].state, Progress::Unfinished);
+
+    let whole = part("because", Progress::Complete);
+    assert!(store.save_answer(answer.id, &whole).unwrap());
+    let late = part("late", Progress::Failed);
+    assert!(!store.save_answer(answer.id, &late).unwrap());
+    let last = store.messages(id).unwrap().pop().unwrap();
+    assert_eq!(
+        (last.content.as_str(), last.state),
+        ("because", Progress::Complete)
+    );
+    assert_eq!(
+        (last.engine.as_deref(), last.model.as_deref()),
+        (Some("e"), Some("m"))
+    );
+}
+
+#[test]
+fn no_answer_begins_in_a_session_that_is_gone() {
+    let scratch = Scratch::new("answergone");
+    let mut store = scratch.open();
+    let id = store.create_session(&project("a"), "a").unwrap();
+    store.delete_session(id).unwrap();
+    assert!(matches!(
+        store.begin_answer(id, Some("why?")),
+        Err(StoreError::NoSuchSession(_))
+    ));
 }
 
 #[test]

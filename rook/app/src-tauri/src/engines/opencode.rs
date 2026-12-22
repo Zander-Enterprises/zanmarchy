@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{Answer, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper};
 use crate::policy::{Action, Field, Refusal, Tool, plain};
 use crate::runtime::opencode::{Launch, OpenCode, refuse_mercurial};
-use crate::runtime::{Runtime, RuntimeError};
+use crate::runtime::{Runtime, RuntimeError, Turn};
 
 /// Rook's OpenCode config offers this one and no other tool.
 pub static TOOLS: [Tool; 1] = [Tool {
@@ -34,6 +34,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// How long OpenCode may be idle without having said how the answer ended, and
 /// how long it may still work on an earlier request.
 const SETTLE: Duration = Duration::from_secs(10);
+/// The least time between two looks.
 const TICK: Duration = Duration::from_millis(100);
 /// The most messages OpenCode lists at once. The runtime allows this number
 /// only.
@@ -66,11 +67,19 @@ impl Adapter {
 }
 
 impl Engine for Adapter {
+    fn name(&self) -> &'static str {
+        "opencode"
+    }
+
     fn tools(&self) -> &'static [Tool] {
         &TOOLS
     }
 
-    fn start(&mut self, start: &Start) -> Result<Box<dyn EngineSession>, EngineError> {
+    fn start(
+        &mut self,
+        start: &Start,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn EngineSession>, EngineError> {
         if !self.runtime.opencode_gets(start.env()) {
             return Err(odd("it would start with another environment"));
         }
@@ -81,8 +90,11 @@ impl Engine for Adapter {
         refuse_mercurial(folder).map_err(failed)?;
         let opencode = self
             .runtime
-            .opencode(&self.model, self.context)
+            .opencode_unless(&self.model, self.context, ended)
             .map_err(failed)?;
+        if ended() {
+            return Err(EngineError::Stopped);
+        }
         let body = json!({
             "model": opencode.model(), "location": { "directory": directory },
         });
@@ -97,7 +109,12 @@ impl Engine for Adapter {
             model: self.model.clone(),
             settle: self.settle,
             request: Arc::new(Mutex::new(Request::Over)),
+            turn: None,
             before: None,
+            by: None,
+            said: String::new(),
+            differs: false,
+            next_look: Instant::now(),
             events: VecDeque::new(),
             open: None,
             answered: HashSet::new(),
@@ -126,8 +143,19 @@ struct Session {
     /// One for each request, so an old stopper can't end a later one. Held
     /// while a "yes" is sent, so that a stop comes before or after it.
     request: Arc<Mutex<Request>>,
+    /// Held from the prompt to the end of the answer, except while the owner is
+    /// asked, so that nothing else loads a model beside the one that works.
+    turn: Option<Turn>,
     /// The newest message from before the request.
     before: Option<String>,
+    /// The model that answers, once OpenCode has said so.
+    by: Option<String>,
+    /// All the text of the answer that was passed on.
+    said: String,
+    /// At the last look the text didn't go on from `said`.
+    differs: bool,
+    /// When it may look again, also after a look that found something.
+    next_look: Instant,
     events: VecDeque<Event>,
     /// The permission request Rook has to answer.
     open: Option<RequestId>,
@@ -136,48 +164,74 @@ struct Session {
 }
 
 impl EngineSession for Session {
-    fn folder(&mut self) -> Result<PathBuf, EngineError> {
-        let runtime = Arc::clone(&self.runtime);
-        let opencode = runtime.opencode_again(&self.launch).map_err(failed)?;
+    fn folder(&mut self, ended: &dyn Fn() -> bool) -> Result<PathBuf, EngineError> {
+        let opencode = self
+            .runtime
+            .opencode_again_unless(&self.launch, ended)
+            .map_err(failed)?;
         let session = self.get(&opencode, "")?;
         Ok(text(&session["data"]["location"]["directory"])?.into())
     }
 
-    fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError> {
+    fn send(
+        &mut self,
+        model: &str,
+        prompt: &str,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Stopper, EngineError> {
         self.give_up();
+        self.turn = None;
         self.events.clear();
         self.open = None;
+        self.by = None;
+        self.said.clear();
+        self.differs = false;
+        self.next_look = Instant::now();
         if model != self.model {
             return Err(odd(&format!("it was started for {}", self.model)));
         }
         // OpenCode may look at the folder afresh for each request.
         refuse_mercurial(&self.folder).map_err(failed)?;
         let runtime = Arc::clone(&self.runtime);
-        let opencode = runtime.opencode_again(&self.launch).map_err(failed)?;
-        self.wait_until_idle(&opencode)?;
+        let opencode = runtime
+            .opencode_again_unless(&self.launch, ended)
+            .map_err(failed)?;
+        self.wait_until_idle(&opencode, ended)?;
         let messages = self.messages(&opencode)?;
         self.before = match messages.first() {
             Some(newest) => Some(text(&newest["id"])?.to_string()),
             None => None,
         };
+        // Nothing waits from here on.
+        if ended() {
+            return Err(EngineError::Stopped);
+        }
         self.request = Arc::new(Mutex::new(Request::Runs));
         // Text only: OpenCode would read an attached file without asking.
         if let Err(error) = self.post(&opencode, "prompt", &json!({ "text": prompt })) {
             self.give_up();
             return Err(error);
         }
+        self.turn = Some(opencode.into_turn());
         Ok(self.stopper())
     }
 
     fn next_event(&mut self) -> Result<Event, EngineError> {
-        self.still_runs()?;
-        if self.open.is_some() {
+        if let Err(error) = self.still_runs() {
+            self.turn = None;
+            return Err(error);
+        }
+        // What came before the question, and the question itself, go first.
+        if self.open.is_some() && self.events.is_empty() {
             return Err(EngineError::Waiting);
         }
         if self.events.is_empty()
             && let Err(error) = self.wait()
         {
             return Err(self.end_with(error));
+        }
+        if let Some(Event::Done { .. }) = self.events.back() {
+            self.turn = None;
         }
         let event = self
             .events
@@ -187,6 +241,10 @@ impl EngineSession for Session {
             *lock(&self.request) = Request::Over;
         }
         Ok(event)
+    }
+
+    fn asks_the_owner(&mut self) {
+        self.turn = None;
     }
 
     fn answer(&mut self, id: &RequestId, answer: Answer) -> Result<(), EngineError> {
@@ -225,12 +283,14 @@ impl Session {
     }
 
     /// Ends the request because of `error`, or says that it was stopped.
-    fn end_with(&self, error: EngineError) -> EngineError {
-        if *lock(&self.request) == Request::Stopped {
-            return EngineError::Stopped;
+    fn end_with(&mut self, error: EngineError) -> EngineError {
+        let stopped = *lock(&self.request) == Request::Stopped;
+        if !stopped {
+            self.give_up();
         }
-        self.give_up();
-        error
+        // Only now, as the model worked until then.
+        self.turn = None;
+        if stopped { EngineError::Stopped } else { error }
     }
 
     fn still_runs(&self) -> Result<(), EngineError> {
@@ -241,47 +301,78 @@ impl Session {
         }
     }
 
+    /// Goes on with the turn it holds. After a card it waits for a new one,
+    /// unless the request ends first.
+    fn my_turn<'a>(&mut self, runtime: &'a Runtime) -> Result<OpenCode<'a>, EngineError> {
+        if let Some(turn) = self.turn.take() {
+            return Ok(runtime.opencode_held(&self.launch, turn));
+        }
+        let ended = || *lock(&self.request) != Request::Runs;
+        runtime
+            .opencode_again_unless(&self.launch, &ended)
+            .map_err(failed)
+    }
+
     /// Waits until there is an event, or an error that ends the request.
     fn wait(&mut self) -> Result<(), EngineError> {
         let runtime = Arc::clone(&self.runtime);
-        let opencode = runtime.opencode_again(&self.launch).map_err(failed)?;
+        let opencode = self.my_turn(&runtime)?;
+        let found = self.poll(&opencode);
+        self.turn = Some(opencode.into_turn());
+        found
+    }
+
+    fn poll(&mut self, opencode: &OpenCode<'_>) -> Result<(), EngineError> {
         let mut idle_since = None;
         loop {
+            rest_until(self.next_look, &|| self.still_runs().is_err());
             self.still_runs()?;
-            if self.read_ask(&opencode)? {
+            let began = Instant::now();
+            let asks = self.asks(opencode)?;
+            let runs = self.is_active(opencode)? || !asks.is_empty();
+            // Read last, so the text from before a question comes before it.
+            self.read_answer(opencode, runs)?;
+            self.next_look = Instant::now() + pause_after(began.elapsed());
+            if !asks.is_empty() && !self.differs {
+                return self.read_ask(opencode, &asks);
+            }
+            if !self.events.is_empty() {
                 return Ok(());
             }
-            if self.is_active(&opencode)? {
+            if runs {
                 idle_since = None;
-            } else {
-                if self.read_answer(&opencode)? {
-                    return Ok(());
-                }
-                if idle_since.get_or_insert_with(Instant::now).elapsed() > self.settle {
-                    return Err(odd("it stopped without saying how the answer ended"));
-                }
+            } else if idle_since.get_or_insert_with(Instant::now).elapsed() > self.settle {
+                return Err(odd("it stopped without saying how the answer ended"));
             }
-            thread::sleep(TICK);
         }
     }
 
-    fn wait_until_idle(&self, opencode: &OpenCode<'_>) -> Result<(), EngineError> {
+    fn wait_until_idle(
+        &self,
+        opencode: &OpenCode<'_>,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<(), EngineError> {
         let started = Instant::now();
-        while self.is_active(opencode)? || !self.asks(opencode)?.is_empty() {
+        loop {
+            let began = Instant::now();
+            if !self.is_active(opencode)? && self.asks(opencode)?.is_empty() {
+                return Ok(());
+            }
+            if ended() {
+                return Err(EngineError::Stopped);
+            }
             if started.elapsed() > self.settle {
                 return Err(odd("it still works on an earlier request"));
             }
-            thread::sleep(TICK);
+            rest_until(Instant::now() + pause_after(began.elapsed()), ended);
         }
-        Ok(())
     }
 
-    /// Takes the first permission request that waits, if any. One that doesn't
-    /// fit its tool call is refused here. Returns whether there is an event.
-    fn read_ask(&mut self, opencode: &OpenCode<'_>) -> Result<bool, EngineError> {
-        let asks = self.asks(opencode)?;
+    /// Takes the first of the permission requests that wait. One that doesn't
+    /// fit its tool call is refused here.
+    fn read_ask(&mut self, opencode: &OpenCode<'_>, asks: &[Value]) -> Result<(), EngineError> {
         let Some(ask) = asks.first() else {
-            return Ok(false);
+            return Ok(());
         };
         let id = text(&ask["id"])?;
         if ask["sessionID"] != self.id.as_str() {
@@ -301,10 +392,10 @@ impl Session {
             Err(why) => {
                 self.reply(opencode, id, &no(why))?;
                 self.push_refused(name, why);
-                self.note_others(opencode, &asks, id)?;
+                self.note_others(opencode, asks, id)?;
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The tool call a permission request is for, if it is clear which.
@@ -383,8 +474,10 @@ impl Session {
         self.events.push_back(Event::Refused { tool, why });
     }
 
-    /// Reads the answer once it has ended. Returns whether it has.
-    fn read_answer(&mut self, opencode: &OpenCode<'_>) -> Result<bool, EngineError> {
+    /// Passes on the text that is new since the last look, and the end of the
+    /// answer once OpenCode no longer `runs`. Only text that grows at its end
+    /// can be passed on: what the owner has seen is never taken back.
+    fn read_answer(&mut self, opencode: &OpenCode<'_>, runs: bool) -> Result<(), EngineError> {
         let messages = self.messages(opencode)?;
         let new = match &self.before {
             Some(before) => messages
@@ -393,55 +486,104 @@ impl Session {
             None => Some(messages.len()).filter(|len| *len < PAGE),
         };
         let new = &messages[..new.ok_or_else(|| odd("its answer has too many parts"))?];
-        let Some(end) = new.iter().find(|message| message["type"] == "idle") else {
-            return Ok(false);
-        };
-        if end["outcome"] != "succeeded" {
-            let why = end["error"]["message"]
-                .as_str()
-                .unwrap_or("it gave no reason");
-            return Err(odd(&format!("its answer ended early: {why}")));
-        }
+        let end = new
+            .iter()
+            .find(|message| !runs && message["type"] == "idle");
         let asked = opencode.model();
-        let mut events = VecDeque::new();
-        let mut model = None;
+        let mut all = String::new();
+        // Why the newest message failed, and whether it had written text.
+        let mut error = None;
+        let mut broke = false;
         for message in new.iter().rev().filter(|m| m["type"] == "assistant") {
             let by = &message["model"];
             if by["id"] != asked["id"] || by["providerID"] != asked["providerID"] {
                 return Err(odd(&format!("another model answered: {}", by["id"])));
             }
-            model = Some(text(&by["id"])?.to_string());
+            if self.by.is_none() {
+                let model = text(&by["id"])?.to_string();
+                self.by = Some(model.clone());
+                self.events.push_back(Event::Model(model));
+            }
+            // OpenCode tries again in a new message, which starts the text over.
+            if broke {
+                return Err(broke_off(error));
+            }
+            let before = all.len();
             for part in list(&message["content"])? {
                 if part["type"] == "text" {
-                    events.push_back(Event::Text(text(&part["text"])?.to_string()));
+                    all.push_str(text(&part["text"])?);
                 }
             }
+            error = Some(message).filter(|message| !message["error"].is_null());
+            broke = error.is_some() && all.len() > before;
         }
-        if model.is_none() {
+        let differed = std::mem::take(&mut self.differs);
+        match all.strip_prefix(self.said.as_str()) {
+            Some("") => {}
+            Some(more) => {
+                self.events.push_back(Event::Text(more.to_string()));
+                self.said = all;
+            }
+            // For a moment around a part's end, OpenCode may give less.
+            None if end.is_none() && self.said.starts_with(&all) => {}
+            // It may have been read while it was being written.
+            None if end.is_none() && !differed => {
+                self.differs = true;
+                return Ok(());
+            }
+            None => return Err(odd("it changed what it had already written")),
+        }
+        let failed = end.is_some_and(|end| end["outcome"] != "succeeded");
+        // What it still wrote comes first, and the error at the next look.
+        if (broke || failed) && !self.events.is_empty() {
+            return Ok(());
+        }
+        if broke {
+            return Err(broke_off(error));
+        }
+        let Some(end) = end else {
+            return Ok(());
+        };
+        if failed {
+            let why = reason(error.filter(|_| end["error"].is_null()).unwrap_or(end));
+            return Err(odd(&format!("its answer ended early: {why}")));
+        }
+        if self.by.is_none() {
             return Err(odd("no model answered"));
         }
-        events.push_back(Event::Done { model });
-        self.events = events;
-        Ok(true)
+        let model = self.by.clone();
+        self.events.push_back(Event::Done { model });
+        Ok(())
     }
 
     /// Sends Rook's answer, unless a stop came first.
     fn send_answer(&mut self, id: &str, answer: &Answer) -> Result<(), EngineError> {
         let runtime = Arc::clone(&self.runtime);
         // It may wait for another conversation, so before the lock.
-        let opencode = runtime.opencode_again(&self.launch).map_err(failed)?;
+        let opencode = self.my_turn(&runtime)?;
+        let sent = self.reply_unless_stopped(&opencode, id, answer);
+        self.turn = Some(opencode.into_turn());
+        sent
+    }
+
+    fn reply_unless_stopped(
+        &mut self,
+        opencode: &OpenCode<'_>,
+        id: &str,
+        answer: &Answer,
+    ) -> Result<(), EngineError> {
         let (body, asks) = match answer {
             Answer::Allow(_) => (json!({ "decision": "once" }), Vec::new()),
-            Answer::Refuse(why) => (no(&why.to_string()), self.asks(&opencode)?),
+            Answer::Refuse(why) => (no(&why.to_string()), self.asks(opencode)?),
         };
         let request = Arc::clone(&self.request);
         let request = lock(&request);
         if *request != Request::Runs {
             return Err(EngineError::Stopped);
         }
-        self.reply(&opencode, id, &body)?;
+        self.reply(opencode, id, &body)?;
         drop(request);
-        self.note_others(&opencode, &asks, id)
+        self.note_others(opencode, &asks, id)
     }
 
     /// Sends the one answer a permission request gets.
@@ -545,12 +687,44 @@ fn lock(request: &Mutex<Request>) -> MutexGuard<'_, Request> {
     request.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Waits until `then`, or until `ended` says so.
+fn rest_until(then: Instant, ended: &dyn Fn() -> bool) {
+    while !ended() {
+        let left = then.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        thread::sleep(left.min(TICK));
+    }
+}
+
+/// How long to wait after a look that took `look`, so that at most a fifth of
+/// the time goes into looking.
+fn pause_after(look: Duration) -> Duration {
+    TICK.max(look * 4)
+}
+
+fn broke_off(message: Option<&Value>) -> EngineError {
+    let why = message.map_or("it gave no reason", reason);
+    odd(&format!("its answer broke off: {why}"))
+}
+
 fn odd(why: &str) -> EngineError {
     EngineError::Failed(format!("OpenCode: {why}"))
 }
 
 fn failed(error: RuntimeError) -> EngineError {
-    EngineError::Failed(error.to_string())
+    match error {
+        RuntimeError::TurnNotWanted => EngineError::Stopped,
+        error => EngineError::Failed(error.to_string()),
+    }
+}
+
+/// Why `message` says that it failed.
+fn reason(message: &Value) -> &str {
+    message["error"]["message"]
+        .as_str()
+        .unwrap_or("it gave no reason")
 }
 
 fn text(value: &Value) -> Result<&str, EngineError> {

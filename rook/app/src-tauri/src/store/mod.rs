@@ -113,6 +113,43 @@ impl FromSql for Role {
     }
 }
 
+/// How far a message got. The owner's own are always complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Being written. If Rook ends meanwhile it stays so, and what is there
+    /// is only a part.
+    Unfinished,
+    Complete,
+    /// The owner stopped it, or closed Rook.
+    Stopped,
+    Failed,
+}
+
+impl Progress {
+    fn as_str(self) -> &'static str {
+        match self {
+            Progress::Unfinished => "unfinished",
+            Progress::Complete => "complete",
+            Progress::Stopped => "stopped",
+            Progress::Failed => "failed",
+        }
+    }
+}
+
+impl FromSql for Progress {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Progress> {
+        match value.as_str()? {
+            "unfinished" => Ok(Progress::Unfinished),
+            "complete" => Ok(Progress::Complete),
+            "stopped" => Ok(Progress::Stopped),
+            "failed" => Ok(Progress::Failed),
+            other => Err(FromSqlError::Other(
+                format!("message state {other:?}").into(),
+            )),
+        }
+    }
+}
+
 /// A session's number. A deleted session's number is never given out again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(pub i64);
@@ -142,9 +179,24 @@ pub struct Message {
     pub session: SessionId,
     pub role: Role,
     pub content: String,
-    /// The model that answered (#50); none for the owner's own messages.
+    /// The model that answered, as the engine reported it (#50); none for the
+    /// owner's own messages, or if the engine didn't say.
     pub model: Option<String>,
+    /// The engine that answered.
+    pub engine: Option<String>,
+    pub state: Progress,
+    /// Why an answer ended early, for the owner.
+    pub problem: Option<String>,
     pub created_ms: i64,
+}
+
+/// What `Store::save_answer` writes.
+pub struct Answer<'a> {
+    pub content: &'a str,
+    pub state: Progress,
+    pub engine: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub problem: Option<&'a str>,
 }
 
 impl Session {
@@ -170,6 +222,9 @@ impl Message {
             role: row.get("role")?,
             content: row.get("content")?,
             model: row.get("model")?,
+            engine: row.get("engine")?,
+            state: row.get("state")?,
+            problem: row.get("problem")?,
             created_ms: row.get("created_ms")?,
         })
     }
@@ -190,7 +245,8 @@ pub struct Store {
     path: PathBuf,
 }
 
-const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, created_ms";
+const MESSAGE_COLUMNS: &str =
+    "id, session_id, role, content, model, engine, state, problem, created_ms";
 
 const SESSION_COLUMNS: &str =
     "id, title, folder_kind, folder_path, pinned_model, created_ms, updated_ms";
@@ -318,23 +374,44 @@ impl Store {
         content: &str,
         model: Option<&str>,
     ) -> Result<MessageId, StoreError> {
-        let now = now_ms();
         let tx = self.conn.transaction()?;
-        let touched = tx.execute(
-            "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
-            params![id.0, now],
-        )?;
-        if touched == 0 {
-            return Err(StoreError::NoSuchSession(id));
-        }
-        tx.execute(
-            "INSERT INTO messages (session_id, role, content, model, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id.0, role.as_str(), content, model, now],
-        )?;
-        let message = MessageId(tx.last_insert_rowid());
+        let message = insert_message(&tx, id, role, content, model, Progress::Complete)?;
         tx.commit()?;
-        Ok(message)
+        Ok(message.id)
+    }
+
+    /// Adds the owner's `question`, if there is one, and an unfinished empty
+    /// answer after it: both or neither. Marks the session as just used.
+    pub fn begin_answer(
+        &mut self,
+        id: SessionId,
+        question: Option<&str>,
+    ) -> Result<(Option<Message>, Message), StoreError> {
+        let tx = self.conn.transaction()?;
+        let question = question
+            .map(|text| insert_message(&tx, id, Role::User, text, None, Progress::Complete))
+            .transpose()?;
+        let answer = insert_message(&tx, id, Role::Assistant, "", None, Progress::Unfinished)?;
+        tx.commit()?;
+        Ok((question, answer))
+    }
+
+    /// Saves how far an unfinished answer is. One that has ended is never
+    /// changed. Returns false for that, or if it no longer exists.
+    pub fn save_answer(&mut self, id: MessageId, answer: &Answer<'_>) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE messages SET content = ?2, state = ?3, engine = ?4, model = ?5, problem = ?6
+             WHERE id = ?1 AND state = 'unfinished'",
+            params![
+                id.0,
+                answer.content,
+                answer.state.as_str(),
+                answer.engine,
+                answer.model,
+                answer.problem
+            ],
+        )?;
+        Ok(changed > 0)
     }
 
     /// A session's messages, oldest first.
@@ -354,6 +431,41 @@ fn check_integrity(conn: &Connection) -> Result<(), StoreError> {
         return Ok(());
     }
     Err(StoreError::Damaged(answer))
+}
+
+/// Adds a message to the end of a session and marks the session as just used.
+fn insert_message(
+    conn: &Connection,
+    id: SessionId,
+    role: Role,
+    content: &str,
+    model: Option<&str>,
+    state: Progress,
+) -> Result<Message, StoreError> {
+    let now = now_ms();
+    let touched = conn.execute(
+        "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
+        params![id.0, now],
+    )?;
+    if touched == 0 {
+        return Err(StoreError::NoSuchSession(id));
+    }
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content, model, state, created_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id.0, role.as_str(), content, model, state.as_str(), now],
+    )?;
+    Ok(Message {
+        id: MessageId(conn.last_insert_rowid()),
+        session: id,
+        role,
+        content: content.to_string(),
+        model: model.map(str::to_string),
+        engine: None,
+        state,
+        problem: None,
+        created_ms: now,
+    })
 }
 
 fn now_ms() -> i64 {

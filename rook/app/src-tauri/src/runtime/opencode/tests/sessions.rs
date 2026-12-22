@@ -34,6 +34,10 @@ pub struct Sessions {
     running: Vec<Running>,
     pending: Vec<Pending>,
     said: String,
+    /// With `grows`, the answer's text at each later look, until it ends: one
+    /// text, or a list with the text of each part.
+    grows: VecDeque<Value>,
+    growing: bool,
 }
 
 struct Running {
@@ -116,7 +120,9 @@ impl Sessions {
                 }
             }
             ("GET", [_, _, list]) if list.starts_with("message?") => {
-                ok(self.messages.iter().rev().take(200).cloned().collect())
+                let seen = self.messages.iter().rev().take(200).cloned().collect();
+                self.grow();
+                ok(seen)
             }
             _ => missing,
         }
@@ -169,6 +175,8 @@ impl Sessions {
             });
         }
         self.calls = calls.into();
+        let grows = self.script["grows"].as_array().cloned();
+        self.grows = grows.unwrap_or_default().into();
         self.said.clear();
         self.active = true;
         self.advance();
@@ -186,6 +194,10 @@ impl Sessions {
         }
         let mut parts = Vec::new();
         for (at, call) in self.calls.drain(..size).enumerate() {
+            // What the model says before it calls.
+            if call["text"].is_string() {
+                parts.push(json!({ "type": "text", "text": call["text"] }));
+            }
             let id = format!("call_{}", at + 1);
             let part = json!({
                 "type": "tool", "id": id, "name": call["tool"],
@@ -329,16 +341,52 @@ impl Sessions {
                 model[name] = other.into();
             }
         }
-        // With `silent`, no model says anything.
-        if self.script["silent"] != true {
-            self.say(json!({
-                "type": "assistant", "model": model,
-                "content": [
-                    { "type": "reasoning", "text": "thinking" },
-                    { "type": "text", "text": self.said },
-                ],
-            }));
+        self.growing = !self.grows.is_empty();
+        if let Some(first) = self.grows.pop_front() {
+            self.answer_with(model, &first);
+        } else if self.script["silent"] != true {
+            // With `silent`, no model says anything.
+            self.answer_with(model, &json!(self.said));
         }
+        if self.growing {
+            return;
+        }
+        self.conclude();
+    }
+
+    fn answer_with(&mut self, model: Value, text: &Value) {
+        self.say(json!({ "type": "assistant", "model": model, "content": content(text) }));
+    }
+
+    /// Goes on with a text that `grows`, after each look at it. With `breaks`,
+    /// the first attempt fails and OpenCode begins again in a new message. With
+    /// `errors`, the message itself gets an error beside its last text. With
+    /// `stays`, it never ends.
+    fn grow(&mut self) {
+        if !self.growing {
+            return;
+        }
+        let Some(text) = self.grows.pop_front() else {
+            if self.script["stays"] != true {
+                self.growing = false;
+                self.conclude();
+            }
+            return;
+        };
+        let last = self.messages.last_mut().unwrap();
+        if self.script["breaks"] == true && last["error"].is_null() {
+            last["error"] = json!({ "type": "unknown", "message": "overloaded" });
+            let model = last["model"].clone();
+            self.answer_with(model, &text);
+            return;
+        }
+        last["content"] = content(&text);
+        if self.script["errors"] == true && self.grows.is_empty() {
+            last["error"] = json!({ "type": "unknown", "message": "overloaded" });
+        }
+    }
+
+    fn conclude(&mut self) {
         // With `lost`, the answer never says that it ended.
         if self.script["lost"] == true {
             self.active = false;
@@ -350,9 +398,25 @@ impl Sessions {
 
     fn end(&mut self, outcome: &str) {
         self.active = false;
+        self.growing = false;
         self.pending.clear();
         self.calls.clear();
         self.running.clear();
         self.say(json!({ "type": "idle", "outcome": outcome }));
     }
+}
+
+/// What a message holds that says `text`: one text, or a list with one for each
+/// part.
+fn content(text: &Value) -> Value {
+    let texts = text
+        .as_array()
+        .map_or(std::slice::from_ref(text), Vec::as_slice);
+    let mut parts = vec![json!({ "type": "reasoning", "text": "thinking" })];
+    parts.extend(
+        texts
+            .iter()
+            .map(|text| json!({ "type": "text", "text": text })),
+    );
+    parts.into()
 }

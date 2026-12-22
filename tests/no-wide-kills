@@ -39,7 +39,8 @@ It fails on:
                   with a variable not written ${x:?}; find -delete or -exec rm
                   likewise
   relative-delete rm -r of *, ./*, . or .. (a failed cd makes it the wrong place)
-  indirect-delete xargs rm, parallel rm, shutil.rmtree, remove_dir_all, rmSync
+  indirect-delete xargs rm, parallel rm, shutil.rmtree, remove_dir_all, rmSync,
+                  unlinkat
   no-pidns        a test that starts, signals or looks up processes without a
                   top-level pidns_enter or pidns_require before the first one
   mktemp-stub     a test that defines, aliases or writes a stand-in mktemp
@@ -97,6 +98,9 @@ ALLOW = [
      "the name of an OpenCode policy in its config, not a command"),
     ("rook/app/src-tauri/src/runtime/opencode/tests.rs", "name-kill", "fed09e5c193b",
      "a test reads that policy's name; it runs nothing"),
+    ("rook/app/src-tauri/src/runtime/opencode/cleanup.rs", "indirect-delete", "a161010d6282",
+     "the owner allowed it on 2026-12-22: deletes only inside a launch folder Rook made, marked and "
+     "locked, from opened folders, following no link"),
     ("rook/security/bin/install-zempire", "session", "5fa02338d055",
      "the uninstaller turns off its own audit timer"),
     ("rook/security/bin/install-zempire", "wide-delete", "c7272bc51cfb",
@@ -128,7 +132,7 @@ PIPE_RM = re.compile(r"\b(xargs|parallel)\b[^;|&]*\brm\b")
 ALIAS = re.compile(r"\b\w+=\(?\s*" + Q + r"?(?:/\S*/)?(kill|pkill|killall5?|rm)\b")
 RM = re.compile(r"(?<![\w.$/-])(?:/usr)?(?:/bin/)?rm\s+((?:-\S+\s+)*)([^;&|]*)")
 FIND = re.compile(r"\bfind\b([^;|&]*)(-delete\b|-exec\s+(?:/\S*/)?rm\b)")
-CODE_DELETE = re.compile(r"\bshutil\.rmtree\b|\bremove_dir_all\b|\bos\.removedirs\b|\brmSync\b|\brimraf\b")
+CODE_DELETE = re.compile(r"\bshutil\.rmtree\b|\bremove_dir_all\b|\bos\.removedirs\b|\brmSync\b|\brimraf\b|\bunlinkat\b")
 VAR = re.compile(r"\$(\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*|[@*#?$!0-9])")
 GUARDED_VAR = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*:\?[^}]*\}")
 INPUT = re.compile(
@@ -474,6 +478,7 @@ EXAMPLES = [
     ("bin/x", "relative-delete", SH + 'cd "$work"; rm -rf ./*\n'),
     ("bin/x", "indirect-delete", SH + 'ls | xargs rm -rf\n'),
     ("bin/x.py", "indirect-delete", "shutil.rmtree(path)\n"),
+    ("bin/x.rs", "indirect-delete", "unsafe { libc::unlinkat(fd, name, 0) };\n"),
     ("tests/x", "no-pidns", SH + "sleep 30 &\n"),
     ("tests/x", "no-pidns", SH + "sleep 30 & pid=$!\n"),
     ("tests/x", "no-pidns", SH + "(sleep 30 &)\n"),

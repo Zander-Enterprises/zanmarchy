@@ -1,6 +1,7 @@
 // Parallel branches add lines here: one module and one command per line, new
 // ones at the end.
 mod ask;
+pub mod chat;
 pub mod cli;
 pub mod engines;
 pub mod git;
@@ -23,12 +24,19 @@ use tauri::{Builder, Runtime};
 /// Tauri's mock runtime, so they need no window.
 fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder
+        // Before the runtime, so that at the exit an answer is saved as stopped
+        // before its engine is gone.
+        .plugin(chat::app::plugin())
         .plugin(runtime::plugin(runtime::Config::from_env()))
         .plugin(ask::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
             ask::take_asks,
+            chat::app::chat_open,
+            chat::app::chat_send,
+            chat::app::chat_retry,
+            chat::app::chat_stop,
             //
         ])
 }
@@ -65,14 +73,14 @@ mod tests {
     use crate::instance::tests::Scratch;
     use crate::{ask, cli};
 
-    fn main_window(app: &App<MockRuntime>) -> WebviewWindow<MockRuntime> {
+    pub(crate) fn main_window(app: &App<MockRuntime>) -> WebviewWindow<MockRuntime> {
         WebviewWindowBuilder::new(app, "main", Default::default())
             .build()
             .unwrap()
     }
 
     /// Calls `command` as the frontend does.
-    fn call(
+    pub(crate) fn call(
         window: &WebviewWindow<MockRuntime>,
         command: &str,
         arguments: Value,
@@ -96,6 +104,22 @@ mod tests {
             .unwrap();
         let answer = call(&main_window(&app), "app_version", json!({}));
         assert_eq!(answer, Ok(json!(env!("CARGO_PKG_VERSION"))));
+    }
+
+    // Each call but the last has an argument that doesn't fit, so none of them
+    // opens the owner's conversations.
+    #[test]
+    fn the_window_can_call_the_chat() {
+        let app = super::register(mock_builder())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        for command in ["chat_open", "chat_send", "chat_retry"] {
+            let error = call(&window, command, json!({ "session": "x" })).unwrap_err();
+            assert!(error.to_string().contains("invalid args"), "{error}");
+        }
+        let nothing = call(&window, "chat_stop", json!({ "session": 1, "answer": 1 }));
+        assert_eq!(nothing, Ok(json!(false)));
     }
 
     // mock_context leaves permissions out, so this builds with Rook's own

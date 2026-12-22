@@ -13,6 +13,7 @@ use crate::runtime::Config;
 use crate::runtime::locality::Endpoint;
 use crate::runtime::testing::{self, free_port, is_gone, wait_gone};
 
+mod folders;
 mod sessions;
 
 pub(crate) const CHAT: &str = "qwen3.5:4b-q4_K_M";
@@ -109,9 +110,17 @@ impl Bench {
     }
 
     /// Waits until the stand-in has ended by itself. Its connections close
-    /// just before that.
+    /// just before that. It asks as Rook does: `/proc` can call a program gone
+    /// while some of its threads still end.
     pub(crate) fn has_crashed(&self) -> bool {
-        wait_gone(self.runtime.children.pid(Name::OpenCode).unwrap())
+        let began = Instant::now();
+        while self.is_running() {
+            if began.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
     }
 }
 
@@ -256,7 +265,7 @@ fn offer(path: &str, config: &Value, fault: &str) -> Option<Value> {
     let elsewhere = "http://192.0.2.7:11434/v1";
     let data = match path {
         "/api/info" => {
-            let version = if fault == "version" { "9.9.9" } else { "2.5.1" };
+            let version = fault.strip_prefix("version ").unwrap_or("2.6.6");
             return Some(json!({ "version": version }));
         }
         "/api/provider" => {
@@ -303,7 +312,7 @@ fn opencode_starts_once_with_a_password_and_only_rooks_model() {
         json!({"providerID": "rook-local", "id": CHAT})
     );
     drop(opencode);
-    assert_eq!(bench.runtime.opencode_version(), "2.5.1");
+    assert_eq!(bench.runtime.opencode_version(), "2.6.6");
     assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
 
     let launches = bench.launches();
@@ -353,12 +362,9 @@ fn a_launch_reads_nothing_an_earlier_one_left() {
         assert!(names_in(&folder(second, name)).is_empty(), "{name}");
     }
 
-    // Rook removed its own file, and nothing it didn't make.
-    assert!(!first.join(CONFIG_FILE).exists());
-    assert!(planted.iter().all(|file| file.exists()));
-    assert!(database.exists());
+    // The first OpenCode has ended, so its folder is gone, contents included.
+    assert!(!first.parent().unwrap().parent().unwrap().exists());
 
-    // Nothing was added to the second folder, so all of it goes.
     bench.runtime.stop_all();
     let root = folder(second, "XDG_CONFIG_HOME");
     assert!(!root.parent().unwrap().exists());
@@ -388,20 +394,11 @@ fn rook_exiting_keeps_the_config_of_an_opencode_still_being_stopped() {
         assert_eq!(other.join().unwrap(), RuntimeError::Exiting);
     });
     assert!(wait_gone(pid));
-}
-
-#[test]
-fn a_folder_that_became_a_link_is_not_cleaned_up() {
-    // Only so that the files go with the wall's `/tmp`.
-    crate::test_wall::require();
-    let data = testing::temp_file("linked");
-    let folder = LaunchFolder::new(&data, &json!({})).unwrap();
-    let root = folder.root.clone();
-    let (config, moved) = (root.join("config"), root.join("moved"));
-    fs::rename(&config, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, &config).unwrap();
-    folder.remove();
-    assert!(moved.join("opencode").join(CONFIG_FILE).exists());
+    // The folder stays locked until Rook's process ends, also for the cleanup
+    // before the other launch.
+    assert!(config.exists());
+    let lock = config.ancestors().nth(3).unwrap().join("rook-launch");
+    assert!(File::open(lock).unwrap().try_lock().is_err());
 }
 
 #[test]
@@ -680,15 +677,20 @@ fn a_refused_password_stops_opencode() {
 }
 
 #[test]
-fn an_unknown_version_is_stopped() {
+fn a_version_without_a_recorded_gate_pass_is_stopped() {
     crate::test_wall::require();
-    let bench = Bench::new("version");
-    let error = bench.error(CHAT);
-    assert!(
-        matches!(&error, RuntimeError::Start(m) if m.contains("9.9.9")),
-        "{error:?}"
-    );
-    assert!(!bench.is_running());
+    // 2.5.1 was accepted before the real gate ran, and never passed it.
+    for version in ["2.5.1", "9.9.9"] {
+        let bench = Bench::new(&format!("version {version}"));
+        let error = bench.error(CHAT);
+        assert!(
+            matches!(&error, RuntimeError::Start(m)
+                if m.contains(version) && m.contains("Rook needs version 2.6.6")),
+            "{error:?}"
+        );
+        assert!(!bench.is_running());
+        assert!(bench.posted("/api/session").is_empty());
+    }
 }
 
 #[test]

@@ -160,10 +160,13 @@ these, or refuse the session.
 `engines/opencode.rs` drives a local model through OpenCode's server, which
 [rook-runtime.md](rook-runtime.md) describes: how it is started and checked, its
 config, and what it runs by itself. What this section says about OpenCode was
-read in the source of 2.5.1 and 2.6.6, not tried.
+read in the source of 2.6.6. The real token gate tried a part of it (see "What
+was tested").
 
-**OpenCode may not be used before its real token gate has passed** (see "The
-token gate" below). It hasn't run yet.
+**Rook uses only an OpenCode version that has passed the real token gate** (see
+"The token gate" below). That is 2.6.6. It refuses any other, 2.5.1 included,
+says which version it needs, and has no switch to skip this. The chat (#50,
+[rook-chat.md](rook-chat.md)) is what starts it.
 
 - **Tools.** Only `read`, which also lists a folder. `write`, `edit` and `patch`
   read the old file before they ask, private files and links included, so they
@@ -177,14 +180,16 @@ token gate" below). It hasn't run yet.
   upward to the first one that holds a `.git` or a `.hg`. OpenCode takes the
   `.git` if both are there; the adapter still refuses. It looks again before each
   request.
-- **Questions.** The adapter asks the server every 0.1 seconds what waits, so it
-  can't miss an event. Each question is matched with its tool call, and Rook
-  judges the call's whole input. The adapter itself refuses a question without a
-  running call, one whose call can't be told apart from another, and one about
-  another file than the call names, as when OpenCode finds a file with a similar
-  name. The model is told, and the owner sees a refused step. A path outside the
-  folder is asked about twice, so it gets two cards. But if the folder lies in a
-  Git worktree, OpenCode counts all of that as inside: `../x` there gets one card.
+- **Questions.** The adapter asks the server again and again what waits, so it
+  can't miss an event. It pauses 0.1 seconds between two looks, or four times as
+  long as the look took if that is more. A stop ends the pause. Each question is
+  matched with its tool call, and Rook judges the call's whole input. The adapter
+  itself refuses a question without a running call, one whose call can't be told
+  apart from another, and one about another file than the call names, as when
+  OpenCode finds a file with a similar name. The model is told, and the owner sees
+  a refused step. A path outside the folder is asked about twice, so it gets two
+  cards. But if the folder lies in a Git worktree, OpenCode counts all of that as
+  inside: `../x` there gets one card.
 - **Answers.** Each question gets one answer: "once" or "reject", never "always".
   A question that comes back after its answer ends the request.
 - **Several calls at once.** OpenCode runs the calls of one message side by side,
@@ -196,11 +201,21 @@ token gate" below). It hasn't run yet.
   model and context length. Using another starts it again, and the new server
   doesn't know the old conversations. They say so when they are used next, and a
   new one must be started.
-- **Stop.** A stop and a "yes" can't cross: one of them comes first. If another
-  conversation holds the turn, a waiting step notices the stop only when it gets
-  the turn, until #50. OpenCode itself is told at once. Dropping a conversation
-  can take as long as a stop (see `Stopper` in `engines/mod.rs`), so both belong
-  off the main thread.
+- **Stop.** A stop and a "yes" can't cross: one of them comes first. A start, a
+  prompt or an answer to a card that waits for another conversation's turn is woken
+  by a stop, and OpenCode gets nothing of it. Dropping a
+  conversation can take as long as a stop (see `Stopper` in `engines/mod.rs`), so
+  both belong off the main thread.
+- **Text comes while it is written.** In 2.6.6 a session's messages already hold
+  the unfinished text (read in its source: `session/runner/live-text.ts`). Each
+  look passes on what is new at the end, after checking the model, and before a
+  card that follows it. Text that changes instead of growing ends the request if it
+  still differs at the next look. So does an attempt that breaks off after some
+  text, since OpenCode then starts the text over. 2.6.6 puts the error on the
+  message itself; its last text is passed on first. What the owner has seen is
+  never taken back or doubled.
+- **The GPU's turn** is held from the prompt to the end of the answer, except while
+  a card waits for the owner. So no image job starts beside a model that works.
 
 What stays open:
 
@@ -214,8 +229,9 @@ What stays open:
 - **A call that asks just as another is refused** can be refused by OpenCode
   before the adapter has seen it. It does nothing, but the owner sees no step.
 - **A `.hg` made while a request runs** is noticed only at the next one.
-- **Between an answer and the next step** no turn is held, so an image job could
-  start while the model still works.
+- **Each look reads the session's newest messages whole**, up to 200, up to ten
+  times a second. The pause keeps that to a fifth of the time. What it costs in a
+  long session isn't measured.
 
 ## The token gate
 
@@ -260,8 +276,11 @@ The wall has no network, so a real engine can't reach a model from there:
   `OPENCODE_CONFIG_PROJECT_DISABLE`, the file must appear, or its absence proves
   nothing. Only that test can leave the switch out.
 
-  A pass counts for one OpenCode version. Each version in `KNOWN_VERSIONS` needs
-  both tests once, before Rook may use it. `rook/verify` shows them as ignored,
+  A pass counts for one OpenCode version. `KNOWN_VERSIONS` in
+  `runtime/opencode.rs` is the list of passes: each version stands there with the
+  place of its record, and Rook refuses every other. To run the tests for a new
+  version, add it in your worktree only, and commit it once both have passed and
+  the record is written. `rook/verify` shows them as ignored,
   because OpenCode may be missing. Run them by name in `rook/app` on a PC that has
   OpenCode; without one they fail with "SKIPPED, which is not a pass":
 
@@ -283,6 +302,10 @@ The wall has no network, so a real engine can't reach a model from there:
     exactly `read`, and no file from the plugin,
   - the counter-check: the file appeared,
   - that no OpenCode process of the runs was left afterwards.
+
+  2.6.6 passed on 2026-12-22 at commit `086da52` (comment 7220 on issue #35) and
+  at `a6fc754` (comment 7227 there). The adapter has changed since. The record for
+  the code of #50 as it was merged is in the pull request that closes #50.
 
   `rook/verify` does run the gate against the stand-in server, which shows only
   that the adapter keeps to Rook's rules.
@@ -307,11 +330,22 @@ without a word counts as lost. A test covers it, but was not seen to fail
 without it. The tests of side-by-side calls, of stops and of a late answer ran
 ten times in a row.
 
+For #50 the same was done with the turn, the stops while something waits, the text
+that comes while it is written, the second look at text that differs, an error
+beside the last text, several text parts and the pause between two looks. One
+thing has no test: that no card opens while the text differs.
+
+The real token gate and its counter-check passed with OpenCode 2.6.6 on the same
+day: the model was offered exactly `read`, and the planted plugin loaded only
+without Rook's switch.
+
 Not tested:
 
-- a real engine: no OpenCode is installed on the PC this was built on, so
-  neither the real token gate nor its counter-check has run. So it is also
-  unproven that the planted plugin would load without Rook's switch,
+- live text from a real OpenCode: it was only read in the source,
+- OpenCode with a real model through Ollama: the gate used a stand-in model
+  server,
+- any other OpenCode version. 2.5.1 has no pass, so Rook refuses it,
+- how long a context the model really gets (#8),
 - a card on a screen, which doesn't exist yet,
 - real private folders: how long a check takes there, and whether the 200,000
   files are enough,

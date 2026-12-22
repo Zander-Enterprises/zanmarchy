@@ -1,0 +1,269 @@
+//! What the chat tells the window: the events, the whole view of a session, and
+//! the errors. The window's side of this is in docs/rook-chat.md, and a test
+//! holds the JSON to it.
+
+use std::fmt;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::policy::Approval;
+use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
+
+/// The most of a tool call's input a card can show.
+const MAX_CARD: usize = 64 * 1024;
+
+/// Words of a conversation. `Debug` doesn't show them, so they can't reach a
+/// log or a panic message by accident.
+#[derive(Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(transparent)]
+pub struct Private<T>(pub T);
+
+impl<T> fmt::Debug for Private<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(private)")
+    }
+}
+
+/// How far a message is, for the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Being written now.
+    Running,
+    Complete,
+    Stopped,
+    Failed,
+    /// Rook ended while it was being written, so it is only a part.
+    Interrupted,
+}
+
+impl From<Progress> for State {
+    /// For a message that no engine writes now.
+    fn from(progress: Progress) -> State {
+        match progress {
+            Progress::Unfinished => State::Interrupted,
+            Progress::Complete => State::Complete,
+            Progress::Stopped => State::Stopped,
+            Progress::Failed => State::Failed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Message {
+    pub id: i64,
+    /// "user" or "assistant".
+    pub role: &'static str,
+    pub text: Private<String>,
+    pub state: State,
+    /// The engine that wrote it.
+    pub engine: Option<String>,
+    /// The model that wrote it, as the engine reported it.
+    pub model: Option<String>,
+    /// Why it ended early.
+    pub problem: Option<Private<String>>,
+    /// Milliseconds since 1970.
+    pub created_ms: i64,
+}
+
+impl From<store::Message> for Message {
+    fn from(message: store::Message) -> Message {
+        Message {
+            id: message.id.0,
+            role: match message.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            },
+            text: Private(message.content),
+            state: message.state.into(),
+            engine: message.engine,
+            model: message.model,
+            problem: message.problem.map(Private),
+            created_ms: message.created_ms,
+        }
+    }
+}
+
+/// A tool call that waits for the owner.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Card {
+    pub tool: Private<String>,
+    /// The whole input, as the engine sent it.
+    pub input: Private<Value>,
+    /// The real paths of the files and folders it names.
+    pub files: Private<Vec<String>>,
+}
+
+impl Card {
+    /// None if the call is too large to be shown whole. Nobody could judge it.
+    pub(super) fn of(approval: &Approval) -> Option<Card> {
+        if approval.call.input.to_string().len() > MAX_CARD {
+            return None;
+        }
+        let path = |target: &crate::policy::Target| target.path.display().to_string();
+        Some(Card {
+            tool: Private(approval.call.tool.clone()),
+            input: Private(approval.call.input.clone()),
+            files: Private(approval.targets.iter().map(path).collect()),
+        })
+    }
+}
+
+/// A tool call that was refused without a card. The model picks the tool's
+/// name, so that can be any text too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Refused {
+    pub tool: Private<String>,
+    pub why: Private<String>,
+}
+
+/// One event. `seq` counts up by one within a session.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ChatEvent {
+    pub session: i64,
+    pub seq: u64,
+    #[serde(flatten)]
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum What {
+    /// An answer began. `question` is new too, unless this is a retry.
+    Started {
+        question: Option<Message>,
+        answer: Message,
+    },
+    /// More text at the end of the answer.
+    Text {
+        answer: i64,
+        text: Private<String>,
+    },
+    Refused {
+        answer: i64,
+        call: Refused,
+    },
+    /// The answer waits for the owner. Nothing can approve it before #59.
+    Ask {
+        answer: i64,
+        card: Card,
+    },
+    /// The answer has ended, with the text sent so far. No event about it
+    /// follows. An open card is gone and counts as a "no".
+    Ended {
+        answer: i64,
+        state: State,
+        engine: Option<String>,
+        model: Option<String>,
+        problem: Option<Private<String>>,
+    },
+}
+
+/// A session as it is now. Events up to `seq` are already in it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ChatView {
+    pub session: i64,
+    pub seq: u64,
+    pub folder: FolderView,
+    /// The oldest first. The one being written holds its text so far.
+    pub messages: Vec<Message>,
+    /// The open card of the answer being written.
+    pub card: Option<Card>,
+    /// What was refused during the answer being written.
+    pub refused: Vec<Refused>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FolderView {
+    /// "home" or "project".
+    pub kind: &'static str,
+    pub path: String,
+    /// The folder isn't there, so nothing can be sent.
+    pub missing: bool,
+}
+
+impl FolderView {
+    pub(super) fn of(folder: &Folder) -> FolderView {
+        FolderView {
+            kind: match folder {
+                Folder::Home(_) => "home",
+                Folder::Project(_) => "project",
+            },
+            path: folder.path().display().to_string(),
+            missing: !folder.path().is_dir(),
+        }
+    }
+}
+
+/// Why a command did nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    /// An answer is still being written in this session.
+    Busy,
+    /// There is nothing to send.
+    Empty,
+    TooLong,
+    NoSession,
+    FolderMissing,
+    /// Rook's rules don't allow this session's folder.
+    Refused,
+    /// The last answer is complete, or there is none.
+    NothingToRetry,
+    /// The conversations can't be read or saved.
+    Store,
+    /// Rook is closing.
+    Closing,
+    /// A fault in Rook.
+    Internal,
+}
+
+/// Nothing was saved or sent if a command returns this. It never holds words
+/// of the conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChatError {
+    pub kind: ErrorKind,
+    /// For the owner.
+    pub message: String,
+}
+
+impl ChatError {
+    pub(super) fn new(kind: ErrorKind, message: impl Into<String>) -> ChatError {
+        ChatError {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub(super) fn no_session(id: SessionId) -> ChatError {
+        let message = StoreError::NoSuchSession(id).to_string();
+        ChatError::new(ErrorKind::NoSession, message)
+    }
+}
+
+impl fmt::Display for ChatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ChatError {}
+
+impl From<StoreError> for ChatError {
+    fn from(error: StoreError) -> ChatError {
+        match error {
+            StoreError::NoSuchSession(id) => ChatError::no_session(id),
+            error => ChatError::new(ErrorKind::Store, error.to_string()),
+        }
+    }
+}
+
+impl What {
+    pub(super) fn text(answer: MessageId, text: &str) -> What {
+        What::Text {
+            answer: answer.0,
+            text: Private(text.to_string()),
+        }
+    }
+}

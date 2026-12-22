@@ -68,8 +68,8 @@ The laptop's GPU addresses 6 GiB, so two loaded models can make it unusable.
 
 Both return a `Turn`. The caller holds it until the chat request or the image
 job is done; until then, every other caller waits. Take a new one for each
-request, and never two on one thread: the second would wait for ever. Hold it on
-one blocking thread, never across an `.await`. When `OLLAMA_HOST` is not
+request, and never two on one thread: the second would wait for ever. It may move
+to another thread, but waiting for one blocks, so do that off the main thread. When `OLLAMA_HOST` is not
 loopback, `use_chat_model` answers "leaves this machine" at once, without a turn.
 
 This binds only callers in Rook. A prompt sent to Ollama, or a job queued in
@@ -112,8 +112,12 @@ start OpenCode. It returns a handle that holds the `Turn`, so take a new one for
 each request and drop it when the request is done. `opencode_again` gives a
 later handle to the same start, after the same checks. It never starts OpenCode:
 if that start has ended, so have its sessions. `interrupt_opencode` ends what a
-session does without waiting for the turn. What this section says about OpenCode
-itself was read in the source of 2.5.1 and 2.6.6, not tried.
+session does without waiting for the turn. `opencode_unless` and
+`opencode_again_unless` give up waiting for the turn once their request has ended.
+A request that goes on keeps the turn (`into_turn`) and uses OpenCode again with
+it (`opencode_held`), without another check. What this section says about
+OpenCode itself was read in the source of 2.5.1 and 2.6.6; "What was tested"
+says what a real one has shown.
 
 A private prompt must only reach a model on this PC. In this order:
 
@@ -174,14 +178,29 @@ doesn't change Ollama, so it must match the length Ollama itself uses
   it. Whether the program unpacks parts of itself into
   `$TMPDIR` is unknown. So each start gets a `$TMPDIR` of its own. The config
   folder is read-only, because OpenCode also loads changes while it runs; a program with
-  the owner's rights can still lift that. When OpenCode has ended, Rook removes
-  the config and the folders it made there if they are empty. If Rook exits
-  while OpenCode is still being stopped, it leaves them. What OpenCode
-  wrote stays, sessions included, and no later start reads it. Rook never
-  deletes a folder with contents, so these add up until the owner removes them.
-  That is accepted for now, because the window sends no prompts yet. Before #50
-  does, it must settle how these folders are cleaned up and which sessions carry
-  over to a new start; it must bring over nothing but sessions.
+  the owner's rights can still lift that. No session is carried over to a new
+  start: the chat sends its own history along instead (rook-chat.md).
+- **Deleting them.** These folders hold OpenCode's own copies of the chats. Rook
+  deletes a launch's folder with everything in it as soon as that OpenCode has
+  ended: when Rook closes, or when another model needs a new start. What a crash
+  left goes when Rook starts OpenCode the next time. **It can't be recovered.**
+  Rook's own store isn't touched. The code is in `runtime/opencode/cleanup.rs`.
+  - *Which.* Only a real folder of the owner directly in `rook/opencode/`, with a
+    name of 32 hex digits and the file `rook-launch`, which holds that name. Rook
+    puts that sign there at the start. Folders from before this change have none
+    and stay: the owner can delete them while Rook is closed.
+  - *Not in use.* Rook keeps the sign locked while its OpenCode may run, so a
+    second Rook leaves the folder alone. If Rook can't tell that its OpenCode has
+    ended, it keeps the lock until it exits. The folder also stays while any program has it in
+    its environment, as its working folder or open, as an OpenCode that outlived
+    its Rook does. **The gap:** Linux doesn't let Rook look at programs that hide
+    themselves (such as `ssh-agent`) or belong to another user. They don't count.
+  - *How.* From opened folders, following no link and entering no other file
+    system or mount. A link in the folder goes, what it leads to stays. At most
+    100,000 files and 64 nested folders in one go; the next cleanup goes on.
+  - *If it fails*, Rook goes on, deletes the rest, keeps what is left and says so in its output,
+    with the folder's random name and the reason, never a file's name. The next
+    start of OpenCode tries again. Nothing shows it in the window yet.
 - **Permissions.** Every tool is denied except the one the adapter lists, which
   asks. A path outside the session's folder and the Git worktree around it asks
   as `external_directory` too.
@@ -218,9 +237,10 @@ doesn't change Ollama, so it must match the length Ollama itself uses
   is removed. After a `read`, OpenCode still looks for one near the file; see
   rook-engines.md.
 - **Version.** Rook holds the pin, not the package: it accepts only the versions
-  in `KNOWN_VERSIONS`, 2.5.1 and 2.6.6. The app manifest installs the rolling
-  package, so after an OpenCode update Rook refuses to use it until someone has
-  read that version's config, policy and server code and added it. Holding the
+  in `KNOWN_VERSIONS`, each with a recorded pass of the real token gate. That is
+  2.6.6 alone now. The app manifest installs the rolling package, so after an OpenCode
+  update Rook refuses to use it until someone has read that version's config,
+  policy and server code, run the gate and added it. Holding the
   package back with pacman's `IgnorePkg` was rejected: it is a system setting,
   and Arch doesn't support partial upgrades.
 
@@ -236,11 +256,13 @@ To add an OpenCode version:
    what runs `git` or `hg` and how the project's folder is found, and where
    `AGENTS.md` is read.
 2. If a step above no longer holds, change Rook first.
-3. Add the version to `KNOWN_VERSIONS` in `runtime/opencode.rs`, the only list,
-   and to the "Version" point above.
+3. In your worktree, add the version to `KNOWN_VERSIONS` in
+   `runtime/opencode.rs`, the only list.
 4. Run `rook/verify`, and the token gate with the real program (see "The token
    gate" in [rook-engines.md](rook-engines.md)). The stand-in in `rook/verify`
    can't show how the real one behaves.
+5. Only if the gate passed: write its record, put the record's place beside the
+   version, update the "Version" point above, and commit.
 
 **Why the shell tool is denied.** OpenCode gives its commands its own
 environment, password included. A command the owner allows could use it to
@@ -254,8 +276,8 @@ the changed `XDG_*` folders, so `git`, for example, would miss a config in
 
 The adapter in `engines/opencode.rs` is described in
 [rook-engines.md](rook-engines.md), which also says what must pass before
-OpenCode may be used. Not built yet: the measured context length (#8), and
-streaming and retry for the chat screen (#50).
+OpenCode may be used. The chat on top of it is in [rook-chat.md](rook-chat.md).
+Not built yet: the measured context length (#8).
 
 ## omarchy-models
 
@@ -367,8 +389,20 @@ gets, and its end when Rook exits. The checks behind these were each broken on
 purpose to see a test fail, except refusing a cloud model or a remote Ollama and
 the end at exit, which older code does.
 
+**Since #50:** the turn that ends its wait, and deleting the launch folders with
+their contents. The tests of the deletion cover a crash's left-over, links inside
+and in place of the folder, a wrong name, a missing or copied sign, a folder in
+use, and a cleanup that ends halfway or meets a folder it can't open. The name,
+the sign's text, its lock, the look for programs, the rule against links, the order
+and the going on were each taken out on purpose, and a test failed. Not covered:
+another mount inside the folder, folders of another user, more than 64 nested
+folders, or what a real OpenCode writes.
+
 Everything about the real one was read from the source of 2.5.1 and, for the
-files Rook depends on, 2.6.6, and is unproven until a real OpenCode runs: its
+files Rook depends on, 2.6.6. The real token gate has since run 2.6.6 with a
+stand-in model server. It showed that Rook can start and use it, that the model
+is offered only `read`, and that Rook's switch keeps a project's plugin out (see
+rook-engines.md). The rest of this list was not checked one by one: its
 options, environment switches and API, the order of its policies and
 permissions, that a tool set to "ask" waits for an answer, that it runs with a
 read-only config folder, that its own process holds the port, that its first
@@ -388,4 +422,4 @@ of these checks was broken on purpose, and a test failed.
 
 The judge in the review of #182 also confirmed three claims from 2.5.1's source:
 those on saved approvals, remote config and plugin sources. No real OpenCode ran
-for that either.
+for that.

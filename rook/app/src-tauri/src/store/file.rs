@@ -82,7 +82,7 @@ pub fn prepare(db: &Path) -> Result<PathBuf, StoreError> {
     Ok(db)
 }
 
-fn uid() -> u32 {
+pub(crate) fn uid() -> u32 {
     // SAFETY: geteuid takes nothing, cannot fail and touches no memory.
     unsafe { libc::geteuid() }
 }

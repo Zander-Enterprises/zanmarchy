@@ -674,11 +674,19 @@ mod tests {
     struct Recorder(Option<Value>);
 
     impl Engine for Recorder {
+        fn name(&self) -> &'static str {
+            "recorder"
+        }
+
         fn tools(&self) -> &'static [Tool] {
             &[]
         }
 
-        fn start(&mut self, start: &Start) -> Result<Box<dyn EngineSession>, EngineError> {
+        fn start(
+            &mut self,
+            start: &Start,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Box<dyn EngineSession>, EngineError> {
             let names: Vec<_> = start.env().iter().map(|(name, _)| name.to_str()).collect();
             self.0 = Some(json!({
                 "folder": start.folder(),

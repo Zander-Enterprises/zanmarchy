@@ -6,6 +6,7 @@
 //! See docs/rook-engines.md.
 //
 // Parallel branches add lines here: one adapter per line, new ones at the end.
+pub mod chosen;
 #[cfg(test)]
 pub mod fake;
 #[cfg(test)]
@@ -55,6 +56,10 @@ pub struct RequestId(pub String);
 /// What an engine says.
 #[derive(Debug)]
 pub enum Event {
+    /// The model that writes the answer, as the engine reports it. An adapter
+    /// that learns it early says so before the first text.
+    Model(String),
+    /// More text, to add at the end.
     Text(String),
     /// The engine wants to use a tool and waits for the answer. An adapter
     /// passes on the name and the whole input unchanged.
@@ -66,16 +71,11 @@ pub enum Event {
     /// The adapter or the engine refused a tool call without asking Rook.
     /// Nothing waits for an answer. `tool` is what the engine asked to do if
     /// the call itself can't be found.
-    Refused {
-        tool: String,
-        why: Refusal,
-    },
+    Refused { tool: String, why: Refusal },
     /// The answer to the last prompt is complete. `model` is the one that gave
     /// it as the engine reports it, or None if the engine doesn't say. Never
     /// the one that was asked for.
-    Done {
-        model: Option<String>,
-    },
+    Done { model: Option<String> },
 }
 
 /// Ends one request, from any thread. It may take up to 15 seconds, because it
@@ -129,6 +129,9 @@ impl std::error::Error for EngineError {}
 
 /// An adapter: the code that drives one engine.
 pub trait Engine {
+    /// The engine's name, saved with each answer it writes.
+    fn name(&self) -> &'static str;
+
     /// Every tool the engine may use, with every field of its input. A tool or
     /// field that isn't here is refused.
     fn tools(&self) -> &'static [Tool];
@@ -141,7 +144,15 @@ pub trait Engine {
     /// included, and everything else is off. No shell tool is offered until
     /// #34. It also makes the engine ignore the project's own settings, or
     /// refuses the session.
-    fn start(&mut self, start: &Start) -> Result<Box<dyn EngineSession>, EngineError>;
+    ///
+    /// `ended` says that the session is no longer wanted. An adapter asks it
+    /// while it waits, here and in `EngineSession`, and once more right before
+    /// it starts its engine or a session in it, and then returns `Stopped`.
+    fn start(
+        &mut self,
+        start: &Start,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Box<dyn EngineSession>, EngineError>;
 }
 
 /// One session of a running engine. Dropping it ends the session, with "no"
@@ -149,7 +160,7 @@ pub trait Engine {
 /// seconds and belongs off the main thread.
 pub trait EngineSession: Send {
     /// The folder the engine itself says it works in.
-    fn folder(&mut self) -> Result<PathBuf, EngineError>;
+    fn folder(&mut self, ended: &dyn Fn() -> bool) -> Result<PathBuf, EngineError>;
 
     /// Starts a request to `model`, named as the engine names it, and doesn't
     /// wait for the answer. Events left over from an earlier request are
@@ -159,15 +170,25 @@ pub trait EngineSession: Send {
     /// the next one is sent. Once it is called, `next_event`, also one that
     /// waits already, and `answer` return `Stopped`, and no "yes" reaches the
     /// engine. So an adapter must check for a stop and send its answer in one
-    /// step, with nothing able to come between.
+    /// step, with nothing able to come between. A `next_event` or `answer` that
+    /// waits for the GPU's turn is woken too.
     ///
-    /// One case is late: a `next_event` or `answer` that waits for the GPU's
-    /// turn can't be woken until #50. It returns `Stopped` once it has the turn.
-    fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError>;
+    /// Until there is a stopper, `ended` stands for it: an adapter asks it once
+    /// more right before the engine gets the prompt, with all waiting done.
+    fn send(
+        &mut self,
+        model: &str,
+        prompt: &str,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Stopper, EngineError>;
 
     /// Waits for the next event. If the engine asks for several tool calls at
     /// once, the adapter queues them and gives one at a time.
     fn next_event(&mut self) -> Result<Event, EngineError>;
+
+    /// The owner is asked now, which may take long. So an adapter lets go of
+    /// what others wait for, such as the GPU's turn, until `answer`.
+    fn asks_the_owner(&mut self) {}
 
     fn answer(&mut self, id: &RequestId, answer: Answer) -> Result<(), EngineError>;
 }
@@ -213,6 +234,8 @@ pub struct Conversation {
     /// The tool call whose card is open. It never leaves this struct, so an
     /// answer can't reach another call than the one on the card.
     waiting: Option<(RequestId, Box<Approval>)>,
+    /// See `model`.
+    model: Option<String>,
 }
 
 impl Conversation {
@@ -225,6 +248,18 @@ impl Conversation {
         mode: Mode,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Conversation, EngineError> {
+        Conversation::start_unless(engine, policy, folder, mode, var, &|| false)
+    }
+
+    /// The same, but gives up once `ended` says so.
+    pub fn start_unless(
+        engine: &mut dyn Engine,
+        policy: Arc<Policy>,
+        folder: &Folder,
+        mode: Mode,
+        var: impl Fn(&str) -> Option<OsString>,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Conversation, EngineError> {
         let folder = policy
             .session_folder(folder.path())
             .map_err(EngineError::Refused)?;
@@ -235,8 +270,8 @@ impl Conversation {
                 .filter_map(|name| Some((name.into(), var(name)?)))
                 .collect(),
         };
-        let mut running = engine.start(&start)?;
-        let works_in = running.folder()?;
+        let mut running = engine.start(&start, ended)?;
+        let works_in = running.folder(ended)?;
         if works_in != folder {
             return Err(EngineError::WrongFolder(works_in));
         }
@@ -246,6 +281,7 @@ impl Conversation {
             policy,
             session: Session { folder, mode },
             waiting: None,
+            model: None,
         })
     }
 
@@ -253,8 +289,24 @@ impl Conversation {
     /// also while `step` waits in another thread. An open card still needs
     /// `decide`, which then allows nothing.
     pub fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError> {
+        self.send_unless(model, prompt, &|| false)
+    }
+
+    /// The same, but the engine doesn't get the prompt if `ended` says so first.
+    pub fn send_unless(
+        &mut self,
+        model: &str,
+        prompt: &str,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Stopper, EngineError> {
         self.nothing_waits()?;
-        self.engine.send(model, prompt)
+        self.model = None;
+        self.engine.send(model, prompt, ended)
+    }
+
+    /// The model that writes the answer, if the engine has said it yet.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     /// The open card, if there is one.
@@ -267,6 +319,10 @@ impl Conversation {
     pub fn step(&mut self) -> Result<Step, EngineError> {
         self.nothing_waits()?;
         let (id, name, input) = match self.engine.next_event()? {
+            Event::Model(model) => {
+                self.model = Some(model);
+                return self.step();
+            }
             Event::Text(text) => return Ok(Step::Text(text)),
             Event::Done { model } => return Ok(Step::Done { model }),
             Event::Refused { tool, why } => {
@@ -285,6 +341,7 @@ impl Conversation {
         match self.policy.judge(&self.session, call.clone()) {
             Verdict::Ask(approval) => {
                 self.waiting = Some((id, approval));
+                self.engine.asks_the_owner();
                 Ok(Step::Ask)
             }
             Verdict::Refuse(why) => self.refuse(&id, name, Some(call), why),

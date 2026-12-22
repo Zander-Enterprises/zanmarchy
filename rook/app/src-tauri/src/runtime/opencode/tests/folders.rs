@@ -1,0 +1,190 @@
+//! Deleting the folders of ended launches, on scratch folders in the wall's
+//! `/tmp`.
+
+use std::os::unix::fs::symlink;
+use std::process::{Command, Stdio};
+
+use super::super::cleanup::{Kept, clear, open_all, sweep};
+use super::*;
+
+/// A launch folder with a chat copy in it, in a data folder of its own.
+fn used_folder() -> (PathBuf, LaunchFolder) {
+    let data = testing::temp_file("cleanup");
+    let folder = LaunchFolder::new(&data, &json!({})).unwrap();
+    let chats = folder.root.join("data/opencode/secret words");
+    fs::create_dir_all(&chats).unwrap();
+    fs::write(chats.join("chat.db"), "a chat").unwrap();
+    (data, folder)
+}
+
+fn name_of(folder: &LaunchFolder) -> String {
+    let name = folder.root.file_name().unwrap();
+    name.to_str().unwrap().to_string()
+}
+
+/// Sweeps until `root` is gone. Right after another cleanup it can still count
+/// as in use: a program that another test starts just then holds a copy of the
+/// locked file for a moment.
+fn finish(all: &Path, root: &Path) {
+    let began = Instant::now();
+    while root.exists() {
+        assert!(began.elapsed() < Duration::from_secs(5), "it stays");
+        assert_eq!(sweep(all), Vec::<String>::new());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn what_a_crash_left_goes_and_nothing_else() {
+    crate::test_wall::require();
+    let (data, folder) = used_folder();
+    let root = folder.root.clone();
+    let store = data.join("rook.db");
+    let neighbour = data.join("opencode/notes");
+    let outside = testing::temp_file("outside");
+    fs::create_dir(&outside).unwrap();
+    let kept = outside.join("kept");
+    for file in [&store, &neighbour, &kept] {
+        fs::write(file, "keep").unwrap();
+    }
+    symlink(&outside, root.join("data/folder-link")).unwrap();
+    symlink(&kept, root.join("data/file-link")).unwrap();
+    // A crash frees the lock and deletes nothing.
+    folder.release();
+
+    assert_eq!(sweep(&data.join("opencode")), Vec::<String>::new());
+    assert!(!root.exists());
+    for file in [&store, &neighbour, &kept] {
+        assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn a_folder_without_rooks_sign_stays() {
+    crate::test_wall::require();
+    let (data, folder) = used_folder();
+    let all = data.join("opencode");
+    let (root, name) = (folder.root.clone(), name_of(&folder));
+    folder.release();
+
+    // A link where the launch folder was, to a folder that is right otherwise.
+    let moved = testing::temp_file("moved");
+    fs::create_dir(&moved).unwrap();
+    let moved = moved.join(&name);
+    fs::rename(&root, &moved).unwrap();
+    symlink(&moved, &root).unwrap();
+    // A name Rook doesn't make, with a mark that fits it.
+    let wrong = all.join("backup");
+    fs::create_dir(&wrong).unwrap();
+    fs::write(wrong.join("rook-launch"), "backup").unwrap();
+    // One from before there was a mark, and one with the mark of another.
+    let old = all.join("0".repeat(32));
+    fs::create_dir(&old).unwrap();
+    let copied = all.join("1".repeat(32));
+    fs::create_dir(&copied).unwrap();
+    fs::write(copied.join("rook-launch"), &name).unwrap();
+
+    assert_eq!(sweep(&all), Vec::<String>::new());
+    assert!(root.is_symlink());
+    assert!(moved.join("data/opencode/secret words/chat.db").exists());
+    assert!(wrong.join("rook-launch").exists());
+    assert!(old.exists());
+    assert!(copied.join("rook-launch").exists());
+}
+
+#[test]
+fn a_folder_in_use_stays_until_it_is_free() {
+    crate::test_wall::require();
+    let (data, folder) = used_folder();
+    let all = data.join("opencode");
+    let (root, name) = (folder.root.clone(), name_of(&folder));
+    let chat = root.join("data/opencode/secret words/chat.db");
+    let clear = || clear(&open_all(&all).unwrap(), &name, &mut 1000);
+
+    // Another Rook still has it.
+    assert_eq!(clear(), Err(Kept::InUse));
+    folder.release();
+
+    // That Rook crashed, but a program it started lives on. `cat` ends by
+    // itself once its input is closed.
+    let mut ways = [(); 3].map(|()| Command::new("/bin/cat"));
+    ways[0].env("XDG_DATA_HOME", root.join("data"));
+    ways[1].current_dir(root.join("work"));
+    ways[2].stdout(File::open(&chat).unwrap());
+    for mut program in ways {
+        let mut left_over = program.stdin(Stdio::piped()).spawn().unwrap();
+        // It has Rook's copy of an opened file no more.
+        drop(program);
+        let result = clear();
+        drop(left_over.stdin.take());
+        left_over.wait().unwrap();
+        assert_eq!(result, Err(Kept::InUse));
+        assert!(chat.exists());
+    }
+
+    finish(&all, &root);
+}
+
+#[test]
+fn a_cleanup_that_fails_halfway_is_finished_later() {
+    crate::test_wall::require();
+    let (data, folder) = used_folder();
+    let all = data.join("opencode");
+    let (root, name) = (folder.root.clone(), name_of(&folder));
+    folder.release();
+
+    let result = clear(&open_all(&all).unwrap(), &name, &mut 3);
+    let Err(Kept::Failed(why)) = result else {
+        panic!("{result:?}");
+    };
+    // The names of files could hold words of a chat.
+    assert!(!why.contains("secret"), "{why}");
+    assert!(root.join("rook-launch").exists());
+
+    finish(&all, &root);
+    assert!(all.exists());
+}
+
+#[test]
+fn a_cleanup_goes_on_past_what_it_cannot_delete() {
+    crate::test_wall::require();
+    let (data, folder) = used_folder();
+    let all = data.join("opencode");
+    let (root, name) = (folder.root.clone(), name_of(&folder));
+    folder.release();
+    // In whatever order they are listed, one file comes after the closed folder.
+    let inside = root.join("data");
+    let (before, closed, after) = (
+        inside.join("before"),
+        inside.join("closed"),
+        inside.join("after"),
+    );
+    fs::write(&before, "a chat").unwrap();
+    fs::create_dir(&closed).unwrap();
+    fs::write(closed.join("chat"), "a chat").unwrap();
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+    fs::write(&after, "a chat").unwrap();
+
+    let failed = sweep(&all);
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].starts_with(&name), "{failed:?}");
+    assert!(failed[0].contains("Permission denied"), "{failed:?}");
+    assert!(closed.exists());
+    assert!(!before.exists() && !after.exists());
+    assert!(!inside.join("opencode").exists());
+    assert!(root.join("rook-launch").exists());
+
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+    finish(&all, &root);
+}
+
+#[test]
+fn the_next_launch_deletes_what_a_crash_left() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let folder = LaunchFolder::new(&bench.data, &json!({})).unwrap();
+    let root = folder.root.clone();
+    folder.release();
+    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(!root.exists());
+}
