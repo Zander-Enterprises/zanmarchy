@@ -1,0 +1,32 @@
+#!/bin/bash
+# Create this user's private machine file from the template.
+set -uo pipefail
+
+case ${1:-} in
+  -h | --help) echo "Usage: security-machine create  (copy the template without overwriting settings)"; exit 0 ;;
+  create) [[ $# == 1 ]] || exit 64 ;;
+  *) echo "Usage: security-machine create" >&2; exit 64 ;;
+esac
+
+SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$SECURITY_DIR/lib/settings.sh" || exit 1
+HOST=$(machine_host) || exit 1
+
+# Only the owner creates private settings.
+if ((EUID == 0)); then
+  echo "Run security-machine create as your normal user, never as root" >&2
+  exit 1
+fi
+machine_conf=$MACHINE_DIR/$HOST.conf
+umask 077
+
+# Keep the folder and new file private.
+install -d -m 0700 "$MACHINE_DIR" || exit 1
+# Refuse existing files, including links and special files.
+if [[ -e $machine_conf || -L $machine_conf ]]; then
+  echo "$machine_conf already exists" >&2
+  exit 1
+fi
+set -C
+cat "$SECURITY_DIR/machines/_template.conf" >"$machine_conf" || exit 1
+echo "Created $machine_conf"

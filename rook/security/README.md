@@ -22,6 +22,26 @@ anything. Exit code 0 = all pass, 1 = warnings, 2 = failures.
 | SKIP | Couldn't check (needs sudo, unsupported OS, offline) |
 | INFO | Context, or a manual step a script can't verify |
 
+## Private settings
+
+Run `rook/security/bin/security-machine create` as your normal user.
+It copies `machines/_template.conf` to
+`~/.config/zanmarchy/security/<hostname>.conf` (lowercase, mode `0600`, folder
+`0700`) and exits. It refuses root and existing files. Keep only differences
+from the baseline. Review the file before using it because Bash runs it.
+
+**Moving existing files.** Create `~/.config/zanmarchy/security/` with mode
+`0700`. Move your machine file and any `allowed_signers` there yourself from
+`rook/security/machines/`, keeping their names and setting both to `0600`.
+Leave only `_template.conf` behind. The scripts never move or delete old files.
+
+Root uses baseline defaults in a checkout. The installed root commands read
+private files from `/usr/local/lib/zempire/rook/security/machines/`.
+`local.conf` stays beside `baseline.conf`. **Until #26**, `install-zempire`
+still sources the old machine path and copies the checkout's security tree.
+It does not pick up files moved to your private folder. Keep the installed
+copy and do not reinstall until #26.
+
 ## Layout
 
 | Path | What |
@@ -29,9 +49,8 @@ anything. Exit code 0 = all pass, 1 = warnings, 2 = failures.
 | `BASELINE.md` | The rules in plain English |
 | `baseline.conf` | The same rules as settings the scripts read |
 | `local.conf` | Your choices for every machine, e.g. `STATUS_REPO` (ignored by git) |
-| `machines/<hostname>.conf` | Only what differs on that machine (ignored by git) |
+| `machines/_template.conf` | Starting point for a private machine file |
 | `checks/NN-*.sh` | One read-only check per baseline item |
-| `machines/allowed_signers` | (ignored by git) Which public key belongs to which machine (for report signatures) |
 | `bin/security-audit` | Runs the checks, prints the report |
 | `bin/security-report` | Signs and pushes the report to zempire-wall; checks everyone else's |
 | `bin/zempire-wall` | **Your verified view** of every machine |
@@ -58,7 +77,7 @@ you name in `STATUS_REPO` (in `local.conf`). Without one, audits stay local. Run
 
 - as a **deploy key** on zempire-wall, which lets that machine push to that one
   repo and nothing else (unlike your `gh` login, which reaches every repo), and
-- in `machines/allowed_signers`, so its reports can be checked as really coming from it.
+- in `~/.config/zanmarchy/security/allowed_signers`, so its reports can be checked as really coming from it.
 
 It's a file rather than a YubiKey because the audit runs unattended. Lose a
 machine? Delete its deploy key on GitHub and its line in `allowed_signers`.
@@ -83,4 +102,3 @@ protections (signed commits, disk encryption, Secure Boot) matter.
 - **No secrets, ever.** No keys, tokens or passwords in any file here.
 - Checks must stay read-only. Anything that changes the system belongs in a
   `bin/setup-*` script that says what it will do and asks first.
-- Add a machine by copying `machines/_template.conf` to `machines/<hostname>.conf`.

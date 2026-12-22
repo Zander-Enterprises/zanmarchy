@@ -5,7 +5,7 @@ Every machine should meet these. The threats that matter most here are
 **supply-chain attacks** (a malicious package or script runs on your machine
 and steals your logins). Classic viruses matter less.
 
-Settings for each rule live in `baseline.conf`; machine differences in `machines/`.
+Settings for each rule live in `baseline.conf`; machine differences in `~/.config/zanmarchy/security/`.
 
 ## 1. Full-disk encryption
 **Rule:** The Linux system is on a LUKS-encrypted disk. Any Windows partition is

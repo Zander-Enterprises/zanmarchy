@@ -6,7 +6,7 @@
 #
 # This is the view to trust. STATUS.md on GitHub is rebuilt by whichever
 # machine reported last, so a hacked machine could fake it. This re-checks
-# every report's signature against machines/allowed_signers on this machine,
+# every report's signature against allowed_signers on this machine,
 # shows machines that never reported or went quiet, and remembers the history
 # it has seen: if GitHub's history is ever rewritten it says so and keeps the
 # old copy.
@@ -17,11 +17,9 @@
 set -euo pipefail
 
 SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
-source "$SECURITY_DIR/baseline.conf"
-if [[ -f $SECURITY_DIR/local.conf ]]; then
-  source "$SECURITY_DIR/local.conf"
-fi
+source "$SECURITY_DIR/lib/settings.sh" || exit 1
 source "$SECURITY_DIR/lib/wall.sh"
+load_settings
 STATUS_REPO=${ZEMPIRE_STATUS_REPO:-$STATUS_REPO}
 if [[ -z $STATUS_REPO ]]; then
   echo "Set STATUS_REPO in rook/security/local.conf to your private report repo first." >&2

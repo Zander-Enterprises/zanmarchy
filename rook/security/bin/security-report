@@ -12,7 +12,7 @@
 #
 # Protection against a hacked machine (works on GitHub's free plan):
 #   - Signed reports: this machine signs reports/<host>.json with its key, and
-#     checks every other machine's signature against machines/allowed_signers
+#     checks every other machine's signature against allowed_signers
 #     (kept outside zempire-wall). A forged report becomes a FAIL here.
 #   - Rewrite detection: this clone remembers the last commit it saw. If GitHub
 #     ever stops containing it (someone force-pushed), the old history is kept
@@ -27,15 +27,10 @@ set -Eeuo pipefail
 
 SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 
-HOST=$(tr '[:upper:]' '[:lower:]' </proc/sys/kernel/hostname)
-source "$SECURITY_DIR/baseline.conf"
-if [[ -f $SECURITY_DIR/local.conf ]]; then
-  source "$SECURITY_DIR/local.conf"
-fi
-if [[ -f $SECURITY_DIR/machines/$HOST.conf ]]; then
-  source "$SECURITY_DIR/machines/$HOST.conf"
-fi
+source "$SECURITY_DIR/lib/settings.sh" || exit 1
+HOST=$(machine_host)
 source "$SECURITY_DIR/lib/wall.sh"
+load_settings "$HOST"
 CONF_DIR=${ZEMPIRE_CONF_DIR:-$CONF_DIR}
 STATE_DIR=${ZEMPIRE_STATE_DIR:-$STATE_DIR}
 STATUS_REPO=${ZEMPIRE_STATUS_REPO:-$STATUS_REPO}
@@ -114,7 +109,7 @@ for attempt in 1 2 3; do
     case $(report_signature "$clone" "$other") in
       FORGED) add_result FAIL "forged-report-$other" "Report for $other on zempire-wall is NOT signed by $other's key (tampered)" ;;
       UNSIGNED) add_result WARN "unsigned-report-$other" "Report for $other on zempire-wall is unsigned" ;;
-      UNKNOWN) add_result WARN "unknown-machine-$other" "Report for $other on zempire-wall, but $other isn't in machines/allowed_signers" ;;
+      UNKNOWN) add_result WARN "unknown-machine-$other" "Report for $other on zempire-wall, but $other isn't in allowed_signers" ;;
     esac
   done
 

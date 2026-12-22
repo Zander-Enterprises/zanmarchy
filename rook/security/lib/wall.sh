@@ -1,15 +1,19 @@
 # Shared by bin/security-report (runs on every machine) and bin/zempire-wall
 # (your own verified view): checking report signatures, spotting rewritten
-# history, and rendering the overview. Sourced, not run; needs SECURITY_DIR.
+# history, and rendering the overview. Sourced, not run. Source lib/settings.sh
+# first: it sets MACHINE_DIR and private_file, which find the signer list.
+# bin/install-zempire sources this alone and uses only SIGN_NAMESPACE.
 
 SIGN_NAMESPACE=zempire-report
 
-# Which key belongs to which machine. Lives here (not in
-# zempire-wall), so a machine with a deploy key can't add or swap keys.
-SIGNERS=$SECURITY_DIR/machines/allowed_signers
+# Which key belongs to which machine. Lives beside this machine's private file
+# (not in zempire-wall), so a machine with a deploy key can't add or swap keys.
+# Empty when there is no private folder (root in a checkout).
+SIGNERS=${MACHINE_DIR:+$MACHINE_DIR/allowed_signers}
 
 # Machines listed in allowed_signers.
 signer_hosts() {
+  private_file "$SIGNERS" || return 0
   sed -n 's/^\([^#[:space:]][^[:space:]]*\)[[:space:]].*/\1/p' "$SIGNERS" 2>/dev/null
 }
 

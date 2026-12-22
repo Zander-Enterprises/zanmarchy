@@ -92,26 +92,34 @@ run_check() {
     fi
   fi
 
+  # A recorded rewrite still matters after central reporting is turned off.
+  if [[ -s $STATE_DIR/tamper-alert && -r $STATE_DIR/tamper-alert ]]; then
+    local line
+    while read -r line || [[ -n $line ]]; do
+      result FAIL history-rewritten "$line" \
+        "Find out which machine force-pushed. Once resolved: sudo rm $STATE_DIR/tamper-alert"
+    done <"$STATE_DIR/tamper-alert"
+  fi
+
   if [[ -z $STATUS_REPO ]]; then
     result INFO reporting "Audit results stay on this machine (no STATUS_REPO set)"
-  elif systemctl is-enabled "$REPORT_TIMER" &>/dev/null; then
+    return
+  fi
+  check_wall
+}
+
+# Central reporting and delivery errors only apply with the Wall enabled.
+check_wall() {
+  if systemctl is-enabled "$REPORT_TIMER" &>/dev/null; then
     result PASS reporting "Audit results are reported centrally ($REPORT_TIMER)"
   else
     result FAIL reporting "Audit results are not reported anywhere yet" "Run: sudo rook/security/bin/install-zempire ($REPORT_TIMER)"
   fi
 
-  # Problems the reporter (bin/security-report) found on earlier runs. Its
-  # files are readable by root only.
+  # The reporter's state is normally readable by root only.
   if ! is_root; then
     [[ -d $STATE_DIR ]] && result SKIP zempire-wall "Zempire Wall tamper and delivery checks (needs sudo)"
     return
-  fi
-  local line
-  if [[ -s $STATE_DIR/tamper-alert ]]; then
-    while read -r line; do
-      result FAIL history-rewritten "$line" \
-        "Find out which machine force-pushed. Once resolved: sudo rm $STATE_DIR/tamper-alert"
-    done <"$STATE_DIR/tamper-alert"
   fi
   if [[ -s $STATE_DIR/report-error ]]; then
     result WARN report-error "Last report didn't reach zempire-wall: $(cat "$STATE_DIR/report-error")" \

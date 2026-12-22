@@ -1,0 +1,164 @@
+#!/bin/bash
+# Keep private audit files out of the checkout and the Wall off by default.
+set -euo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+
+# Copy only public inputs into a fake worktree in the private /tmp.
+src=$REPO/rook/security
+tree=/tmp/tree
+SECURITY_DIR=$tree/rook/security
+mkdir -p "$SECURITY_DIR/bin" /tmp/bin
+cp -r "$src"/{baseline.conf,checks,lib} "$SECURITY_DIR/"
+cp "$src"/bin/security-{audit,report,machine} "$SECURITY_DIR/bin/"
+audit=$SECURITY_DIR/bin/security-audit
+report=$SECURITY_DIR/bin/security-report
+machine=$SECURITY_DIR/bin/security-machine
+export ZANMARCHY_HOST=$$
+host=$ZANMARCHY_HOST
+# Root ignores ZANMARCHY_HOST, so its files carry the kernel's name.
+root_host=$(</proc/sys/kernel/hostname)
+root_host=${root_host,,}
+root=(unshare --user --map-root-user --)
+fail() { echo "FAIL  $*" >&2; exit 1; }
+ok() { echo "ok    $*"; }
+
+# Give each case fresh settings, state and a checkout unless installed.
+setup() {
+  HOME=$(mktemp -d)
+  private=$HOME/.config/zanmarchy/security
+  file=$private/$host.conf
+  rm -rf "${SECURITY_DIR:?}/machines" /tmp/state
+  mkdir "$SECURITY_DIR/machines" /tmp/state
+  cp "$src/machines/_template.conf" "$SECURITY_DIR/machines/"
+  rm -f "$tree/.git" /tmp/home-read /tmp/checkout-read
+  if [[ ${1:-} != installed ]]; then touch "$tree/.git"; fi
+}
+
+# Record network attempts and keep account lookups in the fake home.
+export PATH=/tmp/bin:/usr/bin ZEMPIRE_STATE_DIR=/tmp/state ZEMPIRE_CONF_DIR=/tmp/conf
+unset ZEMPIRE_STATUS_REPO
+for cmd in git ssh curl checkupdates yay; do
+  printf '%s\n' '#!/bin/bash' 'echo "$0 $*" >>/tmp/network' 'exit 1' >"/tmp/bin/$cmd"
+done
+printf '%s\n' '#!/bin/bash' 'echo ":::::$HOME:"' >/tmp/bin/getent
+printf '%s\n' '#!/bin/bash' 'exit 1' >/tmp/bin/systemctl
+chmod +x /tmp/bin/*
+
+# A completed audit can find unrelated failures in the namespace.
+run_audit() {
+  "$@" "$audit" --offline >/tmp/out 2>&1 || [[ $? -le 2 ]] || fail "audit failed"
+  grep -q '^Summary:' /tmp/out || fail "audit stopped early"
+  grep -q 'results stay on this machine' /tmp/out || fail "missing local result"
+}
+
+# The audit only suggests the separate creation command.
+setup
+"$machine" --help | grep -q 'security-machine create' || fail "missing creation help"
+if "$audit" --create-machine 2>/tmp/error; then fail "audit accepted creation"; fi
+grep -q 'Unknown option' /tmp/error || fail "audit still handles creation"
+echo 'touch /tmp/checkout-read' >"$SECURITY_DIR/machines/$host.conf"
+run_audit
+grep -Fq "security-machine create to create $file" /tmp/out || fail "missing user hint"
+[[ ! -e /tmp/checkout-read && ! -e $file ]] || fail "audit used checkout or created settings"
+ok "user audit ignores the checkout, creates nothing and names the creation command"
+
+# Root refuses creation before making even the directory.
+setup
+"${root[@]}" test -w "$HOME" || fail "root cannot write fake home"
+if "${root[@]}" "$machine" create 2>/tmp/error; then fail "root created a file"; fi
+grep -q 'as root' /tmp/error || fail "missing root refusal"
+[[ ! -e $HOME/.config && ! -e $SECURITY_DIR/machines/$root_host.conf ]] || fail "root wrote settings"
+ok "creation as root refused, nothing written"
+
+# Creation copies the template once with private permissions.
+setup
+"$machine" create >/dev/null || fail "creation failed"
+cmp "$file" "$src/machines/_template.conf" || fail "wrong template"
+[[ $(stat -c %a "$file") == 600 && $(stat -c %a "$private") == 700 ]] || fail "private modes"
+echo 'DESCRIPTION=custom' >"$file"
+if "$machine" create 2>/dev/null; then fail "overwrote machine file"; fi
+grep -qx 'DESCRIPTION=custom' "$file" || fail "changed existing file"
+ok "creation copies the template privately and never overwrites"
+
+# A linked dotfiles folder works for creation, audit, reporting and signers.
+signers() {
+  "$@" bash -c 'SECURITY_DIR=$1; source "$1/lib/settings.sh"; source "$1/lib/wall.sh"; echo "$SIGNERS"' bash "$SECURITY_DIR"
+}
+setup
+mkdir -p "${private%/*}" "$HOME/settings"
+ln -s "$HOME/settings" "$private"
+"$machine" create >/dev/null || fail "linked folder creation"
+cmp "$HOME/settings/$host.conf" "$src/machines/_template.conf" || fail "missing linked template"
+[[ $(signers) == "$HOME/settings/allowed_signers" ]] || fail "linked signer path"
+echo 'DESCRIPTION=custom' >"$HOME/settings.conf"
+echo 'touch /tmp/home-read' >>"$HOME/settings.conf"
+ln -sf "$HOME/settings.conf" "$file"
+run_audit
+grep -q 'custom' /tmp/out || fail "audit missed linked file"
+rm -f /tmp/home-read
+"$report" >/dev/null || fail "user report failed"
+[[ -e /tmp/home-read ]] || fail "report missed user file"
+ok "linked user settings work for creation, audit, report and signers"
+
+# Both root commands ignore machine files in a checkout and in HOME.
+setup
+mkdir -p "$private"
+for name in "$host" "$root_host"; do
+  echo 'touch /tmp/home-read' >"$private/$name.conf"
+  echo 'touch /tmp/checkout-read' >"$SECURITY_DIR/machines/$name.conf"
+done
+run_audit "${root[@]}"
+grep -q 'git checkout' /tmp/out || fail "missing checkout hint"
+"${root[@]}" "$report" >/dev/null || fail "root report failed"
+[[ ! -e /tmp/checkout-read && ! -e /tmp/home-read ]] || fail "root read checkout or HOME"
+[[ -z $(signers "${root[@]}") ]] || fail "checkout signers"
+ok "root in a checkout reads no private files"
+
+# A name from the environment must not choose the file root sources.
+setup installed
+echo 'touch /tmp/checkout-read' >"$SECURITY_DIR/machines/$host.conf"
+run_audit "${root[@]}"
+"${root[@]}" "$report" >/dev/null || fail "root report failed"
+[[ ! -e /tmp/checkout-read ]] || fail "root used ZANMARCHY_HOST"
+ok "root ignores ZANMARCHY_HOST"
+
+# Only the repository marker identifies a checkout.
+setup installed
+touch "$SECURITY_DIR/.git" "$SECURITY_DIR/../.git"
+run_audit "${root[@]}"
+grep -Fq "Check the installed file $SECURITY_DIR/machines/$root_host.conf" /tmp/out || fail "missing installed hint"
+[[ $(signers "${root[@]}") == "$SECURITY_DIR/machines/allowed_signers" ]] || fail "installed signers"
+ok "installed root uses its own machines folder"
+
+# Root reads real installed settings and refuses linked files and folders.
+for kind in real file folder; do
+  setup installed
+  echo 'touch /tmp/home-read' >"$HOME/settings.conf"
+  case $kind in
+    real) cp "$HOME/settings.conf" "$SECURITY_DIR/machines/$root_host.conf" ;;
+    file) ln -s "$HOME/settings.conf" "$SECURITY_DIR/machines/$root_host.conf" ;;
+    folder)
+      mv "$SECURITY_DIR/machines" "$HOME/settings"
+      cp "$HOME/settings.conf" "$HOME/settings/$root_host.conf"
+      ln -s "$HOME/settings" "$SECURITY_DIR/machines" ;;
+  esac
+  run_audit "${root[@]}"
+  if [[ $kind == real ]]; then
+    [[ -e /tmp/home-read ]] || fail "root missed installed file"
+  else
+    [[ ! -e /tmp/home-read ]] || fail "root followed $kind link"
+  fi
+done
+ok "root reads real installed settings and refuses linked ones"
+
+# Turning off reporting hides delivery errors but preserves tamper evidence.
+setup installed
+echo stale >/tmp/state/report-error
+printf rewrite >/tmp/state/tamper-alert
+run_audit "${root[@]}"
+grep -Eq 'FAIL +rewrite' /tmp/out || fail "missing tamper failure"
+if grep -Ei 'zempire[ -]wall|stale' /tmp/out; then fail "Wall is off"; fi
+[[ ! -e /tmp/network ]] || fail "unexpected network command"
+ok "Wall off: tamper evidence stays, no delivery warning, no network"

@@ -24,7 +24,6 @@
 set -uo pipefail
 
 SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
-REPO_DIR=$(cd "$SECURITY_DIR/../.." && pwd)
 
 json_out=""
 OFFLINE=no
@@ -40,16 +39,10 @@ done
 
 # --- Settings: baseline defaults, then this machine's differences ------------
 
-HOST=$(tr '[:upper:]' '[:lower:]' </proc/sys/kernel/hostname)
+source "$SECURITY_DIR/lib/settings.sh" || exit 1
+HOST=$(machine_host) || exit 1
 DESCRIPTION=""
-source "$SECURITY_DIR/baseline.conf"
-if [[ -f $SECURITY_DIR/local.conf ]]; then
-  source "$SECURITY_DIR/local.conf"
-fi
-machine_conf="$SECURITY_DIR/machines/$HOST.conf"
-if [[ -f $machine_conf ]]; then
-  source "$machine_conf"
-fi
+load_settings "$HOST"
 
 CONF_DIR=${ZEMPIRE_CONF_DIR:-$CONF_DIR}
 STATE_DIR=${ZEMPIRE_STATE_DIR:-$STATE_DIR}
@@ -121,10 +114,10 @@ listed() {
 
 printf '%sSecurity audit: %s%s  %s\n' "$bold" "$HOST" "$reset" "${DESCRIPTION:-}"
 printf '%s%s, running as %s%s\n' "$dim" "$(date '+%Y-%m-%d %H:%M')" "$(is_root && echo root || echo "$USER (some checks need sudo)")" "$reset"
-if [[ ! -f $machine_conf ]]; then
+if [[ -z $MACHINE_DIR ]] || ! private_file "$MACHINE_DIR/$HOST.conf"; then
   current_section="Setup"
   result WARN unknown-machine "No machine file for '$HOST'; using baseline defaults" \
-    "Copy rook/security/machines/_template.conf to rook/security/machines/$HOST.conf"
+    "$(machine_hint "$HOST")"
 fi
 
 for check in "$SECURITY_DIR"/checks/[0-9]*.sh; do

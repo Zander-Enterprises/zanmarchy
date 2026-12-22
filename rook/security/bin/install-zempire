@@ -165,7 +165,7 @@ Done. Two steps left the first time this machine is set up:
   sudo cat $CONF_DIR/status_key.pub | gh repo deploy-key add /dev/stdin -R $repo_path --allow-write -t $HOST
 
 2. Register its key for report signatures: add this line to
-   rook/security/machines/allowed_signers on every machine:
+   ~/.config/zanmarchy/security/allowed_signers on every machine:
 
   $HOST namespaces="$SIGN_NAMESPACE" $(cat "$CONF_DIR/status_key.pub")
 

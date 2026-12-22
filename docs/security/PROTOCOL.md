@@ -21,7 +21,9 @@ the [plan](../plans/zanmarchy.md) (S1, #9).
 ### 1. Baseline audit
 
 - **Today** — `BASELINE.md` describes the policy. `bin/security-audit` loads
-  `baseline.conf`, optional `local.conf`, then the matching `machines/*.conf`.
+  `baseline.conf`, optional `local.conf`, then the matching machine file in
+  `~/.config/zanmarchy/security/` for users or installed `machines/` for root.
+  Root in a checkout skips the machine file.
   Numbered scripts in `checks/` read system state, app lists and review or
   backup timestamps. They cover disk encryption, hardware keys, passwords,
   updates, packages, the boot chain, backups and networking. The audit
@@ -32,8 +34,7 @@ the [plan](../plans/zanmarchy.md) (S1, #9).
   Separately, the weekly desktop user timer `zempire-update.timer` runs
   `bin/zempire-update-reminder`. Pending updates produce a notification.
   Starting the updater takes a click.
-- **Planned** — S3 (#17) moves private inputs out of the checkout and
-  refuses machine-file creation as root. S2 (#26) hardens the installer
+- **Planned** — S2 (#26) hardens the installer
   and adds redacted output to the service. S4 (#36) shows that output
   in Rook. If unavailable, Rook runs the user audit and shows root-only
   checks as SKIP.
@@ -46,7 +47,7 @@ signature to a private repository. The latest local file can be replaced
 while earlier reports remain in Git history. There is no separate Wall timer.
 
 `bin/zempire-wall` and `lib/wall.sh` verify signatures and the host inside
-each report against local `machines/allowed_signers`. They flag missing or
+each report against `allowed_signers` beside the machine file. They flag missing or
 stale reports and preserve evidence of rewritten history. The generated
 `STATUS.md` is only a convenience. S9 (#53) keeps Rook's Wall off until
 enrollment and trusts only the root-owned installed signer list.
@@ -244,8 +245,10 @@ with `ReadWritePaths=` for the output directory and explicit `chgrp` and
 
 ## Open questions
 
-- After S3 (#17), where does `rook/security/local.conf` live and how do
-  shared settings such as the Wall repository reach the installed copy?
+- S3 (#17) leaves `rook/security/local.conf` in place. The installer still
+  copies the checkout's security tree, including `machines/`. When #26
+  changes that, how should shared settings such as the Wall repository
+  reach the installed copy?
 - How do scan, quarantine, security AI and applicable user timers get
   installed, and how does Rook locate `security-audit` without a checkout?
   Apply has no security module and the installer remains owner-run.
