@@ -4,9 +4,14 @@
 // Parallel branches add lines here: one module per line, new ones at the end.
 pub mod confirm;
 pub mod diff;
+pub mod forgejo;
+pub mod hosts;
 pub mod overwrite;
 pub mod patch;
 pub mod read;
+pub mod remember;
+pub mod repos;
+pub mod rule;
 pub mod run;
 pub mod status;
 #[cfg(test)]

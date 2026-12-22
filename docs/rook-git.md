@@ -9,7 +9,9 @@ here, at the end.
 
 Every call goes through `git/run.rs`. Nothing else starts `git`. Rook holds one
 shared `Git` value (in Tauri's state): the one-change-at-a-time lock lives in
-it, so a second `Git::find()` would not see the first one's changes.
+it, so a second `Git::find()` would not see the first one's changes. The runner
+also starts the two programs the push rule asks, `ssh -G` and `forgejo-api`
+(G2), with the same clean environment.
 
 **Arguments.** `git` is started with a fixed list of arguments, never through a
 shell. Options are fixed text in Rook's code (`Args::opt`). Anything from
@@ -42,10 +44,12 @@ neither `core.askPass` nor `SSH_ASKPASS` runs), `SSH_ASKPASS_REQUIRE=never`, and
 says what to run in a terminal.
 
 **SSH.** Every call sets `GIT_SSH_COMMAND` to
-`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes`. That beats any
-`core.sshCommand`, so a repository's own SSH command never runs, and ssh takes
-the first value of an option, so nothing in `~/.ssh/config` can turn these two
-off. The rest of the owner's SSH setup lives in `~/.ssh/config` and still
+`ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ControlPath=none`. That
+beats any `core.sshCommand`, so a repository's own SSH command never runs, and
+ssh takes the first value of an option, so nothing in `~/.ssh/config` can turn
+these off. `ControlPath=none` means Rook never reuses a shared connection: one
+opened earlier could lead to another server than the push rule (below) found.
+The rest of the owner's SSH setup lives in `~/.ssh/config` and still
 applies. A `core.sshCommand` or `GIT_SSH_COMMAND` of the owner's own is ignored
 too; put such settings in `~/.ssh/config` instead.
 
@@ -111,10 +115,12 @@ that engines can write.
 
 **One change at a time.** A call is a read or a change. A read may only use a
 listed subcommand (`status`, `log`, `diff`, `show`, `ls-files`, `ls-remote`,
-`rev-parse`, `for-each-ref` and a few more); anything else is refused, so a
-change cannot skip the lock. Rook runs one change per repository at a time; a
+`rev-parse`, `for-each-ref` and a few more), or `config --get-regexp` or
+`remote get-url`; anything else is refused, so a change cannot skip the lock.
+Rook runs one change per repository at a time; a
 second one is refused with "still running", not queued. Reads take no lock:
-not Rook's, and not Git's (`GIT_OPTIONAL_LOCKS=0`).
+not Rook's, and not Git's (`GIT_OPTIONAL_LOCKS=0`). Only `ls-remote` may contact
+a server; every other read has the network switched off (G3, below).
 
 **Progress, cancelling and a time limit.** Every Git process Rook starts,
 including the version check and the config check before a read, runs with the
@@ -199,6 +205,217 @@ Each safeguard was removed in turn to check that its test then fails.
 **Not tested:** a real SSH server (the unknown host key is checked only by the
 options SSH receives), HTTPS with a credential helper or the keyring, commit
 signing, git 2.56.1 (the laptop's) and the minimum, 2.36.
+
+## Repositories, hosts and the push rule (G2)
+
+Forgejo is the source of truth, and GitHub is updated from it by `promote`. So
+Rook never pushes a repository that is on Forgejo to GitHub. The rule is in the
+backend, where every push passes, not in a greyed-out button.
+
+### Where the rule sits
+
+`Git::run` and `Git::change_confirmed` refuse the subcommands listed in `SENDS`
+(`push`, `send-pack`, `lfs`, `subtree`, ...). The one way through
+is `Args::push_to(<remote>)` together with `Options::push_rule`. The runner then
+calls `Rule::check` (`git/rule.rs`) itself, under the repository's lock, straight
+before Git starts. So a caller can't forget the rule, and a confirmation (for a
+force-push) does not replace it. Such a push takes no tags or submodules along.
+The check shares the push's cancel and time limit, so Stop also works while
+Forgejo hangs. Status, diffs and `Watch` (G3) only make reads, and no
+subcommand that sends commits is on the list of reads.
+
+The screen must call `Rule::refresh` when it starts, or every repository without
+a known Forgejo remote shows as "unknown" until something asks Forgejo.
+
+Pull requests do not go through `git`, so the code that opens, changes or merges
+one (G11) must call `Rule::check` with `Write::PullRequest` first.
+
+### Which repositories are listed
+
+`repos::list`: the folders directly under `~/Documents/Projects` that are Git
+repositories. Links that lead outside it are skipped. `~/dotfiles` is never
+listed, nor a link to it or a linked worktree of it: the desktop is linked to
+it, and switching a branch there could break login.
+
+### Where a remote leads
+
+`hosts::remotes` finds, for each remote, the real host of the fetch address, of
+**every** push address (Git pushes to all of them), and of the LFS upload
+addresses.
+
+- `git remote get-url --all` gives the addresses after `insteadOf` and
+  `pushInsteadOf`.
+- For SSH, `ssh -G` prints the real host after the owner's `~/.ssh/config`,
+  without connecting. It gets the same user, port, command and folder as Git
+  gives `ssh`, because a `Match` block can choose another host by any of them.
+  With a jump host (`ProxyJump`), Rook goes by the final host and allows the
+  push: `ssh -G` prints a `proxyjump` line, not the `proxycommand` line that Rook
+  refuses (tried on OpenSSH 10.6).
+- For LFS, all of `lfs.pushurl`, `lfs.url`, `remote.<name>.lfspushurl` and
+  `remote.<name>.lfsurl` count, whichever Git LFS would prefer. They come from
+  Git's config, or else from `.lfsconfig` in the working tree, the index and
+  HEAD, since Git LFS falls back from one to the next. Reads never fetch (G3), so
+  if a partial clone lacks the file's content, pushes are refused until a
+  checkout has brought it.
+- Without an LFS address in Git's config, the remote's `pushurl`, or else its
+  `url`, counts once more, rewritten as Git LFS does it: by `pushInsteadOf`, which
+  Git does not apply to a `pushurl`, or else by `insteadOf`. When two rules have
+  the same prefix, both count: Git takes the first, Git LFS reportedly the last.
+  This holds even if the repository has no large files yet.
+
+The snapshot is one check for settings that run programs, then all the reads. So
+each of its reads is one `git` process, not two as in G3.
+
+A setting `remotes.<name>` makes a group, and Git prefers a group to a remote of
+the same name: with `remotes.origin = github`, `git push origin` goes to
+`github` (tried on git 2.56.1). A push to such a name is refused. Git puts the
+group's name in lower case, but not the name being pushed, so a group can only
+take over a remote whose name is all lower case (tried on git 2.56.1). Rook
+ignores case, which covers every such remote.
+
+An address that Rook can't follow, or that two programs could read differently,
+is **unidentified**, and nothing is pushed there. That covers an unusable
+address such as `DISABLED`; a `%`, `?`, `#`, `\` or second `@` before the path
+(Git decodes `ssh://a%2Fb@c/` before it looks for the host); `[...]` hosts;
+`git://` and unknown schemes; an SSH `ProxyCommand`; a remote with a `vcs`; an
+LFS transfer program of its own; a `.lfsconfig` that includes another file (Git
+LFS follows it); and a web address when `http.<url>.followRedirects` is set. The
+refusal names the address, its setting and the reason. Every push also gets
+`-c http.followRedirects=false`, because by default Git follows a redirect and
+pushes to wherever it led.
+
+### Forgejo's address
+
+Rook learns it from the addresses in `forgejo-api GET repos/search`, and keeps
+it. It never opens `forgejo-api`'s settings. A list that is cut short or broken
+counts as no answer. A GitHub host is never accepted as Forgejo's.
+
+### The four kinds
+
+| Kind | When | Push to Forgejo | Push to GitHub |
+|---|---|---|---|
+| Forgejo-first | a remote leads to Forgejo's remembered address, or Forgejo has a repository with the name of the folder or of a remote | yes | never |
+| GitHub only | a remote leads to GitHub, every remote is identified, and Forgejo answered that it has none of that name | no | only through the GitHub remote, after the owner confirmed once |
+| On neither Forgejo nor GitHub | none of the above: only on this PC, or on a third host | no | no |
+| Unknown | Forgejo was never reached or did not answer, or a remote is unidentified | no | no |
+
+Forgejo-first wins over the others, so the unusable push address of `github`
+does not make a correct clone "unknown", and it holds while Forgejo is offline.
+For any other repository, and while Rook does not know Forgejo's address,
+`Rule::check` asks Forgejo again at each push, and then reads the remotes again:
+an old answer never lets one through. If Forgejo does not answer, the push is
+refused.
+
+The "GitHub only" confirmation belongs to the folder and its GitHub addresses.
+It lapses when either changes, or when the repository turns up on Forgejo.
+
+The GitHub remote is the one called `github`, or else `origin`, if it leads to
+GitHub; never `upstream`.
+
+### The default branch
+
+`repos::default_branch` asks the remote, and falls back to what the clone
+recorded. If neither knows, `main` and `master` both count as protected.
+
+### Converting a clone
+
+This is for a Forgejo-first clone whose `origin` fetches from GitHub. (If
+`origin` fetches from Forgejo and only a push would reach GitHub, converting does
+not help: the refusal names the push address, rewrite or LFS address to remove.)
+Make `origin` Forgejo and keep GitHub as a remote that can only be fetched from.
+In a terminal, in that repository:
+
+```sh
+git remote rename origin github
+git remote set-url --push github DISABLED
+git remote add origin <the repository's address on Forgejo>
+git fetch origin
+git branch --set-upstream-to=origin/<branch> <branch>
+```
+
+If there is a `github` remote already, the rename fails. Then:
+
+```sh
+git remote set-url origin <the repository's address on Forgejo>
+git remote set-url --push github DISABLED
+git fetch --prune origin
+```
+
+### What is remembered
+
+`$XDG_DATA_HOME/rook/git.json` (mode 0600): the last host and repository,
+Forgejo's host names, and the confirmed GitHub-only repositories. A damaged file
+is a fresh start: pushes are refused until Forgejo answers again. A change that
+could not be saved still counts while Rook runs, and is saved with the next one;
+only a "GitHub only" confirmation that could not be saved does not count.
+
+### Limits
+
+- The rule covers this screen. It does not reach a terminal or a hook of the
+  owner's that pushes. Nor does it reach an engine's shell: Rook refuses every
+  command an engine asks for until #34 (`rook-engines.md`), which must then keep
+  engines from pushing to GitHub.
+- A change to Git's or SSH's settings in the moment between the check and Git's
+  own reading of them is not seen.
+- What a server does with a push is not seen: a Forgejo mirror to GitHub, or an
+  LFS server that sends uploads elsewhere.
+- If `core.worktree` points to another folder, Git LFS might read another
+  `.lfsconfig` than Rook does. This has not been tried.
+- A repository on Forgejo that the token can't see looks like one Forgejo does
+  not have. The owner's confirmation is the guard there.
+- A match by name alone is only a name, either the folder's or that of the
+  repository in a remote's address. An unrelated repository on GitHub that shares
+  one of them with a repository on Forgejo counts as Forgejo's, and Rook will not
+  push it to GitHub until what matches is renamed: the folder, or the repository
+  on GitHub and then the address in its remote. Rook can't tell them apart, and
+  refusing is the safe mistake.
+- Only the host is compared, not the port or the service, so another SSH service
+  on Forgejo's machine counts as Forgejo. Comparing ports could refuse valid SSH
+  aliases, which may reach Forgejo by another port.
+- The same Forgejo under another name (a short host name, an IP address) is not
+  recognised, so pushes to it are refused.
+
+### Tested
+
+On 2026-12-22, on one PC, with git 2.56.1: the tests in `git/hosts/tests.rs`,
+`git/forgejo.rs`, `git/remember.rs`, `git/repos.rs`, `git/rule/tests.rs` and
+`git/run.rs`, run by `rook/verify` on temporary repositories with made-up hosts
+and stand-ins for `ssh` and `forgejo-api`. The three tests that depend on time
+(the time a push has left, Stop while Forgejo hangs, and an older answer that
+arrives late) ran ten more times without a failure. What is marked "tried" above
+was tried with plain `git`.
+
+These safeguards were removed or put back to an earlier form, to check that
+their test then fails:
+
+- in the runner: the rule itself, for the subcommands listed in `SENDS`, and
+  `imap-send` being one of them; the time a push has left after its check, and
+  not starting with none left; refusing redirects; `ControlPath=none`; reads
+  being only the listed ones, and never fetching;
+- in finding where a remote leads: groups, in any case; includes in
+  `.lfsconfig`; LFS uploads after Git LFS's own rewriting, with every rule for
+  the same prefix, an empty `pushurl`, and no rule that matches only an unused
+  `url`; a `.lfsconfig` in HEAD that Git can't read being an error; an LFS
+  transfer program set for one address; the folder `ssh -G` runs in;
+- in the rule: refusing a group; asking Forgejo while its address is unknown;
+  the push's limit and Stop reaching that question; reading the remotes again
+  after the answer; going by the check's own answer; "on neither host"; which
+  remote is the GitHub one; and the advice in the refusals: what to remove, also
+  when an LFS address or a rewrite leads to a third host, when to convert the
+  clone, and what to rename after a match by name;
+- in what is remembered: saving a change that could not be saved before, and
+  dropping a confirmation that could not be saved.
+
+Not starting a push with no time left is tested only on the function that
+decides it. The other tests here have only been seen to pass.
+
+**Not tested:** the rule running against a real Forgejo, GitHub or SSH config (a
+reviewer only compared Forgejo's real answers and a real SSH config with what the
+code expects); a push through a jump host; Git older than 2.56; Git LFS itself.
+That it follows includes in `.lfsconfig`, rewrites a `pushurl` by
+`pushInsteadOf`, and reads its settings in that order comes from summaries of its
+source (`git/config.go`, `lfsapi/endpoint_finder.go`, main branch, 2026-12-21),
+not from running it.
 
 ## Reading changes and diffs (G3)
 

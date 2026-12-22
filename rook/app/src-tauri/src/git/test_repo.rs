@@ -112,6 +112,20 @@ impl TestRepo {
         Arc::new(Git::with_env(program, self.env.clone()).unwrap())
     }
 
+    /// A folder first on PATH for `git`, with an `ssh` and a `forgejo-api` that
+    /// only fail, so the real ones never run. Tests write their own over them.
+    pub fn stand_ins(&mut self) -> PathBuf {
+        let bin = self.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in ["ssh", "forgejo-api"] {
+            script(&bin.join(name), "exit 255");
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        self.env.push(("PATH".into(), path.into()));
+        self.git = Arc::new(Git::with_env("git", self.env.clone()).unwrap());
+        bin
+    }
+
     pub fn config(&self, text: &str) {
         append(&self.repo.join(".git/config"), text);
     }

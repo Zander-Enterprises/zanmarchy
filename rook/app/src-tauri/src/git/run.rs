@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::confirm::{Action, Confirmations, Refused, State};
+use super::rule::{No, Rule, Write};
 use crate::group_signal::{exited, signal};
 
 /// Before 2.36, `core.fsmonitor=false` names a program called `false` instead
@@ -83,8 +84,10 @@ const SUBMODULE_OPTIONS: &[&str] = &[
 /// Git's SSH command on every call. `GIT_SSH_COMMAND` beats `core.sshCommand`,
 /// so a repository's own SSH command never runs; the owner's SSH setup lives
 /// in `~/.ssh/config`, which still applies. On ssh's command line the first
-/// value of an option wins over the config file.
-const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes";
+/// value of an option wins over the config file. `ControlPath=none`: a shared
+/// connection someone opened earlier could lead to another server than the one
+/// `ssh -G` names, which is what the push rule goes by.
+const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ControlPath=none";
 
 /// The subcommands a read may use. Anything else is a change and takes the
 /// repository's lock.
@@ -110,6 +113,26 @@ const READS: &[&str] = &[
     "show",
     "show-ref",
     "status",
+];
+
+/// Subcommands that are reads only in one form: the word straight after the
+/// subcommand must be one of these. Their other forms change things
+/// (`remote add`, `config --unset`), and Git refuses a second action word.
+const READ_FORMS: &[(&str, &str)] = &[("config", "--get-regexp"), ("remote", "get-url")];
+
+/// Subcommands that can send commits or files to a server. None of them runs
+/// but `push`, and that only from `Args::push_to`, after the push rule.
+const SENDS: &[&str] = &[
+    "cvsexportcommit",
+    "http-push",
+    "imap-send",
+    "lfs",
+    "p4",
+    "push",
+    "send-email",
+    "send-pack",
+    "subtree",
+    "svn",
 ];
 
 /// Settings that name a program Git runs during a read. A read is refused
@@ -170,6 +193,8 @@ pub enum GitError {
     LeftLock,
     /// A dangerous action without a valid confirmation.
     Refused(Refused),
+    /// The push rule said no.
+    PushRefused(No),
     /// Git wanted a user name or password.
     SignInNeeded,
     /// SSH does not know the server's key yet.
@@ -219,6 +244,7 @@ impl fmt::Display for GitError {
                 "Git had to be stopped hard and left `.git/index.lock` behind: if no other Git is running in this repository, remove that file in a terminal."
             ),
             GitError::Refused(why) => write!(f, "{why}"),
+            GitError::PushRefused(why) => write!(f, "{why}"),
             GitError::SignInNeeded => write!(
                 f,
                 "This remote wants a sign-in, which Rook never asks for: run `git fetch` once in a terminal in this repository, then try again."
@@ -250,6 +276,8 @@ pub struct Args {
     words: Vec<OsString>,
     paths: Vec<OsString>,
     bad: Option<String>,
+    /// The remote a push goes to. Only `push_to` sets it.
+    push_remote: Option<String>,
 }
 
 impl Args {
@@ -258,7 +286,20 @@ impl Args {
             words: vec![subcommand.into()],
             paths: Vec::new(),
             bad: None,
+            push_remote: None,
         }
+    }
+
+    /// A push to a configured remote: the only way to push. It takes no tags
+    /// or submodules along. Add the branch after it, and pass
+    /// `Options::push_rule`.
+    pub fn push_to(remote: &str) -> Args {
+        let mut args = Args::new("push")
+            .opt("--no-follow-tags")
+            .opt("--recurse-submodules=no")
+            .name(remote);
+        args.push_remote = Some(remote.into());
+        args
     }
 
     fn subcommand(&self) -> String {
@@ -337,6 +378,11 @@ impl Args {
             return Err(GitError::BadName(bad.clone()));
         }
         let mut argv: Vec<OsString> = ALWAYS.iter().map(OsString::from).collect();
+        if self.push_remote.is_some() {
+            // By default Git follows a redirect on its first request and then
+            // pushes to wherever that led.
+            argv.extend(["-c", "http.followRedirects=false"].map(OsString::from));
+        }
         argv.extend(self.words.iter().cloned());
         if !self.paths.is_empty() {
             argv.push("--".into());
@@ -407,6 +453,8 @@ pub struct Options<'a> {
     /// Called with each line Git writes to stderr while it runs, such as
     /// `Receiving objects:  40% (4/10)`. Pass `--progress` to get them.
     pub progress: Option<&'a mut dyn FnMut(&str)>,
+    /// Rook's one push rule. A push without it is refused.
+    pub push_rule: Option<&'a Rule>,
 }
 
 impl Default for Options<'_> {
@@ -415,18 +463,51 @@ impl Default for Options<'_> {
             time_limit: DEFAULT_TIME_LIMIT,
             cancel: None,
             progress: None,
+            push_rule: None,
         }
     }
 }
 
-impl Options<'_> {
-    /// The same cancel, for a lookup of Rook's own.
-    fn lookup(&self) -> Options<'static> {
-        Options {
-            time_limit: self.time_limit.min(LOOKUP_LIMIT),
-            cancel: self.cancel.clone(),
-            progress: None,
+/// One time limit and one cancel for several calls in a row, such as the
+/// lookups of the push rule and then the push.
+#[derive(Clone, Debug)]
+pub struct Deadline {
+    ends: Instant,
+    cancel: Option<Cancel>,
+}
+
+impl Deadline {
+    pub fn new(time_limit: Duration, cancel: Option<Cancel>) -> Deadline {
+        Deadline {
+            ends: Instant::now() + time_limit,
+            cancel,
         }
+    }
+
+    /// For the next lookup: at most `each`, and no more than what is left.
+    pub(super) fn options(&self, each: Duration) -> Options<'static> {
+        Options {
+            time_limit: self.left().min(each),
+            cancel: self.cancel.clone(),
+            ..Options::default()
+        }
+    }
+
+    /// For the call the lookups were for: its own options, with the time that
+    /// is left. With none left, it must not start.
+    fn rest<'a>(&self, options: Options<'a>) -> Result<Options<'a>, GitError> {
+        let time_limit = self.left();
+        if time_limit.is_zero() {
+            return Err(GitError::TimedOut);
+        }
+        Ok(Options {
+            time_limit,
+            ..options
+        })
+    }
+
+    fn left(&self) -> Duration {
+        self.ends.saturating_duration_since(Instant::now())
     }
 }
 
@@ -482,7 +563,11 @@ impl Git {
         let mut command = Command::new(&git.program);
         command.arg("--version");
         git.prepare(&mut command, None);
-        let output = supervise(command, Options::default().lookup(), None)?;
+        let options = Options {
+            time_limit: LOOKUP_LIMIT,
+            ..Options::default()
+        };
+        let output = supervise(command, options, None)?;
         let text = String::from_utf8_lossy(&output.stdout);
         let version = Version::parse(&text).ok_or(GitError::Missing)?;
         if version < MINIMUM {
@@ -512,37 +597,74 @@ impl Git {
         args: &Args,
         options: Options<'_>,
     ) -> Result<Output, GitError> {
-        let argv = args.to_argv()?;
-        fence(repo)?;
         match kind {
             Kind::Read => {
-                let sub = args.subcommand();
-                if !READS.contains(&sub.as_str()) {
-                    return Err(GitError::NotARead(sub));
-                }
-                if let Some(word) = args.words.iter().find(|w| {
-                    let w = w.to_string_lossy();
-                    SUBMODULE_OPTIONS.iter().any(|o| w.starts_with(o))
-                }) {
-                    return Err(GitError::BadName(redact(&word.to_string_lossy())));
-                }
-                let mut argv = argv;
-                if DIFFING_READS.contains(&sub.as_str()) {
-                    argv.insert(ALWAYS.len() + 1, "--ignore-submodules=dirty".into());
-                }
-                let started = Instant::now();
-                self.check_programs(repo, options.lookup())?;
-                let options = Options {
-                    time_limit: options.time_limit.saturating_sub(started.elapsed()),
-                    ..options
-                };
-                self.exec(repo, kind, argv, options)
+                let within = Deadline::new(options.time_limit, options.cancel.clone());
+                self.check_programs(repo, within.options(LOOKUP_LIMIT))?;
+                self.read_checked(repo, args, within.rest(options)?)
             }
             Kind::Change => {
+                let argv = args.to_argv()?;
+                fence(repo)?;
                 let _lock = self.lock(repo)?;
+                let options = self.check_push(repo, args, options)?;
                 self.exec(repo, kind, argv, options)
             }
         }
+    }
+
+    /// A read whose caller has just called `check_programs`, once for all of
+    /// several reads in a row. Anything that is not a read is refused here.
+    pub(super) fn read_checked(
+        &self,
+        repo: &Path,
+        args: &Args,
+        options: Options<'_>,
+    ) -> Result<Output, GitError> {
+        let mut argv = args.to_argv()?;
+        fence(repo)?;
+        let sub = args.subcommand();
+        if !is_read(args) {
+            return Err(GitError::NotARead(sub));
+        }
+        if let Some(word) = args.words.iter().find(|w| {
+            let w = w.to_string_lossy();
+            SUBMODULE_OPTIONS.iter().any(|o| w.starts_with(o))
+        }) {
+            return Err(GitError::BadName(redact(&word.to_string_lossy())));
+        }
+        if DIFFING_READS.contains(&sub.as_str()) {
+            argv.insert(ALWAYS.len() + 1, "--ignore-submodules=dirty".into());
+        }
+        self.exec(repo, Kind::Read, argv, options)
+    }
+
+    /// Refuses everything that could send commits to a server, except a push
+    /// from `Args::push_to` that the push rule allows. Runs under the
+    /// repository's lock, straight before the change itself. The rule's
+    /// lookups share the push's cancel and time limit; the options come back
+    /// with the time that is left.
+    fn check_push<'a>(
+        &self,
+        repo: &Path,
+        args: &Args,
+        options: Options<'a>,
+    ) -> Result<Options<'a>, GitError> {
+        let sub = args.subcommand();
+        // Something like `-c` in the subcommand's place would hide the real one.
+        if !sub.starts_with('-') && !SENDS.contains(&sub.as_str()) {
+            return Ok(options);
+        }
+        let (Some(remote), Some(rule)) = (&args.push_remote, options.push_rule) else {
+            return Err(GitError::PushRefused(No::NotAsked));
+        };
+        let within = Deadline::new(options.time_limit, options.cancel.clone());
+        let answer = rule.check(self, repo, Write::Push { remote }, &within);
+        if options.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+            return Err(GitError::Cancelled);
+        }
+        answer.map_err(GitError::PushRefused)?;
+        within.rest(options)
     }
 
     /// A dangerous change. Under the repository's lock, `state_now` reads the
@@ -566,6 +688,7 @@ impl Git {
         confirmations
             .check(token, repo, action, &state)
             .map_err(GitError::Refused)?;
+        let options = self.check_push(repo, args, options)?;
         self.exec(repo, Kind::Change, argv, options)
     }
 
@@ -593,9 +716,30 @@ impl Git {
         supervise(command, options, lock_file.as_deref())
     }
 
+    /// Runs a program Rook needs to understand an address, never Git: `ssh -G`
+    /// for an SSH alias, `forgejo-api` for Forgejo's answer. It gets Git's
+    /// clean environment, so it is the same `ssh` that Git finds on PATH, and
+    /// no input. It runs in `folder`.
+    pub(super) fn helper(
+        &self,
+        program: &'static str,
+        args: &[&OsStr],
+        folder: &Path,
+        options: Options<'_>,
+    ) -> Result<Output, GitError> {
+        let mut command = Command::new(program);
+        command.args(args).current_dir(folder);
+        self.prepare(&mut command, None);
+        supervise(command, options, None).map_err(|e| match e {
+            GitError::Missing => GitError::Start(format!("{program} is not installed")),
+            e => e,
+        })
+    }
+
     /// Refuses a read when the repository's own config names a program that
     /// Git would run.
-    fn check_programs(&self, repo: &Path, options: Options<'_>) -> Result<(), GitError> {
+    pub(super) fn check_programs(&self, repo: &Path, options: Options<'_>) -> Result<(), GitError> {
+        fence(repo)?;
         let mut command = Command::new(&self.program);
         command
             .args(ALWAYS)
@@ -666,6 +810,17 @@ impl Git {
         }
         Ok(Busy { git: self, key })
     }
+}
+
+/// Whether a call only reads: a listed subcommand, or a listed form of one.
+fn is_read(args: &Args) -> bool {
+    let sub = args.subcommand();
+    if READS.contains(&sub.as_str()) {
+        return true;
+    }
+    READ_FORMS
+        .iter()
+        .any(|(name, form)| *name == sub && args.words.get(1).is_some_and(|w| w == form))
 }
 
 fn full_path(repo: &Path) -> PathBuf {
@@ -1221,8 +1376,8 @@ mod tests {
             .collect();
         // ssh takes the first value of an option, so Rook's must come first.
         assert_eq!(
-            args[..4],
-            ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"],
+            args[..6].join(" "),
+            "-o BatchMode=yes -o StrictHostKeyChecking=yes -o ControlPath=none",
             "{args:?}"
         );
         let env = fs::read_to_string(&env).unwrap();
@@ -1540,6 +1695,92 @@ mod tests {
         assert_eq!(error, GitError::NotARead("commit".into()));
         let log = s.git.read(&s.repo, &Args::new("rev-list").opt("--all"));
         assert_eq!(log.unwrap().stdout, b"");
+        // Only the reading form of these two.
+        for args in [
+            Args::new("remote").opt("remove").name("x"),
+            Args::new("remote"),
+            Args::new("config").opt("--unset").name("user.name"),
+            Args::new("config").name("user.name").name("x"),
+        ] {
+            let error = s.git.read(&s.repo, &args).unwrap_err();
+            assert!(matches!(error, GitError::NotARead(_)), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn every_push_refuses_redirects_tags_and_submodules() {
+        let argv = Args::push_to("origin").name("main").to_argv().unwrap();
+        let expected = [
+            "-c",
+            "http.followRedirects=false",
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "origin",
+            "main",
+        ];
+        assert_eq!(argv[ALWAYS.len()..], expected.map(OsString::from));
+    }
+
+    /// Such as a push whose check used up all of the push's time.
+    #[test]
+    fn with_no_time_left_after_the_lookups_the_call_does_not_start() {
+        let used_up = Deadline::new(Duration::ZERO, None);
+        let error = used_up.rest(Options::default()).err();
+        assert_eq!(error, Some(GitError::TimedOut));
+        let fresh = Deadline::new(Duration::from_secs(60), None);
+        let options = fresh.rest(Options::default()).ok().unwrap();
+        assert!(options.time_limit <= Duration::from_secs(60));
+    }
+
+    #[test]
+    fn nothing_that_sends_commits_runs_without_the_push_rule() {
+        let s = sandbox("sends");
+        commit(&s, "first").unwrap();
+        // A place such a push would reach if it ran.
+        let target = s.root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        s.git
+            .change(&target, &Args::new("init").opt("--bare").opt("--quiet"))
+            .unwrap();
+        s.config(&format!(
+            "[remote \"origin\"]\n\turl = {}\n",
+            target.display()
+        ));
+        let plain = Args::new("push").name("origin").name("main");
+        let mut tries = vec![plain, Args::push_to("origin").name("main")];
+        tries.push(Args::new("-c").name("a.b=c").opt("push").name("origin"));
+        // By name too: the list can't show that something is missing from it.
+        tries.push(Args::new("imap-send"));
+        tries.extend(SENDS.iter().map(|sub| Args::new(sub)));
+        let confirmations = Confirmations::new();
+        let action = Action {
+            kind: super::super::confirm::Dangerous::ForcePush,
+            target: "main".into(),
+        };
+        let state = State::new(&[]);
+        for args in tries {
+            let error = s.git.change(&s.repo, &args).unwrap_err();
+            assert_eq!(error, GitError::PushRefused(No::NotAsked), "{args:?}");
+            // A confirmation does not replace the rule.
+            let asked = confirmations
+                .ask(&s.repo, action.clone(), state.clone(), "push".into())
+                .unwrap();
+            let error = s
+                .git
+                .change_confirmed(
+                    &s.repo,
+                    &confirmations,
+                    Some(&asked.token),
+                    &action,
+                    |_| Ok(state.clone()),
+                    &args,
+                    Options::default(),
+                )
+                .unwrap_err();
+            assert_eq!(error, GitError::PushRefused(No::NotAsked), "{args:?}");
+        }
+        assert!(!target.join("refs/heads/main").exists());
     }
 
     #[test]
