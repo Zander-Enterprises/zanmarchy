@@ -12,6 +12,12 @@ REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 # shellcheck source=pidns.sh
 source "$REPO/tests/pidns.sh"
 pidns_enter "${BASH_SOURCE[0]}" "$@"
+# `tests/apply cuts` and `tests/apply others` split the long part (tests/apply-cuts.sh) into two
+# runs: a run that is killed at each command (the mode "cut"), and the other faults (the modes
+# "fail" and "short"). Together they are the whole suite. `tests/apply no-cuts` leaves the long
+# part out, for a quick look, and is not the suite. What a run leaves out it prints as "skip".
+only_cuts=${1:-}
+[[ $only_cuts == @(|cuts|others|no-cuts) ]] || { echo "FAIL  usage: tests/apply [cuts|others|no-cuts]"; exit 2; }
 work=$(mktemp -d -p /tmp)
 # Sockets for the self-check and a checkout copy go in /tmp, which the sandbox hides.
 # Nothing is written to the real HOME. Both are removed at the end.
@@ -20,11 +26,13 @@ for dir in "$work" "$outside" "$intmp"; do
   [[ $dir == /tmp/tmp.?* && -d $dir && ! -L $dir ]] || { echo "FAIL  mktemp gave no usable folder: [$dir]"; exit 1; }
 done
 trap 'pid_ok "$listener" && child_ok "$listener" && kill "$listener" 2>/dev/null; rm -rf "${work:?}" "${outside:?}" "${intmp:?}"' EXIT
-failed=0
-check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$2], got [$3]"; failed=1; fi; }
-has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: no [$2] in [$3]"; failed=1; fi; }
+failed=0 failures=()
+# fail NAME [WHY]: a check that failed. Their names are listed once more at the end.
+fail() { echo "FAIL  $1${2:+: $2}"; failed=1 failures+=("$1"); }
+check() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else fail "$1" "expected [$2], got [$3]"; fi; }
+has() { if [[ $3 == *"$2"* ]]; then echo "ok    $1"; else fail "$1" "no [$2] in [$3]"; fi; }
 
-for file in "$REPO/bin/zanmarchy" "$REPO/lib/zanmarchy/"*.sh; do bash -n "$file" || failed=1; done
+for file in "$REPO/bin/zanmarchy" "$REPO/lib/zanmarchy/"*.sh; do bash -n "$file" || fail "the syntax of ${file##*/}"; done
 command -v bwrap >/dev/null || { echo "FAIL  bwrap (bubblewrap) is needed to keep writes in the fake HOME"; exit 1; }
 
 # --- the harness
@@ -33,23 +41,40 @@ mkdir -p "$fake"/{home,tmp,run} "$work/bin" "$work/broken"
 printf '#!/bin/bash\necho 9.9.9\n' >"$work/bin/omarchy-version"
 printf '#!/bin/bash\nexit 1\n' >"$work/broken/omarchy-version"
 chmod +x "$work/bin/omarchy-version" "$work/broken/omarchy-version"
-# zm [ENV=VALUE...] ARGS...: runs bin/zanmarchy. Sets $out, $err and $rc.
-zm() {
+# zm_line [ENV=VALUE...] ARGS...: puts the command that runs bin/zanmarchy in $line. With
+# replace_hypr=1, --replace-links also replaces a linked ~/.config/hypr, which it refuses
+# otherwise (zm_guarded_link in engine.sh).
+replace_hypr=''
+zm_line() {
   local -a env=(HOME="$fake/home" XDG_CONFIG_HOME="$fake/home/.config" XDG_DATA_HOME="$fake/home/.local/share"
     XDG_STATE_HOME="$fake/home/.local/state" XDG_CACHE_HOME="$fake/home/.cache" XDG_RUNTIME_DIR="$fake/run"
     TMPDIR="$fake/tmp" PATH="$work/bin:/usr/bin" ZANMARCHY_SKEL_DIR="$work/skel" ZANMARCHY_OMARCHY_CONFIG="$work/shipped")
+  [[ -z $replace_hypr ]] || env+=(ZANMARCHY_TEST_REPLACE_HYPR=1)
   while [[ ${1:-} == *=* ]]; do env+=("$1"); shift; done
-  sandboxed env -i "${env[@]}" "$REPO/bin/zanmarchy" "$@" >"$work/out" 2>"$work/err"
+  line=("${sandbox[@]}" env -i "${env[@]}" "$REPO/bin/zanmarchy" "$@")
+}
+# zm [ENV=VALUE...] ARGS...: runs it. Sets $out, $err and $rc.
+zm() {
+  local -a line
+  zm_line "$@"
+  "${line[@]}" >"$work/out" 2>"$work/err"
   rc=$? out=$(<"$work/out") err=$(<"$work/err")
 }
 source "$REPO/tests/checkout.sh"
 copy_checkout "$REPO" "$work/checkout" || exit 1
 REPO=$work/checkout
-sandboxed() {
-  bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /home \
-    --ro-bind "$REPO" "$REPO" --ro-bind "$work" "$work" --bind "$fake" "$fake" \
-    --unshare-all --die-with-parent "$@"
+# Apply runs only in the home folder the user database names, so in the sandbox that is the
+# fake one.
+printf 'tester:x:%s:%s::%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$fake/home" >"$work/passwd"
+# Call it again after REPO changes.
+make_sandbox() {
+  sandbox=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /home
+    --ro-bind "$REPO" "$REPO" --ro-bind "$work" "$work" --bind "$fake" "$fake"
+    --ro-bind "$work/passwd" /etc/passwd
+    --unshare-all --die-with-parent)
 }
+make_sandbox
+sandboxed() { "${sandbox[@]}" "$@"; }
 snapshot() { (cd "$fake" && find . -printf '%p %s %m %T@\n' | sort); }
 
 # The sandbox itself: a write outside the fake HOME fails, one inside works.
@@ -92,6 +117,10 @@ for family, addr in ((socket.AF_UNIX, sys.argv[1]), (socket.AF_UNIX, "\0" + sys.
 }
 check "harness: the probe reaches the sockets outside the sandbox" "open open open " "$(probe)"
 check "harness: no socket outside is reachable from inside" "shut shut shut " "$(probe sandboxed)"
+# Its work is done, and tests/apply-writes.sh refuses to start while an abstract socket is open.
+pid_ok "$listener" && child_ok "$listener" && kill "$listener"
+wait "$listener" 2>/dev/null
+listener=''
 # The real home is hidden: an entry in it that is not on the way to the checkout or
 # the test's folders can't be seen. Read-only; nothing is written there.
 home_entry=''
@@ -144,8 +173,10 @@ check "doctor: no Omarchy version is a warning, not a failure" "0 True warn None
 # A checkout under /tmp, which the sandbox empties, still runs.
 cp -a "$REPO"/{bin,lib,config,apps} "$intmp/" && git -C "$intmp" init -q && git -C "$intmp" add -A
 saved=$REPO REPO=$intmp
+make_sandbox
 zm doctor --json
 REPO=$saved
+make_sandbox
 check "a checkout under /tmp runs" "0 $intmp" "$rc $(json 'd["data"]["repository"]')"
 
 # --- finding the checkout
@@ -183,7 +214,7 @@ rejects() {
   manifest bad "${@:3}"
   zm ZANMARCHY_REPO="$work/repo" doctor
   if ((rc == 1)) && [[ $out == *"$2"* ]]; then echo "ok    rejects $1"; else
-    echo "FAIL  rejects $1: exit $rc, no [$2] in [$out]"; failed=1
+    fail "rejects $1" "exit $rc, no [$2] in [$out]"
   fi
 }
 rejects "five fields" "config/apply.d/bad:1: expected six fields" "own|files/a|~/x|0644|copy"
@@ -238,6 +269,10 @@ rejects "two entries, same destination" "also has an entry at config/apply.d/bad
 rejects "two profile entries, same destination" "also has an entry" "own|files/a|~/x|0644|copy|laptop,desktop" "own|files/a|~/x|0644|copy|desktop"
 rejects "own on a never file" "~/x is 'never' at config/apply.d/bad:1" "never|-|~/x|-|-|all" "own|files/a|~/x|0644|copy|all"
 rejects "own below a never folder" "~/x/sub/c is 'never'" "never|-|~/x/|-|-|all" "own|files/dir/|~/x/|0644|copy|all"
+for entry in "seed|files/a|~/.config/hypr/zanmarchy/a.lua|0644|copy|all" \
+  "never|-|~/.config/hypr/zanmarchy/a.lua|-|-|all" "own|files/a|~/.config/hypr/zanmarchy|0644|copy|all"; do
+  rejects "${entry%%|*} in the folder apply swaps whole" "only 'own' files go there" "$entry"
+done
 rejects "a laptop own does not beat a never for all" "is 'never'" "never|-|~/x|-|-|all" "own|files/a|~/x|0644|copy|laptop"
 mkrepo
 manifest bad "own|files/a|~/x|0644|copy|all"
@@ -383,14 +418,17 @@ zm ZANMARCHY_REPO="$work/repo" plan --profile headless --json
 check "plan: headless has no init.lua, so no line" "leave nothing installs the module it loads ~/.config/hypr/zanmarchy/init.lua" \
   "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'")"
 
-# The marked line: already there, a missing anchor, a link, a file it loads that can't be written.
+# The marked line: already there, a missing anchor, a link, a folder that can't be put in place.
 printf 'require("default.hypr.omarchy")\nrequire("hypr.zanmarchy.init") -- zanmarchy:apply\n' >"$h/.config/hypr/hyprland.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
 check "plan: the marked line is there" "unchanged" "$(json 'd["data"]["line"]["outcome"]')"
 mkdir -p "$h/.config/hypr/zanmarchy"; printf 'other\n' >"$h/.config/hypr/zanmarchy/init.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
-check "plan: the line is there and init.lua can't be written: other Lua files wait" \
-  "leave held: the marked line loads it, and ~/.config/hypr/zanmarchy/init.lua can't be put in place" "$(outcome '~/.config/p/other.lua')"
+has "plan: a folder apply didn't write is left alone, with what differs" \
+  "leave apply didn't write it, and it differs: init.lua (edited). Your own settings belong in" "$(outcome '~/.config/hypr/zanmarchy')"
+has "plan: ... and its difference is shown" "+-- init" "$(field '~/.config/hypr/zanmarchy' diff)"
+check "plan: ... the line stays, and a Lua file elsewhere is a file like any other" "unchanged create " \
+  "$(json 'd["data"]["line"]["outcome"]') $(outcome '~/.config/p/other.lua')"
 rm "$h/.config/hypr/zanmarchy/init.lua"
 printf 'dofile("x")\n' >"$h/.config/hypr/hyprland.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
@@ -398,7 +436,7 @@ check "plan: no anchor, no line" "leave" "$(json 'd["data"]["line"]["outcome"]')
 printf 'require("default.hypr.omarchy")\n' >"$h/.config/hypr/hyprland.lua"
 printf 'other\n' >"$h/.config/hypr/zanmarchy/init.lua"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
-check "plan: a Lua file it loads can't be written, no line" "leave ~/.config/hypr/zanmarchy/init.lua cant be put in place and the line comes last" \
+check "plan: the folder it loads can't be written, no line" "leave ~/.config/hypr/zanmarchy cant be put in place and the line comes last" \
   "$(json 'd["data"]["line"]["outcome"], d["data"]["line"]["reason"]' | tr -d "(),'\"")"
 rm -r "${h:?}/.config/hypr/zanmarchy"
 mv "$h/.config/hypr" "$h/.config/hypr.real" && ln -s hypr.real "$h/.config/hypr"
@@ -449,7 +487,8 @@ rm "$h/.config/zanmarchy/init.lua"
 # The shared Hyprland settings live beside Hyprland's files, so they are shown like any other.
 manifest base "own | files/init.lua | ~/.config/hypr/zanmarchy/init.lua | 0644 | copy | all"
 zm ZANMARCHY_REPO="$work/repo" plan --profile laptop --json
-check "plan: init.lua in ~/.config/hypr/zanmarchy is not private" "0 create False" "$rc $(field '~/.config/hypr/zanmarchy/init.lua' outcome) $(field '~/.config/hypr/zanmarchy/init.lua' private)"
+check "plan: ~/.config/hypr/zanmarchy is not private" "0 create False" "$rc $(field '~/.config/hypr/zanmarchy' outcome) $(field '~/.config/hypr/zanmarchy' private)"
+has "plan: ... so what goes there is shown" "+-- init" "$(field '~/.config/hypr/zanmarchy' diff)"
 
 # An override that is a link, or below one, is refused and never read.
 mkdir -p "$h/.config/p" "$h/.config/zanmarchy/override/.config/p" "$work/linked/.config/p"
@@ -552,6 +591,16 @@ check "plan: refuses with ~/.config and ~/.ssh unreadable, reading nothing" "1 "
 chmod 0755 "$h/.config" "$h/.ssh"
 rm -rf "${h:?}/.config" "${h:?}/.local" "${h:?}/.ssh"
 
+# --- apply and its undo script
+source "$REPO/tests/apply-writes.sh"
+source "$REPO/tests/apply-cuts.sh"
+source "$REPO/tests/apply-folder.sh"
+source "$REPO/tests/apply-real.sh"
+check "apply and undo never call sudo or touch the session" "" "$(cat "$fake/tmp/calls" 2>/dev/null)"
+rm -rf "${h:?}"
+rm -f "$fake/tmp/count" "$fake/tmp/count.reached" "$fake/tmp/moment"*
+mkdir "$h"
+
 # --- usage
 zm frobnicate
 check "an unknown command exits 2" 2 "$rc"
@@ -580,4 +629,5 @@ else
 fi
 
 check "the fake HOME holds nothing at the end" "" "$(cd "$fake" && find . -mindepth 2)"
+((failed)) && printf 'failed: %s\n' "${#failures[@]} checks" "${failures[@]}"
 exit $failed

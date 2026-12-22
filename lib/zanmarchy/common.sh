@@ -65,6 +65,9 @@ zm_private_folder() {
   [[ $1 == '~/.config/zanmarchy' || $1 == '~/.config/zanmarchy/'* ]]
 }
 
+# Zanmarchy's shared Hyprland settings. Apply swaps this folder whole (docs/apply.md).
+ZM_FOLDER='~/.config/hypr/zanmarchy'
+
 # True if Omarchy seeds the path ("~/..."): it is in /etc/skel or Omarchy's shipped config.
 zm_omarchy_seeds() {
   local below=${1#\~/}
@@ -78,10 +81,12 @@ zm_omarchy_seeds() {
 #   ZM_MANIFESTS  manifest paths, relative to the repository when inside it
 #   ZM_ENTRIES    one per entry: "where|class|source|destination|mode|method|profiles"
 #   ZM_ERRORS     one per problem: "where: message", where is file:line
+#   ZM_BLOBS      for each source file, the git object that holds its content
 zm_read_manifests() {
   local repo=$1 file name n line pipes class source dest mode method profiles where
   local -a field
   ZM_MANIFESTS=() ZM_ENTRIES=() ZM_ERRORS=() ZM_FILES=()
+  declare -gA ZM_BLOBS=()
   for file in "${2:-$repo/config/apply.d}"/*; do
     name=${file##*/}
     [[ -f $file && $name =~ ^[a-z0-9-]+$ ]] || continue
@@ -127,6 +132,7 @@ zm_check_entry() {
   if [[ $class == never ]]; then
     [[ $source == - && $mode == - && $method == - ]] ||
       zm_err "$where" "a never entry has '-' as source, mode and method"
+    [[ $dest/ != "$ZM_FOLDER"/* ]] || zm_err "$where" "$dest is in $ZM_FOLDER, which apply swaps whole; only 'own' files go there"
     ((${#ZM_ERRORS[@]} == before))
     return
   fi
@@ -170,10 +176,16 @@ zm_check_entry() {
       zm_err "$where" "$source is a folder; end the source and destination with /"
       break
     fi
+    # The journal, the backups and the engine's records are one line per path.
+    [[ $target == *[[:cntrl:]]* ]] && zm_err "$where" "$(zm_json_str "$target") has a control character in its name"
     zm_off_limits "$target" && zm_err "$where" "$target is on the never-manage list"
     zm_private_folder "$target" && zm_err "$where" "$target is in ~/.config/zanmarchy, which holds private values; nothing is installed there"
+    [[ $target == "$ZM_FOLDER" || ($class != own && $target == "$ZM_FOLDER"/*) ]] &&
+      zm_err "$where" "$target is in $ZM_FOLDER, which apply swaps whole; only 'own' files go there"
     [[ $class == own ]] && zm_omarchy_seeds "$target" && zm_err "$where" "$target is 'own', but Omarchy seeds it; use seed or never"
     ZM_FILES+=("${#ZM_ENTRIES[@]}|$target")
+    # The line starts "mode object stage".
+    sub=${line#* } ZM_BLOBS[$file]=${sub%% *}
   done < <(GIT_LITERAL_PATHSPECS=1 git -C "$repo" ls-files -s -z --recurse-submodules -- "$source" 2>/dev/null)
   ((count)) || zm_err "$where" "source $source matches no file tracked by git"
   # What is read must be what git tracks.

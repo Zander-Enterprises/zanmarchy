@@ -64,6 +64,12 @@ done <<'PATHS'
 ~/.local/state/login-guard/x
 ~/.config/systemd/user/login-guard.timer
 ~/.config/systemd/user/wayland-wm@.service.d/10-login-guard.conf
+~/.local/lib/session-guard/x
+~/.claude/settings.json
+~/.claude/settings.local.json
+~/.codex/hooks.json
+~/.codex/config.toml
+~/.qwen/settings.json
 ~/.local/share/keyrings/x
 ~/.password-store/x
 ~/.mozilla/x

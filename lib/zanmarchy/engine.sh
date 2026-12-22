@@ -1,40 +1,118 @@
-# The decisions behind `zanmarchy plan`, and later `apply`: for one profile, what happens
+# The decisions behind `zanmarchy plan` and `zanmarchy apply`: for one profile, what happens
 # to each file the manifests name. Sourced after common.sh, never run. Reads; writes
-# nothing, not even a temporary file. Rules: docs/apply.md
+# nothing, not even a temporary file: plan.sh shows the decisions, apply.sh carries them
+# out. Rules: docs/apply.md
 # shellcheck shell=bash
 
 shopt -u patsub_replacement 2>/dev/null # '&' in a value is kept as it is
+# shellcheck source=swap.sh
+source "${BASH_SOURCE[0]%/*}/swap.sh" || exit 1
 
-# The one edit to a file Omarchy seeds. The module lives in ~/.config/hypr/zanmarchy/
-# (decided in docs/apply.md), never in the private folder.
 ZM_HYPR_DEST='~/.config/hypr/hyprland.lua'
-ZM_HYPR_ANCHOR='require("default.hypr.omarchy")'
-ZM_HYPR_MARKER='-- zanmarchy:apply'
-ZM_HYPR_LINE='require("hypr.zanmarchy.init") -- zanmarchy:apply'
-# Where Omarchy's bootstrap finds the module that line loads.
-ZM_INIT_DEST='~/.config/hypr/zanmarchy/init.lua'
+# Where Omarchy's bootstrap finds the module the marked line loads (docs/apply.md).
+ZM_INIT_DEST=$ZM_FOLDER/init.lua
+ZM_BASH_DEST='~/.bashrc'
+ZM_EDITOR_DEST='~/.config/bash/zanmarchy/editor.bash'
 
-ZM_SEP=$'\x1f'
-
-# "~/a/b" as a path in $HOME.
-zm_home_path() { printf '%s/%s' "$HOME" "${1#\~/}"; }
-
-# Prints the first part of "~/..." below ~, the path itself included, that is a link.
-zm_link_in() {
-  local below=${1#\~/} path=$HOME part
-  local -a parts
-  IFS=/ read -r -a parts <<<"${below%/}"
-  for part in "${parts[@]}"; do
-    path+=/$part
-    if [[ -L $path ]]; then printf '~%s' "${path#"$HOME"}"; return 0; fi
-  done
-  return 1
+# zm_mark DEST: the edit to a file Omarchy seeds, one marked line after a line of Omarchy's.
+# The anchor must be the whole line, so what follows it is a statement of its own.
+zm_mark() {
+  if [[ $1 == "$ZM_HYPR_DEST" ]]; then
+    ZM_MARK='-- zanmarchy:apply'
+    ZM_MARK_LINE="require(\"hypr.zanmarchy.init\") $ZM_MARK"
+    ZM_ANCHOR='require("default.hypr.omarchy")'
+    ZM_ANCHOR_RE='^[[:space:]]*require\("default\.hypr\.omarchy"\)[[:space:]]*;?[[:space:]]*(--([^[].*)?)?$'
+  else
+    ZM_MARK='# zanmarchy:editor'
+    ZM_MARK_LINE='[[ -r "$HOME/.config/bash/zanmarchy/editor.bash" ]] && source "$HOME/.config/bash/zanmarchy/editor.bash" || : '$ZM_MARK
+    ZM_ANCHOR='source "$OMARCHY_PATH/default/bash/rc"'
+    ZM_ANCHOR_RE='^[[:space:]]*source "\$OMARCHY_PATH/default/bash/rc"[[:space:]]*(#.*)?$'
+  fi
 }
 
-# The journal apply (#33) keeps. The first line is "# zanmarchy journal 1", then
+# One decision, its fields joined by ZM_SEP. zm_record OUTCOME CLASS DEST SOURCE MODE METHOD
+# PRIVATE SKIPPED REASON PATH sets ZM_RECORD. Read it back into names, in this order.
+ZM_SEP=$'\x1f'
+zm_record() { local IFS=$ZM_SEP; ZM_RECORD="$*"; }
+
+# Links into ~/dotfiles. ZM_LINK_STATE remembers zm_check_link's answer for each link, and
+# ZM_LINKS lists the links apply replaces with a real copy before it writes.
+declare -gA ZM_LINK_STATE=()
+ZM_LINKS=()
+
+# zm_link_blocks DEST: true, with the reason in ZM_BLOCKED, if a link on the way keeps apply
+# from writing DEST. With ZM_REPLACE_LINKS=1 a link that zm_check_link accepts doesn't.
+zm_link_blocks() {
+  local link nested
+  ZM_BLOCKED=''
+  link=$(zm_link_in "$1") || return 1
+  if ((!${ZM_REPLACE_LINKS:-0})); then
+    ZM_BLOCKED="$link is a link; apply never writes through one"
+    if ! zm_into_dotfiles "$link" >/dev/null; then return 0; fi
+    if zm_guarded_link "$link"; then ZM_BLOCKED+=". $ZM_GUARDED"; else ZM_BLOCKED+=". --replace-links first makes it a real copy"; fi
+    return 0
+  fi
+  if [[ -z ${ZM_LINK_STATE[$link]+set} ]]; then
+    zm_check_link "$link"
+    ZM_LINK_STATE[$link]=$ZM_LINK_PROBLEM
+  fi
+  if [[ -n ${ZM_LINK_STATE[$link]} ]]; then
+    ZM_BLOCKED="$link is a link that can't be replaced: ${ZM_LINK_STATE[$link]}"
+    return 0
+  fi
+  nested=$(zm_link_in "$1" "$link") || return 1
+  ZM_BLOCKED="$nested is a link inside a linked folder; apply never writes through one"
+}
+
+# Prints where LINK ("~/...") leads, if that exists below ~/dotfiles.
+zm_into_dotfiles() {
+  local real dotfiles
+  real=$(readlink -e -- "$(zm_home_path "$1")") && dotfiles=$(readlink -e -- "$HOME/dotfiles") || return 1
+  [[ $real == "$dotfiles"/* ]] && printf '%s' "$real"
+}
+
+# True if LINK is ~/.config/hypr or a folder above it, which stays a link until #46: ZM_GUARDED
+# says why. Only the tests, inside their wall, set ZANMARCHY_TEST_REPLACE_HYPR; that switch
+# goes away with this check in #46.
+ZM_GUARDED='login-guard saves new good copies of ~/.config/hypr only while it is a link. It stays one until #46; nothing for you to do.'
+zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* && ${ZANMARCHY_TEST_REPLACE_HYPR:-} != 1 ]]; }
+
+# zm_check_link LINK: sets ZM_LINK_PROBLEM to why a real copy can't take the link's place,
+# or to nothing. Never opens a file: only names, types and link targets are read.
+zm_check_link() {
+  local link=$1 real type rel target
+  ZM_LINK_PROBLEM=''
+  if ! real=$(zm_into_dotfiles "$link"); then ZM_LINK_PROBLEM="it doesn't lead to something in ~/dotfiles"; return; fi
+  if zm_guarded_link "$link"; then ZM_LINK_PROBLEM=$ZM_GUARDED; return; fi
+  if [[ $real$(readlink -- "$(zm_home_path "$link")") == *[[:cntrl:]]* ]]; then ZM_LINK_PROBLEM="its target has a control character"; return; fi
+  if [[ ${real,,} == *login-guard* ]]; then ZM_LINK_PROBLEM="it leads to login-guard's emergency copy; repair ~/dotfiles first"; return; fi
+  if zm_off_limits "$link" || zm_off_limits "~/${real##*/}"; then ZM_LINK_PROBLEM="it is on the never-manage list"; return; fi
+  [[ -f $real ]] && return
+  if [[ ! -d $real ]]; then ZM_LINK_PROBLEM="it leads to neither a file nor a folder"; return; fi
+  while IFS= read -r -d '' type && IFS= read -r -d '' rel && IFS= read -r -d '' target; do
+    if zm_off_limits "$link/$rel"; then
+      ZM_LINK_PROBLEM="$link/$rel is on the never-manage list, so the folder can't be copied"
+      return
+    fi
+    case $type in
+      f | d) ;;
+      l)
+        # A relative link that leaves the folder would lead elsewhere from the copy.
+        if [[ $target != /* && $(realpath -ms -- "$real/$rel/../$target")/ != "$real"/* ]]; then
+          ZM_LINK_PROBLEM="$link/$rel is a relative link out of the folder"
+          return
+        fi
+        ;;
+      *) ZM_LINK_PROBLEM="$link/$rel is not a file, folder or link"; return ;;
+    esac
+  done < <(find "$real" -mindepth 1 -printf '%y\0%P\0%l\0' 2>/dev/null)
+}
+
+# The journal apply keeps. The first line is "# zanmarchy journal 1", then
 # "sha256  private|-  ~/destination" per file; the last line for a destination counts.
-# Plan only reads it. A missing journal means apply wrote nothing yet. Sets ZM_JOURNAL and
-# ZM_JOURNAL_PRIVATE, or returns 1 with the problem in ZM_JOURNAL_ERROR.
+# Other lines starting with # are notes; before each run's files is "# run <run> omarchy
+# <version> profile <profile>". The version in the first line goes up when a line's fields
+# change. A missing journal means apply wrote nothing yet. Sets ZM_JOURNAL and ZM_JOURNAL_PRIVATE, or returns 1 with the problem in ZM_JOURNAL_ERROR.
 ZM_JOURNAL_HEADER='# zanmarchy journal 1'
 zm_load_journal() {
   local file=${XDG_STATE_HOME:-$HOME/.local/state}/zanmarchy/journal hash flag dest header="" bad=0
@@ -71,12 +149,22 @@ zm_load_values() {
   done <"$file"
 }
 
+# Prints a source's content. "git:PATH" is a repository file, read from the git object the
+# manifest check saw, never from the disk: a file swapped for a link after that check could
+# leak a private one. Anything else is a machine override's path.
+zm_content() {
+  local file=${1#git:}
+  if [[ $1 != git:* ]]; then cat -- "$1"; return; fi
+  # Run in the file's own folder, so a submodule's file is read from the submodule.
+  git -C "$(dirname -- "$ZANMARCHY_REPO_DIR/$file")" cat-file blob "${ZM_BLOBS[$file]:-none}"
+}
+
 # zm_render SOURCE: sets ZM_RENDERED, or returns 1 with the missing names in ZM_MISSING.
 # One pass, so a value is kept as it is even if it holds @@name@@ itself.
 zm_render() {
   local rest name out='' re='@@([A-Za-z0-9_-]+)@@'
   ZM_RENDERED='' ZM_MISSING=''
-  IFS= read -r -d '' rest <"$1"
+  IFS= read -r -d '' rest < <(zm_content "$1")
   while [[ $rest =~ $re ]]; do
     name=${BASH_REMATCH[1]}
     out+=${rest%%"${BASH_REMATCH[0]}"*}
@@ -92,23 +180,47 @@ zm_render() {
   [[ -z $ZM_MISSING ]]
 }
 
-# True if the file holds a NUL byte, which a rendered file can't keep.
-zm_has_nul() { [[ $(tr -d '\0' <"$1" | wc -c) != "$(wc -c <"$1")" ]]; }
+# Prints what apply installs for a source: rendered, or as it is.
+zm_new_content() {
+  if [[ $2 == render ]]; then zm_render "$1" && printf '%s' "$ZM_RENDERED"; else zm_content "$1"; fi
+}
 
-zm_mode_of() { printf '%04o' "$((8#$(stat -c %a -- "$1")))"; }
+# True if the source holds a NUL byte, which a rendered file can't keep.
+zm_has_nul() { [[ $(zm_content "$1" | tr -d '\0' | wc -c) != "$(zm_content "$1" | wc -c)" ]]; }
+
+zm_mode_of() { printf '%04o' "$((8#$(stat -L -c %a -- "$1")))"; }
+
+# The hash of what stdin holds.
+zm_sha() { sha256sum | cut -d' ' -f1; }
+
+# zm_with_line FILE DEST: prints FILE with DEST's marked line added after its anchor.
+zm_with_line() {
+  local n
+  zm_mark "$2"
+  n=$(LC_ALL=C grep -anE -m1 -- "$ZM_ANCHOR_RE" "$1") || return 1
+  n=${n%%:*}
+  head -n "$n" -- "$1" || return 1
+  # An anchor that is the last line may lack its newline.
+  [[ $(head -n "$n" -- "$1" | wc -l) == "$n" ]] || echo
+  printf '%s\n' "$ZM_MARK_LINE" && tail -n "+$((n + 1))" -- "$1"
+}
+
+# Prints FILE without DEST's marked line: zm_without_line FILE DEST.
+zm_without_line() { zm_mark "$2"; grep -avF -- "$ZM_MARK" "$1"; }
 
 # zm_plan PROFILE: decides every file for that profile. Needs zm_load_never_list and
-# zm_read_manifests to have run without errors. Sets ZM_PLAN, one record per file:
-#   outcome class destination source mode method private skipped reason path
-# joined by ZM_SEP. outcome is create, update, unchanged or leave. private is 1 for a
-# rendered file or a machine override, whose content is never shown. skipped is 1 when
-# the file could not be put in place (a link, a missing value, something else there).
-# path is the file apply would read. ZM_LINE is the same record for the marked line.
+# zm_read_manifests to have run without errors. Sets ZM_PLAN, one record (zm_record) per
+# file. OUTCOME is create, update, unchanged or leave. PRIVATE is 1 for a rendered file or a
+# machine override, whose content is never shown. SKIPPED is 1 when the file could not be
+# put in place (a link, a missing value, something else there). PATH is the file apply
+# would read. ZM_LINE is the same record for the marked line. The files in ZM_FOLDER have
+# one record together, for the whole folder.
 zm_plan() {
   local p=$1 line idx target rank best i class source dest mode method profiles where
   local -a f
   local -A win=() winrank=()
-  ZM_PLAN=()
+  local -a unit=()
+  ZM_PLAN=() ZM_LINK_STATE=()
   zm_load_values
 
   # Which entry decides each file: a file entry beats a folder entry, a deeper folder
@@ -128,78 +240,136 @@ zm_plan() {
   for target in "${!win[@]}"; do
     IFS='|' read -r where class source dest mode method profiles <<<"${ZM_ENTRIES[${win[$target]}]}"
     [[ $source == */ ]] && source=$source${target#"$dest"}
-    zm_decide "$class" "$target" "$source" "$mode" "$method"
+    if [[ $target == "$ZM_FOLDER"/* ]]; then
+      unit+=("$target$ZM_SEP$source$ZM_SEP$mode$ZM_SEP$method")
+    else
+      zm_decide "$class" "$target" "$source" "$mode" "$method"
+    fi
   done
+  ((${#unit[@]})) && mapfile -t unit < <(printf '%s\n' "${unit[@]}" | LC_ALL=C sort)
+  zm_decide_folder "${unit[@]}"
   for i in "${!ZM_ENTRIES[@]}"; do
     IFS='|' read -r where class source dest mode method profiles <<<"${ZM_ENTRIES[i]}"
     [[ $class == never ]] || continue
     zm_entry_profiles "$profiles" | grep -qx "$p" || continue
-    ZM_PLAN+=("leave$ZM_SEP""never$ZM_SEP$dest$ZM_SEP-$ZM_SEP-$ZM_SEP-${ZM_SEP}0${ZM_SEP}0${ZM_SEP}never touched: Omarchy, a program or the user owns it$ZM_SEP")
+    zm_record leave never "$dest" - - - 0 0 "never touched: Omarchy, a program or the user owns it" ''
+    ZM_PLAN+=("$ZM_RECORD")
   done
   ((${#ZM_PLAN[@]})) && mapfile -t ZM_PLAN < <(printf '%s\n' "${ZM_PLAN[@]}" | LC_ALL=C sort -t "$ZM_SEP" -k3,3)
   zm_decide_line
+  zm_decide_editor_line
+  zm_decide_links
+}
+
+# The next three work on their caller's src, source, method and private. They return 1, with
+# the reason in ZM_WHY, when what they look at can't be used.
+#
+# zm_override DEST: the machine's own copy wins over the repository's, whole and as it is.
+# One that is a link, or below one, or not a file, is never read, and neither copy is used.
+zm_override() {
+  local override="~/.config/zanmarchy/override/${1#\~/}" path link
+  path=$(zm_home_path "$override")
+  link=$(zm_link_in "$override") || [[ -e $path ]] || return 0
+  private=1 source=$override
+  if [[ -n $link ]]; then
+    ZM_WHY="the machine override $override can't be used: $link is a link. Replace it with a plain file or remove it"
+    return 1
+  elif [[ ! -f $path || ! -r $path ]]; then
+    ZM_WHY="the machine override $override is not a plain file it can read. Replace it with one or remove it"
+    return 1
+  fi
+  src=$path method=copy
+}
+
+# The source can be read and, if it is a template, rendered (into ZM_RENDERED).
+zm_usable() {
+  if ! zm_content "$src" >/dev/null 2>&1; then
+    ZM_WHY="$source can't be read"
+  elif [[ $method == render ]] && zm_has_nul "$src"; then
+    ZM_WHY="$source holds a NUL byte, so it can't be rendered"
+  elif [[ $method == render ]] && ! zm_render "$src"; then
+    ZM_WHY="no value for $ZM_MISSING in ~/.config/zanmarchy/values"
+  else
+    return 0
+  fi
+  return 1
+}
+
+# zm_lua_ok DEST: the syntax of a Lua file. luac -p only reads; it runs nothing and writes
+# nothing. Hyprland uses Lua 5.5, so that version is tried first. Sets ZM_LUA_NOTE when
+# there is no luac.
+zm_lua_ok() {
+  local luac why
+  [[ $1 == *.lua ]] || return 0
+  if ! luac=$(command -v luac5.5 || command -v luac); then
+    ZM_LUA_NOTE="The Lua files were NOT checked for syntax errors: this PC has no luac."
+    return 0
+  fi
+  why=$(zm_new_content "$src" "$method" | "$luac" -p - 2>&1) && return
+  # The message quotes the line's text.
+  ((private)) && why="its content is private, so the error is not shown"
+  ZM_WHY="Lua syntax error: ${why//[[:cntrl:]]/ }" # a record is one line
+  return 1
+}
+
+# zm_in_the_way DEST: true, with the reason in ZM_BLOCKED, if something that is not a folder
+# is where a folder above DEST belongs.
+zm_in_the_way() {
+  local parent=${1%/*}
+  while [[ $parent != '~' && ! -e $(zm_home_path "$parent") ]]; do parent=${parent%/*}; done
+  [[ $parent != '~' && ! -d $(zm_home_path "$parent") ]] || return 1
+  ZM_BLOCKED="$parent is not a folder, and one belongs there. Move it away, then run zanmarchy apply again"
 }
 
 # zm_decide CLASS DEST SOURCE MODE METHOD: adds one record to ZM_PLAN.
 zm_decide() {
-  local class=$1 dest=$2 source=$3 mode=$4 method=$5 home link src private=0 now same
-  local outcome reason skipped=0 override
+  local class=$1 dest=$2 source=$3 mode=$4 method=$5 home src private=0 now same
+  local outcome reason skipped=0
   home=$(zm_home_path "$dest")
-  src=$ZANMARCHY_REPO_DIR/$source
+  src=git:$source
   # Rendered files, files apply journaled as private and, as a second guard (the manifest
   # check refuses them), anything in the private folder are never shown.
   [[ $method == render || ${ZM_JOURNAL_PRIVATE[$dest]:-} == private ]] && private=1
   [[ $dest == '~/.config/zanmarchy/'* ]] && private=1
 
-  zm_record() { ZM_PLAN+=("$1$ZM_SEP$class$ZM_SEP$dest$ZM_SEP$source$ZM_SEP$mode$ZM_SEP$method$ZM_SEP$private$ZM_SEP$skipped$ZM_SEP$2$ZM_SEP$src"); }
+  zm_decided() { # OUTCOME REASON
+    zm_record "$1" "$class" "$dest" "$source" "$mode" "$method" "$private" "$skipped" "$2" "$src"
+    ZM_PLAN+=("$ZM_RECORD")
+  }
 
-  if link=$(zm_link_in "$dest"); then
+  # Behind a link apply will replace, the reads below see what the copy will hold.
+  if zm_link_blocks "$dest" || zm_in_the_way "$dest"; then
     skipped=1
-    zm_record leave "$link is a link; apply never writes through one"
+    zm_decided leave "$ZM_BLOCKED"
     return
   fi
-  # The machine's own copy wins over the repository's, whole and as it is. One that is a
-  # link, or below one, or not a file, is never read, and neither copy is used.
-  override="~/.config/zanmarchy/override/${dest#\~/}"
-  if [[ -e $(zm_home_path "$override") || -L $(zm_home_path "$override") ]] || link=$(zm_link_in "$override"); then
-    if link=$(zm_link_in "$override") || [[ ! -f $(zm_home_path "$override") || ! -r $(zm_home_path "$override") ]]; then
-      private=1 skipped=1 source=$override
-      if [[ -n ${link:-} ]]; then
-        zm_record leave "the machine override $override can't be used: $link is a link. Replace it with a plain file or remove it"
-      else
-        zm_record leave "the machine override $override is not a plain file it can read. Replace it with one or remove it"
-      fi
-      return
-    fi
-    src=$(zm_home_path "$override") source=$override method=copy private=1
+  if ! zm_override "$dest"; then
+    skipped=1
+    zm_decided leave "$ZM_WHY"
+    return
   fi
 
   if [[ -e $home && ! -f $home ]]; then
     skipped=1
-    zm_record leave "something that is not a file is in its place"
+    zm_decided leave "something that is not a file is in its place"
     return
   fi
   if [[ -e $home && $class == seed ]]; then
-    zm_record leave "seeded once and already present"
+    zm_decided leave "seeded once and already present"
     return
   fi
   if [[ -e $home && ! -r $home ]]; then
     skipped=1
-    zm_record leave "it can't be read, so it is not compared"
+    zm_decided leave "it can't be read, so it is not compared"
     return
   fi
-  if [[ $method == render ]] && zm_has_nul "$src"; then
+  if ! zm_usable; then
     skipped=1
-    zm_record leave "$source holds a NUL byte, so it can't be rendered"
-    return
-  fi
-  if [[ $method == render ]] && ! zm_render "$src"; then
-    skipped=1
-    zm_record leave "no value for $ZM_MISSING in ~/.config/zanmarchy/values"
+    zm_decided leave "$ZM_WHY"
     return
   fi
   if [[ ! -e $home ]]; then
-    zm_record create ""
+    zm_decided create ""
     return
   fi
 
@@ -207,193 +377,245 @@ zm_decide() {
   if [[ $method == render ]]; then
     cmp -s -- "$home" <(printf '%s' "$ZM_RENDERED") && same=1 || same=0
   else
-    cmp -s -- "$home" "$src" && same=1 || same=0
+    cmp -s -- "$home" <(zm_content "$src") && same=1 || same=0
   fi
   now=$(zm_mode_of "$home")
   if ((same)) && [[ $now == "$mode" ]]; then
     if [[ -n ${ZM_JOURNAL[$dest]:-} ]]; then reason=''; else reason="same as Zanmarchy's; apply will adopt it"; fi
-    zm_record unchanged "$reason"
+    zm_decided unchanged "$reason"
   elif [[ -n ${ZM_JOURNAL[$dest]:-} ]]; then
     if [[ $(sha256sum -- "$home") == "${ZM_JOURNAL[$dest]} "* ]]; then
       reason=''
       [[ $now == "$mode" ]] || reason="mode $now -> $mode"
-      zm_record update "$reason"
+      zm_decided update "$reason"
     else
-      zm_record leave "edited by the user since apply wrote it"
+      zm_decided leave "edited by the user since apply wrote it"
     fi
   else
     skipped=1
     if ((private)); then
-      zm_record leave "edited by the user: apply didn't write it, so it is never replaced; move it first"
+      zm_decided leave "edited by the user: apply didn't write it, so it is never replaced; move it first"
     elif ((same)); then
-      zm_record leave "edited by the user: mode $now, Zanmarchy's is $mode"
+      zm_decided leave "edited by the user: mode $now, Zanmarchy's is $mode"
     else
-      zm_record leave "edited by the user: it differs from Zanmarchy's and apply didn't write it"
+      zm_decided leave "edited by the user: it differs from Zanmarchy's and apply didn't write it"
     fi
   fi
 }
 
-# The marked line in hyprland.lua. It comes last: only when the module it loads and every
-# other Lua file apply installs will be in place. Sets ZM_LINE.
-zm_decide_line() {
-  local home link r outcome reason='' held='' init='' i
-  local -a f
-  home=$(zm_home_path "$ZM_HYPR_DEST")
-  for r in "${ZM_PLAN[@]}"; do
-    IFS=$ZM_SEP read -r -a f <<<"$r"
-    [[ ${f[2]} == *.lua && ${f[1]} != never ]] || continue
-    [[ ${f[2]} == "$ZM_INIT_DEST" && ${f[7]} == 0 ]] && init=1
-    [[ ${f[7]} == 1 && -z $held ]] && held=${f[2]}
-  done
+# Prints how to start over with the folder: one command, on a line of its own, for a name that
+# is still free, and with -T, which never moves into a folder. Never one that moves something
+# in ~/dotfiles. In a record, which is one line, zm_one_line joins the two.
+zm_one_line() { printf '%s' "${1//$'\n'  / }"; }
+zm_start_over() {
+  local name='~/zanmarchy-hypr-old' n=1 command=zanmarchy link
+  if link=$(zm_link_in "$ZM_FOLDER"); then printf '%s' "put a real folder in the place of the link $link first"; return; fi
+  while [[ -e $(zm_home_path "$name") || -L $(zm_home_path "$name") ]]; do n=$((n + 1)) name="~/zanmarchy-hypr-old-$n"; done
+  command -v zanmarchy >/dev/null || printf -v command %q "${here:-.}/zanmarchy"
+  command+=" apply"
+  [[ ${ZM_PLAN_PROFILE_SOURCE:-} != given ]] || command+=" --profile $ZM_PLAN_PROFILE"
+  printf 'run this (until it has finished, a login may show a Lua error and miss settings):\n  %s' "mv -T $ZM_FOLDER $name && $command"
+}
 
-  if link=$(zm_link_in "$ZM_HYPR_DEST"); then
-    outcome=leave reason="$link is a link; apply never writes through one"
-  elif [[ ! -f $home ]]; then
-    outcome=leave reason="hyprland.lua is missing"
-  elif grep -qF -- "$ZM_HYPR_MARKER" "$home"; then
-    outcome=unchanged reason="the marked line is there"
-    if [[ -n $held ]]; then
-      # The line already loads these files: none changes until all can.
-      for i in "${!ZM_PLAN[@]}"; do
-        IFS=$ZM_SEP read -r -a f <<<"${ZM_PLAN[i]}"
-        [[ ${f[2]} == *.lua && (${f[0]} == create || ${f[0]} == update) ]] || continue
-        f[0]=leave f[8]="held: the marked line loads it, and $held can't be put in place"
-        ZM_PLAN[i]=$(IFS=$ZM_SEP; printf '%s' "${f[*]}")
-      done
+# zm_decide_folder [DEST SOURCE MODE METHOD, joined by ZM_SEP]...: decides about ZM_FOLDER as
+# one unit. It is swapped whole, or left alone whole. Adds one record to ZM_PLAN and sets:
+#   ZM_FOLDER_OUTCOME, _REASON   that record's, or nothing if no file goes there
+#   ZM_FOLDER_OLD, _NEW what it holds, and will hold (zm_folder_list); _NEW only when usable
+#   ZM_FOLDER_FILES     what to write: source, method, mode and path in the folder
+#   ZM_FOLDER_PRIVATE   the paths among them with private content, a line each
+#   ZM_FOLDER_DIFFS     what is not as apply wrote it, if so
+#   ZM_FOLDER_GONE      the files among those that are missing
+zm_decide_folder() {
+  local r dest source mode method src private rel hash home outcome=leave reason='' wait='' new='' flag=0 unread=''
+  local journal=${ZM_JOURNAL[$ZM_FOLDER]:-}
+  local -A dirs=()
+  ZM_FOLDER_OUTCOME='' ZM_FOLDER_REASON='' ZM_FOLDER_OLD='' ZM_FOLDER_NEW='' ZM_FOLDER_FILES=() ZM_FOLDER_PRIVATE=''
+  ZM_FOLDER_DIFFS='' ZM_FOLDER_GONE='' ZM_LUA_NOTE=''
+  (($#)) || return 0
+  [[ ${ZM_JOURNAL_PRIVATE[$ZM_FOLDER]:-} == private ]] && flag=1
+  for r in "$@"; do
+    IFS=$ZM_SEP read -r dest source mode method <<<"$r"
+    rel=${dest#"$ZM_FOLDER"/} src=git:$source private=0
+    [[ $method == render ]] && private=1
+    if ! zm_override "$dest" || ! zm_usable || ! zm_lua_ok "$dest"; then
+      wait+="${wait:+; }$dest: $ZM_WHY"
+      ((private)) && flag=1
+      continue
     fi
-  elif ! grep -qE '^[[:space:]]*require\("default\.hypr\.omarchy"\)' "$home"; then
-    outcome=leave reason="no $ZM_HYPR_ANCHOR line to put it after"
-  elif [[ -n $held ]]; then
-    outcome=leave reason="$held can't be put in place, and the line comes last"
-  elif [[ -z $init ]]; then
-    outcome=leave reason="nothing installs the module it loads ($ZM_INIT_DEST)"
+    ((private)) && flag=1 ZM_FOLDER_PRIVATE+=$rel$'\n'
+    ZM_FOLDER_FILES+=("$src$ZM_SEP$method$ZM_SEP$mode$ZM_SEP$rel")
+    hash=$(zm_new_content "$src" "$method" | zm_sha)
+    printf -v mode %o "$((8#$mode))" # as find prints it
+    new+=$hash$'\t'$mode$'\t'$rel$'\n'
+    while [[ $rel == */* ]]; do rel=${rel%/*}; dirs[$rel]=1; done
+  done
+  for rel in "${!dirs[@]}"; do new+=d$'\t'755$'\t'$rel$'\n'; done
+  new=$(LC_ALL=C sort <<<"${new%$'\n'}")
+
+  home=$(zm_home_path "$ZM_FOLDER")
+  if [[ -d $home ]]; then
+    ZM_FOLDER_OLD=$(zm_folder_list "$home") || unread=1
+    # While a source can't be used, $new lacks that file, and the folder may too.
+    if [[ -z $unread && ($ZM_FOLDER_OLD != "$new" || -n $wait) && $(zm_sha <<<"$ZM_FOLDER_OLD") != "$journal" ]]; then
+      zm_folder_compare "$new"
+    fi
+  fi
+  [[ -n $wait ]] || ZM_FOLDER_NEW=$new
+  if zm_link_blocks "$ZM_FOLDER" || zm_in_the_way "$ZM_FOLDER"; then
+    reason=$ZM_BLOCKED
+  elif [[ -n $wait ]]; then
+    reason="the whole folder waits. $wait"
+    [[ -z $journal || -z $ZM_FOLDER_DIFFS ]] || reason+=". It is also not as apply wrote it: $ZM_FOLDER_DIFFS"
+  elif [[ $new$'\n' != *$'\tinit.lua\n'* ]]; then
+    reason="the whole folder waits: this profile has no init.lua"
+  elif [[ ! -e $home ]]; then
+    outcome=create
+  elif [[ ! -d $home ]]; then
+    reason="something that is not a folder is in its place"
+  elif [[ -n $unread ]]; then
+    reason="it holds something that can't be read, or has a control character in its name"
+  elif [[ -n $ZM_FOLDER_DIFFS ]]; then
+    if [[ -n $journal ]]; then reason="not as apply wrote it"; else reason="apply didn't write it, and it differs"; fi
+    reason+=": $ZM_FOLDER_DIFFS. Your own settings belong in ~/.config/zanmarchy/hypr.lua. To get Zanmarchy's files, $(zm_start_over)"
+  elif [[ $ZM_FOLDER_OLD == "$new" ]]; then
+    outcome=unchanged
+    [[ -n $journal ]] || reason="same as Zanmarchy's; apply will adopt it"
+  else
+    outcome=update
+  fi
+  ZM_FOLDER_OUTCOME=$outcome ZM_FOLDER_REASON=$reason
+  zm_record "$outcome" own "$ZM_FOLDER" - - - "$flag" "$([[ $outcome == leave ]] && echo 1 || echo 0)" "$(zm_one_line "$reason")" "$home"
+  ZM_PLAN+=("$ZM_RECORD")
+}
+
+# zm_folder_compare NEW: names what differs, in ZM_FOLDER_DIFFS and ZM_FOLDER_GONE. It
+# compares with the set the journal's hash is of or, if no backup has that one, with the
+# closest set of an earlier run. A folder apply never wrote is compared with NEW, and
+# nothing counts as gone from it, nor from one that is a whole set of any earlier run.
+zm_folder_compare() {
+  local file n best='' known='' hash mode path sum present whole='' exact=''
+  local -A was=() is=()
+  if [[ -n ${ZM_JOURNAL[$ZM_FOLDER]:-} ]]; then
+    present=$(zm_sha <<<"$ZM_FOLDER_OLD")
+    for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/zanmarchy/backups/*/folder.new; do
+      [[ -f $file ]] || continue
+      sum=$(zm_sha <"$file")
+      [[ $sum != "$present" ]] || whole=1
+      [[ -z $exact ]] || continue
+      if [[ $sum == "${ZM_JOURNAL[$ZM_FOLDER]}" ]]; then known=$(<"$file") exact=1; continue; fi
+      n=$(LC_ALL=C comm -3 -- "$file" - <<<"$ZM_FOLDER_OLD" | wc -l)
+      [[ -n $best ]] && ((n > best)) && continue
+      best=$n known=$(<"$file")
+    done
+  fi
+  while IFS=$'\t' read -r hash mode path; do [[ -z $path ]] || was[$path]="$hash $mode"; done <<<"${known:-$1}"
+  while IFS=$'\t' read -r hash mode path; do [[ -z $path ]] || is[$path]="$hash $mode"; done <<<"$ZM_FOLDER_OLD"
+  while IFS= read -r path; do
+    if [[ -z ${is[$path]:-} ]]; then
+      n=missing
+      [[ -z $known || -n $whole ]] || ZM_FOLDER_GONE+="${ZM_FOLDER_GONE:+, }$ZM_FOLDER/$path"
+    elif [[ -z ${was[$path]:-} ]]; then
+      n=added
+    elif [[ ${is[$path]} != "${was[$path]}" ]]; then
+      n=edited
+    else
+      continue
+    fi
+    ZM_FOLDER_DIFFS+="${ZM_FOLDER_DIFFS:+, }$path ($n)"
+  done < <(printf '%s\n' "${!was[@]}" "${!is[@]}" | LC_ALL=C sort -u | grep .)
+  [[ -n $ZM_FOLDER_DIFFS ]] || ZM_FOLDER_DIFFS="it is another version than the one apply wrote last"
+}
+
+# The marked line in hyprland.lua. It comes last, once the folder it loads is whole and
+# Zanmarchy's. If it is there but init.lua isn't, it comes out. A line counts as there when
+# it loads the folder, also without the mark (zm_loads_folder). Sets ZM_LINE, and
+# ZM_FOLDER_STOP to why apply can't run at all: the line loads something that is missing,
+# and apply can neither bring that back nor take the line out.
+zm_decide_line() {
+  local home init outcome=leave reason='' loads='' marked='' link
+  ZM_FOLDER_STOP=''
+  home=$(zm_home_path "$ZM_HYPR_DEST") init=$(zm_home_path "$ZM_INIT_DEST")
+  zm_mark "$ZM_HYPR_DEST"
+  if [[ -f $home ]]; then
+    zm_loads_folder "$home" && loads=1
+    grep -aqF -- "$ZM_MARK" "$home" && marked=1
+  fi
+  if [[ -n $loads && $ZM_FOLDER_OUTCOME != create && ! (-f $init && -r $init) ]]; then
+    if zm_link_blocks "$ZM_HYPR_DEST"; then
+      # Here there is something to do.
+      reason=${ZM_BLOCKED%; nothing for you to do.}
+    elif zm_loads_folder <(zm_without_line "$home" "$ZM_HYPR_DEST"); then
+      reason="it doesn't end in '$ZM_MARK'"
+    else
+      outcome=remove reason="it loads $ZM_INIT_DEST, which is missing"
+    fi
+    [[ $outcome == remove ]] ||
+      ZM_FOLDER_STOP="$ZM_INIT_DEST is missing, and a line in $ZM_HYPR_DEST loads that folder. Apply can't take the line out: $reason. Take out the line that names hypr.zanmarchy yourself, then run zanmarchy apply again"
+  elif [[ -n $loads && -n $ZM_FOLDER_GONE ]]; then
+    ZM_FOLDER_STOP="$ZM_FOLDER_GONE: missing, and hyprland.lua loads that folder. Put it back (a file that a newer version dropped needn't be)"
+    # Starting over only helps when apply has a whole new folder to install, and may do so.
+    if link=$(zm_link_in "$ZM_FOLDER") && zm_guarded_link "$link"; then :
+    elif [[ -n $ZM_FOLDER_NEW ]]; then ZM_FOLDER_STOP+=". Or start over: $(zm_start_over)"; else ZM_FOLDER_STOP+=". $ZM_FOLDER_REASON"; fi
+  elif zm_link_blocks "$ZM_HYPR_DEST"; then
+    reason=$ZM_BLOCKED
+  elif [[ ! -f $home ]]; then
+    reason="hyprland.lua is missing"
+  elif [[ -n $loads ]]; then
+    outcome=unchanged reason="the marked line is there"
+    [[ -n $marked ]] || reason="a line without apply's mark loads the folder already"
+  elif [[ -n $marked ]]; then
+    outcome=unchanged reason="the marked line is there, but commented out, so it stays out"
+  elif ! LC_ALL=C grep -aqE -- "$ZM_ANCHOR_RE" "$home"; then
+    reason="no $ZM_ANCHOR line to put it after"
+  elif [[ -z $ZM_FOLDER_OUTCOME ]]; then
+    reason="nothing installs the module it loads ($ZM_INIT_DEST)"
+  elif [[ $ZM_FOLDER_OUTCOME == leave ]]; then
+    reason="$ZM_FOLDER can't be put in place, and the line comes last"
   else
     outcome=create
   fi
-  ZM_LINE="$outcome${ZM_SEP}line$ZM_SEP$ZM_HYPR_DEST$ZM_SEP-$ZM_SEP-$ZM_SEP-${ZM_SEP}0${ZM_SEP}0$ZM_SEP$reason$ZM_SEP$home"
+  [[ -z $ZM_FOLDER_STOP ]] || reason="apply stops here: $(zm_one_line "$ZM_FOLDER_STOP")"
+  zm_record "$outcome" line "$ZM_HYPR_DEST" - - - 0 0 "$reason" "$home"
+  ZM_LINE=$ZM_RECORD
 }
 
-# zm_plan_diff RECORD: the diff for a record, or nothing. Never for private content, and
-# never for a file apply leaves alone without having compared it.
-zm_plan_diff() {
-  local -a f
-  local home now
-  IFS=$ZM_SEP read -r -a f <<<"$1"
-  home=$(zm_home_path "${f[2]}")
-  if [[ ${f[1]} == line ]]; then
-    [[ ${f[0]} == create ]] || return 0
-    diff -u --label "${f[2]}" --label "${f[2]}" -- "$home" <(awk -v line="$ZM_HYPR_LINE" \
-      '{ print } !done && /^[[:space:]]*require\("default\.hypr\.omarchy"\)/ { print line; done = 1 }' "$home")
-    return 0
-  fi
-  [[ ${f[6]} == 0 ]] || return 0
-  case ${f[0]} in
-    create) diff -u --label /dev/null --label "${f[2]}" -- /dev/null "${f[9]}" ;;
-    update | leave)
-      [[ ${f[0]} == update || ${f[8]} == "edited by the user"* ]] || return 0
-      diff -u --label "${f[2]}" --label "${f[3]}" -- "$home" "${f[9]}"
-      now=$(zm_mode_of "$home")
-      [[ $now == "${f[4]}" ]] || printf 'mode %s -> %s\n' "$now" "${f[4]}"
-      ;;
-  esac
-  return 0
-}
-
-# zm_plan_command JSON ARGS...: the `plan` subcommand. Returns 2 with ZM_USAGE set for a
-# usage error, before printing anything.
-zm_plan_command() {
-  local json=$1 profile='' repo r outcome n_create=0 n_update=0 n_unchanged=0 n_leave=0
-  local -a f errors=()
-  shift
-  while (($#)); do
-    case $1 in
-      --profile) profile=${2:-}; shift 2 || { ZM_USAGE="--profile needs a value"; return 2; } ;;
-      --profile=*) profile=${1#*=}; shift ;;
-      *) ZM_USAGE="plan takes only --profile"; return 2 ;;
-    esac
-  done
-  # Without --profile, zm_detect_profile (lib/zanmarchy/profile.sh) decides, after the
-  # checks below, which read nothing in HOME.
-  local profile_source=given
-  if [[ -z $profile ]]; then
-    profile_source=detected
-  elif [[ ! $profile =~ ^(laptop|desktop|headless)$ ]]; then
-    ZM_USAGE="--profile is laptop, desktop or headless"
-    return 2
-  fi
-
-  if ! repo=$(zm_find_repo "$here"); then
-    errors+=("repository|no checkout found; set ZANMARCHY_REPO to the repository folder")
-  elif ! zm_load_never_list "$repo"; then
-    errors+=("never-manage|config/apply.d/never-manage.list is missing, unreadable or empty")
-  else
-    zm_read_manifests "$repo"
-    for r in "${ZM_ERRORS[@]}"; do errors+=("manifest|$r"); done
-  fi
-  if ((${#errors[@]} == 0)) && [[ $profile_source == detected ]]; then
-    profile=$(zm_detect_profile 2>/dev/null)
-    [[ $profile =~ ^(laptop|desktop|headless)$ ]] ||
-      errors+=("profile|$ZM_PROFILE_ERROR; or give --profile laptop, desktop or headless")
-  fi
-  declare -gA ZM_JOURNAL=() ZM_JOURNAL_PRIVATE=() ZM_VALUES=()
-  if ((${#errors[@]} == 0)) && ! zm_load_journal; then errors+=("journal|$ZM_JOURNAL_ERROR"); fi
-  if ((${#errors[@]})); then
-    if ((json)); then zm_envelope plan false null "${errors[@]}"; else
-      for r in "${errors[@]}"; do echo "zanmarchy plan: ${r#*|}"; done
-      echo "Nothing was planned."
-    fi
-    return 1
-  fi
-
-  ZANMARCHY_REPO_DIR=$repo
-  zm_plan "$profile"
-
+# The marked line in ~/.bashrc, which loads editor.bash. Sets ZM_EDITOR_LINE.
+zm_decide_editor_line() {
+  local home r outcome=leave reason='' editor='' class dest skipped _
+  home=$(zm_home_path "$ZM_BASH_DEST")
+  zm_mark "$ZM_BASH_DEST"
   for r in "${ZM_PLAN[@]}"; do
-    case ${r%%"$ZM_SEP"*} in
-      create) n_create=$((n_create + 1)) ;; update) n_update=$((n_update + 1)) ;;
-      unchanged) n_unchanged=$((n_unchanged + 1)) ;; leave) n_leave=$((n_leave + 1)) ;;
-    esac
+    IFS=$ZM_SEP read -r _ class dest _ _ _ _ skipped _ <<<"$r"
+    [[ $dest == "$ZM_EDITOR_DEST" && $class != never && $skipped == 0 ]] && editor=1
   done
-
-  if ((json)); then
-    local list='' sep='' data
-    for r in "${ZM_PLAN[@]}"; do list+="$sep$(zm_plan_json "$r")"; sep=,; done
-    data="{\"profile\":\"$profile\",\"profile_source\":\"$profile_source\",\"files\":[$list],\"line\":$(zm_plan_json "$ZM_LINE")"
-    data+=",\"summary\":{\"create\":$n_create,\"update\":$n_update,\"unchanged\":$n_unchanged,\"leave\":$n_leave}}"
-    zm_envelope plan true "$data"
-    return 0
+  if zm_link_blocks "$ZM_BASH_DEST"; then
+    reason=$ZM_BLOCKED
+  elif [[ ! -f $home ]]; then
+    reason=".bashrc is missing"
+  elif grep -qF -- "$ZM_MARK" "$home"; then
+    outcome=unchanged reason="the marked line is there"
+  elif ! LC_ALL=C grep -aqE -- "$ZM_ANCHOR_RE" "$home"; then
+    reason="no $ZM_ANCHOR line to put it after"
+  elif [[ -z $editor ]]; then
+    reason="the file it loads won't be in place ($ZM_EDITOR_DEST)"
+  else
+    outcome=create
   fi
-
-  echo "zanmarchy plan, profile $profile ($profile_source). This changes nothing; zanmarchy apply would do this:"
-  for r in "${ZM_PLAN[@]}" "$ZM_LINE"; do
-    IFS=$ZM_SEP read -r -a f <<<"$r"
-    echo
-    outcome=${f[0]}
-    [[ $outcome == leave ]] && outcome="left alone"
-    if [[ ${f[1]} == line ]]; then
-      printf '%-10s %s: the line %s\n' "$outcome" "${f[2]}" "$ZM_HYPR_LINE"
-    elif [[ ${f[1]} == never ]]; then
-      printf '%-10s %s\n' "$outcome" "${f[2]}"
-    else
-      printf '%-10s %s  (%s, %s, from %s)\n' "$outcome" "${f[2]}" "${f[1]}" "${f[4]}" "${f[3]}"
-    fi
-    [[ -n ${f[8]} ]] && printf '           %s\n' "${f[8]}"
-    [[ ${f[6]} == 1 && ${f[0]} != leave ]] && printf '           holds private values, so what changes is not shown\n'
-    zm_plan_diff "$r"
-  done
-  echo
-  echo "$n_create to create, $n_update to update, $n_unchanged unchanged, $n_leave left alone."
-  return 0
+  zm_record "$outcome" line "$ZM_BASH_DEST" - - - 0 0 "$reason" "$home"
+  ZM_EDITOR_LINE=$ZM_RECORD
 }
 
-zm_plan_json() {
-  local -a f
-  local diff
-  IFS=$ZM_SEP read -r -a f <<<"$1"
-  diff=$(zm_plan_diff "$1")
-  printf '{"destination":%s,"class":"%s","source":%s,"mode":%s,"method":%s,"outcome":"%s","reason":%s,"private":%s,"diff":%s}' \
-    "$(zm_json_str "${f[2]}")" "${f[1]}" "$( [[ ${f[3]} == - ]] && echo null || zm_json_str "${f[3]}")" \
-    "$( [[ ${f[4]} == - ]] && echo null || echo "\"${f[4]}\"")" "$( [[ ${f[5]} == - ]] && echo null || echo "\"${f[5]}\"")" \
-    "${f[0]}" "$(zm_json_str "${f[8]}")" "$( ((f[6])) && echo true || echo false)" \
-    "$( [[ -n $diff ]] && zm_json_str "$diff" || echo null)"
+# From the final decisions: ZM_LINKS, the links to replace because a file behind them is
+# written or adopted.
+zm_decide_links() {
+  local r link outcome class dest _
+  local -A seen=()
+  ZM_LINKS=()
+  for r in "${ZM_PLAN[@]}" "$ZM_LINE" "$ZM_EDITOR_LINE"; do
+    IFS=$ZM_SEP read -r outcome class dest _ <<<"$r"
+    [[ $outcome == leave || ($outcome == unchanged && $class == line) ]] && continue
+    link=$(zm_link_in "$dest") || continue
+    [[ -n ${seen[$link]:-} ]] || ZM_LINKS+=("$link")
+    seen[$link]=1
+  done
 }

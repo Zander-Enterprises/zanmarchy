@@ -17,8 +17,8 @@ status (present, missing or excluded) and reason.
 
 ## Editor
 
-When #33 writes files, add this line once immediately after Omarchy's
-`rc` source line in `~/.bashrc`. Leave a missing anchor alone.
+`zanmarchy apply` adds this line once, immediately after Omarchy's
+`rc` source line in `~/.bashrc`. It leaves a missing anchor alone.
 [`docs/apply.md`](../docs/apply.md#who-owns-a-file) has the full rule.
 
 ```bash

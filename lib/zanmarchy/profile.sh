@@ -3,6 +3,8 @@ zm_probe() {
   type -P "$1" >/dev/null && "$1" >/dev/null 2>&1
 }
 
+# zm_resolve_profile [touchpad]: sets ZM_PROFILE and ZM_REASONS. Only `touchpad` looks for one:
+# Omarchy's tool asks Hyprland, which can hang, and the answer never decides the profile.
 zm_resolve_profile() {
   local sys=${ZANMARCHY_SYSFS:-/sys} share=${ZANMARCHY_SESSION_DIR:-/usr/share}
   local battery=no touchpad=no display=no connector=no gpu='' path name vendor
@@ -21,7 +23,9 @@ zm_resolve_profile() {
     done
   fi
 
-  if OMARCHY_INPUT_CLASS_PATH="$sys/class/input" zm_probe omarchy-hw-touchpad; then
+  if [[ ${1:-} != touchpad ]]; then
+    touchpad='not checked'
+  elif OMARCHY_INPUT_CLASS_PATH="$sys/class/input" zm_probe omarchy-hw-touchpad; then
     touchpad=yes
   else
     for path in "$sys"/class/input/{input*/name,event*/device/name}; do
@@ -78,7 +82,7 @@ zm_detect_profile() {
 
 zm_profile() {
   local reason list='' message=$ZM_PROFILE_ERROR
-  if ! zm_resolve_profile; then
+  if ! zm_resolve_profile touchpad; then
     if (($1)); then zm_envelope profile false null "profile|$message"
     else echo "zanmarchy: $message" >&2
     fi

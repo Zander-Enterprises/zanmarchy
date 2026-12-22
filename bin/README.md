@@ -1,7 +1,7 @@
 # bin
 
-`zanmarchy`, the command. Written so far: `doctor`. Still to come: `plan`, `apply`,
-`verify`, `rollback`, `apps`, `update`, `models`, `storage`. Its shared functions are in
+`zanmarchy`, the command; `zanmarchy help` lists what is written. Still to come:
+`verify`, `rollback`, `update`, `storage`. Its shared functions are in
 `lib/zanmarchy/`, its tests in `tests/apply`, and its JSON output and install location
 in `docs/apply.md`.
 

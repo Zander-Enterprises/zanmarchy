@@ -34,9 +34,10 @@ checkout, so moving or deleting the checkout can't break a login. Private values
 
 `maintenance/install` works on its own on any Omarchy PC.
 
-**Nothing else installs from here yet.** PCs still run from `~/dotfiles`, which
+**No PC is switched over yet.** `zanmarchy apply` is written but has run only in tests on a
+fake home folder. PCs still run from `~/dotfiles`, which
 `login-guard` protects. `config/`, `apps/`, `agents/` and `bin/` were imported from
-dotfiles at `a6be923` (2026-12-15). Until `zanmarchy apply` exists and a PC is
+dotfiles at `a6be923` (2026-12-15). Until a PC is
 switched over, change dotfiles there, not here. The old installers are kept in
 `os/omarchy/legacy-install.sh` and `agents/install-claude-sessions.sh` for
 reference and refuse to run.

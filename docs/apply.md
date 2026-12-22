@@ -1,8 +1,8 @@
 # How `zanmarchy apply` decides what goes where
 
-`zanmarchy apply` will install this repository onto a PC as real files. This page
-defines the manifest it reads, who owns each file, and what it must never touch.
-Only [`doctor` and `plan`](#the-zanmarchy-command) are written so far.
+`zanmarchy apply` installs this repository onto a PC as real files. This page
+defines the manifest it reads, who owns each file, what it must never touch, and
+[how it writes](#apply). `verify` and `rollback` (#42) are not written yet.
 Omarchy facts were read from 4.6.1.
 
 ## Manifest
@@ -48,7 +48,7 @@ error, never an empty folder.
 `~`, the file itself included. If any part is a link, even one that leads nowhere, apply
 skips that file, says so and carries on. A dangling link is not "missing" to `seed`. On a
 PC that still runs from the dotfiles, `~/.config/hypr` leads into that checkout, so
-nothing in it is written until #33 settles how a linked folder becomes a real one.
+nothing in it is written until that is [a real folder](#links-into-dotfiles) (#46).
 
 ## The `zanmarchy` command
 
@@ -59,6 +59,7 @@ the user and refuses to run as root, so it never uses sudo.
 |---|---|
 | `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, and every manifest checked against the rules above. No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
+| `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
 | `help` | This list. `--help` after any subcommand shows it too. With `--json`, `data` holds `commands` and the `usage` text. Any other subcommand prints the list on stderr and exits 2 |
 
 Exit codes: `0` ok, `1` something failed, `2` usage.
@@ -93,18 +94,21 @@ there. Every subcommand uses this envelope; a later Rust rewrite must keep it.
 ### `plan`
 
 `plan` reads; it writes nothing, not even a temporary file or the state folder. The
-decisions are in `lib/zanmarchy/engine.sh`, which `apply` (#33) uses too, so what is
-shown and what is done come from the same code. Without `--profile`, `plan` uses
-`zm_detect_profile` from `lib/zanmarchy/profile.sh`, the same detection as `zanmarchy
-profile`; a bad `~/.config/zanmarchy/profile` stops it with an error. Detection runs only after the never-manage list and
-the manifests pass, and the output says whether the profile was given or detected. Any
-manifest error, including a destination on the never-manage list or in
-`~/.config/zanmarchy/` (below), stops it before a file in HOME is read.
+decisions are in `lib/zanmarchy/engine.sh`, which `apply` uses too, so what `plan.sh`
+shows and what `apply.sh` does come from the same code. A source's content is read from
+git's own copy, never from the disk, so a file swapped for a link can't be followed.
+Without `--profile`, the profile is detected as `zanmarchy profile` does, and the output
+says so; a bad `~/.config/zanmarchy/profile` stops it with an error. Any manifest error,
+including a destination on the never-manage list or in `~/.config/zanmarchy/` (below),
+stops it before a file in HOME is read.
+
+Detecting the profile in `plan` and `apply` never asks the running Hyprland, so a frozen one
+can't make them wait. Only `zanmarchy profile` asks it, because it also shows whether there is a
+touchpad: Omarchy's `omarchy-hw-touchpad` reads the devices with `hyprctl devices -j`. That
+answer never decides the profile; the battery tells a laptop from a desktop.
 
 **The private folder.** No entry may install into `~/.config/zanmarchy/`, so the
-values file and `override/` can never be compared or shown. There is no exception:
-the module the marked line loads lives in `~/.config/hypr/zanmarchy/`
-([below](#where-shared-hyprland-settings-live)).
+values file and `override/` can never be compared or shown.
 
 For each file, after the overlap rules pick its entry and a machine override in
 `~/.config/zanmarchy/override/<path below ~>` replaces the source, there is one outcome:
@@ -114,7 +118,7 @@ For each file, after the overlap rules pick its entry and a machine override in
 | `create` | Nothing is there |
 | `update` | An `own` file that is still what apply last wrote, by the journal's hash, and differs in content or mode |
 | `unchanged` | An `own` file with the same content and mode. If apply didn't write it, apply adopts it |
-| `leave` (left alone) | Seeded once and already present; a `never` entry; edited by the user (since apply wrote it, or never written by apply and different); a link on the way; something that is not a file in its place; a missing `render` value |
+| `leave` (left alone) | Seeded once and already present; a `never` entry; edited by the user (since apply wrote it, or never written by apply and different); a link on the way; something that is not a file in its place, or not a folder where one above it belongs (the reason names it); a missing `render` value |
 
 Each `create` and `update` shows a unified diff, and so does an `own` file the user
 edited, so the owner sees what they would give up. A mode change is a `mode 0644 ->
@@ -129,28 +133,221 @@ readable file is never read. The file is left alone, with a reason naming the ov
 and the repository's copy is not used in its place.
 
 **Links.** A destination that is, or sits below, a link is `leave` with the reason
-naming the link, such as `~/.config/hypr is a link; apply never writes through one`.
-`plan` never looks behind it. How such a folder becomes a real one is #33's.
+naming the link, such as `~/.config/hypr is a link; apply never writes through one`. For
+that one it adds why [it stays a link until #46](#links-into-dotfiles).
+`plan` never looks behind it, except with `--replace-links` at a link that `apply` would
+[replace with a real copy](#links-into-dotfiles).
 
 **The journal.** `plan` reads `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/journal`.
-Its first line is `# zanmarchy journal 1`; the version goes up when #33 adds fields.
-Each other line is `sha256  private|-  ~/destination`, the last one for a destination
-counting; `private` means the content is never shown. Apply (#33) writes it; until then
-it doesn't exist, and no file counts as written by apply. A journal that is not a plain
-file, can't be read, has another first line or has lines plan doesn't understand stops
-the run with an error.
+It has a hash for each file apply wrote, and a line for each run with the Omarchy version;
+`zm_load_journal` in `lib/zanmarchy/engine.sh` describes the format. Only `apply` and its undo
+script write it. A journal plan can't read or doesn't understand stops the run with an error.
 
-**The marked line** is reported on its own, as `create` (with its diff), `unchanged` or
-`leave` with the reason, following the rules [below](#who-owns-a-file). "The files it
-loads" are read as the module `~/.config/hypr/zanmarchy/init.lua` (where Omarchy's bootstrap
-finds `hypr.zanmarchy.init`) and every other `own` or `seed` file ending in `.lua`. The line
-is shown as a change only when the module is installed and none of those is skipped.
-When the line is already there and one is skipped, the other Lua files are `leave`, held.
+**`~/.config/hypr/zanmarchy/`** is one entry in the list, not one per file: the folder is
+[swapped whole or left alone whole](#the-hyprland-folder). Its `source`, `mode` and `method`
+are `null`. Its diff has every file that differs, unless one of them is private.
+
+**The marked line** is reported on its own, as `create` or `remove` (with its diff),
+`unchanged` or `leave` with the reason, following the rules [below](#who-owns-a-file).
 
 `plan --json`'s `data`: `profile`; `profile_source`, `given` or `detected`; `files`, each with `destination`, `class`, `source`
 (`null` for `never`), `mode`, `method`, `outcome`, `reason`, `private` and `diff` (a
-string, or `null`); `line`, the same shape with class `line`; and `summary`, the counts
-`create`, `update`, `unchanged` and `leave` for `files`.
+string, or `null`); `line` and `editor_line`, the same shape with class `line`, for
+`hyprland.lua` and `~/.bashrc`; `links`, the links `--replace-links` would replace; and
+`summary`, the counts `create`, `update`, `unchanged` and `leave` for `files`. The diff for
+`~/.bashrc` shows only the new line, because people keep tokens in that file.
+
+### `apply`
+
+Run `plan` first, with the same options. `apply` decides again from what is there now, so
+an edit made since `plan` is seen, and kept.
+
+**It refuses to run**, and changes no file it manages, when:
+
+- it runs as root, or HOME isn't the plain folder the user database gives this user;
+- the state folder isn't below HOME, is behind a link or is on the never-manage list;
+- another apply is running;
+- the never-manage list, a manifest, the profile or the journal has an error;
+- an undo was cut short (below);
+- the marked line loads something that is missing, and neither can be mended
+  ([the table](#the-hyprland-folder));
+- a file it is about to change was changed while it ran.
+
+**The order.** Each step is on the disk before the next one starts:
+
+1. A run that was cut short is closed: what landed is journaled, what waits is removed.
+2. Every file that will change is copied to a new folder in
+   `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/backups/` (mode 0700), and each copy's hash
+   is checked, and so is the syntax of the undo script. Until now, nothing outside the state folder has changed.
+3. Each new file is written whole beside the one it replaces, as `.<name>.zanmarchy-<kind>`,
+   and checked. A full disk stops the run here at the latest, with nothing changed.
+4. Every file is compared once more with what was decided. If one differs, the run stops.
+5. Each file is put in place by one rename: links first, then new files, then changed
+   ones, then the marked lines. `~/.config/hypr/zanmarchy/` counts as one file here. The old
+   file's hash is checked again just before. An error stops the run there, and the message
+   says how many changes were made.
+6. The journal is replaced by one with the new hashes.
+
+So a kill, a power cut or an error leaves each file old or new, never missing or half
+written, and the next `apply` finishes the work. After one, run `apply` from the checkout:
+`<checkout>/bin/zanmarchy apply`, with the same options. The path of the checkout is in
+`~/.local/state/zanmarchy/repo`. The installed command may then be
+[part old and part new](#limits).
+
+**What it installs today.** The manifests `apps` and `profiles` hold the commands and
+`lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
+`shell.toml` and the settings of Alacritty, Ghostty and Foot. A headless PC gets only
+`zanmarchy`, its library and `editor.bash`. No manifest has a file in
+`~/.config/hypr/zanmarchy/` yet, so until #49 apply adds no line to `hyprland.lua` and swaps
+no folder, on any PC. What this page says about them is for then.
+
+**Two of these files run at a login or in a new shell:**
+
+- `~/.config/uwsm/env.d/50-zanmarchy-editor`: uwsm reads it when the desktop starts. It skips
+  a file with a syntax error, but one that exits or hangs would stop the login.
+- `~/.config/bash/zanmarchy/editor.bash`: the marked line in `~/.bashrc` loads it. An `exit` or
+  a hang in it would stop every interactive shell, a text console's too.
+
+Today's files do neither. Both are replaced whole, so they are never half written. But apply
+checks the syntax of Lua files only, and login-guard puts back neither of the two. A graphical
+login can read `~/.bashrc` too. There only Omarchy's line that returns when the shell isn't
+interactive, above the marked line, keeps `editor.bash` from running.
+
+If the desktop doesn't start, [undo the run from a text console](#undo-by-hand), or move the bad
+file away there:
+
+```bash
+mv ~/.config/uwsm/env.d/50-zanmarchy-editor ~/50-zanmarchy-editor.bad
+mv ~/.config/bash/zanmarchy/editor.bash ~/editor.bash.bad
+```
+
+Without `editor.bash` the marked line does nothing, and uwsm reads only the files that are
+there. If the shell on the text console doesn't start either, do the same from another account
+that may change your files, or from a live system, with your home folder's full path for `~`.
+
+**What it doesn't do.** It reloads and restarts nothing; Hyprland itself reloads when it
+sees `hyprland.lua` change. It never uses sudo; it prints the command for
+[the security audit](#the-security-installer) when the installed copy is missing or older.
+
+A second `apply` with nothing to do writes nothing: no backup, no journal line.
+
+`apply --json`'s `data` is `plan`'s, decided before writing, and: `changed`;
+`omarchy_version`; `backup`, the run's folder; `undo`, the command that undoes it (these
+three `null` when nothing changed); and `next_steps`, a list of texts for the owner, which
+says so when the Hyprland folder was not updated. When apply stops after some changes, `ok`
+is `false`, and `data` has what was planned.
+
+#### Limits
+
+These cases have no fully safe outcome:
+
+- **Another file than `init.lua` is missing** from the Hyprland folder, and a line loads it:
+  apply stops, so a login keeps showing the Lua error until someone acts.
+- **Starting over with that folder** (the printed command): between the move and the end of
+  `apply`, the line leads nowhere, and a login shows a Lua error.
+- **An edit in the last milliseconds** before a file's rename is lost. In the Hyprland folder
+  it is found after the swap and goes back, or is kept under a name apply tells you.
+- **A file of yours that appears under apply's own waiting name**,
+  `.<name>.zanmarchy-<kind>`, right after apply looked there is not overwritten, but it is
+  removed when apply cleans up.
+- **A change of only a file's mode**, such as `chmod -x`, doesn't count as an edit: the next
+  apply puts the mode back. In the Hyprland folder it does count.
+- **A cut while apply replaces its own command** can leave library files of two versions in
+  `~/.local/lib/zanmarchy/`, and the installed command would load both. Run `apply` from the
+  checkout then. A check that they are one version has to come before the second release.
+- **After an undo that kept the folder**, or a cut and then an edit, the journal is older
+  than the folder. Apply then leaves the folder alone until you start over. If the folder was
+  edited too, apply can stop over a file that a newer version dropped. That one needn't be put
+  back; start over instead.
+- **A file is missing and the backups were deleted too:** apply can't know what was there. It
+  names what differs from Zanmarchy's and leaves the folder alone, but doesn't stop.
+- **The file system can't swap two folders in one step:** the Hyprland folder stays old, and
+  what the run had already put in place stays too.
+- **A line that loads the folder only counts if it names `hypr.zanmarchy`.** Apply and undo
+  can't see one in another file, or one that builds the name.
+- **A power cut** is only imitated in the tests, by killing apply. That the disk keeps the
+  order relies on `sync`.
+
+#### Links into `~/dotfiles`
+
+PCs set up by the old installer use links into `~/dotfiles`: whole folders such as
+`~/.config/hypr`, and single files such as `~/.local/bin/close-app`. Without an option,
+whatever is a link or behind one is left alone, and apply says so.
+
+**A linked `~/.config/hypr` stays a link until #46**, also with `--replace-links`, and so does
+a linked `~/.config`. login-guard saves new good copies of that folder only while it is a
+link, so its rescue copy would age. Apply says so and does the rest. What this page says about
+replacing that link is for later: a switch allows it, and only the tests set it.
+
+With `--replace-links`, any other such link becomes a real copy of what it leads to, and then the
+usual rules decide each file in it. From then on, edits in `~/dotfiles` no longer reach it.
+
+- Only a link that a file is about to be written or adopted behind is replaced.
+- The copy is made beside the link and compared with the original. Then the two trade
+  places in one step, so there is no moment without a working `~/.config/hypr`.
+- `~/dotfiles` is only read. It is never moved, changed or deleted.
+- The link stays, and the reason is shown, when it leads nowhere or outside `~/dotfiles`,
+  or when the folder holds anything on the never-manage list, a relative link out of the
+  folder, or anything but files, folders and links.
+- A link inside a linked folder is copied as the link it is, and nothing is written behind it.
+
+#### Undo by hand
+
+`rollback` is #42. Until then every backup folder holds a script, `restore.sh`, that undoes
+its run, and `apply` prints the command. It needs neither the checkout nor a desktop. When
+the desktop doesn't start:
+
+1. Press Ctrl+Alt+F3 for a text console, and log in with your name and password.
+2. List the runs, oldest first. The names are UTC times; `-2` is a second run in the same second.
+
+   ```bash
+   ls ~/.local/state/zanmarchy/backups
+   ```
+
+3. Undo the newest one, the last in the list. Skip names that end in `.partial`: those runs
+   changed nothing.
+
+   ```bash
+   bash ~/.local/state/zanmarchy/backups/<run>/restore.sh
+   ```
+
+4. Read what it says:
+   - `Undone: run ...`: everything is as it was before that run.
+   - `kept <file>: ...` and exit 1: the rest is undone, and that file stays as it is, mostly
+     because you edited it since. Running the script again changes nothing.
+   - `restore: ... run it again` and exit 1: it is not finished. Do what it says, then run it again.
+   - `restore: ... Nothing was changed`: do what it says first.
+   - `Run ... is already undone`: take the next older run, from step 3. Do the same if the
+     desktop still doesn't start after steps 5 to 7.
+5. Only if it kept `hyprland.lua` and the desktop still doesn't start, put the old one back.
+   The script prints this command with the run filled in, also when you run it again:
+
+   ```bash
+   bash ~/.local/state/zanmarchy/backups/<run>/restore.sh --put-back-hyprland
+   ```
+
+   It keeps yours beside it, says under which name, and can be run again. It refuses, and
+   changes nothing, when the file or a folder above it is a link, when that run didn't change
+   `hyprland.lua`, and when it took the marked line out: the old file loads what is missing.
+   If the old file turns out worse, go back: `mv -T <the name it printed> ~/.config/hypr/hyprland.lua`.
+
+6. Run `login-guard status`, and mend what it reports.
+7. Type `exit`, and go back to the login screen with Ctrl+Alt+F1 (on some PCs F2).
+
+The script puts the old files back, also where one is missing now, removes the files apply
+created, and names and keeps each one edited since. A replaced link comes back only if it
+still leads somewhere, and the real folder is kept beside it as `<name>.zanmarchy-<run>`.
+
+Each file goes back by one rename, and `~/.config/hypr/zanmarchy/` whole, by one swap
+([when](#the-hyprland-folder)). So an undo that is cut short leaves a login that works. Run
+it again to finish it; `apply` refuses to run until then. The journal goes back too, so
+later runs leave a file that was kept alone, unless it is the same as Zanmarchy's.
+
+Beside the script are `files/`, the old files by their path below `~`, and the run's record;
+the top of `lib/zanmarchy/apply.sh` describes its format. Old backups are not deleted yet (#31).
+
+No backup is kept of [private content](#private-content-outside-the-private-folder). A
+backup of `~/.bashrc` holds whatever is in it, which is one reason the folder is 0700.
 
 ### Where the command and the checkout are
 
@@ -168,14 +365,28 @@ string, or `null`); `line`, the same shape with class `line`; and `summary`, the
   later one would have worked.
 - A manifest's source is a literal path, never a git pattern.
 
-`tests/apply` runs the command in a bubblewrap sandbox where only a temporary folder is
-writable, with HOME, the XDG folders and TMPDIR inside it. A write anywhere else fails.
-The sandbox has no network and no IPC, so abstract and TCP sockets are blocked. `/run`,
-`/tmp` and `/home` are empty except for the checkout and the test's own folders, so the
-session bus, Hyprland's sockets, systemd `--user` and sockets in the real home are hidden.
-A socket file in a folder that stays visible could still be reached. The test checks
-this first, with sockets of its own in `/tmp`, and checks that a file in the real
-home can't be seen. It writes nothing to the real home.
+`tests/apply` runs the command in a sandbox with a fake HOME, where nothing else can be
+written and neither the desktop nor the network can be reached. It checks that first. The
+long part breaks apply, its undo and the put-back at each call of the eight tools that change
+files: `cp`, `mv`, `ln`, `mkdir`, `rm`, `rmdir`, `chmod` and `sync`. A short test makes `cat`
+write half of a new `hyprland.lua`.
+`tests/apply cuts` ends the run there, as a power cut would; `tests/apply others` makes the
+command fail or a copy come out half; `tests/apply no-cuts` leaves that part out. Run them
+through `tests/walled`.
+
+Not tested: a real PC, login or running Hyprland; a real power cut; and a file system that
+can't swap two folders (only an `mv` without `--exchange`).
+
+Some safeguards are in the code, but no test fails without them. The ones we know of:
+
+- apply ignores a closed pipe while it writes;
+- the new Hyprland folder is listed and compared before it is swapped in;
+- the put-back looks once more for an edit before it replaces `hyprland.lua`;
+- HOME and the state folder must belong to the user who runs apply.
+
+A test of the second and third would have to write to a path that `tests/no-wide-kills`
+reserves. An exception to that is the owner's decision. A test of the last one needs a folder
+that another user owns and this one can write to, which a test without root can't make.
 
 ## Who owns a file
 
@@ -189,7 +400,8 @@ An `own` file that already exists but isn't in the journal:
 
 - **Same content and mode:** adopted. Apply journals it without writing, so later
   versions can update it. Rollback leaves it in place.
-- **Different:** shown and kept. #33 defines how the owner accepts the replacement.
+- **Different:** shown and kept. To accept Zanmarchy's, the owner moves the file away and
+  runs `apply` again. No option replaces it, so no mistyped option can.
 
 **A file Omarchy seeds is never replaced.** Omarchy's seeds are the files in
 `/usr/share/omarchy/config` and `/etc/skel`; its migrations edit them later. So such
@@ -198,33 +410,63 @@ a file is never `own`.
 One edit is allowed: `~/.config/hypr/hyprland.lua` gets one marked line,
 `require("hypr.zanmarchy.init")`, which loads Zanmarchy's shared Hyprland settings from
 `~/.config/hypr/zanmarchy/` ([why there](#where-shared-hyprland-settings-live)). It is
-not a manifest entry, so no module can add a second edit.
+not a manifest entry, so no module can add an edit of its own.
 
-- It ends in the comment `-- zanmarchy:apply`. If a line with that marker exists,
-  apply adds nothing.
+- It ends in the comment `-- zanmarchy:apply`. If a line with that marker exists, or one
+  that names `hypr.zanmarchy` and isn't a comment, apply adds nothing.
 - It goes directly after `require("default.hypr.omarchy")`, so the user's `hypr.*`
-  files load later. If that line is missing, apply changes nothing and says so.
+  files load later. If that line is missing, or holds anything else but a comment, apply
+  changes nothing and says so.
 - **The link rule covers this edit too.** If `~/.config`, `~/.config/hypr` or
-  `hyprland.lua` is a link, the line is not added.
-- **The line comes last.** Apply adds it only when every file it loads is in place:
-  written or adopted by apply, even if the user has edited it since. If one was skipped
-  (a link, a missing `render` value, an unknown file in its place), there is no line.
-  If the line is already there, apply updates none of those files until all can be.
-- Rollback removes the line before the files. If it can't remove the line, it keeps
-  the files. A line that leads nowhere is a Lua error at login.
+  `hyprland.lua` is a link, the line is not added, unless [`--replace-links`](#links-into-dotfiles)
+  replaces it.
+- **The line comes last,** once the folder is in place and Zanmarchy's, and an undo takes it
+  out first. A line that leads nowhere is a Lua error at login.
 
-A second edit is agreed but not written yet (#33): `~/.bashrc` gets one marked line that
-sources `~/.config/bash/zanmarchy/editor.bash`. The exact line is in
+#### The Hyprland folder
+
+The files in `~/.config/hypr/zanmarchy/` load each other, so they are one unit. Apply builds
+the whole new folder beside the old one, and the two trade places in one step. A login finds
+the old set or the new one, never a part of each. The journal has one hash for the folder, of
+every name, content and mode in it. The owner's own changes go in `~/.config/zanmarchy/hypr.lua`.
+"Waits" means: the folder is left as it is until every file in it can be used, and each
+`apply` tries again.
+
+| The folder | `apply`, line present | `apply`, line absent |
+|---|---|---|
+| is absent | Installed; the line stays | Installed, then the line is added |
+| is what apply wrote last | Swapped whole | Swapped whole, then the line is added |
+| is the same as the new one | Nothing to do, or adopted | Adopted if needed, then the line is added |
+| has a file that was edited or added | Folder and line left alone; each difference is named | The same |
+| lacks a file other than `init.lua` | Apply stops with an error that names it | Folder left alone, no line |
+| lacks `init.lua`, or is absent and can't be installed | The line comes out; the folder is left alone. If `hyprland.lua` is a link or behind one, or the line lacks its marker, apply stops with an error | Folder left alone, no line |
+| can't be built: a missing value, a bad override, a Lua syntax error, no `init.lua` | The whole folder waits; the line stays | The whole folder waits, no line |
+| is a link or behind one | Left alone, until [#46](#links-into-dotfiles) also with `--replace-links` | The same |
+
+| Undo of a run that | The folder is as that run wrote it | Anything else |
+|---|---|---|
+| updated it | The old folder is swapped back whole. If it had a private file that is no longer there, the present folder stays | The present folder stays |
+| installed it and added the line | The line comes out, then the folder goes. If the line can't come out, the folder stays | The line comes out, the folder stays |
+| installed it, with the line already there | Folder and line stay: the line still loads it | The same |
+| took the line out | The line stays out | The line stays out |
+
+- When a file is missing, two rows can fit; the one with the missing file counts.
+- To get Zanmarchy's files over an edited folder, run the command `apply` prints. It moves
+  the folder to a free name in `~` and runs `apply` again.
+- `luac -p` checks the syntax of each Lua file in the folder, which runs none of them.
+  Without `luac` on the PC, apply goes on and says they were not checked.
+- Every entry in the folder is `own`; a `seed` or `never` entry is a manifest error.
+
+There is one more such edit: `~/.bashrc` gets one marked line that sources
+`~/.config/bash/zanmarchy/editor.bash`. The exact line is in
 [`apps/README.md`](../apps/README.md#editor). It is not a manifest entry either.
 
 - It ends in the comment `# zanmarchy:editor`. If a line with that marker exists,
   apply adds nothing.
-- **The anchor** is Omarchy's own line, `source "$OMARCHY_PATH/default/bash/rc"`. The new
-  line goes directly after it, so it overrides Omarchy's functions and the user's own
-  lines below still win. If the anchor is missing, apply changes nothing and says so.
-- If `~/.bashrc` is a link, the line is not added.
-- Apply adds it only when `editor.bash` is in place, and rollback removes the line first.
-  A line left behind is harmless, because it checks that the file is readable.
+- It goes directly after Omarchy's own line, `source "$OMARCHY_PATH/default/bash/rc"`, so the
+  user's own lines below still win. If that is missing, apply changes nothing and says so.
+- The link rule covers it too, and it is added only when `editor.bash` is in place. A line
+  left behind is harmless, because it checks that the file is readable.
 
 ## Precedence
 
@@ -296,7 +538,8 @@ plan doesn't settle that, so there are none for now.
 
 git, alacritty and ghostty need a line in a file Omarchy seeds, and only `hyprland.lua`
 and `~/.bashrc` may be edited. So when that file already exists, apply **prints the line
-for the owner to add once**. When it is missing, the seeded copy includes it. Only git needs this today.
+for the owner to add once**. When it is missing, the seeded copy includes it. Only git needs this today. **Not written yet** (#43): apply prints no
+such line, and the git config in the repository has none.
 
 Fonts need no include. `omarchy font set` rewrites the font in the alacritty, ghostty
 and foot files and replaces `fontconfig/fonts.conf`, so Zanmarchy uses that command.
@@ -357,7 +600,8 @@ The command needs a running shell.
 
 So the first time apply installs a plugin, it prints that command as the next step. It
 does not repeat it later: a plugin the user turned off stays off. Until the command is
-run, Omarchy's own idle service keeps working.
+run, Omarchy's own idle service keeps working. **Not written yet**, and it has no issue: apply
+doesn't print the command, so the owner has to know it.
 
 ### What this leaves for the owner
 
@@ -376,22 +620,25 @@ Omarchy has already seeded them they need one manual step each:
 [`config/apply.d/never-manage.list`](../config/apply.d/never-manage.list) covers SSH and
 GPG keys, the Forgejo token, `~/.config/omarchy/agent-local/`, the `claude` and `codex`
 credentials, keyrings, browser profiles and, by name, every other token. It also covers
-`~/dotfiles` and login-guard's installed copy, units and state.
+`~/dotfiles`, login-guard's and session-guard's installed copies, units and state, and the
+Claude, Codex and Qwen settings files, whose hooks start session-guard.
 
 - A match is never read, copied, diffed, backed up or journaled, and an entry that
   leads to one stops the run.
 - Every destination is checked, each file of a folder entry included. Links need no
-  second check, because apply never follows one.
+  second check, because apply never follows one. The exception is `--replace-links`, which
+  checks every name in the linked folder before it copies the folder.
 - The list can only grow. No profile or machine override removes a line.
 
-`~/.config/zanmarchy` is not on it, because apply creates it (mode `0700`). Apply
-installs no file there, and never backs up, prints or journals its content. What it
-builds from them is covered [above](#private-content-outside-the-private-folder).
+`~/.config/zanmarchy` is not on it, because apply reads it. Apply installs no file there,
+and never backs up, prints or journals its content. What it builds from it is covered
+[above](#private-content-outside-the-private-folder). Creating the folder with mode `0700` is
+**not written yet** (#43): until then the owner makes it, and apply doesn't check its mode.
 
 ## The security installer
 
 `rook/security/bin/install-zempire` stays a separate step the owner runs, because it
-needs sudo. Apply never uses sudo; it only prints the command.
+needs sudo.
 
 ## Where shared Hyprland settings live
 
@@ -416,8 +663,8 @@ side. These were the options:
 
 **Chosen: A.** It needs no exception to the secrets rule and reloads with Omarchy's
 own rules. The machine override stays private in `~/.config/zanmarchy`. Nothing can be
-installed on a PC where `~/.config/hypr` is still a link until #33 turns it into a real
-folder: `hyprland.lua` is behind the same link.
+installed on a PC where `~/.config/hypr` is still a link until `apply --replace-links` may
+turn it into a real folder (#46): `hyprland.lua` is behind the same link.
 
 Checked with plain `lua` and Omarchy's real `bootstrap.lua`: both names lead where this
 says, and within one Lua state only the `hypr.` one loads again. An Omarchy comment says

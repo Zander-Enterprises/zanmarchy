@@ -17,9 +17,19 @@
 ~/.config/omarchy/agent-local
 ~/.local/state/omarchy/agent-accounts
 
-# Login safety: the dotfiles, and login-guard's installed copy, units and state
+# Login safety: the dotfiles, and the installed copies, units and state of
+# login-guard and session-guard
 ~/dotfiles
 *login-guard*
+*session-guard*
+
+# Settings of the coding agents: their hooks start session-guard, and each agent and
+# agent-activity write them too
+~/.claude/settings.json
+~/.claude/settings.local.json
+~/.codex/hooks.json
+~/.codex/config.toml
+~/.qwen/settings.json
 
 # Keyrings, password stores and browser profiles
 ~/.local/share/keyrings

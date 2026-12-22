@@ -22,14 +22,19 @@ Usage: zanmarchy <command> [--json]
 Commands:
   doctor    Check that zanmarchy can run here. Reports; changes nothing.
   profile   Show the resolved profile and reasons.
-  plan [--profile laptop|desktop|headless]
+  plan [--profile laptop|desktop|headless] [--replace-links]
             Show what apply would change, file by file with diffs. Changes nothing.
             Without --profile it uses the detected profile.
+  apply [--profile laptop|desktop|headless] [--replace-links]
+            Back up, then write those files, each whole or not at all. Run plan first.
+            --replace-links turns links into ~/dotfiles that are in the way into real
+            copies; without it, what is behind them is left alone. ~/.config/hypr stays a
+            link until login-guard keeps good copies of a real folder there (#46).
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
   models    status | verify | install --all --dry-run (offline estimates)
   help      Show this help.
 
-  apply, verify, rollback, update and storage are not
+  verify, rollback, update and storage are not
   written yet.
 
 --json prints one JSON object on stdout instead of text; docs/apply.md
@@ -119,10 +124,18 @@ doctor() {
   ((${#errors[@]} == 0))
 }
 
-plan() {
+# Runs zm_plan_command or zm_apply_command. Every file is loaded first: apply may replace
+# the installed copies of this command while it runs.
+decide() {
   # shellcheck source=../lib/zanmarchy/engine.sh
   source "$here/../lib/zanmarchy/engine.sh" || exit 1
-  zm_plan_command "$json" "${args[@]}"
+  # shellcheck source=../lib/zanmarchy/plan.sh
+  source "$here/../lib/zanmarchy/plan.sh" || exit 1
+  if [[ $1 == apply ]]; then
+    # shellcheck source=../lib/zanmarchy/apply.sh
+    source "$here/../lib/zanmarchy/apply.sh" || exit 1
+  fi
+  "zm_$1_command" "$json" "${args[@]}"
   local rc=$?
   ((rc == 2)) && usage_error "$ZM_USAGE"
   return "$rc"
@@ -134,13 +147,13 @@ case $command in
     ((${#args[@]} == 0)) || usage_error "profile takes no arguments"
     zm_profile "$json"
     ;;
-  plan) plan ;;
+  plan | apply) decide "$command" ;;
   apps) source "$here/../lib/zanmarchy/apps.sh" && zm_apps "${args[@]}" ;;
   models) source "$here/../lib/zanmarchy/models.sh" && zm_models "${args[@]}" ;;
   help)
     ((${#args[@]} == 0)) || usage_error "help takes no arguments"
     if ((json)); then
-      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"profile\",\"apps\",\"models\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
+      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"apply\",\"profile\",\"apps\",\"models\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
     else
       usage
     fi
