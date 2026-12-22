@@ -7,6 +7,7 @@ pub mod git;
 mod group_signal;
 pub mod instance;
 pub mod policy;
+mod random;
 pub mod runtime;
 pub mod store;
 #[cfg(test)]

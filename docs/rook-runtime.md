@@ -84,12 +84,12 @@ OpenCode and ComfyUI are Rook's children (P-D10), in `runtime/children.rs`.
 systemd user units were rejected: more moving parts, and they would keep models
 loaded while Rook is closed.
 
-- **On demand.** `Runtime::start(name)` starts one unless it already runs, and
-  waits until it answers on its port (120 seconds for ComfyUI, 30 for
-  OpenCode). If it ends first or takes too long, it is stopped and the error
-  carries its last 20 stderr lines.
+- **On demand.** `Runtime::start_comfyui()` and `Runtime::opencode(...)` start
+  one unless it already runs, and wait until it answers on its port (120
+  seconds for ComfyUI, 30 for OpenCode). If it ends first or takes too long, it
+  is stopped and the error carries its last 20 stderr lines.
 - **Someone else's.** If another program already answers on the port, Rook
-  uses it and never stops it.
+  never stops it. It uses it as ComfyUI, but never as OpenCode.
 - **Stopping.** Each child runs in a session of its own, so it and what it
   starts form one process group. Stopping sends SIGTERM to that group, waits
   three seconds, then SIGKILL. Before each signal `src/group_signal.rs`, which
@@ -105,8 +105,120 @@ loaded while Rook is closed.
   child itself started is not reached, and keeps running until it ends by
   itself or the owner stops it.
 
-The OpenCode password, permissions and API calls belong to #35. This module
-provides only the process.
+## OpenCode
+
+`Runtime::opencode(model, context)` in `runtime/opencode.rs` is the only way to
+start or reach OpenCode. It returns a handle that holds the `Turn`, so take a
+new one for each request and drop it when the request is done.
+
+A private prompt must only reach a model on this PC. In this order:
+
+1. `use_chat_model` finds the model local. A cloud model, or an `OLLAMA_HOST`
+   that isn't loopback, is refused before OpenCode starts.
+2. If `/etc/opencode` exists, Rook refuses: OpenCode puts that config above
+   every other, and has no switch to ignore it.
+3. OpenCode starts with a clean environment: `PATH`, `HOME`, the user, shell,
+   language, time zone and `TMPDIR`, and what Rook adds. No provider key, proxy
+   or OpenCode setting of the owner's gets through. A project's OpenCode config
+   is switched off, since it could point the provider at another address.
+4. Each start gets new, empty folders (see "Folders" below), so OpenCode doesn't
+   see the owner's config, logins or sessions, nor anything planted during an
+   earlier run. It still looks for skills in the owner's `~/.agents`, but a
+   policy drops every skill (step 5), so none reaches the model.
+5. Its config, which Rook writes there, has one provider, `rook-local`:
+   Ollama's OpenAI-style API on loopback, with that one model. Policies deny
+   every other provider, web search, remote pairing and every skill, also the
+   ones OpenCode brings. OpenCode's own `ollama` provider is not used, because
+   it also offers Ollama's cloud models.
+6. Each time, before the handle is returned, Rook asks the running server for
+   its version, providers and models. Anything but a known version, that one
+   provider at that address and that one model stops OpenCode at once and is an
+   error. Only a server Rook just started is asked again, for up to 30 seconds,
+   while it gives no answer, answers 503 or lists nothing.
+
+A request must also name `model()`, or OpenCode picks a model by itself. For
+another model or context length, OpenCode is started again. `context` only tells
+OpenCode how much fits. It doesn't change Ollama, so it must match the length
+Ollama itself uses (`OLLAMA_CONTEXT_LENGTH`, #8).
+
+- **Password.** Each start gets a new one, 256 random bits, through the
+  environment: any user can read a command line, only the owner a process's
+  environment. It is in no file or error message. Before each request, with the
+  connection open, Rook checks in `/proc` that the socket listening on the port
+  belongs to the process it started. If not, it sends nothing. An OpenCode whose
+  command only starts another process that listens would be refused too.
+- **Folders.** Config, data, state, cache and working folder are in
+  `$XDG_DATA_HOME/rook/opencode/<random name>/`, which only the owner can open.
+  OpenCode would load an `opencode.jsonc`, plugins, agents, skills or an
+  `AGENTS.md` from its config folder, and its database in the data folder holds
+  saved approvals and logins. So nothing in these folders is used twice.
+  OpenCode also makes a folder `opencode` in `$TMPDIR` or `/tmp`, which every
+  start shares; what it reads from there wasn't checked. The config folder is
+  read-only, because OpenCode also loads changes while it runs; a program with
+  the owner's rights can still lift that. When OpenCode has ended, Rook removes
+  the config and the folders it made there if they are empty. If Rook exits
+  while OpenCode is still being stopped, it leaves them. What OpenCode
+  wrote stays, sessions included, and no later start reads it. Rook never
+  deletes a folder with contents, so these add up until the owner removes them.
+  That is accepted for now, because nothing sends prompts yet. Before #50 sends
+  the first one, it must settle how these folders are cleaned up and which
+  sessions carry over to a new start; it must bring over nothing but sessions.
+- **Permissions.** The rule for all tools and agents is "ask", with these
+  exceptions:
+  - the shell tool is denied, by a permission and by a policy, which nothing
+    later can lift;
+  - web search and skills are denied by a policy;
+  - the title and summary agents may use no tool;
+  - the general and explore agents may not ask the owner questions or start
+    other agents.
+
+  The plan agent, which by default can't edit, asks instead. "Ask" covers only
+  what OpenCode puts to its permission check. An approval counts once: "allow
+  always" is switched off and saved approvals are ignored. Passing the questions
+  on as Rook approvals is the adapter's job (see the end of this section).
+- **Version.** Rook holds the pin, not the package: it accepts only the versions
+  in `KNOWN_VERSIONS`, 2.5.1 and 2.6.6. The app manifest installs the rolling
+  package, so after an OpenCode update Rook refuses to use it until someone has
+  read that version's config, policy and server code and added it. Holding the
+  package back with pacman's `IgnorePkg` was rejected: it is a system setting,
+  and Arch doesn't support partial upgrades.
+
+To add an OpenCode version:
+
+1. In OpenCode's source, compare the new version's tag with the last one in
+   `KNOWN_VERSIONS`. Read what changed in the `serve` command and its
+   environment variables, the login check, `/api/info`, `/api/provider` and
+   `/api/model`, where config is read from and which file wins, policies,
+   permissions and the shipped agents, and how a session and its title pick a
+   model.
+2. If a step above no longer holds, change Rook first.
+3. Add the version to `KNOWN_VERSIONS` in `runtime/opencode.rs`, the only list,
+   and to the "Version" point above.
+4. Run `rook/verify`. Its stand-in can't show how the real program behaves, so
+   write down what was checked against the real one.
+
+**Why the shell tool is denied.** OpenCode gives its commands its own
+environment, password included. A command the owner allows could use it to
+approve OpenCode's later requests itself. The tool stays denied until #34
+settles this; as written, #34 doesn't. `opencode serve --stdio` is not enough: it
+drops the password from the environment that commands inherit, but a command
+runs as the same user and could still read the one the server was started with
+in `/proc/<pid>/environ`. That is reasoned, not tested. Commands would also see
+the changed `XDG_*` folders, so `git`, for example, would miss a config in
+`~/.config/git`.
+
+Rook's deny list and the token gate exist (#24, see
+[rook-engines.md](rook-engines.md)). Not built yet: the OpenCode adapter and its
+run through that gate (#35), the measured context length (#8), and prompts,
+streaming, stop and retry (#50).
+
+To meet the rules in `rook-engines.md`, the adapter must still, among other
+things:
+
+- **Turn off every tool it doesn't list.** Today the config's rule for `"*"` is
+  "ask", so a tool that nobody listed asks instead of being off.
+- **Give each session its real folder.** The server starts in `work`, inside
+  Rook's data folder, and the deny list refuses that as a session's folder.
 
 ## omarchy-models
 
@@ -204,5 +316,28 @@ wall has none. The fixture `runtime/fixtures/omarchy-models-status.json` is
 (`models` keyed by recipe, each with a `name` and a `unit`). Record the real
 output and replace it. Also untested: whether `omarchy models status --json`
 answers within five seconds, ComfyUI's venv path (CU1, #32, decides it),
-OpenCode's `serve` options on its installed version, the window calling
-`runtime_status`, and grandchildren after a crash.
+the window calling `runtime_status`, and grandchildren after a crash.
+
+**OpenCode (#35):** the tests cover, with a stand-in server, one start for
+several uses, a crash and restart with a new password, another model or context
+length, a refused password, an unknown version, a server that offers anything
+but Rook's model, at first or later, a cloud model and a remote Ollama refused
+before any start, a system-wide config, a program already on the port, no
+password sent to a server Rook didn't start, files planted in an earlier
+start's folders, the clean-up of those folders, also when Rook exits while
+OpenCode is still being stopped, the config's rules, the environment OpenCode
+gets, and its end when Rook exits. The checks behind these were each broken on
+purpose to see a test fail, except refusing a cloud model or a remote Ollama and
+the end at exit, which older code does.
+
+Everything about the real one was read from the source of 2.5.1 and, for the
+files Rook depends on, 2.6.6, and is unproven until a real OpenCode runs: its
+options, environment switches and API, the order of its policies and
+permissions, that a tool set to "ask" waits for an answer, that it runs with a
+read-only config folder, that its own process holds the port, that its first
+non-empty lists are already Rook's, that titles and summaries use the same
+model, and that it makes no other connection.
+
+The judge in the review of #182 also confirmed three claims from 2.5.1's source:
+those on saved approvals, remote config and plugin sources. No real OpenCode ran
+for that either.

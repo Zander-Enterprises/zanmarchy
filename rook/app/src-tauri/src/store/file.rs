@@ -98,7 +98,7 @@ fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
 /// elsewhere) must be the owner's and closed to writes by the group and other
 /// users, who could otherwise swap the file; its mode is otherwise left
 /// alone. A new one is made at 0700.
-fn make_dir(dir: &Path) -> Result<(), StoreError> {
+pub(crate) fn make_dir(dir: &Path) -> Result<(), StoreError> {
     match fs::metadata(dir) {
         Ok(meta) => {
             if meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o022 == 0 {

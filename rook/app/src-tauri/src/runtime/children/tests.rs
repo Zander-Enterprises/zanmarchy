@@ -62,6 +62,23 @@ fn children_and_what_they_started_are_gone_after_rook_exits() {
 }
 
 #[test]
+fn only_the_childs_own_socket_counts_as_its_server() {
+    crate::test_wall::require();
+    let children = Children::default();
+    let program = fake_program(free_port(), None, false);
+    assert!(!children.listens(Name::OpenCode, program.addr));
+    assert_eq!(children.start(Name::OpenCode, &program), Ok(Started::Now));
+    assert!(children.listens(Name::OpenCode, program.addr));
+    assert!(!children.listens(Name::ComfyUi, program.addr));
+
+    let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+    let their_addr = Loopback::new(theirs.local_addr().unwrap()).unwrap();
+    assert!(!children.listens(Name::OpenCode, their_addr));
+    assert!(children.stop(Name::OpenCode));
+    assert!(!children.listens(Name::OpenCode, program.addr));
+}
+
+#[test]
 fn dropping_the_children_stops_them() {
     crate::test_wall::require();
     let children = Children::default();
@@ -135,6 +152,7 @@ fn a_child_that_fails_to_start_is_explained_and_cleaned_up() {
         args: vec!["-c".into(), "echo boom >&2; exit 3".into()],
         dir: None,
         env: Vec::new(),
+        clear_env: false,
         addr: free_port(),
         ready_within: Duration::from_secs(10),
     };
@@ -170,6 +188,7 @@ fn a_child_that_never_answers_is_explained_and_stopped() {
         ],
         dir: None,
         env: Vec::new(),
+        clear_env: false,
         addr: free_port(),
         ready_within: Duration::from_secs(1),
     };

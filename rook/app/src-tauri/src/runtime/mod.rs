@@ -8,6 +8,7 @@ mod http;
 pub mod locality;
 pub mod ollama;
 pub mod omarchy_models;
+pub mod opencode;
 mod proc;
 #[cfg(test)]
 mod testing;
@@ -27,14 +28,15 @@ use locality::{Endpoint, Locality, Loopback};
 use ollama::Ollama;
 use omarchy_models::OmarchyModels;
 
-/// OpenCode's fixed port on loopback.
-pub const OPENCODE_PORT: u16 = 4096;
+use crate::store::file;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
     NotRunning(String),
     TimedOut(String),
     Protocol(String),
+    /// The server answers, but can't do its work yet.
+    NotReady(String),
     /// The model or endpoint is not local and may not be used here.
     NotLocal(String),
     /// These models stayed loaded after Rook asked to unload them.
@@ -42,6 +44,8 @@ pub enum RuntimeError {
     /// A job runs there, so its models can't be unloaded now.
     Busy(String),
     Start(String),
+    /// The server refused the password Rook sent.
+    WrongPassword(String),
     /// Rook is exiting, so nothing new starts.
     Exiting,
 }
@@ -52,12 +56,14 @@ impl fmt::Display for RuntimeError {
             RuntimeError::NotRunning(m) => write!(f, "not running: {m}"),
             RuntimeError::TimedOut(m) => write!(f, "timed out: {m}"),
             RuntimeError::Protocol(m) => write!(f, "unexpected answer: {m}"),
+            RuntimeError::NotReady(m) => write!(f, "not ready: {m}"),
             RuntimeError::NotLocal(m) => write!(f, "not local: {m}"),
             RuntimeError::StillLoaded(names) => {
                 write!(f, "still loaded after unloading: {}", names.join(", "))
             }
             RuntimeError::Busy(m) => write!(f, "busy: {m}"),
             RuntimeError::Start(m) => write!(f, "could not start: {m}"),
+            RuntimeError::WrongPassword(m) => write!(f, "password refused: {m}"),
             RuntimeError::Exiting => f.write_str("Rook is exiting"),
         }
     }
@@ -72,7 +78,12 @@ pub struct Config {
     /// GPU even when `ollama` is another machine's.
     pub local_ollama: Endpoint,
     pub comfyui: Program,
+    /// OpenCode without its password and folders, which each launch adds.
     pub opencode: Program,
+    /// The system-wide OpenCode config, which would outrank Rook's.
+    pub opencode_system_config: PathBuf,
+    /// Rook's data folder, or `None` when the environment names none.
+    pub data: Option<PathBuf>,
     /// `omarchy`, with any leading arguments.
     pub omarchy: Vec<OsString>,
 }
@@ -93,7 +104,11 @@ impl Config {
             ollama: Endpoint::parse(&ollama_host, ollama::DEFAULT_PORT),
             local_ollama: Endpoint::parse("127.0.0.1", ollama::DEFAULT_PORT),
             comfyui: comfyui_program(comfyui_dir),
-            opencode: opencode_program(),
+            opencode: opencode::program(|name| std::env::var_os(name)),
+            opencode_system_config: opencode::SYSTEM_CONFIG.into(),
+            data: file::data_home(|name| std::env::var_os(name))
+                .ok()
+                .map(|dir| dir.join(file::DIR_NAME)),
             omarchy: vec!["omarchy".into()],
         }
     }
@@ -116,23 +131,9 @@ fn comfyui_program(dir: PathBuf) -> Program {
             .into(),
         dir: Some(dir),
         env: Vec::new(),
+        clear_env: false,
         addr: Loopback::port(comfyui::PORT),
         ready_within: Duration::from_secs(120),
-    }
-}
-
-/// OpenCode's server on loopback. Its password and permissions are #35's.
-fn opencode_program() -> Program {
-    let port = OPENCODE_PORT.to_string();
-    Program {
-        command: "opencode".into(),
-        args: ["serve", "--hostname", "127.0.0.1", "--port", &port]
-            .map(OsString::from)
-            .into(),
-        dir: None,
-        env: Vec::new(),
-        addr: Loopback::port(OPENCODE_PORT),
-        ready_within: Duration::from_secs(30),
     }
 }
 
@@ -141,7 +142,7 @@ fn opencode_program() -> Program {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Service {
     Running {
-        /// Empty for OpenCode, whose version needs its password (#35).
+        /// Empty for an OpenCode that Rook hasn't started and checked.
         version: String,
         /// Whether Rook started it (ComfyUI, OpenCode) or found it running.
         started_by_rook: bool,
@@ -210,6 +211,8 @@ pub struct Runtime {
     local_ollama: Ollama,
     children: Children,
     config: Config,
+    /// The OpenCode server Rook started last.
+    opencode: Mutex<Option<opencode::Launched>>,
     /// Held by the one `Turn`.
     models: Mutex<()>,
 }
@@ -221,6 +224,7 @@ impl Runtime {
             local_ollama: Ollama::new(config.local_ollama.clone()),
             children: Children::default(),
             config,
+            opencode: Mutex::new(None),
             models: Mutex::new(()),
         }
     }
@@ -281,7 +285,7 @@ impl Runtime {
     }
 
     /// Whether a child program answers on its port, whether Rook started
-    /// it, and its version where it gives one without a password.
+    /// it, and its version where Rook knows it.
     fn child_status(&self, name: Name) -> Service {
         let addr = self.config.program(name).addr;
         if !children::answers(addr) {
@@ -289,7 +293,7 @@ impl Runtime {
         }
         let version = match name {
             Name::ComfyUi => comfyui::version(addr),
-            Name::OpenCode => Ok(String::new()),
+            Name::OpenCode => Ok(self.opencode_version()),
         };
         match version {
             Ok(version) => Service::Running {
@@ -356,14 +360,16 @@ impl Runtime {
         }
     }
 
-    /// Starts ComfyUI or OpenCode on demand, unless it runs already.
-    pub fn start(&self, name: Name) -> Result<Started, RuntimeError> {
-        self.children.start(name, self.config.program(name))
+    /// Starts ComfyUI on demand, unless it runs already. OpenCode starts only
+    /// through `opencode`, which checks it before use.
+    pub fn start_comfyui(&self) -> Result<Started, RuntimeError> {
+        self.children.start(Name::ComfyUi, &self.config.comfyui)
     }
 
     /// Stops every child. Rook calls it on exit.
     pub fn stop_all(&self) {
-        self.children.stop_all();
+        let ended = self.children.stop_all();
+        self.forget_opencode(ended);
     }
 }
 

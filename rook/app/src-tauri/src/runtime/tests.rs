@@ -411,7 +411,7 @@ fn a_loaded_model_that_cannot_be_checked_is_shown_as_refused() {
 fn rook_exiting_stops_its_children() {
     crate::test_wall::require();
     let mut config = config_at(&format!("http://{}", closed_port()), closed_port());
-    config.opencode = fake_program(free_port(), None, false);
+    config.comfyui = fake_program(free_port(), None, false);
     let app = tauri::test::mock_builder()
         .plugin(plugin(config))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -425,8 +425,8 @@ fn rook_exiting_stops_its_children() {
     app.run_return(move |handle, event| match event {
         RunEvent::Ready => {
             let runtime = handle.state::<Arc<Runtime>>();
-            assert_eq!(runtime.start(Name::OpenCode), Ok(Started::Now));
-            *started.lock().unwrap() = runtime.children.pid(Name::OpenCode);
+            assert_eq!(runtime.start_comfyui(), Ok(Started::Now));
+            *started.lock().unwrap() = runtime.children.pid(Name::ComfyUi);
             // The last window closing ends the app.
             window.destroy().unwrap();
         }

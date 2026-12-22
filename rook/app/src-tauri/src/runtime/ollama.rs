@@ -144,7 +144,7 @@ fn model_name(entry: &Value) -> Option<String> {
 }
 
 /// A name with its tag; Ollama reads a name without one as `:latest`.
-fn full_name(name: &str) -> String {
+pub(super) fn full_name(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     if last.contains(':') {
         name.to_string()

@@ -22,8 +22,39 @@ pub(crate) fn json(
     body: Option<&Value>,
     limit: Duration,
 ) -> Result<Value, RuntimeError> {
-    let (status, body) = request(addr, method, path, body, limit)?;
+    json_as(addr, None, method, path, body, limit)
+}
+
+/// An `Authorization` header, and the check that the server is the one it is
+/// for. The check runs once the connection is open; if it fails, nothing is
+/// sent.
+#[derive(Clone, Copy)]
+pub(crate) struct Login<'a> {
+    pub header: &'a str,
+    pub check_server: &'a dyn Fn() -> Result<(), RuntimeError>,
+}
+
+/// Like `json`, with a login.
+pub(crate) fn json_as(
+    addr: Loopback,
+    login: Option<Login>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    limit: Duration,
+) -> Result<Value, RuntimeError> {
+    let (status, body) = request(addr, login, method, path, body, limit)?;
     let text = String::from_utf8_lossy(&body);
+    if status == 401 && login.is_some() {
+        return Err(RuntimeError::WrongPassword(format!(
+            "{method} {path} on {addr}"
+        )));
+    }
+    if status == 503 {
+        return Err(RuntimeError::NotReady(format!(
+            "{method} {path} on {addr} answered 503"
+        )));
+    }
     if !(200..300).contains(&status) {
         let detail: String = text.chars().take(200).collect();
         return Err(RuntimeError::Protocol(format!(
@@ -40,6 +71,7 @@ pub(crate) fn json(
 /// Sends one request and returns the status and body, within `limit`.
 fn request(
     addr: Loopback,
+    login: Option<Login>,
     method: &str,
     path: &str,
     body: Option<&Value>,
@@ -48,13 +80,19 @@ fn request(
     let addr = addr.addr();
     let deadline = Instant::now() + limit;
     let mut stream = TcpStream::connect_timeout(&addr, limit).map_err(|e| io_error(addr, e))?;
+    if let Some(login) = login {
+        (login.check_server)()?;
+    }
     stream
         .set_write_timeout(Some(limit))
         .map_err(|e| io_error(addr, e))?;
     let payload = body.map(Value::to_string).unwrap_or_default();
+    let authorization = login
+        .map(|login| format!("Authorization: {}\r\n", login.header))
+        .unwrap_or_default();
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+         {authorization}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         payload.len()
     );
     stream
@@ -155,6 +193,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::runtime::testing;
 
     fn listener() -> (TcpListener, Loopback) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -172,6 +211,26 @@ mod tests {
             "{answer:?}"
         );
         assert!(asked.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_401_means_a_wrong_password_only_when_one_was_sent() {
+        let server = testing::serve(|_, _, _| (401, Value::Null));
+        let limit = Duration::from_secs(5);
+        let answer = json(server.addr, "GET", "/", None, limit);
+        assert!(
+            matches!(&answer, Err(RuntimeError::Protocol(m)) if m.contains("401")),
+            "{answer:?}"
+        );
+        let login = Login {
+            header: "Basic eDp5",
+            check_server: &|| Ok(()),
+        };
+        let answer = json_as(server.addr, Some(login), "GET", "/", None, limit);
+        assert!(
+            matches!(answer, Err(RuntimeError::WrongPassword(_))),
+            "{answer:?}"
+        );
     }
 
     #[test]

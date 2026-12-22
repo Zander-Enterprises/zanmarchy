@@ -281,6 +281,7 @@ pub fn fake_program(addr: Loopback, grandchild: Option<&PathBuf>, ignore_term: b
         args,
         dir: None,
         env,
+        clear_env: false,
         addr,
         ready_within: Duration::from_secs(20),
     }

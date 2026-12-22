@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,6 +37,9 @@ pub struct Program {
     pub args: Vec<OsString>,
     pub dir: Option<PathBuf>,
     pub env: Vec<(OsString, OsString)>,
+    /// Whether the program gets only `env`, and nothing of Rook's own
+    /// environment.
+    pub clear_env: bool,
     pub addr: Loopback,
     pub ready_within: Duration,
 }
@@ -48,8 +51,8 @@ pub enum Started {
     Now,
     /// Rook had already started it.
     Already,
-    /// Another program, not Rook's, answers on its address. Rook uses it and
-    /// never stops it.
+    /// Another program, not Rook's, answers on its address. Rook never stops
+    /// it, and uses it only if it is ComfyUI.
     NotRooks,
 }
 
@@ -66,6 +69,10 @@ type SpawnRequest = (Command, mpsc::Sender<io::Result<Child>>);
 /// The children Rook runs. Dropping it stops them.
 pub struct Children {
     running: Mutex<HashMap<Name, Running>>,
+    /// How many children were taken out of `running` to be stopped and may
+    /// still run. Raised only with `running` locked, so a caller that finds no
+    /// child there sees that another thread is still stopping it.
+    stopping: AtomicUsize,
     spawner: Mutex<Option<(mpsc::Sender<SpawnRequest>, JoinHandle<()>)>>,
     exiting: AtomicBool,
     next_generation: AtomicU64,
@@ -83,6 +90,7 @@ impl Children {
     pub fn with_grace(grace: Duration) -> Children {
         Children {
             running: Mutex::new(HashMap::new()),
+            stopping: AtomicUsize::new(0),
             spawner: Mutex::new(None),
             exiting: AtomicBool::new(false),
             next_generation: AtomicU64::new(0),
@@ -130,28 +138,67 @@ impl Children {
         running.get(&name).map(|c| c.proc.pid())
     }
 
-    /// Stops Rook's own `name`, and everything it started.
-    #[cfg(test)]
-    pub fn stop(&self, name: Name) {
-        let child = lock(&self.running).remove(&name);
+    /// Whether Rook's own `name`, and no other process, listens on `addr`.
+    pub fn listens(&self, name: Name, addr: Loopback) -> bool {
+        let running = lock(&self.running);
+        running.get(&name).is_some_and(|c| c.proc.listens_on(addr))
+    }
+
+    /// Stops Rook's own `name`, and everything it started. False if a child
+    /// may still run, because a signal was refused or another thread is still
+    /// stopping one.
+    pub fn stop(&self, name: Name) -> bool {
+        let child = {
+            let mut running = lock(&self.running);
+            self.take(&mut running, name)
+        };
         if let Some(mut child) = child {
-            child.proc.stop(self.grace);
+            self.end(&mut child);
+        }
+        self.all_ended()
+    }
+
+    /// Stops every child and refuses new ones. Rook calls it on exit. False if
+    /// one may still run, as for `stop`.
+    pub fn stop_all(&self) -> bool {
+        self.exiting.store(true, Ordering::SeqCst);
+        let all: Vec<Running> = {
+            let mut running = lock(&self.running);
+            self.stopping.fetch_add(running.len(), Ordering::SeqCst);
+            running.drain().map(|(_, child)| child).collect()
+        };
+        for mut child in all {
+            self.end(&mut child);
+        }
+        self.all_ended()
+    }
+
+    /// Takes `name` out of `running` for `end`.
+    fn take(&self, running: &mut HashMap<Name, Running>, name: Name) -> Option<Running> {
+        let child = running.remove(&name)?;
+        self.stopping.fetch_add(1, Ordering::SeqCst);
+        Some(child)
+    }
+
+    /// Stops a child taken out of `running`. One that refused a signal counts
+    /// as being stopped from then on, since it may never end.
+    fn end(&self, child: &mut Running) {
+        if child.proc.stop(self.grace).is_some() {
+            self.stopping.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
-    /// Stops every child and refuses new ones. Rook calls it on exit.
-    pub fn stop_all(&self) {
-        self.exiting.store(true, Ordering::SeqCst);
-        let all: Vec<Running> = lock(&self.running).drain().map(|(_, c)| c).collect();
-        for mut child in all {
-            child.proc.stop(self.grace);
-        }
+    fn all_ended(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst) == 0
     }
 
     /// Starts the program on the spawner thread, with stdin closed, stdout
     /// dropped and the last lines of stderr kept.
     fn spawn(&self, program: &Program) -> Result<Running, RuntimeError> {
         let mut command = Command::new(&program.command);
+        if program.clear_env {
+            command.env_clear();
+        }
         command
             .args(&program.args)
             .envs(program.env.iter().map(|(k, v)| (k, v)))
@@ -246,14 +293,14 @@ impl Children {
         let child = {
             let mut running = lock(&self.running);
             match running.get(&name) {
-                Some(child) if child.generation == generation => running.remove(&name),
+                Some(child) if child.generation == generation => self.take(&mut running, name),
                 _ => None,
             }
         };
         let Some(mut child) = child else {
             return self.stopped_meanwhile(name);
         };
-        child.proc.stop(self.grace);
+        self.end(&mut child);
         // Its group is gone, so the pipe closes once the last lines are read.
         let _ = child.stderr_closed.recv_timeout(Duration::from_secs(1));
         let tail: Vec<String> = lock(&child.stderr).iter().cloned().collect();

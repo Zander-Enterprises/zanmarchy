@@ -6,13 +6,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::read::hex;
+use crate::random::random_hex;
 
 /// How long the owner has to answer.
 pub const TIME_TO_ANSWER: Duration = Duration::from_secs(5 * 60);
@@ -130,7 +128,8 @@ impl Confirmations {
         state: State,
         description: String,
     ) -> std::io::Result<Question> {
-        let token = new_token()?;
+        // 128 random bits, so a token cannot be guessed.
+        let token = random_hex::<16>()?;
         let pending = Pending {
             repo: key(repo),
             action,
@@ -181,13 +180,6 @@ impl Confirmations {
 
 fn key(repo: &Path) -> PathBuf {
     repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf())
-}
-
-/// 128 random bits, so a token cannot be guessed.
-fn new_token() -> std::io::Result<String> {
-    let mut bytes = [0u8; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(hex(&bytes))
 }
 
 #[cfg(test)]

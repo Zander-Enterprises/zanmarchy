@@ -4,11 +4,14 @@
 
 use std::cell::Cell;
 use std::io::{self, Read};
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::locality::Loopback;
 use crate::group_signal;
 
 const TICK: Duration = Duration::from_millis(20);
@@ -76,6 +79,26 @@ impl Proc {
         })
     }
 
+    /// Whether this child itself, and no other process, listens on the IPv4
+    /// address `addr`. False when that can't be read.
+    pub(crate) fn listens_on(&self, addr: Loopback) -> bool {
+        if self.has_ended() {
+            return false;
+        }
+        let Ok(table) = std::fs::read_to_string("/proc/net/tcp") else {
+            return false;
+        };
+        let Ok(files) = std::fs::read_dir(format!("/proc/{}/fd", self.child.id())) else {
+            return false;
+        };
+        let held: Vec<PathBuf> = files
+            .flatten()
+            .filter_map(|file| std::fs::read_link(file.path()).ok())
+            .collect();
+        let sockets = listeners(&table, addr.addr());
+        !sockets.is_empty() && sockets.iter().all(|socket| held.contains(socket))
+    }
+
     /// Stops the child and its whole group: SIGTERM, up to `grace` for it to
     /// end, then SIGKILL for whatever is left. The child is reaped last. If a
     /// signal is refused, nothing more is sent and the child is not waited
@@ -108,6 +131,28 @@ impl Proc {
         self.lost.set(!sent);
         sent
     }
+}
+
+/// The sockets that listen on `addr` in the text of /proc/net/tcp, named as
+/// the links in /proc/<pid>/fd name them.
+fn listeners(table: &str, addr: SocketAddr) -> Vec<PathBuf> {
+    let IpAddr::V4(ip) = addr.ip() else {
+        return Vec::new();
+    };
+    // The kernel prints the four bytes as one number in the CPU's byte order.
+    let ip = u32::from_ne_bytes(ip.octets());
+    let local = format!("{ip:08X}:{:04X}", addr.port());
+    let mut sockets = Vec::new();
+    for line in table.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // Local address, remote address, state (0A is LISTEN), ..., inode.
+        if let [_, at, _, "0A", _, _, _, _, _, inode, ..] = fields[..]
+            && at == local
+        {
+            sockets.push(format!("socket:[{inode}]").into());
+        }
+    }
+    sockets
 }
 
 /// Runs a short command and returns its exit status and standard output, or
@@ -163,6 +208,31 @@ mod tests {
             own_session_ending_with_rook(&mut command);
         }
         Proc::new(command.spawn().unwrap())
+    }
+
+    #[test]
+    fn only_listening_sockets_on_the_address_count() {
+        // 127.0.0.1:4096 as the kernel prints it.
+        let at = format!("{:08X}:1000", u32::from_ne_bytes([127, 0, 0, 1]));
+        let row = |local: &str, state: &str, inode: u32| {
+            format!(
+                "   0: {local} 00000000:0000 {state} 00000000:00000000 00:00000000 00000000  \
+                 1000        0 {inode} 1 0000000000000000 100 0 0 10 0\n"
+            )
+        };
+        let table = [
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   \
+             uid  timeout inode\n"
+                .to_string(),
+            row(&at, "0A", 11),
+            row(&at, "01", 12),
+            row(&at.replace(":1000", ":1001"), "0A", 13),
+            row("00000000:1000", "0A", 14),
+        ]
+        .concat();
+        let addr = Loopback::port(4096).addr();
+        assert_eq!(listeners(&table, addr), [PathBuf::from("socket:[11]")]);
+        assert!(listeners(&table, "[::1]:4096".parse().unwrap()).is_empty());
     }
 
     #[test]
