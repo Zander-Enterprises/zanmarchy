@@ -272,7 +272,18 @@ test("says that every push is refused until Forgejo was reached", async () => {
   await vi.waitFor(() => expect(document.activeElement).toBe(host()));
 });
 
+test("can try again after the first question to Forgejo was stopped", async () => {
+  const stopped = { reached: false, problem: { kind: "stopped", why: "Stopped." } } as const;
+  const backend = await open(screenOf([UNKNOWN], null, null, stopped));
+  expect($("[role=alert]")?.textContent).toContain("Forgejo was not asked to the end");
+  const before = backend.count("git_ask_forgejo");
+  click("Try again");
+  await vi.waitFor(() => expect(backend.count("git_ask_forgejo")).toBe(before + 1));
+});
+
 test.each([
+  ["forgejo", "not_installed", "Rook can't run its program for Forgejo", "agents/bin"],
+  ["github", "not_installed", "Rook can't run its program for GitHub", "github-cli"],
   ["forgejo", "not_set_up", "Forgejo is not set up", "forgejo-api"],
   ["forgejo", "not_signed_in", "Not signed in to Forgejo", "new one"],
   ["forgejo", "no_answer", "Forgejo can't be reached", "connection"],

@@ -132,6 +132,25 @@ fn repository_names_are_compared_without_dot_git_and_case() {
 }
 
 #[test]
+fn an_address_gives_its_path_only_with_a_readable_server() {
+    for (url, path) in [
+        (
+            "https://me:pass@host:8443/git/o/r.git",
+            Some("/git/o/r.git"),
+        ),
+        ("https://host", Some("")),
+        ("ssh://git@host:2222/o/r", Some("/o/r")),
+        ("git@host:o/r.git", Some("o/r.git")),
+        ("/srv/o/r", None),
+        ("file:///srv/o/r", None),
+        ("ext::sh -c x/o/r", None),
+        ("https://ho%73t/o/r", None),
+    ] {
+        assert_eq!(path_on_server(url), path, "{url}");
+    }
+}
+
+#[test]
 fn an_ssh_alias_is_followed_with_gits_user_port_command_and_folder() {
     let s = with_ssh("hosts-alias");
     s.config("[remote \"origin\"]\n\turl = ssh://git@hub-alias:2222/o/r.git\n");

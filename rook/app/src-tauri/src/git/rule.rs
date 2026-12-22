@@ -317,10 +317,18 @@ impl Rule {
     }
 
     /// Asks Forgejo for its repositories and remembers its address. After a
-    /// failure nothing counts as "GitHub only" until it answers again.
+    /// failure nothing counts as "GitHub only" until it answers again. A stop
+    /// by the owner says nothing about Forgejo, so what was known stays.
     pub fn refresh(&self, git: &Git, within: &Deadline) -> Result<Answer, Failure> {
         let answer = forgejo::ask(git, within);
-        *self.answer() = answer.clone();
+        let is_kind = |answer: &Result<Answer, Failure>, kind| {
+            answer.as_ref().is_err_and(|failure| failure.kind == kind)
+        };
+        let mut known = self.answer();
+        if !is_kind(&answer, Trouble::Stopped) || is_kind(&known, Trouble::NotAsked) {
+            *known = answer.clone();
+        }
+        drop(known);
         let answer = answer?;
         self.store
             .update(|memory| memory.forgejo_hosts = answer.hosts.clone())

@@ -4,19 +4,15 @@
 //! address into its code. See docs/rook-git.md.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fmt;
-use std::path::Path;
-use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
+use super::host_api;
 use super::hosts::{Host, is_github, literal_host};
-use super::run::{Deadline, Git, GitError};
-
-/// `forgejo-api` gives `curl` 30 seconds per call.
-const LIMIT: Duration = Duration::from_secs(40);
+use super::rule::Side;
+use super::run::{Deadline, Git};
 
 /// A stop for a list that never ends.
 const MAX_PAGES: usize = 40;
@@ -36,14 +32,18 @@ pub struct Answer {
 #[serde(rename_all = "snake_case")]
 pub enum Trouble {
     NotAsked,
-    /// `forgejo-api` is missing, or lacks its address or token.
+    /// `forgejo-api` or `gh` can't be run, mostly because it isn't installed.
+    NotInstalled,
+    /// `forgejo-api` lacks its address or token.
     NotSetUp,
-    /// Forgejo refused the token.
+    /// The host refused the sign-in, or `gh` has none.
     NotSignedIn,
     /// It can't be reached.
     NoAnswer,
     /// It answered, but with an error or with no whole list.
     BadAnswer,
+    /// The owner stopped it.
+    Stopped,
     /// It answered, but Rook could not save its address.
     NotSaved,
 }
@@ -82,14 +82,9 @@ pub fn ask(git: &Git, within: &Deadline) -> Result<Answer, Failure> {
         // page. A server may give fewer than `limit` on a full page, so only
         // an empty page ends the list.
         let path = format!("repos/search?limit=50&sort=id&order=asc&page={page}");
-        let args: [&OsStr; 2] = ["GET".as_ref(), path.as_ref()];
-        let out = git
-            .helper("forgejo-api", &args, Path::new("/"), within.options(LIMIT))
-            .map_err(|e| {
-                let why = format!("Forgejo did not answer: {}", why(&e));
-                Failure::new(trouble(&e), why)
-            })?;
-        if read_page(&out.stdout, &mut answer).map_err(bad_answer)? > 0 {
+        let body = host_api::get(git, Side::Forgejo, &path, within)
+            .map_err(|no| Failure::new(no.kind, no.why))?;
+        if read_page(&body, &mut answer).map_err(bad_answer)? > 0 {
             continue;
         }
         if answer.hosts.is_empty() {
@@ -100,21 +95,6 @@ pub fn ask(git: &Git, within: &Deadline) -> Result<Answer, Failure> {
     }
     let why = "Forgejo's list of repositories did not end";
     Err(bad_answer(why.into()))
-}
-
-/// `forgejo-api` ends with 2 when its address or token is missing, and names
-/// the status when Forgejo answers with an error.
-fn trouble(error: &GitError) -> Trouble {
-    match error {
-        GitError::Start(_) | GitError::Failed { code: Some(2), .. } => Trouble::NotSetUp,
-        GitError::Failed { message, .. }
-            if message.contains("HTTP 401") || message.contains("HTTP 403") =>
-        {
-            Trouble::NotSignedIn
-        }
-        GitError::Failed { message, .. } if message.contains("HTTP ") => Trouble::BadAnswer,
-        _ => Trouble::NoAnswer,
-    }
 }
 
 /// Adds one page of `repos/search` to `answer`, and says how many
@@ -145,23 +125,10 @@ fn read_page(body: &[u8], answer: &mut Answer) -> Result<usize, String> {
     Ok(repos.len())
 }
 
-/// The first line of what went wrong, without "Git failed", since this is
-/// not Git.
-fn why(error: &GitError) -> String {
-    match error {
-        GitError::Failed { message, code } => message
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .map(|l| l.trim().to_string())
-            .unwrap_or_else(|| format!("forgejo-api ended with {code:?}")),
-        GitError::TimedOut => "it took too long".into(),
-        GitError::Start(why) => why.clone(),
-        other => other.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::super::test_repo::{TestRepo, script};
     use super::*;
 
@@ -197,7 +164,8 @@ mod tests {
         }
     }
 
-    /// The endings of `forgejo-api`, and one that is not there at all.
+    /// The endings of `forgejo-api`. One that isn't there is tested in
+    /// `forge/tests.rs`.
     #[test]
     fn the_screen_can_tell_what_is_wrong() {
         let mut s = TestRepo::new("forgejo-trouble");
@@ -223,8 +191,6 @@ mod tests {
             let within = Deadline::new(Duration::from_secs(60), None);
             assert_eq!(ask(&s.git, &within).unwrap_err().kind, expected, "{body}");
         }
-        let missing = GitError::Start("forgejo-api is not installed".into());
-        assert_eq!(trouble(&missing), Trouble::NotSetUp);
     }
 
     /// A server may cap its pages below the size Rook asks for.

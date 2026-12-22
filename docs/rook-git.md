@@ -1303,10 +1303,115 @@ itself, but for drafts, which may live outside if they are kept by repository ID
 - `GitHubOnlyQuestion.svelte` is the question before the first push or pull request
   of a GitHub-only repository. #108 and #113 open it when a side's access is
   `asks_first`; the frame doesn't.
-- `HostProblem.svelte` has the words for a host that is not set up, not signed in, not
-  reached, or that gave an answer Rook can't use. The frame uses it for Forgejo. Nothing contacts GitHub yet, so its
+- `HostProblem.svelte` has the words for a host whose program is not installed, that is
+  not set up, not signed in, not reached, that gave an answer Rook can't use, or whose
+  first question the owner stopped. The frame uses it for Forgejo. Nothing contacts GitHub yet, so its
   texts for GitHub show once #113 uses them.
 
 **Not tested:** the page in a real window or with a screen reader; a real Forgejo;
 whether a Rook started from the desktop finds `forgejo-api`; a very long list of
 repositories.
+
+## Reading pull requests and checks (G10)
+
+A pull request asks for a branch to be merged on a server; checks are the automatic
+tests that run on it. `git/forge.rs` reads both, and the list of repositories, from
+Forgejo and from GitHub in one form, so nothing above it has to know the difference.
+There are no Tauri commands or screens for it yet. All calls wait, so make them on a
+worker thread (`screen::off_main`). Nothing is stored: each call asks the host anew.
+
+`Forge::new(git, side, within)` is one host for one job, with a shared time limit and
+cancel:
+
+| Call | Gives |
+|---|---|
+| `connection` | whether the host can be asked now, or why not and what the owner does next |
+| `repositories` | every repository the host lists for this account, with its clone addresses |
+| `pulls` | the open pull requests, or the newest closed ones |
+| `pull` | one pull request; only here does GitHub say whether it can be merged |
+| `commits` | its commits, the newest first; nothing uses it yet, it is here for the page of a pull request (#113) |
+| `checks` | the checks of exactly one commit, and all of them in one word |
+
+### It only reads, and sees no token
+
+- Both programs are started in one place, `host_api::get`, as `forgejo-api GET <path>` and
+  `gh api --hostname github.com --method GET <path>`. The caller gives only the path.
+  `Question` (`forge/question.rs`) lists every path a `Forge` asks for. The one other
+  caller is `forgejo::ask`, which reads the names of the repositories for the push rule.
+  Writing (#106) needs a way of its own, after `Rule::check`.
+- A path holds only fixed text, numbers, a `CommitId` (a whole ID) and a `RepoName`
+  (letters, digits, `-`, `_` and `.`). A `RepoName` comes from the address of a remote
+  (`RepoName::of`) or from the host's list of repositories, never from a title or a branch.
+- The programs keep the sign-ins. Rook never asks for a token, opens their files or starts
+  a sign-in. Their error text passes through `redact`. An inherited `GH_DEBUG`,
+  `SHELLOPTS` or `BASH_ENV` never reaches them: with the last two, Bash's `xtrace` could
+  write out the token inside `forgejo-api`. `gh` also gets no question to ask, no update
+  check and no usage data to send. `ssh -G` gets none of these settings, because its
+  answer must be that of the `ssh` Git starts.
+
+GitHub is asked through `gh api` and not `gh pr list`: its answers have nearly the same
+form as Forgejo's, name the exact commit, and let Rook see where a list ends.
+
+### What it says when it does not know
+
+- **A list** is read until a page is empty, since a server may give fewer items than asked
+  for. After 40 pages (2 for closed pull requests) Rook stops, and `whole` is false. It is
+  also false if the host counts more than it lists, and for 250 commits on GitHub, which
+  never lists more. If a page fails, the whole list does. A pull request that is closed
+  while Rook reads can push another one out of the list; the next read has it.
+- **Checks.** `NoneReported` means just that: they may not have started, may wait for
+  someone's approval on GitHub, or may not exist. `Unknown` means that not all were read
+  and those that were don't settle it. One failure makes it `Failed`, even while others
+  run. Cancelled, timed out, stale, "action required" and Forgejo's `warning` count as
+  failed; `neutral` counts as skipped. `Check::word` has the host's own word. A word Rook
+  does not know is an error.
+- **`mergeable`** is what the host said at that moment. Forgejo also says no while it is
+  still working it out, and for a draft.
+- **Errors** have the kinds of `Trouble`, and say what to do next. `host_api` decides the
+  kind by how the program ended and by the HTTP status as a number. GitHub's 403 is
+  `BadAnswer`, not "not signed in": it is mostly a limit on requests. A 404 for a
+  repository also means "not visible to this account"; a 404 for the connection or the
+  list of repositories means that the address may be wrong. GitHub's 422 for checks means
+  that it has no such commit. `NotInstalled` is every program that can't be run, and
+  `Stopped` the owner's own cancel, which gets no advice. A stop says nothing about
+  Forgejo, so `Rule::refresh` keeps what it knew before.
+
+### The commit
+
+`Pull::head` is the exact commit a pull request was at, and `Checks::commit` the one that
+was asked about. Checks that name another commit are refused. `commits` reads the pull
+request again after its list, and fails if the head is no longer the one it was given. It
+also fails if a whole list lacks that head, since Forgejo's list can lag behind it.
+A closed one can lack its head; an open one can't.
+
+### Texts from others
+
+Titles, descriptions, and names of branches, people and checks are `Text`: cut to a limit,
+which `cut` says, and with control characters and those that reorder text written as
+escapes. So a branch in a `Text` is for showing. It must not become an argument.
+
+### For the next issues
+
+- **#104 (clone):** `Repository::ssh` and `https` are only there if they lead to that very
+  repository on that side of the switcher. For Forgejo, "that side" only means "not GitHub".
+  `RepoName::name` is the name without the owner. Rook does not know yet whether the owner's
+  `gh` clones over SSH or HTTPS; #104 has to find that out itself.
+- **#106 (open and merge):** merge only with `Pull::head`, after reading `pull` and `checks`
+  for it again. `Pull::from_fork` tells a fork's branch from one of the same name here.
+  Which merge methods a repository allows is not read yet.
+- **#113 (the page):** give the first fetch address of the side's remote to `RepoName::of`.
+  `Rule::remote_of`, which finds that remote, comes with #206. The checks of each pull
+  request are a call of their own, and on GitHub that is two to four runs of `gh`; load
+  them after the list. `Pull::page` is safe to open in the browser. `Failure::why` already
+  says what to do next, and `HostProblem.svelte` adds advice of its own: show one of them.
+  "The pull request changed meanwhile" and "does not hold the newest one yet", from
+  `commits`, mean "load the pull request again". They are no problem of the host, although
+  their kind is `BadAnswer`, so don't show them in `HostProblem.svelte`.
+
+**Not tested:** the real `gh` against the real GitHub. `gh`'s options and exit codes are
+from its own help. In review, the forms of the answers were compared with public answers
+of GitHub and Codeberg (a Forgejo) and with official sources, and they match. Still a
+guess are `gh`'s exact error texts and what the hosts answer only to a signed-in account.
+Also not tested: `gh` with its sign-in in the keyring when Rook is started from the
+desktop, where a locked keyring might open a window to unlock it; a repository that was
+renamed on its host.

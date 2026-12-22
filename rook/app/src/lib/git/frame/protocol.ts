@@ -33,7 +33,15 @@ export interface Repository {
   to_confirm: string | null;
 }
 
-export type Trouble = "not_asked" | "not_set_up" | "not_signed_in" | "no_answer" | "bad_answer" | "not_saved";
+export type Trouble =
+  | "not_asked"
+  | "not_installed"
+  | "not_set_up"
+  | "not_signed_in"
+  | "no_answer"
+  | "bad_answer"
+  | "stopped"
+  | "not_saved";
 
 export interface ScreenView {
   repositories: Repository[];

@@ -635,6 +635,36 @@ fn while_forgejo_is_down_a_known_remote_stays_and_nothing_becomes_github_only() 
 }
 
 #[test]
+fn a_stop_by_the_owner_keeps_what_forgejo_said_before() {
+    let stop = |t: &Test| {
+        fs::write(t.s.root.join("hangs"), "").unwrap();
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let within = Deadline::new(Duration::from_secs(60), Some(cancel));
+        let failure = t.rule.refresh(&t.s.git, &within).unwrap_err();
+        assert_eq!(failure.kind, Trouble::Stopped);
+        failure
+    };
+    let t = Test::reached("rule-stopped");
+    t.remote("origin", HUB);
+    stop(&t);
+    assert_eq!(t.rule.forgejo(), (true, None));
+    assert_eq!(t.kind(), HostKind::GitHubOnly);
+
+    // Without an earlier answer, the page has to say why there is none.
+    let t = Test::new("rule-stopped-first");
+    let stopped = stop(&t);
+    assert_eq!(t.rule.forgejo(), (false, Some(stopped)));
+
+    let t = Test::new("rule-stopped-down");
+    t.forgejo_is_down();
+    let failure = t.refresh().unwrap_err();
+    fs::remove_file(t.s.root.join("down")).unwrap();
+    stop(&t);
+    assert_eq!(t.rule.forgejo(), (false, Some(failure)));
+}
+
+#[test]
 fn a_repository_forgejo_has_by_name_is_forgejo_first() {
     let t = Test::reached("rule-name");
     t.remote("origin", HUB);

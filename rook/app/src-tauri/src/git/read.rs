@@ -93,6 +93,13 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Whether `id` is the whole ID of a commit, as Git writes it: SHA-1 or
+/// SHA-256, in lower case.
+pub(super) fn is_whole_id(id: &str) -> bool {
+    let is_hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    matches!(id.len(), 40 | 64) && id.bytes().all(is_hex)
+}
+
 /// Untrusted text with control characters, and those that reorder the text
 /// around them, written out as escapes such as `\n` and `\u{202e}`.
 pub(super) fn plain(text: &str, keep_tabs: bool) -> String {

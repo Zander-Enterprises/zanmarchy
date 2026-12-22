@@ -107,6 +107,24 @@ const ASKING_VARIABLES: [&str; 4] = ["SSH_ASKPASS", "GPG_TTY", "DISPLAY", "WAYLA
 /// own window, as it does for a commit in a terminal.
 const WINDOW_VARIABLES: [&str; 2] = ["DISPLAY", "WAYLAND_DISPLAY"];
 
+/// The helpers that hold a sign-in to a host. `ssh` isn't one: `ssh -G` must
+/// get the environment of the `ssh` that Git starts, to give the same answer.
+const HOST_HELPERS: [&str; 2] = ["forgejo-api", "gh"];
+
+/// For `gh`: no question, no request of its own (updates, usage data), and no
+/// log of its requests in the error text.
+const HOST_HELPER_SETTINGS: [(&str, &str); 4] = [
+    ("GH_DEBUG", "0"),
+    ("GH_NO_UPDATE_NOTIFIER", "1"),
+    ("GH_PROMPT_DISABLED", "1"),
+    ("GH_TELEMETRY", "false"),
+];
+
+/// `SHELLOPTS=xtrace`, or a file in `BASH_ENV` that sets it, makes
+/// `forgejo-api`, a Bash script, write its token to the error text. The others
+/// make `gh` colour its answer or open a pager.
+const NOT_FOR_HOST_HELPERS: [&str; 4] = ["BASH_ENV", "CLICOLOR_FORCE", "GH_FORCE_TTY", "SHELLOPTS"];
+
 /// How much of what hooks write is kept. Past this, the middle is left out.
 const HOOK_OUTPUT: usize = 1024 * 1024;
 
@@ -1130,10 +1148,10 @@ impl Git {
         supervise(command, options, lock_file.as_deref())
     }
 
-    /// Runs a program Rook needs to understand an address, never Git: `ssh -G`
-    /// for an SSH alias, `forgejo-api` for Forgejo's answer. It gets Git's
-    /// clean environment, so it is the same `ssh` that Git finds on PATH, and
-    /// no input. It runs in `folder`.
+    /// Runs a program other than Git: `ssh -G` for the server behind an SSH
+    /// alias, `forgejo-api` and `gh` for what a host says. It runs in `folder`,
+    /// without input and with Git's clean environment, so `ssh` is the one that
+    /// Git finds on PATH. The two for a host get some settings more.
     pub(super) fn helper(
         &self,
         program: &'static str,
@@ -1144,6 +1162,12 @@ impl Git {
         let mut command = Command::new(program);
         command.args(args).current_dir(folder);
         self.prepare(&mut command, None);
+        if HOST_HELPERS.contains(&program) {
+            command.envs(HOST_HELPER_SETTINGS);
+            for name in NOT_FOR_HOST_HELPERS {
+                command.env_remove(name);
+            }
+        }
         supervise(command, options, None).map_err(|e| match e {
             GitError::Missing => GitError::Start(format!("{program} is not installed")),
             e => e,

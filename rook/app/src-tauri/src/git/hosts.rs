@@ -224,9 +224,18 @@ fn host_of(url: &str, ssh: impl FnOnce(&str, Option<&str>, &str) -> Host) -> Hos
             port,
             path,
         } => ssh(destination, port, path),
-        Spelled::Web(host) => named(host),
+        Spelled::Web { host, .. } => named(host),
         Spelled::Local => Host::Local,
         Spelled::Unidentified => Host::Unidentified(UNREADABLE),
+    }
+}
+
+/// What `url` names on its server: `/owner/name.git`, or `owner/name.git` in
+/// `host:owner/name.git`. None if it leads to no server Rook can read.
+pub(super) fn path_on_server(url: &str) -> Option<&str> {
+    match spelled(url) {
+        Spelled::Ssh { path, .. } | Spelled::Web { path, .. } => Some(path),
+        Spelled::Local | Spelled::Unidentified => None,
     }
 }
 
@@ -584,8 +593,11 @@ enum Spelled<'a> {
         port: Option<&'a str>,
         path: &'a str,
     },
-    /// The host of an `https://` or `http://` address.
-    Web(&'a str),
+    /// `https://` or `http://`.
+    Web {
+        host: &'a str,
+        path: &'a str,
+    },
     Local,
     Unidentified,
 }
@@ -608,7 +620,10 @@ fn spelled(url: &str) -> Spelled<'_> {
                     .filter(|p| p.starts_with('~'))
                     .unwrap_or(path),
             },
-            ("https" | "http", Some(server)) => Spelled::Web(server.host),
+            ("https" | "http", Some(server)) => Spelled::Web {
+                host: server.host,
+                path,
+            },
             ("file", _) => Spelled::Local,
             _ => Spelled::Unidentified,
         };

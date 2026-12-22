@@ -6,7 +6,9 @@ use serde::Serialize;
 use super::branch::{Place, commit_at, seconds, title_of};
 use super::commit::Person;
 use super::diff::CommittedDiff;
-use super::read::{Name, Reader, Record, SUBMODULE, failed, odd, plain, records, text};
+use super::read::{
+    Name, Reader, Record, SUBMODULE, failed, is_whole_id, odd, plain, records, text,
+};
 use super::run::{Args, GitError};
 use super::status::{CHANGE_LIMIT, Change, Kind, kind};
 
@@ -159,8 +161,7 @@ fn log(format: &'static str) -> Args {
 
 /// Only a whole id: a name such as `HEAD~3` would mean another commit later.
 fn commit_id(id: &str) -> Result<&str, GitError> {
-    let is_id = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
-    is_id
+    is_whole_id(id)
         .then_some(id)
         .ok_or_else(|| failed("Rook was given something that is not a commit's id"))
 }
