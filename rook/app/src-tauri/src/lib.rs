@@ -1,12 +1,18 @@
 // Parallel branches add lines here: one module and one command per line, new
 // ones at the end.
+mod ask;
+pub mod cli;
 pub mod git;
 mod group_signal;
+pub mod instance;
 pub mod runtime;
 pub mod store;
 #[cfg(test)]
 mod test_wall;
 mod version;
+
+use std::ffi::OsString;
+use std::process::ExitCode;
 
 use tauri::{Builder, Runtime};
 
@@ -15,51 +21,121 @@ use tauri::{Builder, Runtime};
 fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder
         .plugin(runtime::plugin(runtime::Config::from_env()))
+        .plugin(ask::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
+            ask::take_asks,
             //
         ])
 }
 
-pub fn run() {
-    register(tauri::Builder::default())
+/// Runs `rook` with the arguments after its name. A second call hands its
+/// request to the running Rook and ends; the first opens the window and runs
+/// until it is closed.
+pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    let first = match cli::begin(args, instance::channel_dir()) {
+        Ok(first) => first,
+        Err(code) => return ExitCode::from(code),
+    };
+    ask::serve(register(tauri::Builder::default()), first)
         .run(tauri::generate_context!())
         .expect("Rook could not start");
+    ExitCode::from(cli::EXIT_OK)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
     use tauri::{
-        WebviewWindowBuilder,
+        App, RunEvent, WebviewWindow, WebviewWindowBuilder,
         ipc::{CallbackFn, InvokeBody},
-        test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets},
+        test::{
+            INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
+        },
         webview::InvokeRequest,
     };
+
+    use crate::instance::tests::Scratch;
+    use crate::{ask, cli};
+
+    fn main_window(app: &App<MockRuntime>) -> WebviewWindow<MockRuntime> {
+        WebviewWindowBuilder::new(app, "main", Default::default())
+            .build()
+            .unwrap()
+    }
+
+    /// Calls `command` as the frontend does.
+    fn call(
+        window: &WebviewWindow<MockRuntime>,
+        command: &str,
+        arguments: Value,
+    ) -> Result<Value, Value> {
+        let request = InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "tauri://localhost".parse().unwrap(),
+            body: InvokeBody::Json(arguments),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        };
+        get_ipc_response(window, request).map(|answer| answer.deserialize().unwrap())
+    }
 
     #[test]
     fn the_frontend_can_ask_for_the_version() {
         let app = super::register(mock_builder())
             .build(mock_context(noop_assets()))
             .unwrap();
-        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
-            .build()
+        let answer = call(&main_window(&app), "app_version", json!({}));
+        assert_eq!(answer, Ok(json!(env!("CARGO_PKG_VERSION"))));
+    }
+
+    // mock_context leaves permissions out, so this builds with Rook's own
+    // context. Without them no `--ask` text would reach the message box.
+    #[test]
+    fn the_window_may_listen_for_ask_events() {
+        let app = super::register(mock_builder())
+            .build(tauri::generate_context!(test = true))
             .unwrap();
-        let answer = get_ipc_response(
-            &window,
-            InvokeRequest {
-                cmd: "app_version".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
-                body: InvokeBody::default(),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        )
-        .unwrap()
-        .deserialize::<serde_json::Value>()
-        .unwrap();
-        assert_eq!(answer, env!("CARGO_PKG_VERSION"));
+        let window = main_window(&app);
+        let listen = json!({ "event": ask::ASK_EVENT, "target": { "kind": "Any" }, "handler": 7 });
+        let id = call(&window, "plugin:event|listen", listen).unwrap();
+        let unlisten = json!({ "event": ask::ASK_EVENT, "eventId": id });
+        call(&window, "plugin:event|unlisten", unlisten).unwrap();
+    }
+
+    #[test]
+    fn ask_with_no_rook_running_starts_one_that_has_the_text() {
+        const FIRST: &str = "it's \"first\"\nzwei: grüße 🙂";
+        const SECOND: &str = "--second";
+        let scratch = Scratch::new();
+        let dir = scratch.root.clone();
+        let args = |text: &str| ["--ask", text].map(OsString::from);
+
+        let first = cli::begin(args(FIRST), Some(dir.clone()))
+            .unwrap_or_else(|code| panic!("did not become the running Rook: exit {code}"));
+        let app = ask::serve(super::register(mock_builder()), first)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        let seen = Arc::new(Mutex::new(None));
+        let result = Arc::clone(&seen);
+        app.run_return(move |_, event| {
+            if let RunEvent::Ready = event {
+                let at_start = call(&window, "take_asks", json!({}));
+                let second_exit = cli::begin(args(SECOND), Some(dir.clone())).err();
+                let later = call(&window, "take_asks", json!({}));
+                *result.lock().unwrap() = Some((at_start, second_exit, later));
+                // The last window closing ends the app.
+                window.destroy().unwrap();
+            }
+        });
+        let expected = (Ok(json!([FIRST])), Some(cli::EXIT_OK), Ok(json!([SECOND])));
+        assert_eq!(*seen.lock().unwrap(), Some(expected));
     }
 }

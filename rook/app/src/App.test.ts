@@ -43,3 +43,22 @@ test("says so when the backend does not answer", async () => {
   // The design's mark for an error, which a screen reader skips.
   expect(document.querySelector("[role=alert] [aria-hidden=true]")?.textContent).toBe("! ");
 });
+
+test("puts text from rook --ask in the message box and sends nothing", async () => {
+  const calls: string[] = [];
+  const waiting = [['asked "this"\nplease']];
+  mockIPC(
+    (command) => {
+      calls.push(command);
+      if (command === "app_version") return "9.8.7";
+      if (command === "take_asks") return waiting.shift() ?? [];
+    },
+    { shouldMockEvents: true },
+  );
+  app = mount(App, { target: document.body });
+  await vi.waitFor(() =>
+    expect(document.querySelector("textarea")?.value).toBe('asked "this"\nplease'),
+  );
+  const own = calls.filter((call) => !call.startsWith("plugin:"));
+  expect(new Set(own)).toEqual(new Set(["app_version", "take_asks"]));
+});

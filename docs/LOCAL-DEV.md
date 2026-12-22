@@ -92,7 +92,8 @@ mise exec "node@$(cat .node-version)" -- npm run tauri dev
 ```
 
 It opens the window and reloads when you change a file. It uses port 1420. Stop
-it with Ctrl+C.
+it with Ctrl+C. Only one Rook runs at a time, so close any other Rook first:
+otherwise this one brings that one forward and ends (`docs/rook-instance.md`).
 
 To build a program that runs without the dev server, also in `rook/app`:
 
