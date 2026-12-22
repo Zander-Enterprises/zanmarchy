@@ -11,6 +11,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
+use super::read::config_pairs;
 use super::run::{Args, Deadline, Git, GitError, Output, redact};
 
 /// How long each lookup may take: a setting read by `git`, or `ssh -G`.
@@ -246,27 +247,8 @@ impl Lookups<'_> {
         }
     }
 
-    /// `config --get-regexp --null` as pairs of key and value. Git answers 1
-    /// without a word when nothing matches, or a `--file` does not exist. With
-    /// a message, 1 means it could not read the settings, which is an error.
     fn config_pairs(&self, args: &Args) -> Result<Vec<(String, String)>, GitError> {
-        let out = match self.read(args) {
-            Ok(out) => out,
-            Err(GitError::Failed {
-                code: Some(1),
-                message,
-            }) if message.trim().is_empty() => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        Ok(text
-            .split('\0')
-            .filter(|record| !record.is_empty())
-            .map(|record| match record.split_once('\n') {
-                Some((key, value)) => (key.to_string(), value.to_string()),
-                None => (record.to_string(), String::new()),
-            })
-            .collect())
+        config_pairs(self.read(args).map(|out| out.stdout))
     }
 
     /// The LFS settings in `.lfsconfig`. Git LFS reads it from the working

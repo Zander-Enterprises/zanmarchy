@@ -29,6 +29,7 @@ outside goes in one of four ways:
   refused;
 - file names (`Args::path`) all go after `--`, and every call has
   `--literal-pathspecs`, so `*` or `:(top)` in a name is just part of the name.
+  Only `commit` goes without it, because hooks would inherit it (G4, below).
 
 **Every call also gets** `--no-pager`, `-c core.fsmonitor=false`,
 `-c credential.interactive=never`, `-c safe.bareRepository=explicit`,
@@ -55,7 +56,9 @@ too; put such settings in `~/.ssh/config` instead.
 
 **Environment.** Every inherited `GIT_*` variable is removed, so `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS` and the others cannot
-point Git at another repository or add settings. So is `SSH_ASKPASS`.
+point Git at another repository or add settings. So are `SSH_ASKPASS`, `DISPLAY`,
+`WAYLAND_DISPLAY` and `GPG_TTY`, so that nothing Git starts opens a window or a
+terminal prompt. Only a commit keeps `DISPLAY` and `WAYLAND_DISPLAY` (G4, below).
 `GIT_CEILING_DIRECTORIES` is the folder above the repository, so Git never
 finds a repository further up. Git splits that list at `:`, so a repository
 whose path holds a `:` above it is refused. `LC_ALL=C` keeps Git's messages in
@@ -74,6 +77,7 @@ handles them in three ways:
   `filter.<driver>.clean`, `.smudge` or `.process`, `merge.<driver>.driver`,
   `credential.helper` (also per address), `core.gitProxy`,
   `core.alternateRefsCommand`, `gpg.program` (also per format),
+  `gpg.ssh.defaultKeyCommand`,
   `remote.<name>.uploadpack`, `.receivepack` or `.vcs`, or
   `uploadpack.packObjectsHook`. If it does, the read is refused, and the
   message says how to look at the setting in a terminal. With a clean filter
@@ -128,7 +132,8 @@ caller's cancel and a time limit (two minutes unless the caller sets one, 10
 seconds for Rook's own checks). Each line Git writes to stderr is passed to the
 caller as it comes (pass `--progress` to get the meters). Stopping sends SIGTERM
 to Git and everything it started (hooks, ssh), so Git removes its lock files,
-and SIGKILL two seconds later. These go to Git's process group only while Git
+and SIGKILL two seconds later. A commit is stopped differently (G4, below). These
+signals go to Git's process group only while Git
 is Rook's own child, not yet reaped (`waitid` with `WNOWAIT`), and still leads
 that group (`getpgid`); after the reap, or if either check fails, nothing is
 sent, since the number may then be someone else's. What Git left running is
@@ -476,10 +481,9 @@ untracked file, or a conflicted one that our side does not have, has no diff in
 Git. Its lines are read from the disk as they are and come as
 `Content::RawText`, which has no hunks. With `text=auto` and Windows line
 endings, a patch made from them would put other bytes into the index than
-`git add`. To stage part of an untracked file (#99), let Git add it with
-`git add --intent-to-add` and work from the diff after that.
+`git add`. How part of an untracked file is staged is under G4, below.
 
-Never do that with a conflicted file. Tried on git 2.56.1, on a file changed on
+Never use `git add --intent-to-add` on a conflicted file. Tried on git 2.56.1, on a file changed on
 both sides and on one deleted on ours: `git add --intent-to-add` succeeds
 without a warning, replaces the sides of the conflict in the index with one empty
 entry, and the file no longer shows as conflicted. So a conflicted file is
@@ -583,3 +587,170 @@ over 5 MiB, a `Watch` whose Git really hits its time limit or is really slow
 reftable, a patch series (`git am`), a real large repository, git below 2.44 on
 a partial clone, and a new commit in a submodule that already showed as changed,
 which `Watch` does not notice until the next refresh.
+
+## Staging and committing (G4)
+
+`git/stage.rs` and `git/commit.rs`, on top of `git/index.rs`. Like the reads,
+they wait for Git, so call them from a worker thread. Neither needs a
+confirmation: no file on the disk changes.
+
+### The private index
+
+The index is Git's list of what goes into the next commit. Rook never lets Git
+change it in place:
+
+1. Rook takes its own lock for the repository and creates `index.lock`, as Git
+   does. If that file exists, another Git is at work or was killed. Rook then
+   refuses, says so, and never deletes it.
+2. It copies the index to `rook-index-<random>` next to it, with the same time
+   (Git needs the time to find files that changed right after they were staged).
+3. It compares what the owner saw with what is there now, and refuses if they
+   differ. No other Git can change the index from here on.
+4. Git's calls work on the copy, through `GIT_INDEX_FILE`.
+5. The copy is renamed over the index, in one step, and `index.lock` goes.
+
+After an error, a stop or a failing hook, the copy is deleted instead, so the
+index is byte for byte as it was. An index that is a link is refused.
+
+If Rook itself is killed in between, `index.lock` stays, and so do the copy
+`rook-index-<random>` and perhaps `rook-index-<random>.text` (the message or a
+file's content) and `.lock`. They are in the Git folder, or for a linked worktree in
+`.git/worktrees/<name>`. The next Git, or Rook, names the lock. Rook deletes none of
+them later: once no Git runs in that repository, remove them by hand.
+
+While Rook holds `index.lock`, no other Git can stage or commit in that folder. For
+a commit, that lasts as long as its hooks run.
+
+### Staging
+
+`carry_over` takes the `FileDiff` the owner saw and a `Pick`: the whole file, one
+hunk, or single lines by their place in that diff. It stages from an unstaged diff
+and unstages from a staged one. The screen gets only a printed copy of a diff, so
+whoever calls it keeps the `FileDiff` itself. `StageError::Stale` means: read the
+file again.
+
+Git runs one hook here, as it does for `git add`: `post-index-change`. It sees the
+private index. The owner's own filters run too, as for `git add`.
+
+**Whole files** go through `git update-index` with exact names. `git add x` and
+`git reset x` would also take the files of a folder `x`. If staging a file would
+push another one out of the index (`x/inner`, while the index still has a file
+`x`), Git refuses: stage the removal of `x` first.
+
+**Lines.** Rook works out the new content itself: the older side of the diff
+with the chosen changes made. Unstaging makes all changes *but* the chosen ones,
+so it is the exact opposite. Every unchanged and removed line must be found in
+the older side at its place, and when unstaging, all changes together must give
+exactly what is staged now; otherwise nothing is done. Git stores the result as
+it is (`hash-object --no-filters`), because a diff's lines are already in Git's
+form. The plan spoke of a patch for `git apply`. That was not used: `git apply`
+looks for a similar place nearby when a patch does not fit, and settings such as
+`apply.whitespace` can change what it writes.
+
+- In a block of changed lines, the first chosen added line takes the place of the
+  first chosen removed one, and so on. Any left over follow the last of those.
+  Removed lines that are not chosen stay where they are. So changing one of
+  several lines keeps their order. If only added lines are chosen, they go after
+  the removed lines, as shown.
+- A line that was the last one without a line break gets one when another line
+  ends up after it: `\r\n` if all the file's other lines have that.
+- A changed mode or a new name is not part of any line. Only the whole file
+  takes it along.
+- When all lines of a deleted file are staged, the file is staged as deleted.
+  When all lines of a new file are unstaged, it is untracked again.
+- For an untracked file, Git adds the whole file to the private index first. Its
+  lines must be the ones shown, apart from Windows line endings.
+
+**Refused, with the reason:** anything in a conflicted file (#110); a repository
+inside this one that is not recorded yet; and, for single lines or hunks only,
+binary, too large, LFS and submodule changes, diffs that are cut off, links,
+files that became something else, and an unstaged new name. All but the first two
+can be staged as a whole.
+
+**What remains open.** Nothing locks a working file. For unstaged changes Rook
+compares it before and after Git reads it, and refuses if it differs. A program
+that changes the file and puts the old content back between those two checks is
+not noticed; for single lines of a tracked file that does not matter, because
+the content comes from the diff that was shown.
+
+### Committing
+
+`look` returns the status to show, and with it a `ToCommit` or the reason why there
+can be no commit now, such as a missing identity. `ToCommit` is the branch, the
+commit it follows, how many files are staged, the author and committer, and a
+SHA-256 of all that is staged. It is read before the status, and only `look` can
+make one, so nothing on the screen can be older than it. `commit` takes it back,
+reads it again while it holds `index.lock` (without searching for untracked files),
+and refuses with `Stale` if anything differs. So what is committed is what was
+shown, if the screen reads its diffs from the status that came with it.
+
+For the screen (#107): call `look` again after each staging or unstaging. The
+`ToCommit` from before it is `Stale`.
+
+- **Identity.** It comes from `user.*`, `author.*` and `committer.*` as Git
+  resolves them for this repository. If a name or an address is missing, Rook
+  refuses with the commands that set them. It checks the settings itself and does
+  not rely on `user.useConfigOnly`: with only `author.email` set, Git is believed
+  to make up the committer's address even so (not tried). `$EMAIL` does not
+  count.
+- **Message.** It goes to Git in a file with `--cleanup=verbatim` and
+  `--no-verbose`, so no line is dropped, whatever `commit.cleanup` and
+  `commit.verbose` say. Rook adds nothing to it. It is only borrowed, so the
+  screen still has it after a failure.
+- **Hooks** always run. They get up to ten minutes, together with the rest of
+  the commit, and can be stopped. A failing hook's output comes back whole up to
+  1 MiB; beyond that, the middle is left out and marked. Tokens in addresses are
+  removed, as everywhere. Hooks see the private index through `GIT_INDEX_FILE`,
+  while `index.lock` exists, just as they do with `git commit --all`. So a hook
+  that stages something and then fails leaves nothing staged.
+- **A hook that stages something and succeeds** (a formatter) changes the commit,
+  as in a terminal. `changed_by_hook` then says so. The same goes for a hook that
+  unstages everything: Git then makes an empty commit, and `note` says so.
+- **A stop** (the time limit or Stop) is SIGINT, as Ctrl+C in a terminal. Git ends
+  at once; hooks then have ten seconds to clean up before Rook kills what is left
+  of them. The error (`GitError::Stopped`) holds what they had written.
+  **Warning:** a stop can still leave files changed. Some hooks move unstaged
+  changes away and put them back at the end (`pre-commit` and `lint-staged` do). One
+  that does not clean up on SIGINT, or needs longer than ten seconds, leaves them
+  where it moved them. The screen should say so next to Stop.
+- **Signing** follows `commit.gpgSign`. The owner clicked Commit, so `gpg` may ask
+  for its passphrase in a window, as it does for a commit in a terminal. For that,
+  the commit and its hooks keep `DISPLAY` and `WAYLAND_DISPLAY`. The window counts
+  towards the ten minutes, and Stop ends the wait. There is no terminal, so
+  a pinentry that needs one fails. So does an SSH key with a passphrase that is not
+  in the SSH agent. A commit that can't be signed is not made (`NotSigned`).
+- **Refused:** nothing staged, a file in conflict, and a half-finished merge,
+  rebase, patch series, cherry-pick or revert (#110 finishes merges). A bisect
+  is fine.
+- **Stopped too late.** If the time limit or Stop comes while a `post-commit`
+  hook runs, the commit exists. Rook compares HEAD and says that it was made,
+  with a note. Once there is a commit, the private index always becomes the real
+  one, and a problem after that is a note, never an error. If the commit can't be
+  read back after a stop, Rook says that it could not tell (`Unsure`), and the
+  index stays as it was.
+
+**What remains open.**
+
+- `git reset --soft` and `git update-ref` move a branch without `index.lock`. In
+  the moment between Rook's check and Git's own reading of HEAD, that is not
+  noticed, and the commit then follows the other one.
+- The identity is not locked either in that moment.
+- A process that a hook starts in a session of its own (`setsid`) outlives a stop.
+
+### Tested, and not
+
+The tests are in `git/index.rs`, `git/stage/tests.rs`, `git/commit/tests.rs` and
+`git/run.rs`. They pass on git 2.56.1, on temporary repositories inside
+`tests/walled`. The tests of stops, locks and changes in between also passed ten
+times in a row. The main safeguards were taken out in four batches, several at a
+time, and tests failed for each batch. Six more were taken out one at a time, and
+the test for each failed: SIGINT set back, the first comparison with what was shown,
+`Unsure`, the note about an empty commit, `\r\n` for an added line break, and the
+status without an identity.
+
+Not tested: how often Rook looks whether hooks still run, a real `gpg`, `gpgsm`, agent or pinentry window (a stand-in script plays
+`gpg`), a smartcard or security key, the real `pre-commit` and `lint-staged`, Rook
+being killed in the middle, Git LFS, a sparse checkout (staging lines of a file
+outside it may bring the file back into view), a split index, an older Git, and a
+file changed in the same clock tick as the index. No test shows that `look` reads
+the staged content before the status.

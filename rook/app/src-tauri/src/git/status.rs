@@ -130,19 +130,13 @@ impl Reader<'_> {
         self.look().map(|(status, _)| status)
     }
 
+    /// The same without untracked files, which can take long to find.
+    pub(super) fn tracked_status(&self) -> Result<Status, GitError> {
+        self.ask("--untracked-files=no").map(|(status, _)| status)
+    }
+
     pub(super) fn look(&self) -> Result<(Status, Seen), GitError> {
-        // Every option that a setting could change is given.
-        let args = Args::new("status")
-            .opt("--porcelain=v2")
-            .opt("-z")
-            .opt("--branch")
-            .opt("--ahead-behind")
-            .opt("--renames")
-            .opt("--untracked-files=all")
-            .opt("--ignored=no");
-        let answer = self.read(&args)?;
-        let mut status = parse(&answer, CHANGE_LIMIT)?;
-        status.operation = self.operation()?;
+        let (status, answer) = self.ask("--untracked-files=all")?;
         let files = status
             .changes
             .iter()
@@ -155,6 +149,23 @@ impl Reader<'_> {
             files,
         };
         Ok((status, seen))
+    }
+
+    /// The status, and Git's answer it was read from.
+    fn ask(&self, untracked: &'static str) -> Result<(Status, Vec<u8>), GitError> {
+        // Every option that a setting could change is given.
+        let args = Args::new("status")
+            .opt("--porcelain=v2")
+            .opt("-z")
+            .opt("--branch")
+            .opt("--ahead-behind")
+            .opt("--renames")
+            .opt(untracked)
+            .opt("--ignored=no");
+        let answer = self.read(&args)?;
+        let mut status = parse(&answer, CHANGE_LIMIT)?;
+        status.operation = self.operation()?;
+        Ok((status, answer))
     }
 
     /// Git keeps no single record of this: like `git status`, it looks for

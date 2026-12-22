@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 
 use super::patch::{Hunk, Line, LineKind, Patch, parse_patch, whole_file};
 use super::read::{
-    LINK, NO_FILE, Name, Reader, Record, SUBMODULE, Stamp, failed, hex, odd, records, text,
+    LINK, NO_FILE, Name, Reader, Record, SUBMODULE, Stamp, failed, hex, index_entries, odd,
+    records, text,
 };
 use super::run::{Args, GitError};
 use super::status::{Area, Change, Kind};
@@ -48,6 +49,9 @@ pub struct FileDiff {
     pub new_mode: Option<String>,
     pub content: Content,
     pub fingerprint: Fingerprint,
+    /// What this is the diff of, for `stage::carry_over`.
+    #[serde(skip)]
+    pub(super) change: Change,
 }
 
 /// Bytes before and after. None when the file is not there on that side.
@@ -69,9 +73,8 @@ pub enum Content {
     /// The whole of an untracked file, or of a conflicted one that our side
     /// does not have. The lines are as on the disk, not as Git would store
     /// them (line endings, filters), so they come without hunks: never make a
-    /// patch from them. To stage some lines of an untracked file, let Git add
-    /// it with `--intent-to-add` and work from the diff it has after that.
-    /// Never do so with a conflicted file: it drops the conflict's sides.
+    /// patch from them. `stage` lets Git add an untracked file to a private
+    /// index first and works from the lines that gives.
     RawText {
         lines: Vec<Line>,
         cut: bool,
@@ -235,6 +238,7 @@ impl Reader<'_> {
                 new_mode,
                 content,
                 fingerprint,
+                change: change.clone(),
             }));
         }
         Err(failed(format!(
@@ -252,6 +256,17 @@ impl Reader<'_> {
     ) -> Result<Option<Fingerprint>, GitError> {
         let now = self.snapshot(change, area)?;
         Ok(now.map(|now| now.fingerprint(change)))
+    }
+
+    /// The same, with Git's record of the change that it stands for. None for
+    /// an untracked file, which has no record.
+    pub(super) fn fingerprinted(
+        &self,
+        change: &Change,
+        area: Area,
+    ) -> Result<Option<(Fingerprint, Option<Record>)>, GitError> {
+        let now = self.snapshot(change, area)?;
+        Ok(now.map(|now| (now.fingerprint(change), now.record)))
     }
 
     fn snapshot(&self, change: &Change, area: Area) -> Result<Option<Snapshot>, GitError> {
@@ -315,19 +330,10 @@ impl Reader<'_> {
     }
 
     /// The sides of a conflict the index holds for exactly this file, each as
-    /// `<mode> <id> <stage>` and a tab. Empty when it is not in conflict.
+    /// `<mode> <id> <stage>`. Empty when it is not in conflict.
     fn stages(&self, path: &Name) -> Result<Vec<u8>, GitError> {
         let args = Args::new("ls-files").opt("--unmerged").opt("-z").path(path);
-        let answer = self.read(&args)?;
-        let mut stages = Vec::new();
-        for entry in answer.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
-            let tab = entry.iter().position(|&b| b == b'\t');
-            let (stage, name) = entry.split_at(tab.ok_or_else(|| odd("ls-files"))? + 1);
-            if name == path.bytes() {
-                stages.extend_from_slice(stage);
-            }
-        }
-        Ok(stages)
+        Ok(index_entries(&self.read(&args)?, path)?.join(&b'\t'))
     }
 
     /// Compares one file. These two subcommands never refresh the index and

@@ -88,6 +88,23 @@ pub(crate) fn exited(pid: libc::pid_t) -> IoResult<bool> {
     }
 }
 
+/// Whether anything in the process group still runs. A group leader that has
+/// ended but is not reaped does not count. True when /proc can't be read.
+pub(crate) fn still_runs(group: libc::pid_t) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    let group = group.to_string();
+    processes.flatten().any(|process| {
+        let stat = std::fs::read(process.path().join("stat")).unwrap_or_default();
+        let stat = String::from_utf8_lossy(&stat);
+        // `<pid> (<name>) <state> <parent> <group> ...`; the name can hold `)`.
+        let after_name = stat.rsplit(')').next().unwrap_or_default();
+        let mut fields = after_name.split_whitespace();
+        !matches!(fields.next(), Some("Z" | "X")) && fields.nth(1) == Some(&group)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::CommandExt;

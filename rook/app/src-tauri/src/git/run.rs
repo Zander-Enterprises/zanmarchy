@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::confirm::{Action, Confirmations, Refused, State};
 use super::rule::{No, Rule, Write};
-use crate::group_signal::{exited, signal};
+use crate::group_signal::{exited, signal, still_runs};
 
 /// Before 2.36, `core.fsmonitor=false` names a program called `false` instead
 /// of switching the watcher off.
@@ -89,6 +89,17 @@ const SUBMODULE_OPTIONS: &[&str] = &[
 /// `ssh -G` names, which is what the push rule goes by.
 const SSH_COMMAND: &str = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ControlPath=none";
 
+/// Inherited variables that programs Rook starts don't get: with them, a
+/// credential helper could open a terminal prompt or a window.
+const ASKING_VARIABLES: [&str; 4] = ["SSH_ASKPASS", "GPG_TTY", "DISPLAY", "WAYLAND_DISPLAY"];
+
+/// Those of them that a commit does get: `gpg` may ask for a passphrase in its
+/// own window, as it does for a commit in a terminal.
+const WINDOW_VARIABLES: [&str; 2] = ["DISPLAY", "WAYLAND_DISPLAY"];
+
+/// How much of what hooks write is kept. Past this, the middle is left out.
+const HOOK_OUTPUT: usize = 1024 * 1024;
+
 /// The subcommands a read may use. Anything else is a change and takes the
 /// repository's lock.
 const READS: &[&str] = &[
@@ -118,7 +129,12 @@ const READS: &[&str] = &[
 /// Subcommands that are reads only in one form: the word straight after the
 /// subcommand must be one of these. Their other forms change things
 /// (`remote add`, `config --unset`), and Git refuses a second action word.
-const READ_FORMS: &[(&str, &str)] = &[("config", "--get-regexp"), ("remote", "get-url")];
+const READ_FORMS: &[(&str, &str)] = &[
+    ("config", "--get-regexp"),
+    ("remote", "get-url"),
+    ("var", "GIT_AUTHOR_IDENT"),
+    ("var", "GIT_COMMITTER_IDENT"),
+];
 
 /// Subcommands that can send commits or files to a server. None of them runs
 /// but `push`, and that only from `Args::push_to`, after the push rule.
@@ -145,7 +161,7 @@ const PROGRAM_SETTINGS: &str = concat!(
     r"|filter\..+\.(clean|smudge|process)|merge\..+\.driver",
     r"|credential\.helper|credential\..+\.helper",
     r"|core\.gitproxy|core\.alternaterefscommand",
-    r"|gpg\.program|gpg\..+\.program",
+    r"|gpg\.program|gpg\..+\.(program|defaultkeycommand)",
     r"|remote\..+\.(uploadpack|receivepack|vcs)|uploadpack\.packobjectshook)$",
 );
 
@@ -191,6 +207,14 @@ pub enum GitError {
     Cancelled,
     /// Git had to be killed and left its index lock behind.
     LeftLock,
+    /// `TimedOut` or `Cancelled`, for a call that runs hooks: with everything
+    /// they wrote until then.
+    Stopped {
+        why: Box<GitError>,
+        output: String,
+    },
+    /// Another Git holds this index lock, or left it behind.
+    IndexLocked(PathBuf),
     /// A dangerous action without a valid confirmation.
     Refused(Refused),
     /// The push rule said no.
@@ -242,6 +266,11 @@ impl fmt::Display for GitError {
             GitError::LeftLock => write!(
                 f,
                 "Git had to be stopped hard and left `.git/index.lock` behind: if no other Git is running in this repository, remove that file in a terminal."
+            ),
+            GitError::Stopped { why, output } => write!(f, "{why}\n{output}"),
+            GitError::IndexLocked(lock) => write!(
+                f,
+                "Another Git is changing this repository, because {lock:?} exists: try again when that ends. If no other Git is running here, remove that file in a terminal."
             ),
             GitError::Refused(why) => write!(f, "{why}"),
             GitError::PushRefused(why) => write!(f, "{why}"),
@@ -368,6 +397,21 @@ impl Args {
         self
     }
 
+    /// `--cacheinfo` for `update-index`: exactly this mode, content and file.
+    /// Git wants it as a word of its own; it starts with the mode, a number,
+    /// so it can't act as an option.
+    pub(super) fn index_entry(mut self, mode: &str, id: &str, path: impl AsRef<OsStr>) -> Args {
+        let path = path.as_ref();
+        let is_number = |text: &str| text.bytes().all(|b| b.is_ascii_hexdigit());
+        if mode.is_empty() || !is_number(mode) || !is_number(id) || has_nul(path) {
+            self.refuse(path);
+        }
+        let mut word = OsString::from(format!("{mode},{id},"));
+        word.push(path);
+        self.words.extend(["--cacheinfo".into(), word]);
+        self
+    }
+
     fn refuse(&mut self, word: &OsStr) {
         self.bad
             .get_or_insert_with(|| redact(&word.to_string_lossy()));
@@ -377,7 +421,14 @@ impl Args {
         if let Some(bad) = &self.bad {
             return Err(GitError::BadName(bad.clone()));
         }
-        let mut argv: Vec<OsString> = ALWAYS.iter().map(OsString::from).collect();
+        // Hooks inherit `--literal-pathspecs`. A check such as
+        // `git diff --cached -- '*.py'` would then find no file and pass.
+        let for_hooks = self.words[0] == "commit" && self.paths.is_empty();
+        let mut argv: Vec<OsString> = ALWAYS
+            .iter()
+            .filter(|option| !(for_hooks && **option == "--literal-pathspecs"))
+            .map(OsString::from)
+            .collect();
         if self.push_remote.is_some() {
             // By default Git follows a redirect on its first request and then
             // pushes to wherever that led.
@@ -455,6 +506,13 @@ pub struct Options<'a> {
     pub progress: Option<&'a mut dyn FnMut(&str)>,
     /// Rook's one push rule. A push without it is refused.
     pub push_rule: Option<&'a Rule>,
+    /// Work on this copy of the index. Only `PrivateIndex` sets it.
+    pub(super) index_file: Option<PathBuf>,
+    /// The call is a commit: it runs the owner's hooks and may sign. A failure
+    /// is then always `Failed` or `Stopped` with everything they wrote (see
+    /// `HOOK_OUTPUT`), never read as one of Git's own errors. It is stopped as
+    /// Ctrl+C would, and hooks get `HOOK_GRACE` to clean up.
+    pub(super) hooks: bool,
 }
 
 impl Default for Options<'_> {
@@ -464,6 +522,8 @@ impl Default for Options<'_> {
             cancel: None,
             progress: None,
             push_rule: None,
+            index_file: None,
+            hooks: false,
         }
     }
 }
@@ -531,7 +591,6 @@ impl Output {
 /// The installed `git`, checked once. Rook holds one shared `Git` (in Tauri's
 /// state): the one-change-at-a-time lock lives in it, so a second `Git` would
 /// not see the first one's changes.
-#[derive(Debug)]
 pub struct Git {
     program: PathBuf,
     version: Version,
@@ -540,6 +599,16 @@ pub struct Git {
     /// Variables set on top. Tests use this for a fake HOME.
     env: Vec<(OsString, OsString)>,
     busy: Mutex<HashSet<PathBuf>>,
+}
+
+/// Without the variables: an environment can hold tokens.
+impl fmt::Debug for Git {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Git")
+            .field("program", &self.program)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Git {
@@ -603,14 +672,18 @@ impl Git {
                 self.check_programs(repo, within.options(LOOKUP_LIMIT))?;
                 self.read_checked(repo, args, within.rest(options)?)
             }
-            Kind::Change => {
-                let argv = args.to_argv()?;
-                fence(repo)?;
-                let _lock = self.lock(repo)?;
-                let options = self.check_push(repo, args, options)?;
-                self.exec(repo, kind, argv, options)
-            }
+            Kind::Change => self.hold(repo)?.run(args, options),
         }
+    }
+
+    /// Takes the repository's one-change-at-a-time lock, for several changing
+    /// calls that belong together.
+    pub(super) fn hold<'a>(&'a self, repo: &'a Path) -> Result<Held<'a>, GitError> {
+        fence(repo)?;
+        Ok(Held {
+            repo,
+            lock: self.lock(repo)?,
+        })
     }
 
     /// A read whose caller has just called `check_programs`, once for all of
@@ -711,6 +784,14 @@ impl Git {
                 command.env("GIT_ALLOW_PROTOCOL", "none");
             }
         }
+        if let Some(index) = &options.index_file {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        for (key, value) in &self.inherited {
+            if options.hooks && WINDOW_VARIABLES.iter().any(|window| key == window) {
+                command.env(key, value);
+            }
+        }
         let lock_file = repo.join(".git/index.lock");
         let lock_file = repo.join(".git").is_dir().then_some(lock_file);
         supervise(command, options, lock_file.as_deref())
@@ -778,7 +859,8 @@ impl Git {
     fn prepare(&self, command: &mut Command, repo: Option<&Path>) {
         command.env_clear();
         for (key, value) in &self.inherited {
-            if !key.as_encoded_bytes().starts_with(b"GIT_") && key != "SSH_ASKPASS" {
+            let asks = ASKING_VARIABLES.iter().any(|asking| key == asking);
+            if !key.as_encoded_bytes().starts_with(b"GIT_") && !asks {
                 command.env(key, value);
             }
         }
@@ -839,6 +921,22 @@ fn fence(repo: &Path) -> Result<(), GitError> {
     }
 }
 
+/// The repository's lock, held for as long as this lives, and the changing
+/// calls made under it.
+pub(super) struct Held<'a> {
+    repo: &'a Path,
+    lock: Busy<'a>,
+}
+
+impl Held<'_> {
+    pub(super) fn run(&self, args: &Args, options: Options<'_>) -> Result<Output, GitError> {
+        let git = self.lock.git;
+        let argv = args.to_argv()?;
+        let options = git.check_push(self.repo, args, options)?;
+        git.exec(self.repo, Kind::Change, argv, options)
+    }
+}
+
 /// Held while a changing operation runs.
 struct Busy<'a> {
     git: &'a Git,
@@ -857,6 +955,11 @@ impl Drop for Busy<'_> {
 const DRAIN: Duration = Duration::from_secs(2);
 /// How long Git gets to remove its lock files after being asked to stop.
 const GRACE: Duration = Duration::from_secs(2);
+/// The same for a commit. Git ends at once, but a hook may first have to put
+/// back files it moved away.
+const HOOK_GRACE: Duration = Duration::from_secs(10);
+/// How often to look whether hooks still run: each look reads all of /proc.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
 const TICK: Duration = Duration::from_millis(25);
 
 /// Runs one prepared command with the time limit and cancel. `lock_file` is
@@ -868,11 +971,12 @@ fn supervise(
 ) -> Result<Output, GitError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     // A session of its own: no terminal to ask on, and the whole group (ssh,
-    // hooks) can be stopped together.
-    // SAFETY: setsid is async-signal-safe and touches no memory.
+    // hooks) can be stopped together. If Rook was started with SIGINT ignored,
+    // Git would inherit that and could go on after a stop.
+    // SAFETY: setsid and signal are async-signal-safe and touch no memory.
     unsafe {
         command.pre_exec(|| {
-            if libc::setsid() == -1 {
+            if libc::setsid() == -1 || libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -910,12 +1014,29 @@ fn supervise(
     let mut status = None;
     let mut stopped: Option<(GitError, Instant)> = None;
     let mut killed = false;
+    let mut next_look = started;
+    // Hooks expect Ctrl+C. Git removes its lock files after either signal.
+    let (ask_to_stop, grace) = if options.hooks {
+        (libc::SIGINT, HOOK_GRACE)
+    } else {
+        (libc::SIGTERM, GRACE)
+    };
     loop {
         match err_rx.recv_timeout(TICK) {
             Ok(bytes) => {
                 stderr_text.extend_from_slice(&bytes);
                 pending.extend_from_slice(&bytes);
-                report_lines(&mut pending, &mut options.progress, false);
+                // Only a new line break can finish a line. Searching all of a
+                // very long line again for each chunk would fall behind Git.
+                if bytes.iter().any(|b| matches!(b, b'\n' | b'\r')) {
+                    report_lines(&mut pending, &mut options.progress, false);
+                }
+                if options.hooks && stderr_text.len() > 2 * HOOK_OUTPUT {
+                    leave_out_middle(&mut stderr_text);
+                }
+                if options.hooks && pending.len() > HOOK_OUTPUT {
+                    pending.clear();
+                }
             }
             Err(RecvTimeoutError::Disconnected) if status.is_some() => break,
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(TICK),
@@ -932,20 +1053,26 @@ fn supervise(
                         None
                     };
                     if let Some(why) = why {
-                        // SIGTERM first: Git then removes its lock files.
-                        let _ = signal(group, libc::SIGTERM);
+                        let _ = signal(group, ask_to_stop);
                         stopped = Some((why, Instant::now()));
                     }
                 }
-                Some((_, at)) if at.elapsed() > GRACE => {
+                Some((_, at)) if at.elapsed() > grace => {
                     let _ = signal(group, libc::SIGKILL);
                     killed = true;
                 }
                 Some(_) => {}
             }
+            // A stopped hook may still be cleaning up. Git stays unreaped
+            // meanwhile, so the group can still be killed after `grace`.
+            let hooks_may_run = options.hooks && stopped.is_some() && !killed;
             // Looked at without reaping: until the reap, Git's PID and its
             // group's number can't be anyone else's.
             match exited(group) {
+                Ok(true) if hooks_may_run && Instant::now() < next_look => {}
+                Ok(true) if hooks_may_run && still_runs(group) => {
+                    next_look = Instant::now() + LOOK_AGAIN;
+                }
                 Ok(true) => {
                     if stopped.is_some() {
                         // Whatever Git started and left behind goes too: now,
@@ -964,11 +1091,21 @@ fn supervise(
         }
     }
     report_lines(&mut pending, &mut options.progress, true);
+    if options.hooks {
+        leave_out_middle(&mut stderr_text);
+    }
+    let stderr = redact(&String::from_utf8_lossy(&stderr_text));
     if let Some((why, _)) = stopped {
         // Git is reaped by now, so its group is never signalled here: what it
         // left behind was killed just before the reap.
         if killed && !lock_was_there && lock_file.is_some_and(Path::exists) {
             return Err(GitError::LeftLock);
+        }
+        if options.hooks {
+            return Err(GitError::Stopped {
+                why: Box::new(why),
+                output: stderr,
+            });
         }
         return Err(why);
     }
@@ -977,11 +1114,32 @@ fn supervise(
     let stdout = out_rx
         .recv_timeout(DRAIN)
         .map_err(|_| GitError::Start("its output did not end".into()))?;
-    let stderr = redact(&String::from_utf8_lossy(&stderr_text));
     if status.success() {
         return Ok(Output { stdout, stderr });
     }
+    if options.hooks {
+        // Git says on stdout that nothing is left to commit.
+        let only_stdout = stderr.trim().is_empty();
+        return Err(GitError::Failed {
+            code: status.code(),
+            message: if only_stdout {
+                redact(&String::from_utf8_lossy(&stdout))
+            } else {
+                stderr
+            },
+        });
+    }
     Err(classify(status.code(), stderr))
+}
+
+/// Keeps the first and the last half of `HOOK_OUTPUT`: a hook names what it
+/// checked first, and what failed last.
+fn leave_out_middle(text: &mut Vec<u8>) {
+    let half = HOOK_OUTPUT / 2;
+    if text.len() > HOOK_OUTPUT {
+        let note = b"\n[Rook left out the middle of this output]\n";
+        text.splice(half..text.len() - half, note.iter().copied());
+    }
 }
 
 /// Passes each finished line (ended by `\n` or the `\r` of a progress meter)
@@ -1382,13 +1540,11 @@ mod tests {
         );
         let env = fs::read_to_string(&env).unwrap();
         let lines: Vec<&str> = env.lines().collect();
-        assert!(lines.contains(&"SSH_ASKPASS_REQUIRE=never"), "{env}");
-        assert!(lines.contains(&"GIT_ASKPASS="), "{env}");
-        assert!(lines.contains(&"GIT_TERMINAL_PROMPT=0"), "{env}");
-        assert!(
-            !lines.iter().any(|l| l.starts_with("SSH_ASKPASS=")),
-            "{env}"
-        );
+        // Never printed whole: an environment can hold secrets.
+        assert!(lines.contains(&"SSH_ASKPASS_REQUIRE=never"));
+        assert!(lines.contains(&"GIT_ASKPASS="));
+        assert!(lines.contains(&"GIT_TERMINAL_PROMPT=0"));
+        assert!(!lines.iter().any(|l| l.starts_with("SSH_ASKPASS=")));
     }
 
     #[test]
@@ -1585,6 +1741,15 @@ mod tests {
     }
 
     #[test]
+    fn debug_output_never_holds_an_environment() {
+        let _s = sandbox("debug");
+        let git = Git::with_env("git", vec![("ROOK_TEST".into(), "hidden".into())]).unwrap();
+        let shown = format!("{git:?}");
+        // The message must not print it either.
+        assert!(!shown.contains("hidden") && !shown.contains("PATH"));
+    }
+
+    #[test]
     fn missing_or_old_git_is_explained_in_one_sentence() {
         let s = sandbox("version");
         let missing = Git::with_env(s.root.join("no-such-git"), Vec::new()).unwrap_err();
@@ -1603,6 +1768,38 @@ mod tests {
             Version::parse("git version 2.56.1.rc0"),
             Some(Version(2, 56, 1))
         );
+    }
+
+    #[test]
+    fn nothing_rook_starts_can_open_a_window_to_ask() {
+        let mut s = sandbox("no-display");
+        let asking = ASKING_VARIABLES.map(|name| (name.into(), "inherited".into()));
+        Arc::get_mut(&mut s.git).unwrap().inherited.extend(asking);
+        // Only names are printed: the values of an environment can be secret.
+        let given = |env: Vec<u8>| -> Vec<String> {
+            let env = String::from_utf8_lossy(&env).into_owned();
+            assert!(env.contains("GIT_TERMINAL_PROMPT=0"));
+            let names = env.lines().filter_map(|l| l.strip_suffix("=inherited"));
+            let mut names: Vec<String> = names.map(String::from).collect();
+            names.sort();
+            names
+        };
+        let env = s.git.helper("env", &[], &s.repo, Options::default());
+        assert_eq!(given(env.unwrap().stdout), Vec::<String>::new());
+
+        // Only a commit may: `gpg` asks for a passphrase in a window.
+        let file = s.root.join("env");
+        let hook = format!("env > '{}'", file.display());
+        script(&s.repo.join(".git/hooks/pre-commit"), &hook);
+        for (hooks, expected) in [(false, &[][..]), (true, &WINDOW_VARIABLES[..])] {
+            let args = Args::new("commit").opt("--allow-empty").opt("--message=x");
+            let options = Options {
+                hooks,
+                ..Options::default()
+            };
+            s.git.run(&s.repo, Kind::Change, &args, options).unwrap();
+            assert_eq!(given(fs::read(&file).unwrap()), expected, "{hooks}");
+        }
     }
 
     #[test]
@@ -1826,6 +2023,10 @@ mod tests {
             (
                 "helper",
                 format!("[credential]\n\thelper = {}\n", evil.display()),
+            ),
+            (
+                "ssh key command",
+                format!("[gpg \"ssh\"]\n\tdefaultKeyCommand = {}\n", evil.display()),
             ),
         ];
         let config = s.repo.join(".git/config");

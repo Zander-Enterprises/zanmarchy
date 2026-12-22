@@ -1,0 +1,375 @@
+//! Commits what is staged, with the identity the repository's configuration
+//! gives. Hooks and signing are the owner's and always run. The rules are in
+//! docs/rook-git.md.
+
+use std::fmt;
+use std::time::Duration;
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use super::index::PrivateIndex;
+use super::read::{Name, Reader, config_pairs, hex, odd, records, text};
+use super::run::{Args, GitError, Options};
+use super::status::{Operation, Status};
+
+/// Hooks may run a project's tests, so a commit gets longer than other calls.
+pub const COMMIT_LIMIT: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Person {
+    pub name: String,
+    pub email: String,
+}
+
+/// What a commit would hold, and what must still be the same when it is made.
+/// Only `look` makes one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToCommit {
+    /// None when the repository is not on any branch.
+    branch: Option<Name>,
+    /// The commit it comes after. None for the first one.
+    commit: Option<String>,
+    /// How many files are staged; a renamed one counts twice.
+    files: usize,
+    author: Person,
+    committer: Person,
+    /// Stands for the exact content and modes of all that is staged.
+    staged: String,
+}
+
+/// What the owner typed. It is only borrowed, so a failed commit loses nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub title: String,
+    /// May be empty.
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Committed {
+    /// None when the commit was made but could not be read back: see `note`.
+    pub commit: Option<String>,
+    /// A hook changed what was staged, so the commit holds something else than
+    /// what was shown. False when the commit could not be read back.
+    pub changed_by_hook: bool,
+    /// What went wrong after the commit was made, or that a hook emptied it.
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitError {
+    NoTitle,
+    /// The title has a line break, or the text a NUL byte.
+    BadText,
+    NoIdentity,
+    NothingStaged,
+    Conflicted,
+    /// A merge or the like has to be finished in its own way.
+    Unfinished(Operation),
+    /// What is staged, the branch or the identity is not what was shown.
+    Stale,
+    /// The commit must be signed and could not be. With all that was said.
+    NotSigned(String),
+    /// A hook or Git said no. With everything they wrote.
+    Failed(String),
+    /// It was stopped, and whether there is a commit could not be read.
+    Unsure(GitError),
+    Git(GitError),
+}
+
+impl fmt::Display for CommitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let why = match self {
+            CommitError::NoTitle => "A commit needs a title.",
+            CommitError::BadText => {
+                "The title must be one line, and the text can't hold a NUL character."
+            }
+            CommitError::NoIdentity => {
+                "Git does not know whose commit this is, and Rook never guesses. Set both in a terminal, in this repository:\ngit config user.name \"Your Name\"\ngit config user.email \"you@example.com\"\nWith `git config --global`, they count for every repository."
+            }
+            CommitError::NothingStaged => "Nothing is staged, so there is nothing to commit.",
+            CommitError::Conflicted => "Some files are in conflict: settle them first.",
+            CommitError::Unfinished(operation) => {
+                let name = match operation {
+                    Operation::Merge => "merge",
+                    Operation::Rebase => "rebase",
+                    Operation::ApplyPatches => "series of patches",
+                    Operation::CherryPick => "cherry-pick",
+                    Operation::Revert => "revert",
+                    Operation::Bisect => "bisect",
+                };
+                return write!(
+                    f,
+                    "A {name} is half finished here: finish or stop it first."
+                );
+            }
+            CommitError::Stale => {
+                "What is staged, the branch or the identity has changed since it was shown, so nothing was committed: look at it again."
+            }
+            CommitError::NotSigned(output) => {
+                return write!(
+                    f,
+                    "Commits here must be signed, and that did not work, so nothing was committed. Check the key with a signed commit in a terminal.\n{output}"
+                );
+            }
+            CommitError::Failed(output) => {
+                return write!(f, "A hook or Git stopped the commit.\n{output}");
+            }
+            CommitError::Unsure(e) => {
+                return write!(
+                    f,
+                    "Rook could not tell whether the commit was made: look at the last commit before you try again.\n{e}"
+                );
+            }
+            CommitError::Git(e) => return write!(f, "{e}"),
+        };
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for CommitError {}
+
+impl From<GitError> for CommitError {
+    fn from(e: GitError) -> CommitError {
+        CommitError::Git(e)
+    }
+}
+
+/// The status to show, and what a commit made now would hold or why there can't
+/// be one. The status is read last: whatever is staged after the other part was
+/// read makes `commit` refuse, so nothing newer than what is shown gets in.
+pub fn look(reader: &Reader<'_>) -> Result<(Status, Result<ToCommit, CommitError>), GitError> {
+    let to_commit = to_commit(reader);
+    Ok((reader.status()?, to_commit))
+}
+
+fn to_commit(reader: &Reader<'_>) -> Result<ToCommit, CommitError> {
+    let args = Args::new("diff-index")
+        .opt("--cached")
+        .opt("--raw")
+        .opt("--no-abbrev")
+        .opt("--no-renames")
+        // `add --intent-to-add` stages nothing yet.
+        .opt("--ita-invisible-in-index")
+        .opt("-z")
+        .name(reader.head_or_empty()?);
+    let raw = reader.read(&args)?;
+    let status = reader.tracked_status()?;
+    if let Some(operation) = status.operation
+        && operation != Operation::Bisect
+    {
+        return Err(CommitError::Unfinished(operation));
+    }
+    let staged = records(&raw)?;
+    if staged.iter().any(|record| record.status == b'U') {
+        return Err(CommitError::Conflicted);
+    }
+    let (author, committer) = identity(reader)?;
+    Ok(ToCommit {
+        branch: status.branch,
+        commit: status.commit,
+        files: staged.len(),
+        author,
+        committer,
+        staged: hex(&Sha256::digest(&raw)),
+    })
+}
+
+/// Commits exactly what `seen` stands for, or refuses. `progress` gets each
+/// line that hooks and Git write, as it comes. A signing key may ask for its
+/// passphrase in a window, so call this only when the owner clicked Commit.
+pub fn commit(
+    reader: &Reader<'_>,
+    seen: &ToCommit,
+    message: &Message,
+    progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<Committed, CommitError> {
+    commit_within(COMMIT_LIMIT, reader, seen, message, progress)
+}
+
+fn commit_within(
+    time_limit: Duration,
+    reader: &Reader<'_>,
+    seen: &ToCommit,
+    message: &Message,
+    progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<Committed, CommitError> {
+    let message = written(message)?;
+    // From here to `keep`, no other Git can change what is staged. Hooks work
+    // on the copy, so one that fails leaves the index as it was.
+    let index = PrivateIndex::take(reader)?;
+    let now = to_commit(reader)?;
+    if now != *seen {
+        return Err(CommitError::Stale);
+    }
+    if now.files == 0 {
+        return Err(CommitError::NothingStaged);
+    }
+    let before = reader.head_or_empty()?;
+    let shown = text(index.change(&Args::new("write-tree"))?.trim_ascii_end())?;
+
+    let args = Args::new("commit")
+        .opt("--quiet")
+        // The message as it was typed, also a line that starts with `#`.
+        .opt("--cleanup=verbatim")
+        // With `commit.verbose`, Git cuts it at a line that looks like its own.
+        .opt("--no-verbose")
+        .opt_value("--file", index.file(message.as_bytes())?);
+    let options = Options {
+        time_limit,
+        cancel: reader.cancel.cloned(),
+        progress,
+        hooks: true,
+        ..Options::default()
+    };
+    let ran = index.run(&args, options);
+
+    // Without the owner's cancel, which may just have stopped the commit.
+    let after = Reader::new(reader.git, reader.path);
+    let made = head_and_tree(&after);
+    let mut notes = Vec::new();
+    if let Err(e) = ran {
+        // A stop can also come after the commit, during a `post-commit` hook.
+        let is_made = match &made {
+            Ok((head, _)) if *head == before => Some(false),
+            Ok((_, tree)) if *tree == shown => Some(true),
+            Ok((_, tree)) => {
+                let staged = index.run(&Args::new("write-tree"), Options::default());
+                staged
+                    .ok()
+                    .map(|out| out.stdout.trim_ascii_end() == tree.as_bytes())
+            }
+            Err(_) => None,
+        };
+        match is_made {
+            Some(true) => {}
+            None if matches!(e, GitError::Stopped { .. }) => return Err(CommitError::Unsure(e)),
+            _ => return Err(refused(&after, e)),
+        }
+        notes.push(match e {
+            GitError::Failed { message, .. } => message,
+            e => e.to_string(),
+        });
+    }
+    // The commit exists from here on, so no error may deny it, and the index
+    // must be the one it was made from.
+    if let Err(e) = index.keep() {
+        notes.push(e.to_string());
+    }
+    let (commit, changed_by_hook) = match made {
+        Ok((head, tree)) => {
+            let is_changed = tree != shown;
+            if is_changed && tree_of(&after, &before).is_ok_and(|parent| parent == tree) {
+                notes.push("A hook unstaged everything, so this commit is empty.".into());
+            }
+            (Some(head), is_changed)
+        }
+        Err(e) => {
+            notes.push(format!("Rook could not read the new commit. {e}"));
+            (None, false)
+        }
+    };
+    Ok(Committed {
+        commit,
+        changed_by_hook,
+        note: (!notes.is_empty()).then(|| notes.join("\n")),
+    })
+}
+
+fn head_and_tree(reader: &Reader<'_>) -> Result<(String, String), GitError> {
+    Ok((reader.head_or_empty()?, tree_of(reader, "HEAD")?))
+}
+
+fn tree_of(reader: &Reader<'_>, commit: &str) -> Result<String, GitError> {
+    let args = Args::new("rev-parse")
+        .opt("--verify")
+        .name(format!("{commit}^{{tree}}"));
+    text(&reader.read_line(&args)?)
+}
+
+/// The whole message, unchanged but for the line breaks between its parts and
+/// at its end.
+fn written(message: &Message) -> Result<String, CommitError> {
+    let Message { title, description } = message;
+    if title.trim().is_empty() {
+        return Err(CommitError::NoTitle);
+    }
+    if title.contains(['\n', '\r', '\0']) || description.contains('\0') {
+        return Err(CommitError::BadText);
+    }
+    let mut whole = format!("{title}\n");
+    if !description.trim().is_empty() {
+        whole.push('\n');
+        whole.push_str(description);
+        if !description.ends_with('\n') {
+            whole.push('\n');
+        }
+    }
+    Ok(whole)
+}
+
+fn refused(reader: &Reader<'_>, e: GitError) -> CommitError {
+    match e {
+        // Git's words when the signature was the problem: it can write the
+        // commit only once that is there.
+        GitError::Failed { message, .. }
+            if message.contains("failed to write commit object") && signs(reader) =>
+        {
+            CommitError::NotSigned(message)
+        }
+        GitError::Failed { message, .. } => CommitError::Failed(message),
+        e => CommitError::Git(e),
+    }
+}
+
+fn signs(reader: &Reader<'_>) -> bool {
+    let args = Args::new("config")
+        .opt("--get-regexp")
+        .opt("--null")
+        .opt("--type=bool")
+        .opt(r"^commit\.gpgsign$");
+    let set = config_pairs(reader.read(&args)).unwrap_or_default();
+    set.last().is_some_and(|(_, value)| value == "true")
+}
+
+/// The author and the committer, as Git resolves them. Git falls back to the
+/// login and host name when none is set, so the settings are checked first.
+fn identity(reader: &Reader<'_>) -> Result<(Person, Person), CommitError> {
+    let args = Args::new("config")
+        .opt("--get-regexp")
+        .opt("--null")
+        .opt(r"^(user|author|committer)\.(name|email)$");
+    let set = config_pairs(reader.read(&args))?;
+    let has = |who: &str, part: &str| {
+        let key = format!("{who}.{part}");
+        let last = set.iter().rfind(|(name, _)| *name == key);
+        last.is_some_and(|(_, value)| !value.trim().is_empty())
+    };
+    for who in ["author", "committer"] {
+        for part in ["name", "email"] {
+            if !has(who, part) && !has("user", part) {
+                return Err(CommitError::NoIdentity);
+            }
+        }
+    }
+    let author = person(&reader.read_line(&Args::new("var").opt("GIT_AUTHOR_IDENT"))?)?;
+    let committer = person(&reader.read_line(&Args::new("var").opt("GIT_COMMITTER_IDENT"))?)?;
+    Ok((author, committer))
+}
+
+/// `<name> <<email>> <time> <zone>`. Git leaves `<` and `>` out of the parts.
+fn person(ident: &[u8]) -> Result<Person, GitError> {
+    let ident = String::from_utf8_lossy(ident);
+    let parts = ident
+        .split_once(" <")
+        .and_then(|(name, rest)| Some((name, rest.split_once('>')?.0)));
+    let (name, email) = parts.ok_or_else(|| odd("identity"))?;
+    Ok(Person {
+        name: name.into(),
+        email: email.into(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

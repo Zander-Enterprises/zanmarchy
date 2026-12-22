@@ -115,9 +115,9 @@ impl Stamp {
 /// Reads one repository. `path` is the top of its working folder.
 #[derive(Clone, Copy)]
 pub struct Reader<'a> {
-    git: &'a Git,
+    pub(super) git: &'a Git,
     pub(super) path: &'a Path,
-    cancel: Option<&'a Cancel>,
+    pub(super) cancel: Option<&'a Cancel>,
 }
 
 impl<'a> Reader<'a> {
@@ -197,6 +197,46 @@ pub(super) fn text(bytes: &[u8]) -> Result<String, GitError> {
         Ok(text) => Ok(text.to_string()),
         Err(_) => Err(odd("not text")),
     }
+}
+
+/// Pairs of key and value from `config --get-regexp --null`, in Git's order:
+/// the last one counts. Section and key come in lower case. Git answers 1
+/// without a word when nothing matches, or a `--file` does not exist. With a
+/// message, 1 means it could not read the settings, which is an error.
+pub(super) fn config_pairs(
+    answer: Result<Vec<u8>, GitError>,
+) -> Result<Vec<(String, String)>, GitError> {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(GitError::Failed {
+            code: Some(1),
+            message,
+        }) if message.trim().is_empty() => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8_lossy(&answer);
+    Ok(text
+        .split('\0')
+        .filter(|record| !record.is_empty())
+        .map(|record| match record.split_once('\n') {
+            Some((key, value)) => (key.to_string(), value.to_string()),
+            None => (record.to_string(), String::new()),
+        })
+        .collect())
+}
+
+/// What `ls-files --stage -z` or `--unmerged -z` says about exactly this file,
+/// not about a folder's files: `<mode> <id> <stage>` for each entry.
+pub(super) fn index_entries<'a>(answer: &'a [u8], path: &Name) -> Result<Vec<&'a [u8]>, GitError> {
+    let mut entries = Vec::new();
+    for line in answer.split(|&b| b == 0).filter(|line| !line.is_empty()) {
+        let tab = line.iter().position(|&b| b == b'\t');
+        let (entry, name) = line.split_at(tab.ok_or_else(|| odd("ls-files"))?);
+        if &name[1..] == path.bytes() {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
 }
 
 /// Git's own record of one changed file: modes, and ids of the content.
