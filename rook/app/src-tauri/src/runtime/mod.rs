@@ -9,7 +9,7 @@ pub mod locality;
 pub mod ollama;
 pub mod omarchy_models;
 pub mod opencode;
-mod proc;
+pub(crate) mod proc;
 #[cfg(test)]
 pub(crate) mod testing;
 

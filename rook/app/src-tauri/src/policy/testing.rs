@@ -115,6 +115,19 @@ impl Scratch {
     }
 }
 
+impl Policy {
+    /// The whole deny list below the home folder, read from the list itself:
+    /// each place by its full name, and in a backup in `folder` each name that
+    /// is refused anywhere. A place added to the list is tested without
+    /// another edit.
+    pub fn every_denied_place(&self, folder: &Path) -> Vec<PathBuf> {
+        let mut all = self.places.denied().unwrap();
+        let backup = folder.join("backup");
+        all.extend(super::secrets::ANYWHERE.map(|name| backup.join(name)));
+        all
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         for path in self.made.borrow().iter().rev() {

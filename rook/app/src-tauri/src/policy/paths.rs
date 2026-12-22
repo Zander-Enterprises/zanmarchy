@@ -248,23 +248,35 @@ impl Budget {
 
     pub fn of(searched: usize, private: usize) -> Budget {
         Budget {
-            searched: Entries(Cell::new(searched)),
-            private: Entries(Cell::new(private)),
+            searched: Entries::new(searched),
+            private: Entries::new(private),
         }
     }
 }
 
-/// How many entries are left.
-pub struct Entries(Cell<usize>);
+/// How many entries are left of a limit.
+pub struct Entries {
+    left: Cell<usize>,
+    limit: usize,
+}
 
 impl Entries {
+    fn new(limit: usize) -> Entries {
+        Entries {
+            left: Cell::new(limit),
+            limit,
+        }
+    }
+
     fn spend(&self, folder: &Path) -> Result<(), Refusal> {
-        let left = self.0.get().checked_sub(1).ok_or_else(|| {
+        let left = self.left.get().checked_sub(1).ok_or_else(|| {
             Refusal::new(format!(
-                "there are too many files to check, up to {folder:?}"
+                "there are more than {} files to check, and Rook stopped in {folder:?}. Choose \
+                 a smaller folder",
+                self.limit
             ))
         })?;
-        self.0.set(left);
+        self.left.set(left);
         Ok(())
     }
 }

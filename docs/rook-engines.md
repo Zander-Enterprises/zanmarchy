@@ -104,7 +104,8 @@ refuses a call that needs more.
 
 Rook judges what an engine **asks**. The engine then opens the file itself, as
 the owner. Only the operating system can hold it to the answer. That is the
-sandbox's job (#34), and it must cover:
+job of the sandbox (see "The sandbox" below). It exists, but no engine runs in it
+yet, so all of this is still open for OpenCode:
 
 - **An engine that doesn't ask**, or ignores a "no". Codex runs commands it
   thinks are harmless without asking.
@@ -154,6 +155,210 @@ loads a project's `opencode.json`, `.opencode/`, `.claude/`, `.agents/`,
 `.mcp.json` or `.codex/` may get new tools, programs or permissions from it
 before it asks Rook anything. Each adapter must have its engine ignore all of
 these, or refuse the session.
+
+## The sandbox
+
+`src/sandbox/` has the operating system hide files from an engine, whatever it
+tries (issue #34). An adapter asks for it with `Start::sandbox(&Need)` and starts
+the `SandboxedStart` it gets back. If that is an error, or the start fails, the
+engine doesn't run. There is no way to start it without. The adapter must pipe
+standard error and read it: the reason of a refusal from inside is only there.
+
+**Tested so far** on one PC, inside `tests/walled`, with made-up homes, fake secrets
+and a stand-in engine. `bwrap`, landlock, the seccomp filter and the calls for
+keyrings all work in there. No real engine has run in the sandbox.
+
+**Why bubblewrap** (`/usr/bin/bwrap`) and not landlock: landlock takes away access
+to files, but it can't show an engine an almost empty home folder, and its file
+rules can't leave out one place inside an allowed folder. `bwrap` builds a view
+with only what is named, as a normal user, and hides sockets and other processes
+too. Rook now needs the package `bubblewrap`. It isn't in `apps/packages`, but
+`webkit2gtk-4.1`, which Rook needs anyway, depends on it. Landlock is used beside
+it for the network, and a seccomp filter against the kernel's keyrings. The
+filter is written for x86_64, so Rook builds only there.
+
+**What an engine sees:** `/usr`, eleven names from `/etc`, its session's folder,
+its own sign-in file and start folder if its adapter asks, what else the adapter
+names, and an empty `/tmp`. The session's folder is read-only unless the adapter
+sets `writes`. The places of the owner's that must stay private come from the
+deny list, through `policy/view.rs`, and a test reads every place from the list
+itself. What the sandbox shows of the system is a list of its own, in
+`sandbox/mod.rs`, and the probe has a few system paths that must be missing.
+
+**A folder that holds a private place is rebuilt:** an empty, read-only folder in
+which everything else is mounted one by one. The home folder always is. So a
+private place that is made or replaced later doesn't show up. The price is that
+an engine can't make, rename, delete or change a file directly in such a folder,
+and doesn't see new ones there. A change to a single mounted file would be lost
+once a program outside replaces that file, so it fails instead. In the folders
+below, the engine works as usual. In a Home session this goes for `~`,
+`~/.config`, `~/.local/share` and a few more. `SandboxedStart::frozen` lists
+these folders, so an adapter can tell the owner.
+
+**With `writes`, some places stay read-only:** Git directories, hooks folders,
+Git's settings and the engines' settings. Every folder between them and the
+session's folder is mounted onto itself, because a mounted folder can't be
+renamed. So an engine can't move one away and make a new one, and moving a file
+into or out of such a folder is a copy. Where Git's settings name a place that
+doesn't exist, or a guarded place is a link, the folder around it is rebuilt. What
+the links in engine settings lead to is read-only too, at any depth and also for
+projects below the session's folder. So a link there to a whole project makes that
+project read-only, and one that Rook can't follow stops the start. If a guarded
+place or a folder above it is gone at the start, the engine doesn't start, since
+it could make its own there.
+
+**Sockets, pipes and devices** in a shown folder are covered with `/dev/null`, so
+the engine can go on working beside them. A folder of this user that this user
+can't open is left out, since the engine could open it again. One of another
+user is shown as it is: the engine can't list it either, but see "What stays
+open".
+
+**From inside, before the engine:** the first program in the sandbox is
+`probe.sh`. It checks that it sees no outside process, no open file of Rook's, no
+`/run`, no device but those `bwrap` makes, none of the private places, no socket
+where one was covered and, without a network, no outside socket, that a filter
+for system calls is on, and that what should be read-only is. Then it becomes the
+engine, in the same sandbox. If a check fails it ends with status 97. It can't
+tell whose filter it is; that is known because a start fails if the kernel
+doesn't take Rook's.
+
+**What an adapter can ask for** (`Need`): a start folder made by Rook, with parts
+the engine may only read, such as its settings; another folder to work in; and
+where the sign-in file appears, for an engine whose config folder is moved
+(`CODEX_HOME`). The engine's program needs a full path and may not be where the
+engine can write. So a Home session with `writes` can't use an engine that is
+installed in the home folder.
+
+| Way out | What blocks it |
+|---|---|
+| Private files, also through links | They aren't mounted. A link leads to nothing. A hard link in a shown folder is found by the file's identity |
+| Session and system bus, keyring, SSH and GPG agents, Wayland, Hyprland, PipeWire | Their sockets are in `/run`, which isn't there, or in private folders. A socket, pipe or device in a shown folder is covered |
+| X11 and other abstract sockets | A network of its own, or landlock's scope if the engine has the PC's network |
+| Other processes, `/proc/<pid>/environ` | A PID namespace with its own `/proc` |
+| Signals | The same, and a session of its own: `kill 0` stays inside |
+| Inherited variables | Cleared, but for `KEPT_ENV` and what the adapter adds |
+| Inherited open files | Closed when `bwrap` starts |
+| The kernel's keyrings | A seccomp filter refuses `keyctl`, `add_key` and `request_key`, ends a program that uses the 32-bit ABI and turns x32 off. `/proc/keys` still shows names and numbers of keys, not what is in them |
+| Input and screen devices | `/dev` has only `null`, `zero`, `random` and the like |
+| Git directories, hooks, Git settings, engine settings | Read-only, by the same rules as for a write call, with every folder above them held in place |
+
+**Worktrees.** The history of a worktree is in its repository's Git directory,
+which is shown read-only. That counts only if both name each other as Git sets it
+up, since an engine could write a `.git` file that names any repository. In a
+submodule, or in a subfolder of a repository, `git` finds no history.
+
+**Network.** `Network::Off` gives the engine a network of its own with nobody in
+it. That also cuts it off from Ollama on this PC. `Network::Ports` keeps the PC's
+network and allows only the listed remote ports, TCP listening ports and no
+abstract socket. Its limits:
+
+- A port counts at any address. Port 443 is the whole web, not only the issuer.
+- TCP and UDP only. A program that is out to get past it can use another
+  protocol, such as MPTCP.
+- Listening on a UDP port isn't limited, so an engine can receive there.
+- With port 443 `git push` over HTTPS can still connect. It finds no sign-in,
+  since the keyring, `gh`'s and Git's stored ones and the SSH keys are hidden. A
+  password written in the repository's own `.git/config` would work. So a shell
+  tool still needs its own rule against pushing.
+
+**Stopping.** The process Rook starts and signals is `bwrap`. When it ends, or
+Rook does, the kernel ends everything inside, also what left the engine's process
+group. The engine gets no time to save, because `bwrap` ends at the first SIGTERM.
+
+**What stays open:**
+
+- **New names in a folder that may be written.** An engine with `writes` can make
+  a `.git`, a `.husky` or an `opencode.json` where there was none, and a program
+  outside may obey it later.
+- **A guarded file or folder that a program outside replaces.** The kernel drops
+  the mount over the old one, so the engine can write the new one until the next
+  start. That goes for each one, such as `.gitmodules`, `.mcp.json` or a `.git`,
+  and for a covered socket: the new one is open.
+- **A hard link outside the shown folders.** An engine that may write a file changes
+  it under all its names, also one in a folder it can't see.
+- **New private files or sockets** in a shown folder that held none at the start.
+- **Another user's folder that can be searched but not read** (mode 0711). The
+  engine can open a socket or file in it by name, and Rook never sees that it is
+  there, so it is neither covered nor left out.
+- **Links in engine settings that Rook doesn't walk through.** In a private folder
+  such as `~/.claude`, or in a settings folder outside the session's, Rook follows
+  only the links directly inside, and only for the session's folder and those
+  above it. What a deeper one leads to can be written if it is in a shown folder.
+- **A folder or file swapped for a link** between Rook's look and the mount, for
+  example by another engine that may write there.
+- **A socket that goes in that moment.** `bwrap` then leaves an empty file in its
+  place, or doesn't start.
+- **Secrets under names Rook doesn't know**, such as a project's `.env`.
+- **A server password in the engine's own environment.** Commands of the engine are
+  in the same sandbox, so they can read it and reach the server.
+- **The kernel itself.** The filter stops only the calls for keyrings, and an engine
+  may make namespaces, because codex's own sandbox needs them.
+- **Names.** The command line, which every user can read, lists the hidden paths.
+- **Large folders.** Rook looks at up to 2,000,000 entries at a start, and refuses
+  one with more, or one that needs more than 8,900 arguments. A real home folder
+  may be too large for a Home session. A made-up home with 200 projects and 200,000
+  files took 0.8 seconds, and 2.2 with `writes` (an optimized build, files in
+  memory). With `writes` it needed 2,354 arguments, 11 for each project with a
+  `.git` and a `.claude`, so by that count about 800 such projects are too many.
+  The test `how_long_a_large_home_takes` measures it.
+- **A nested repository whose Git settings Rook can't read** is left out as a whole,
+  without a word.
+- **A sign-in renewed by replacing the file** fails inside, and one renewed outside
+  that way isn't seen until the next start. Whether `claude` and `codex` replace
+  it or write into it is for #70 and #81 to check.
+
+**Claims without a test:**
+
+- a folder of another user, since a test can't make one,
+- a private folder mounted under another name. Rook knows it by its identity, and
+  that check is tested only with a hard link to a private file,
+- a folder above a guarded place that is gone at the start, apart from the place,
+- an engine-settings link that Rook can't follow, which stops the start,
+- a folder with more than 2,000,000 entries,
+- signals: that none from inside reaches a process outside,
+- `add_key` and `request_key`. The test makes only a `keyctl` call,
+- pipes and devices in a shown folder. The tests cover only a socket,
+- the probe's checks for `/run`, `/sys`, X11's folder and a socket that isn't
+  covered: no test makes one of these gaps,
+- a start outside `tests/walled`, as Rook itself will do it,
+- the x32 ABI, which this kernel may not have at all: the answer is the same,
+- a program that connects over MPTCP, SCTP or a raw socket,
+- a guarded place that a program outside replaces, a socket that goes just before
+  the start, and a swap for a link in that moment,
+- Rook crashing while an engine runs in the sandbox,
+- a real home folder: its size, how long the look at it takes, and which programs
+  miss something in a rebuilt folder,
+- a sign-in that `claude` or `codex` renews, and every real engine.
+
+**Still open in #34**, so the issue stays open:
+
+- OpenCode's wiring. Its one server works for all sessions, and a sandbox shows one
+  session's folder. The next step is one server for one folder at a time, with
+  the limit by port. It also needs a check of the port that knows the server is
+  inside `bwrap` (`Proc::listens_on`), and `Children` must take a
+  `SandboxedStart`. The chat's launch folder has a mark file, `rook-launch`, which
+  must be in `own_read_only`,
+- the check of a command's text, as a second layer before a shell is allowed,
+- the server's password, which a command in the same sandbox can read,
+- `git push` over port 443,
+- `write` for OpenCode, with its own token gate. It and the shell stay off,
+- codex.
+
+**codex's own sandbox** hasn't been tried inside this one. It can add filters and
+namespaces of its own, but can't take Rook's filter away. So its commands can't
+use the kernel's keyrings or 32-bit programs either, and if codex keeps its
+sign-in in such a keyring, it must be set to use its file. A stand-in, a second
+`bwrap` inside the first, is among the tests. The real check needs the owner's
+yes, which isn't given yet, because it runs codex, with a fake home, no sign-in
+and no network:
+
+```sh
+../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+  sandbox::tests::codexs_own_sandbox_starts_inside
+```
+
+Look at `codex sandbox --help` first: the words in the test are from memory. If it
+fails, record it here and stop. Don't switch codex's sandbox off.
 
 ## OpenCode
 

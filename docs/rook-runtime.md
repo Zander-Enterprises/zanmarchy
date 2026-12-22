@@ -266,8 +266,9 @@ To add an OpenCode version:
 
 **Why the shell tool is denied.** OpenCode gives its commands its own
 environment, password included. A command the owner allows could use it to
-approve OpenCode's later requests itself. The tool stays denied until #34
-settles this; as written, #34 doesn't. `opencode serve --stdio` is not enough: it
+approve OpenCode's later requests itself. The sandbox from #34 doesn't change
+that, since OpenCode's commands would run in the same one, so the tool stays
+denied. `opencode serve --stdio` is not enough: it
 drops the password from the environment that commands inherit, but a command
 runs as the same user and could still read the one the server was started with
 in `/proc/<pid>/environ`. That is reasoned, not tested. Commands would also see

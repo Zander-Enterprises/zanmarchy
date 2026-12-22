@@ -10,6 +10,7 @@ pub mod instance;
 pub mod policy;
 mod random;
 pub mod runtime;
+pub mod sandbox;
 pub mod store;
 #[cfg(test)]
 mod test_wall;

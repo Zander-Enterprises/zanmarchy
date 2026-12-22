@@ -21,6 +21,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
+use crate::sandbox::{self, Need, SandboxedStart};
 use crate::store::Folder;
 
 /// All that an engine gets of Rook's environment. The rest could hold a token
@@ -34,6 +35,7 @@ pub const KEPT_ENV: [&str; 9] = [
 pub struct Start {
     folder: PathBuf,
     env: Vec<(OsString, OsString)>,
+    policy: Arc<Policy>,
 }
 
 impl Start {
@@ -46,6 +48,13 @@ impl Start {
     /// only what its engine needs from Rook.
     pub fn env(&self) -> &[(OsString, OsString)] {
         &self.env
+    }
+
+    /// Prepares the engine's start inside the operating system's sandbox, for
+    /// this session's folder and with this environment. On an error the
+    /// adapter must not start its engine: there is no way around the sandbox.
+    pub fn sandbox(&self, need: &Need) -> Result<SandboxedStart, EngineError> {
+        sandbox::prepare(&self.policy, &self.folder, &self.env, need).map_err(EngineError::Refused)
     }
 }
 
@@ -269,6 +278,7 @@ impl Conversation {
                 .iter()
                 .filter_map(|name| Some((name.into(), var(name)?)))
                 .collect(),
+            policy: Arc::clone(&policy),
         };
         let mut running = engine.start(&start, ended)?;
         let works_in = running.folder(ended)?;

@@ -75,19 +75,34 @@ impl GitSide {
 
     /// Refuses a write to `path` if it is part of the Git side.
     pub fn refuse_write(&self, path: &Path) -> Result<(), Refusal> {
-        let listed = holds_name(path, &GIT_NAMES)
-            || self.hooks.iter().any(|dir| is_under(path, dir))
-            || self.configs.iter().any(|file| is_under(path, file));
-        // `HEAD` is what turns a folder into a Git directory, so without it an
-        // engine can't build one file by file.
-        let head = path.file_name().is_some_and(|name| fold(name) == "head");
-        if listed || head || path.ancestors().any(is_git_dir) {
+        if self.lists(path) || path.ancestors().any(is_git_dir) {
             return Err(Refusal::new(format!(
                 "{path:?} belongs to Git or Mercurial (a repository's own folder, a hooks \
                  folder or a config file), which engines may not write"
             )));
         }
         Ok(())
+    }
+
+    /// Whether an entry met on a walk is part of the Git side. The folders
+    /// above it were looked at on the way.
+    pub fn holds(&self, path: &Path, is_dir: bool) -> bool {
+        self.lists(path) || (is_dir && is_git_dir(path))
+    }
+
+    /// Every hooks folder and settings file found, whether it exists or not.
+    pub fn found(&self) -> impl Iterator<Item = &PathBuf> {
+        self.hooks.iter().chain(&self.configs)
+    }
+
+    /// Whether the path alone says that it belongs to Git.
+    fn lists(&self, path: &Path) -> bool {
+        // `HEAD` is what turns a folder into a Git directory, so without it an
+        // engine can't build one file by file.
+        holds_name(path, &GIT_NAMES)
+            || path.file_name().is_some_and(|name| fold(name) == "head")
+            || self.hooks.iter().any(|dir| is_under(path, dir))
+            || self.configs.iter().any(|file| is_under(path, file))
     }
 
     fn read_all(
@@ -178,6 +193,26 @@ fn git_dirs(root: &Path) -> Result<Vec<PathBuf>, Refusal> {
         dirs.push(dir.join(shared.trim()));
     }
     Ok(dirs)
+}
+
+/// The Git directory that the worktree `top` shares with its repository, if
+/// both agree on it. An engine could write a `.git` file that names any other
+/// repository, so only the layout Git itself makes counts: the worktree's own
+/// folder lies in the repository's `worktrees` and names `top` in return.
+pub fn shared_by_worktree(top: &Path) -> Result<Option<PathBuf>, Refusal> {
+    let dirs = git_dirs(top)?;
+    let [own, shared] = dirs.as_slice() else {
+        return Ok(None);
+    };
+    let (Ok(own), Ok(shared)) = (fs::canonicalize(own), fs::canonicalize(shared)) else {
+        return Ok(None);
+    };
+    let entry = top.join(".git");
+    let named = paths::read_small(&own.join("gitdir"))?;
+    // Git may keep this path relative to the worktree's own folder.
+    let agrees = named.is_some_and(|text| paths::plain(&own.join(text.trim())) == entry);
+    let inside = own.parent() == Some(shared.join("worktrees").as_path());
+    Ok((agrees && inside && is_git_dir(&shared)).then_some(shared))
 }
 
 /// Whether `dir` is a Git directory, whatever its name: a bare repository, or

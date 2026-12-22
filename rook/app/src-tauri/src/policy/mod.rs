@@ -11,6 +11,7 @@ mod secrets;
 pub mod testing;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -19,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use paths::plain;
+pub use secrets::SignIn;
+pub(crate) use view::{Look, View, is_in};
 
 use git_side::GitSide;
 use paths::{Budget, Found, Id, Lost, Node};

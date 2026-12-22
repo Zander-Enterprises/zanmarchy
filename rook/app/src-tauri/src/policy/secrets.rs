@@ -184,6 +184,33 @@ const ENGINE_SETTINGS: [&str; 7] = [
 /// The programs Omarchy keeps several accounts for.
 const ACCOUNT_PROGRAMS: [&str; 3] = ["claude", "codex", "grok"];
 
+/// Below a data folder: where Rook makes a new folder for each start of an
+/// engine. Nothing else of Rook's may be shown to one.
+const LAUNCH_FOLDERS: &str = "rook/opencode";
+
+/// An engine whose own sign-in file its sandbox may show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignIn {
+    Claude,
+    Codex,
+}
+
+impl SignIn {
+    /// Its name in Omarchy's registry, its usual folder, the variable that
+    /// moves that folder, and the file in it.
+    fn names(self) -> [&'static str; 4] {
+        match self {
+            SignIn::Claude => [
+                "claude",
+                ".claude",
+                "CLAUDE_CONFIG_DIR",
+                ".credentials.json",
+            ],
+            SignIn::Codex => ["codex", ".codex", "CODEX_HOME", "auth.json"],
+        }
+    }
+}
+
 /// Where this user's folders are.
 #[derive(Clone, Debug)]
 pub struct Places {
@@ -192,7 +219,8 @@ pub struct Places {
     data: Vec<PathBuf>,
     state: Vec<PathBuf>,
     cache: Vec<PathBuf>,
-    moved: Vec<PathBuf>,
+    /// Each place a variable moved, with that variable's name.
+    moved: Vec<(&'static str, PathBuf)>,
     /// `$GIT_CONFIG_GLOBAL`, which replaces the usual two files.
     git_config: Option<PathBuf>,
 }
@@ -219,9 +247,10 @@ impl Places {
         };
         let mut moved = Vec::new();
         for name in MOVED_BY {
-            moved.extend(absolute(name)?);
+            moved.extend(absolute(name)?.map(|path| (name, path)));
         }
-        moved.extend(absolute("GEMINI_CLI_HOME")?.map(|home| home.join(".gemini")));
+        let gemini = absolute("GEMINI_CLI_HOME")?;
+        moved.extend(gemini.map(|home| ("GEMINI_CLI_HOME", home.join(".gemini"))));
         Ok(Places {
             config: both("XDG_CONFIG_HOME", ".config"),
             data: both("XDG_DATA_HOME", ".local/share"),
@@ -266,35 +295,62 @@ impl Places {
                 all.extend(names.iter().map(|name| folder.join(name)));
             }
         }
-        all.extend(self.moved.clone());
-        all.extend(self.account_homes()?);
+        all.extend(self.moved.iter().map(|(_, path)| path.clone()));
+        for program in ACCOUNT_PROGRAMS {
+            all.extend(self.account_homes(program)?);
+        }
         Ok(all)
     }
 
-    /// The config folders of Omarchy's extra accounts, which its registry
-    /// files name. A registry Rook can't read could name any folder, so that
-    /// refuses everything.
-    fn account_homes(&self) -> Result<Vec<PathBuf>, Refusal> {
+    /// The config folders of a program's extra Omarchy accounts, which a
+    /// registry file names. A registry Rook can't read could name any folder,
+    /// so that refuses everything.
+    fn account_homes(&self, program: &str) -> Result<Vec<PathBuf>, Refusal> {
         let mut homes = Vec::new();
         for state in &self.state {
-            for program in ACCOUNT_PROGRAMS {
-                let file = state.join(format!("omarchy/agents/accounts/{program}.json"));
-                let Some(text) = paths::read_small(&file)? else {
-                    continue;
-                };
-                let odd = || Refusal::new(format!("Rook can't read the accounts in {file:?}"));
-                let registry: Value = serde_json::from_str(&text).map_err(|_| odd())?;
-                for account in registry["accounts"].as_array().ok_or_else(odd)? {
-                    match &account["home"] {
-                        Value::Null => {}
-                        Value::String(home) if home.is_empty() => {}
-                        Value::String(home) if home.starts_with('/') => homes.push(home.into()),
-                        _ => return Err(odd()),
-                    }
+            let file = state.join(format!("omarchy/agents/accounts/{program}.json"));
+            let Some(text) = paths::read_small(&file)? else {
+                continue;
+            };
+            let odd = || Refusal::new(format!("Rook can't read the accounts in {file:?}"));
+            let registry: Value = serde_json::from_str(&text).map_err(|_| odd())?;
+            for account in registry["accounts"].as_array().ok_or_else(odd)? {
+                match &account["home"] {
+                    Value::Null => {}
+                    Value::String(home) if home.is_empty() => {}
+                    Value::String(home) if home.starts_with('/') => homes.push(home.into()),
+                    _ => return Err(odd()),
                 }
             }
         }
         Ok(homes)
+    }
+
+    /// The sign-in file `engine` keeps in its config folder `home`. Only a
+    /// folder known to be that engine's counts, so that an adapter's mistake
+    /// can't open another place on the list.
+    pub fn sign_in_file(&self, engine: SignIn, home: &Path) -> Result<PathBuf, Refusal> {
+        let [program, usual, variable, file] = engine.names();
+        let mut homes = vec![self.home.join(usual)];
+        let moved = self.moved.iter().filter(|(name, _)| *name == variable);
+        homes.extend(moved.map(|(_, path)| path.clone()));
+        // Where Omarchy keeps the first account while another one is in use.
+        let primary = format!("omarchy/agents/accounts/{program}/.primary");
+        homes.extend(self.state.iter().map(|state| state.join(&primary)));
+        homes.extend(self.account_homes(program)?);
+        if !homes.iter().any(|known| known == home) {
+            return Err(Refusal::new(format!(
+                "{home:?} is not a folder Rook knows as {program}'s own"
+            )));
+        }
+        Ok(home.join(file))
+    }
+
+    /// Whether the real path `folder` is one Rook made for one engine start.
+    pub fn is_launch_folder(&self, folder: &Path) -> bool {
+        let all = self.data.iter().map(|data| data.join(LAUNCH_FOLDERS));
+        all.filter_map(|all| fs::canonicalize(all).ok())
+            .any(|all| folder.parent() == Some(all.as_path()))
     }
 }
 
@@ -378,6 +434,26 @@ impl Secrets {
             self.refuse_linked(path, Id::of(meta))?;
         }
         Ok(())
+    }
+
+    /// Every place on the list by its full name, as named and as it really is,
+    /// whether it exists or not.
+    pub fn names(&self) -> &[PathBuf] {
+        &self.names
+    }
+
+    /// Whether an entry met on a walk is on the list. An error if Rook can't
+    /// tell, unlike `refuse_entry`, which only has to refuse then.
+    pub fn holds(&self, path: &Path, meta: &Metadata) -> Result<bool, Refusal> {
+        let id = Id::of(meta);
+        if self.refuse_name(path).is_err() || self.ids.contains(&id) {
+            return Ok(true);
+        }
+        if !meta.is_file() || meta.nlink() < 2 {
+            return Ok(false);
+        }
+        let linked = self.linked.get_or_init(|| self.find_linked()).as_ref();
+        linked.map(|ids| ids.contains(&id)).map_err(Refusal::clone)
     }
 
     fn refuse_name(&self, path: &Path) -> Result<(), Refusal> {
@@ -468,6 +544,11 @@ impl EngineSettings {
         Ok(EngineSettings(all))
     }
 
+    /// Every place found, also a missing one that a link leads to.
+    pub fn found(&self) -> impl Iterator<Item = &PathBuf> {
+        self.0.iter()
+    }
+
     /// Refuses a write to an engine's settings, by name also in any folder.
     pub fn refuse_write(&self, path: &Path) -> Result<(), Refusal> {
         let linked = self.0.iter().any(|root| paths::is_under(path, root));
@@ -482,7 +563,7 @@ impl EngineSettings {
 
 /// What a link in an engine's settings leads to. A loop closes nothing: the
 /// engine can't open it either, and its own name stays refused.
-fn settings_link(link: &Path) -> Result<Vec<PathBuf>, Refusal> {
+pub fn settings_link(link: &Path) -> Result<Vec<PathBuf>, Refusal> {
     if paths::is_loop(link) {
         return Ok(Vec::new());
     }
