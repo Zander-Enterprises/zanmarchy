@@ -15,6 +15,8 @@
     label?: string;
     /** The ID of what to read before pressing it. */
     describedBy?: string;
+    /** For a button that opens something below it: whether it is open. */
+    expanded?: boolean;
     square?: boolean;
     children: Snippet;
   }
@@ -25,6 +27,7 @@
     disabled = false,
     label,
     describedBy,
+    expanded,
     square = false,
     children,
   }: Props = $props();
@@ -36,6 +39,7 @@
   {disabled}
   aria-label={label}
   aria-describedby={describedBy}
+  aria-expanded={expanded}
   {onclick}>{@render children()}</button
 >
 

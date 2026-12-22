@@ -5,9 +5,11 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::Value;
 
 use super::hosts::{Host, is_github, literal_host};
@@ -28,13 +30,52 @@ pub struct Answer {
     pub names: BTreeSet<String>,
 }
 
+/// What kind of thing is wrong, so the screen can say what to do about it.
+/// The push rule treats them all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trouble {
+    NotAsked,
+    /// `forgejo-api` is missing, or lacks its address or token.
+    NotSetUp,
+    /// Forgejo refused the token.
+    NotSignedIn,
+    /// It can't be reached.
+    NoAnswer,
+    /// It answered, but with an error or with no whole list.
+    BadAnswer,
+    /// It answered, but Rook could not save its address.
+    NotSaved,
+}
+
+/// Why there is no answer, for the owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Failure {
+    pub kind: Trouble,
+    pub why: String,
+}
+
+impl Failure {
+    pub(super) fn new(kind: Trouble, why: impl Into<String>) -> Failure {
+        let why = why.into();
+        Failure { kind, why }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// Lists every repository Forgejo shows this account, through
 /// `repos/search` (`user/repos` may need a permission the token lacks). An
-/// error says why there is no answer; "not set up" and "did not answer" are
-/// the same here, and neither proves Forgejo has no copy of anything. A list
-/// that is cut short is an error too: a name missing from it would look like
-/// "Forgejo has none". All pages together get what is left of `within`.
-pub fn ask(git: &Git, within: &Deadline) -> Result<Answer, String> {
+/// error says why there is no answer; none of them proves that Forgejo has no
+/// copy of anything. A list that is cut short is an error too: a name missing
+/// from it would look like "Forgejo has none". All pages together get what is
+/// left of `within`.
+pub fn ask(git: &Git, within: &Deadline) -> Result<Answer, Failure> {
+    let bad_answer = |why: String| Failure::new(Trouble::BadAnswer, why);
     let mut answer = Answer::default();
     for page in 1..=MAX_PAGES {
         // Ordered by id, so a repository that changes meanwhile stays on its
@@ -44,16 +85,36 @@ pub fn ask(git: &Git, within: &Deadline) -> Result<Answer, String> {
         let args: [&OsStr; 2] = ["GET".as_ref(), path.as_ref()];
         let out = git
             .helper("forgejo-api", &args, Path::new("/"), within.options(LIMIT))
-            .map_err(|e| format!("Forgejo did not answer: {}", why(&e)))?;
-        if read_page(&out.stdout, &mut answer)? > 0 {
+            .map_err(|e| {
+                let why = format!("Forgejo did not answer: {}", why(&e));
+                Failure::new(trouble(&e), why)
+            })?;
+        if read_page(&out.stdout, &mut answer).map_err(bad_answer)? > 0 {
             continue;
         }
         if answer.hosts.is_empty() {
-            return Err("Forgejo listed no repository, so Rook could not learn its address".into());
+            let why = "Forgejo listed no repository, so Rook could not learn its address";
+            return Err(bad_answer(why.into()));
         }
         return Ok(answer);
     }
-    Err("Forgejo's list of repositories did not end".into())
+    let why = "Forgejo's list of repositories did not end";
+    Err(bad_answer(why.into()))
+}
+
+/// `forgejo-api` ends with 2 when its address or token is missing, and names
+/// the status when Forgejo answers with an error.
+fn trouble(error: &GitError) -> Trouble {
+    match error {
+        GitError::Start(_) | GitError::Failed { code: Some(2), .. } => Trouble::NotSetUp,
+        GitError::Failed { message, .. }
+            if message.contains("HTTP 401") || message.contains("HTTP 403") =>
+        {
+            Trouble::NotSignedIn
+        }
+        GitError::Failed { message, .. } if message.contains("HTTP ") => Trouble::BadAnswer,
+        _ => Trouble::NoAnswer,
+    }
 }
 
 /// Adds one page of `repos/search` to `answer`, and says how many
@@ -134,6 +195,36 @@ mod tests {
         ] {
             assert!(page(body).is_err(), "{body}");
         }
+    }
+
+    /// The endings of `forgejo-api`, and one that is not there at all.
+    #[test]
+    fn the_screen_can_tell_what_is_wrong() {
+        let mut s = TestRepo::new("forgejo-trouble");
+        let api = s.stand_ins().join("forgejo-api");
+        for (body, expected) in [
+            (
+                "echo 'forgejo-api: no token' >&2; exit 2",
+                Trouble::NotSetUp,
+            ),
+            (
+                "echo 'forgejo-api: HTTP 401' >&2; exit 1",
+                Trouble::NotSignedIn,
+            ),
+            (
+                "echo 'forgejo-api: HTTP 502' >&2; exit 1",
+                Trouble::BadAnswer,
+            ),
+            ("echo 'cannot connect' >&2; exit 7", Trouble::NoAnswer),
+            ("echo '<html>'", Trouble::BadAnswer),
+            (r#"echo '{"data":[]}'"#, Trouble::BadAnswer),
+        ] {
+            script(&api, body);
+            let within = Deadline::new(Duration::from_secs(60), None);
+            assert_eq!(ask(&s.git, &within).unwrap_err().kind, expected, "{body}");
+        }
+        let missing = GitError::Start("forgejo-api is not installed".into());
+        assert_eq!(trouble(&missing), Trouble::NotSetUp);
     }
 
     /// A server may cap its pages below the size Rook asks for.

@@ -30,6 +30,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(chat::app::plugin())
         .plugin(runtime::plugin(runtime::Config::from_env()))
         .plugin(ask::plugin())
+        .plugin(git::screen::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
@@ -42,6 +43,10 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::project_list,
             chat::app::session_new,
             chat::app::session_relink,
+            git::screen::git_look,
+            git::screen::git_ask_forgejo,
+            git::screen::git_remember,
+            git::screen::git_confirm_github_only,
             //
         ])
 }
@@ -133,6 +138,20 @@ mod tests {
         }
         let nothing = call(&window, "chat_stop", json!({ "session": 1, "answer": 1 }));
         assert_eq!(nothing, Ok(json!(false)));
+    }
+
+    // Not git_look and git_ask_forgejo: they would run the owner's own `git`
+    // and `forgejo-api`.
+    #[test]
+    fn the_window_can_call_the_git_screen() {
+        let app = super::register(mock_builder())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        for command in ["git_remember", "git_confirm_github_only"] {
+            let error = call(&window, command, json!({ "repository": 1 })).unwrap_err();
+            assert!(error.to_string().contains("invalid args"), "{error}");
+        }
     }
 
     // mock_context leaves permissions out, so this builds with Rook's own

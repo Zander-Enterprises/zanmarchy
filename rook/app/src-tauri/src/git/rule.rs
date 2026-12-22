@@ -8,13 +8,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use super::forgejo::{self, Answer};
+use serde::{Deserialize, Serialize};
+
+use super::forgejo::{self, Answer, Failure, Trouble};
 use super::hosts::{self, Address, Host, Remote, is_github};
 use super::remember::Store;
 use super::run::{Deadline, Git, GitError};
 
 /// The two hosts the screen switches between.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Forgejo,
     GitHub,
@@ -74,15 +77,28 @@ impl fmt::Display for Why {
     }
 }
 
-/// What the screen shows for one repository.
+/// One host's side of a repository, for showing. It allows nothing: `check`
+/// decides again at every write.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sorted {
+pub struct Outlook {
+    /// The remote this side uses.
+    pub remote: Option<String>,
+    /// What the rule says about a push to it, by what is known now.
+    pub push: Result<(), No>,
+}
+
+/// Everything the screen's frame shows for one repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
     pub kind: HostKind,
-    /// The remote the GitHub side uses. None: "This copy has no GitHub remote".
-    pub github_remote: Option<String>,
-    /// A Forgejo-first clone whose `origin` fetches from GitHub: show
-    /// `CONVERT`.
-    pub needs_conversion: bool,
+    /// `Neither`, and a remote leads to a third host: not only on this PC.
+    pub on_third_host: bool,
+    pub forgejo: Outlook,
+    pub github: Outlook,
+    /// Forgejo-first, but `origin` leads to GitHub: what to do.
+    pub origin_warning: Option<String>,
+    /// The addresses on GitHub that the owner has yet to confirm, one per line.
+    pub to_confirm: Option<String>,
 }
 
 /// The steps that turn a clone of GitHub into a clone of Forgejo.
@@ -145,6 +161,7 @@ pub enum No {
         address: Box<Address>,
     },
     NotOnForgejo,
+    NoForgejoRemote,
     NoGitHubRemote,
     /// GitHub only, and not the remote the GitHub side uses.
     NotTheGitHubRemote {
@@ -153,6 +170,8 @@ pub enum No {
     },
     /// GitHub only, and the owner has not confirmed it for this repository.
     NotConfirmed,
+    /// The owner confirmed other addresses than the repository has now.
+    ConfirmedAnother,
     /// On neither Forgejo nor GitHub.
     Neither,
     Unknown(Why),
@@ -181,10 +200,11 @@ impl fmt::Display for No {
                 } else {
                     "This repository is on Forgejo, and GitHub is only updated from there with `promote`."
                 })?;
-                if *needs_conversion {
-                    write!(f, " {CONVERT}")?;
+                match (*needs_conversion, *by_name) {
+                    (false, _) => Ok(()),
+                    (true, false) => write!(f, " {CONVERT}"),
+                    (true, true) => write!(f, " Only if it is this repository: {CONVERT}"),
                 }
-                Ok(())
             }
             No::LeadsToGitHub { remote, address } => write!(
                 f,
@@ -219,6 +239,7 @@ impl fmt::Display for No {
                 address.unclear()
             ),
             No::NotOnForgejo => write!(f, "This repository is not on Forgejo."),
+            No::NoForgejoRemote => write!(f, "This copy has no Forgejo remote."),
             No::NoGitHubRemote => write!(f, "This copy has no GitHub remote."),
             No::NotTheGitHubRemote { remote, github } => write!(
                 f,
@@ -227,6 +248,10 @@ impl fmt::Display for No {
             No::NotConfirmed => write!(
                 f,
                 "Confirm once that this repository is on GitHub only and has no copy on Forgejo."
+            ),
+            No::ConfirmedAnother => write!(
+                f,
+                "The address of this repository on GitHub is not the one you were asked about. Close the question and start again."
             ),
             No::Neither => write!(
                 f,
@@ -263,46 +288,138 @@ enum Verdict {
     IfConfirmed(String),
 }
 
+impl Verdict {
+    /// The answer for a write that starts now, without a question.
+    fn now(self) -> Result<(), No> {
+        match self {
+            Verdict::Allowed => Ok(()),
+            Verdict::IfConfirmed(_) => Err(No::NotConfirmed),
+        }
+    }
+}
+
 /// Rook holds one (in Tauri's state), next to its one `Git`.
 pub struct Rule {
     pub store: Store,
     /// Forgejo's latest answer since Rook started, or why there is none.
-    answer: Mutex<Result<Answer, String>>,
+    answer: Mutex<Result<Answer, Failure>>,
 }
 
 impl Rule {
     /// `file` is `remember::path` of the data folder. The screen must call
     /// `refresh` right after.
     pub fn open(file: PathBuf) -> Rule {
+        let not_asked = Failure::new(Trouble::NotAsked, "Rook has not asked it yet");
         Rule {
             store: Store::open(file),
-            answer: Mutex::new(Err("Rook has not asked it yet".into())),
+            answer: Mutex::new(Err(not_asked)),
         }
     }
 
     /// Asks Forgejo for its repositories and remembers its address. After a
     /// failure nothing counts as "GitHub only" until it answers again.
-    pub fn refresh(&self, git: &Git, within: &Deadline) -> Result<Answer, String> {
+    pub fn refresh(&self, git: &Git, within: &Deadline) -> Result<Answer, Failure> {
         let answer = forgejo::ask(git, within);
         *self.answer() = answer.clone();
         let answer = answer?;
         self.store
             .update(|memory| memory.forgejo_hosts = answer.hosts.clone())
-            .map_err(|e| format!("Forgejo answered, but its address could not be saved: {e}"))?;
+            .map_err(|e| {
+                let why = format!("Forgejo answered, but its address could not be saved: {e}");
+                Failure::new(Trouble::NotSaved, why)
+            })?;
         Ok(answer)
     }
 
-    /// Sorts one repository by what is known now, without asking Forgejo.
-    pub fn sort(&self, git: &Git, repo: &Path, within: &Deadline) -> Result<Sorted, GitError> {
+    /// Whether Rook has ever reached Forgejo, and why there is no answer from
+    /// it now.
+    pub fn forgejo(&self) -> (bool, Option<Failure>) {
+        let is_known = !self.forgejo_hosts().is_empty();
+        (is_known, self.answer().as_ref().err().cloned())
+    }
+
+    /// Sorts one repository by what is known now, without asking Forgejo, and
+    /// says what each host's side can do with it.
+    pub fn look(&self, git: &Git, repo: &Path, within: &Deadline) -> Result<Look, GitError> {
         let remotes = hosts::remotes(git, repo, within)?;
         let answer = self.answer().clone();
         let forgejo = self.forgejo_hosts();
         let kind = self.sort_and_drop_confirmation(repo, &remotes, &forgejo, &answer)?;
-        Ok(Sorted {
-            needs_conversion: kind == HostKind::ForgejoFirst && origin_is_github(&remotes),
-            github_remote: github_remote(&remotes).map(|r| r.name.clone()),
+        let decide = |write: Write<'_>| self.decide(repo, &kind, &remotes, &forgejo, write);
+        let push = |side: Side, remote: Option<&Remote>| match (side, &kind, remote) {
+            // Whatever its remote's push address says, this side only reads.
+            (Side::GitHub, HostKind::ForgejoFirst, Some(_)) => {
+                let by_name = !leads_to(&remotes, &forgejo);
+                Err(No::ForgejoFirst {
+                    by_name,
+                    // Else `origin_warning` alone has the steps.
+                    needs_conversion: by_name && origin_is_github(&remotes),
+                })
+            }
+            (_, _, Some(remote)) => decide(Write::Push {
+                remote: &remote.name,
+            })
+            .and_then(Verdict::now),
+            (Side::Forgejo, HostKind::ForgejoFirst, None) => Err(No::NoForgejoRemote),
+            (Side::GitHub, HostKind::ForgejoFirst, None) => Err(No::NoGitHubRemote),
+            (Side::GitHub, HostKind::Unknown(_), None) if !may_be_github(&remotes) => {
+                Err(No::NoGitHubRemote)
+            }
+            (side, _, None) => decide(Write::PullRequest(side)).and_then(Verdict::now),
+        };
+        let outlook = |side: Side| {
+            let remote = match side {
+                Side::Forgejo => forgejo_remote(&remotes, &forgejo),
+                Side::GitHub => github_remote(&remotes),
+            };
+            Outlook {
+                remote: remote.map(|r| r.name.clone()),
+                push: push(side, remote),
+            }
+        };
+        let is_named = |a: &Address| matches!(a.host, Host::Named(_));
+        Ok(Look {
+            to_confirm: match decide(Write::PullRequest(Side::GitHub)) {
+                Ok(Verdict::IfConfirmed(github)) => Some(github),
+                _ => None,
+            },
+            on_third_host: kind == HostKind::Neither
+                && remotes.iter().flat_map(Remote::addresses).any(is_named),
+            forgejo: outlook(Side::Forgejo),
+            github: outlook(Side::GitHub),
+            origin_warning: (kind == HostKind::ForgejoFirst)
+                .then(|| origin_warning(&remotes, &forgejo))
+                .flatten(),
             kind,
         })
+    }
+
+    /// What the rule says about a write to a repository of this kind. `check`
+    /// goes by it, and `look` shows it.
+    fn decide(
+        &self,
+        repo: &Path,
+        kind: &HostKind,
+        remotes: &[Remote],
+        forgejo: &BTreeSet<String>,
+        write: Write<'_>,
+    ) -> Result<Verdict, No> {
+        match kind {
+            HostKind::ForgejoFirst => {
+                check_forgejo_first(remotes, forgejo, write)?;
+                Ok(Verdict::Allowed)
+            }
+            HostKind::GitHubOnly => {
+                let github = identity(check_github_only(remotes, write)?);
+                if self.store.now().github_only.get(&key(repo)) == Some(&github) {
+                    Ok(Verdict::Allowed)
+                } else {
+                    Ok(Verdict::IfConfirmed(github))
+                }
+            }
+            HostKind::Neither => Err(No::Neither),
+            HostKind::Unknown(why) => Err(No::Unknown(why.clone())),
+        }
     }
 
     /// The one question every push and every pull request change must ask.
@@ -316,19 +433,26 @@ impl Rule {
         write: Write<'_>,
         within: &Deadline,
     ) -> Result<(), No> {
-        match self.judge(git, repo, write, within)? {
-            Verdict::Allowed => Ok(()),
-            Verdict::IfConfirmed(_) => Err(No::NotConfirmed),
-        }
+        self.judge(git, repo, write, within)?.now()
     }
 
     /// The owner confirmed, once for this repository, that Forgejo has no
-    /// copy. Refused unless Forgejo says so too, now.
-    pub fn confirm_github_only(&self, git: &Git, repo: &Path, within: &Deadline) -> Result<(), No> {
+    /// copy. Refused unless Forgejo says so too, now, and the repository still
+    /// has the addresses the owner was `asked` about (`Look::to_confirm`).
+    pub fn confirm_github_only(
+        &self,
+        git: &Git,
+        repo: &Path,
+        asked: &str,
+        within: &Deadline,
+    ) -> Result<(), No> {
         let github = match self.judge(git, repo, Write::PullRequest(Side::GitHub), within)? {
             Verdict::Allowed => return Ok(()),
             Verdict::IfConfirmed(github) => github,
         };
+        if github != asked {
+            return Err(No::ConfirmedAnother);
+        }
         let key = key(repo);
         self.store
             .update(|memory| {
@@ -356,14 +480,15 @@ impl Rule {
         // From here on only this check's own copies count: another caller's
         // older answer may arrive in `self` at any time.
         let mut forgejo = self.forgejo_hosts();
-        let mut answer = Err("Rook did not need to ask it".into());
+        let not_asked = Failure::new(Trouble::NotAsked, "Rook did not need to ask it");
+        let mut answer = Err(not_asked);
         // Also when Rook does not know Forgejo's address yet.
         if !leads_to(&remotes, &forgejo) {
             let new = self.refresh(git, within).map_err(|why| {
                 No::Unknown(if self.forgejo_hosts().is_empty() {
                     Why::NeverReached
                 } else {
-                    Why::NoAnswer(why)
+                    Why::NoAnswer(why.to_string())
                 })
             })?;
             forgejo = new.hosts.clone();
@@ -375,22 +500,7 @@ impl Rule {
         let kind = self
             .sort_and_drop_confirmation(repo, &remotes, &forgejo, &answer)
             .map_err(cannot_read)?;
-        match kind {
-            HostKind::ForgejoFirst => {
-                check_forgejo_first(&remotes, &forgejo, write)?;
-                Ok(Verdict::Allowed)
-            }
-            HostKind::GitHubOnly => {
-                let github = identity(check_github_only(&remotes, write)?);
-                if self.store.now().github_only.get(&key(repo)) == Some(&github) {
-                    Ok(Verdict::Allowed)
-                } else {
-                    Ok(Verdict::IfConfirmed(github))
-                }
-            }
-            HostKind::Neither => Err(No::Neither),
-            HostKind::Unknown(why) => Err(No::Unknown(why)),
-        }
+        self.decide(repo, &kind, &remotes, &forgejo, write)
     }
 
     /// Sorts, and drops the owner's "GitHub only" confirmation as soon as the
@@ -400,7 +510,7 @@ impl Rule {
         repo: &Path,
         remotes: &[Remote],
         forgejo: &BTreeSet<String>,
-        answer: &Result<Answer, String>,
+        answer: &Result<Answer, Failure>,
     ) -> Result<HostKind, GitError> {
         let folder = repo
             .canonicalize()
@@ -421,7 +531,7 @@ impl Rule {
         self.store.now().forgejo_hosts
     }
 
-    fn answer(&self) -> MutexGuard<'_, Result<Answer, String>> {
+    fn answer(&self) -> MutexGuard<'_, Result<Answer, Failure>> {
         self.answer.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -432,7 +542,7 @@ fn sort(
     folder: &str,
     remotes: &[Remote],
     forgejo: &BTreeSet<String>,
-    answer: &Result<Answer, String>,
+    answer: &Result<Answer, Failure>,
 ) -> HostKind {
     if forgejo.is_empty() {
         return HostKind::Unknown(Why::NeverReached);
@@ -442,7 +552,7 @@ fn sort(
     }
     let answer = match answer {
         Ok(answer) => answer,
-        Err(why) => return HostKind::Unknown(Why::NoAnswer(why.clone())),
+        Err(why) => return HostKind::Unknown(Why::NoAnswer(why.to_string())),
     };
     let addresses = || remotes.iter().flat_map(Remote::addresses);
     // Not the LFS addresses: those end in `/info/lfs`, not in a name.
@@ -487,6 +597,54 @@ fn github_remote(remotes: &[Remote]) -> Option<&Remote> {
             .iter()
             .find(|r| r.name == *name && r.fetches_from_github())
     })
+}
+
+/// Whether a remote the GitHub side could use leads somewhere Rook can't
+/// follow, so that "no GitHub remote" may be untrue.
+fn may_be_github(remotes: &[Remote]) -> bool {
+    remotes
+        .iter()
+        .filter(|r| r.name == "github" || r.name == "origin")
+        .filter_map(|r| r.fetch.first())
+        .any(|a| matches!(a.host, Host::Unidentified(_)))
+}
+
+/// The remote the Forgejo side uses: `origin` if it leads there, or else the
+/// first that does.
+fn forgejo_remote<'a>(remotes: &'a [Remote], forgejo: &BTreeSet<String>) -> Option<&'a Remote> {
+    let mut there = remotes
+        .iter()
+        .filter(|r| leads_to(std::slice::from_ref(*r), forgejo));
+    let origin = there.clone().find(|r| r.name == "origin");
+    origin.or_else(|| there.next())
+}
+
+/// What to do about an `origin` that leads to GitHub, for a repository that is
+/// on Forgejo.
+fn origin_warning(remotes: &[Remote], forgejo: &BTreeSet<String>) -> Option<String> {
+    let needs_conversion = origin_is_github(remotes);
+    let origin = remotes.iter().find(|r| r.name == "origin")?;
+    let target = origin.push_targets().find(|a| a.is_github());
+    if !needs_conversion && target.is_none() {
+        return None;
+    }
+    // Only the name ties it to Forgejo. The steps alone could point `origin`
+    // at a stranger's repository.
+    if !leads_to(remotes, forgejo) {
+        let no = No::ForgejoFirst {
+            by_name: true,
+            needs_conversion,
+        };
+        return Some(no.to_string());
+    }
+    if needs_conversion {
+        return Some(CONVERT.into());
+    }
+    let no = No::LeadsToGitHub {
+        remote: origin.name.clone(),
+        address: Box::new(target?.clone()),
+    };
+    Some(no.to_string())
 }
 
 /// The clone was made from GitHub, so `CONVERT` is the way out.

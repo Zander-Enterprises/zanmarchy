@@ -1,0 +1,139 @@
+// What the Git screen is on: the host and the repository, each chosen on its
+// own, and what the backend says about them.
+import { invoke } from "@tauri-apps/api/core";
+import { kindOf, reasonOf } from "../../chat/protocol";
+import type { Host, Repository, ScreenView } from "./protocol";
+
+export class Frame {
+  /** Null until the first look has come. */
+  view = $state.raw<ScreenView | null>(null);
+  /** Why the repositories can't be shown. */
+  problem = $state.raw<{ isGit: boolean; why: string } | null>(null);
+  host = $state<Host>("forgejo");
+  /** The owner's choice, kept while the host doesn't list it. */
+  #chosen = $state.raw<{ id: string; name: string } | null>(null);
+
+  /** Whether Forgejo is being asked for its repositories. */
+  asking = $state(false);
+  /** Why Forgejo's answer could not be kept. */
+  askProblem = $state("");
+  /** Why the last choice may not come back after a restart. */
+  unsaved = $state("");
+
+  /** The repositories of the chosen host. */
+  listed = $derived(this.view?.repositories.filter((one) => one[this.host].listed) ?? []);
+  repository = $derived<Repository | undefined>(this.listed.find((one) => one.id === this.#chosen?.id));
+  /** The chosen repository while the host doesn't list it, and whether it is gone from the PC too. */
+  missing = $derived(
+    this.#chosen && !this.repository ? { name: this.#chosen.name, isGone: !this.find(this.#chosen.id) } : null,
+  );
+
+  #isClosed = false;
+  #looking: Promise<void> | null = null;
+  /** The one look that waits for the running one, for all who asked meanwhile. */
+  #nextLook: Promise<void> | null = null;
+  /** Choices are saved one after the other, so the last one stays. */
+  #saving: Promise<void> = Promise.resolve();
+
+  /** The repository with this ID as the last look saw it, on whichever host. */
+  find(id: string): Repository | undefined {
+    return this.view?.repositories.find((one) => one.id === id);
+  }
+
+  close(): void {
+    this.#isClosed = true;
+  }
+
+  /**
+   * Reads the repositories again, by a look that starts after this call. It
+   * contacts no server; only the first one that succeeds then asks Forgejo.
+   */
+  look(): Promise<void> {
+    if (this.#nextLook) return this.#nextLook;
+    if (!this.#looking) return this.#startLook();
+    this.#nextLook = this.#looking.then(() => {
+      this.#nextLook = null;
+      return this.#startLook();
+    });
+    return this.#nextLook;
+  }
+
+  #startLook(): Promise<void> {
+    if (this.#isClosed) return Promise.resolve();
+    this.#looking = this.#read().finally(() => {
+      this.#looking = null;
+    });
+    return this.#looking;
+  }
+
+  async #read(): Promise<void> {
+    try {
+      const view = await invoke<ScreenView>("git_look");
+      if (this.#isClosed) return;
+      const isFirst = this.view === null;
+      // Only the first one: later the owner may have chosen something else.
+      if (isFirst) {
+        this.host = view.last.host ?? this.host;
+        this.#chosen = view.repositories.find((one) => one.id === view.last.repository) ?? null;
+      }
+      this.view = view;
+      this.problem = null;
+      if (isFirst) void this.askForgejo();
+    } catch (error) {
+      this.problem = { isGit: kindOf(error) === "no_git", why: reasonOf(error) };
+    }
+  }
+
+  /** Asks Forgejo for its repositories. A second call meanwhile does nothing. */
+  async askForgejo(): Promise<void> {
+    if (this.asking || this.#isClosed) return;
+    this.asking = true;
+    this.askProblem = "";
+    try {
+      await invoke("git_ask_forgejo");
+    } catch (error) {
+      this.askProblem = reasonOf(error);
+    }
+    await this.look();
+    this.asking = false;
+  }
+
+  /** Changes the host, and keeps the repository if the new host has it too. */
+  chooseHost(host: Host): void {
+    if (host === this.host) return;
+    this.host = host;
+    this.#save();
+  }
+
+  /** Changes the repository, never the host. */
+  chooseRepository(id: string): void {
+    const chosen = this.listed.find((one) => one.id === id);
+    if (!chosen) return;
+    this.#chosen = chosen;
+    this.#save();
+  }
+
+  /**
+   * The owner's answer to the one-time question: Forgejo has no copy of the
+   * repository with the addresses it was `asked` about. The backend asks
+   * Forgejo again, and this throws its reason if it refuses.
+   */
+  async confirmGitHubOnly(id: string, asked: string): Promise<void> {
+    try {
+      await invoke("git_confirm_github_only", { repository: id, asked });
+    } finally {
+      // Also after a refusal, which can mean that something has changed.
+      await this.look();
+    }
+  }
+
+  #save(): void {
+    const choice = { host: this.host, repository: this.repository?.id ?? null };
+    this.#saving = this.#saving
+      .then(() => invoke<void>("git_remember", choice))
+      .then(
+        () => void (this.unsaved = ""),
+        (error) => void (this.unsaved = reasonOf(error)),
+      );
+  }
+}

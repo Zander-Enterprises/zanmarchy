@@ -930,3 +930,84 @@ All tests ran with Git 2.56.1 only. They do not cover:
   tested).
 - **Deleting:** a branch that only `rebase-merge/update-refs` names, and a real
   server's answer about its default branch.
+
+## The Git screen's frame (G12)
+
+The frame is the page behind "Git" in the sidebar: a host switcher, a repository
+switcher, what the chosen repository may do on the chosen host, and places for the
+changes (#107), the history (#109) and the pull requests (#113). Those places say
+that they are not built yet. The page is in `rook/app/src/lib/git/frame/`, its
+commands in `src-tauri/src/git/screen.rs`. It has no design of its own; #117 applies
+that.
+
+### Commands
+
+Each takes a repository by the ID that `git_look` gave it, and only if it is still
+in the projects folder.
+
+| Command | Does | Contacts |
+|---|---|---|
+| `git_look` | every repository with its kind and both sides, whether Forgejo was ever reached, and the last choice | nothing; it runs `git` and `ssh -G` |
+| `git_ask_forgejo` | asks Forgejo for its repositories; why it gave no answer is in the next look | Forgejo, through `forgejo-api`, reading only |
+| `git_remember` | keeps the chosen host and repository | nothing |
+| `git_confirm_github_only` | keeps the owner's answer that Forgejo has no copy, if the push rule agrees and the repository still has the addresses the question showed (`to_confirm`) | Forgejo, as above |
+
+`git_look` and `git_ask_forgejo` each run one at a time. Everybody who asks during a
+run shares one more after it (`shared_run.rs`), so neither many focus events nor a
+page that is opened again can pile them up. Nobody waits longer than the time limit
+of a run and 5 seconds: if a folder never answers, the look says that it is still
+going on, and no other one starts until it ends.
+
+The backend can't tell the owner's click from a call by the page's own code. The
+stored "GitHub only" answer is therefore no proof that the owner gave it, and #108
+and #113 must not take it for one.
+
+What a look says about pushing is only for showing: `Rule::check` decides again at
+every push. Later commands of the screen use `screen::off_main` and
+`Tools::repository`.
+
+### What is listed where
+
+- **GitHub only:** under GitHub.
+- **All others:** under both. A side without a remote says so and has no network
+  actions. A Forgejo-first repository without a GitHub remote is there too, with
+  "This copy has no GitHub remote."
+- **"Only on this PC"** is said only without any remote elsewhere. One on a third
+  host says "On neither Forgejo nor GitHub".
+
+Changing the host keeps the repository if the new host lists it; otherwise the page
+says so and asks for one. It does the same, with that reason, when a later look finds
+the folder gone. Changing back, or the folder coming back,
+shows the repository again. After a restart, one whose folder is gone is not chosen,
+and the page only asks for one. Changing the repository never changes the host. Without an earlier
+choice the host is Forgejo.
+
+### Late answers
+
+The page runs one look at a time, and no look changes a choice that was made while
+the page is open. The first look that succeeds, whatever started it, also asks
+Forgejo once.
+
+Each view is made anew for each repository and host (`{#key}` in `GitView.svelte`),
+so an answer to the earlier one reaches a view that is gone. Its `id`, `name` and
+`host` never change (`PlaceView.svelte`), so what it does after an `await` is still
+for the repository it was made for. `frame.repository` does change: a view must not
+act on it. One that needs more of its repository takes it from `frame.find(id)`, which
+is undefined once the folder is gone. A view must therefore ask when it is made. It keeps nothing outside
+itself, but for drafts, which may live outside if they are kept by repository ID.
+
+### For the next issues
+
+- A view goes into its line in `places.ts` and gets `frame`, `id`, `name` and `host`.
+- The branch control (#108) is no view of `places.ts`. It needs a spot of its own in
+  `GitView.svelte`, with a `{#key}` and fixed values like those of the views.
+- `GitHubOnlyQuestion.svelte` is the question before the first push or pull request
+  of a GitHub-only repository. #108 and #113 open it when a side's access is
+  `asks_first`; the frame doesn't.
+- `HostProblem.svelte` has the words for a host that is not set up, not signed in, not
+  reached, or that gave an answer Rook can't use. The frame uses it for Forgejo. Nothing contacts GitHub yet, so its
+  texts for GitHub show once #113 uses them.
+
+**Not tested:** the page in a real window or with a screen reader; a real Forgejo;
+whether a Rook started from the desktop finds `forgejo-api`; a very long list of
+repositories.

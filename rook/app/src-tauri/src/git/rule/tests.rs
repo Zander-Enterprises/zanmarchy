@@ -106,22 +106,41 @@ esac"#
         self.rule = Rule::open(self.file.clone());
     }
 
-    fn refresh(&self) -> Result<Answer, String> {
+    fn look(&self) -> Look {
+        let (git, repo) = (&self.s.git, &self.s.repo);
+        self.rule.look(git, repo, &within()).unwrap()
+    }
+
+    fn refresh(&self) -> Result<Answer, Failure> {
         self.rule.refresh(&self.s.git, &within())
     }
 
+    /// A yes to the question as the screen would ask it now.
     fn confirm(&self) -> Result<(), No> {
+        self.confirm_asked(&self.look().to_confirm.unwrap_or_default())
+    }
+
+    fn confirm_asked(&self, asked: &str) -> Result<(), No> {
         let (git, repo) = (&self.s.git, &self.s.repo);
-        self.rule.confirm_github_only(git, repo, &within())
+        self.rule.confirm_github_only(git, repo, asked, &within())
     }
 
     fn kind(&self) -> HostKind {
-        self.sorted().kind
+        self.look().kind
     }
 
-    fn sorted(&self) -> Sorted {
-        let (git, repo) = (&self.s.git, &self.s.repo);
-        self.rule.sort(git, repo, &within()).unwrap()
+    /// What a look says about a push to each side's remote is what the check
+    /// says, but on the GitHub side of a Forgejo-first repository.
+    fn assert_look_agrees(&self, case: &str, sides: &[Side]) {
+        let look = self.look();
+        for side in sides {
+            let shown = match side {
+                Side::Forgejo => &look.forgejo,
+                Side::GitHub => &look.github,
+            };
+            let remote = shown.remote.as_deref().expect(case);
+            assert_eq!(shown.push, self.may_push(remote), "{case}");
+        }
     }
 
     fn check(&self, write: Write<'_>) -> Result<(), No> {
@@ -244,14 +263,10 @@ fn a_correct_clone_is_forgejo_first_and_its_github_side_is_read_only() {
     t.s.config(&format!(
         "[remote \"github\"]\n\turl = {HUB}\n\tpushurl = DISABLED\n"
     ));
-    assert_eq!(
-        t.sorted(),
-        Sorted {
-            kind: HostKind::ForgejoFirst,
-            github_remote: Some("github".into()),
-            needs_conversion: false,
-        }
-    );
+    let look = t.look();
+    assert_eq!(look.kind, HostKind::ForgejoFirst);
+    assert_eq!(look.github.remote.as_deref(), Some("github"));
+    assert_eq!(look.origin_warning, None);
     t.may_push("origin").unwrap();
     let refused = No::ForgejoFirst {
         by_name: false,
@@ -332,9 +347,10 @@ fn a_push_that_would_reach_github_is_refused_however_it_is_hidden() {
             let t = Test::reached(&format!("rule-hidden-{name}"));
             t.commit();
             t.s.config(&format!("[remote \"{remote}\"]\n\turl = {FORGE}\n{more}"));
-            let sorted = t.sorted();
-            assert_eq!(sorted.kind, HostKind::ForgejoFirst, "{name}");
-            assert!(!sorted.needs_conversion, "{name}");
+            let look = t.look();
+            assert_eq!(look.kind, HostKind::ForgejoFirst, "{name}");
+            let warning = look.origin_warning.unwrap_or_default();
+            assert!(!warning.contains(CONVERT), "{name}: {warning}");
             let no = t.assert_refused(remote);
             let No::LeadsToGitHub { address, .. } = &no else {
                 panic!("{name}: {no:?}");
@@ -379,7 +395,7 @@ fn only_a_clone_that_fetches_from_github_is_told_to_convert() {
     t.remote("origin", HUB);
     t.remote("forgejo", FORGE);
     t.remote("github", HUB);
-    assert!(t.sorted().needs_conversion);
+    assert_eq!(t.look().origin_warning.as_deref(), Some(CONVERT));
     for remote in ["origin", "github"] {
         let text = t.assert_refused(remote).to_string();
         for step in [
@@ -606,14 +622,9 @@ fn a_repository_forgejo_has_by_name_is_forgejo_first() {
     for names in [["Thing"], ["repo"]] {
         t.forgejo_has(&names);
         t.refresh().unwrap();
-        assert_eq!(
-            t.sorted(),
-            Sorted {
-                kind: HostKind::ForgejoFirst,
-                github_remote: Some("origin".into()),
-                needs_conversion: true,
-            }
-        );
+        let look = t.look();
+        assert_eq!(look.kind, HostKind::ForgejoFirst);
+        assert_eq!(look.github.remote.as_deref(), Some("origin"));
         let no = t.assert_refused("origin");
         let text = no.to_string();
         for part in [
@@ -657,11 +668,15 @@ fn github_only_needs_one_confirmation_which_lapses() {
 fn a_confirmation_is_for_the_address_it_was_given_for() {
     let t = Test::reached("rule-confirm-address");
     t.remote("origin", HUB);
+    let old = t.look().to_confirm.unwrap();
     t.confirm().unwrap();
     t.may_push("origin").unwrap();
     let config = t.s.repo.join(".git/config");
     let text = fs::read_to_string(&config).unwrap();
     fs::write(&config, text.replace("o/thing", "o/another")).unwrap();
+    assert_eq!(t.assert_refused("origin"), No::NotConfirmed);
+    // A question that was still open about the old address.
+    assert_eq!(t.confirm_asked(&old).unwrap_err(), No::ConfirmedAnother);
     assert_eq!(t.assert_refused("origin"), No::NotConfirmed);
 }
 
@@ -746,7 +761,7 @@ fn the_github_remote_is_github_then_origin_and_never_upstream() {
         for (name, url) in remotes {
             t.remote(name, url);
         }
-        t.sorted().github_remote
+        t.look().github.remote
     };
     assert_eq!(
         chosen(&[("origin", HUB), ("github", HUB)]).as_deref(),
@@ -760,7 +775,7 @@ fn the_github_remote_is_github_then_origin_and_never_upstream() {
     let t = Test::reached("rule-second-url");
     t.remote("github", HUB);
     t.s.config("\turl = https://code.example.com/o/thing.git\n");
-    assert_eq!(t.sorted().github_remote.as_deref(), Some("github"));
+    assert_eq!(t.look().github.remote.as_deref(), Some("github"));
     t.confirm().unwrap();
     let no = t.assert_refused("github");
     assert!(matches!(no, No::WrongHost { .. }), "{no:?}");
@@ -771,6 +786,163 @@ fn the_github_remote_is_github_then_origin_and_never_upstream() {
     let no = t.assert_refused("upstream");
     assert_eq!(no, No::NoGitHubRemote);
     assert_eq!(no.to_string(), "This copy has no GitHub remote.");
+}
+
+fn outlook(remote: Option<&str>, push: Result<(), No>) -> Outlook {
+    Outlook {
+        remote: remote.map(String::from),
+        push,
+    }
+}
+
+#[test]
+fn a_look_shows_what_each_side_can_do_and_agrees_with_the_check() {
+    let t = Test::reached("rule-look");
+    let look = t.look();
+    assert!(!look.on_third_host);
+    assert_eq!(look.forgejo, outlook(None, Err(No::Neither)));
+    assert_eq!(look.github, outlook(None, Err(No::Neither)));
+    t.remote("backup", "/srv/thing.git");
+    assert!(!t.look().on_third_host);
+
+    t.remote("origin", FORGE);
+    let look = t.look();
+    assert_eq!(look.forgejo, outlook(Some("origin"), Ok(())));
+    assert_eq!(look.github, outlook(None, Err(No::NoGitHubRemote)));
+    assert_eq!(look.origin_warning, None);
+
+    // Its push address would even be allowed, but it is Forgejo's.
+    t.s.config(&format!(
+        "[remote \"github\"]\n\turl = {HUB}\n\tpushurl = {FORGE}\n"
+    ));
+    let read_only = No::ForgejoFirst {
+        by_name: false,
+        needs_conversion: false,
+    };
+    let look = t.look();
+    assert_eq!(look.forgejo, outlook(Some("origin"), Ok(())));
+    assert_eq!(look.github, outlook(Some("github"), Err(read_only)));
+
+    let t = Test::reached("rule-look-third");
+    t.remote("third", "https://code.example.com/o/thing.git");
+    let look = t.look();
+    assert_eq!(look.kind, HostKind::Neither);
+    assert!(look.on_third_host);
+
+    let origin = |more: &str| format!("[remote \"origin\"]\n{more}");
+    let elsewhere = "https://code.example.com/o/thing.git";
+    for (case, side, config) in [
+        ("well", Side::Forgejo, origin(&format!("\turl = {FORGE}\n"))),
+        (
+            "hidden",
+            Side::Forgejo,
+            origin(&format!("\turl = {FORGE}\n\tpushurl = {HUB}\n")),
+        ),
+        (
+            "elsewhere",
+            Side::Forgejo,
+            origin(&format!("\turl = {FORGE}\n\tpushurl = {elsewhere}\n")),
+        ),
+        (
+            "group",
+            Side::Forgejo,
+            origin(&format!("\turl = {FORGE}\n[remotes]\n\torigin = x\n")),
+        ),
+        ("hub", Side::GitHub, origin(&format!("\turl = {HUB}\n"))),
+        (
+            "hub-elsewhere",
+            Side::GitHub,
+            origin(&format!("\turl = {HUB}\n\tpushurl = {elsewhere}\n")),
+        ),
+        (
+            "unclear",
+            Side::GitHub,
+            origin(&format!(
+                "\turl = {HUB}\n[remote \"x\"]\n\turl = unreadable:o/thing.git\n"
+            )),
+        ),
+    ] {
+        let t = Test::reached(&format!("rule-look-{case}"));
+        t.s.config(&config);
+        t.assert_look_agrees(case, &[side]);
+        if case == "hub" {
+            t.confirm().unwrap();
+            assert_eq!(t.look().github.push, Ok(()));
+            t.assert_look_agrees("confirmed", &[side]);
+        }
+    }
+}
+
+#[test]
+fn an_unknown_repository_says_whether_it_has_a_github_remote() {
+    let t = Test::new("rule-look-unknown");
+    let never = || Err(No::Unknown(Why::NeverReached));
+    let look = t.look();
+    assert_eq!(look.forgejo, outlook(None, never()));
+    assert_eq!(look.github, outlook(None, Err(No::NoGitHubRemote)));
+    // It may lead to GitHub: Rook can't say that there is none.
+    t.remote("origin", "unreadable:o/thing.git");
+    assert_eq!(t.look().github, outlook(None, never()));
+    t.remote("github", HUB);
+    assert_eq!(t.look().github, outlook(Some("github"), never()));
+}
+
+#[test]
+fn a_look_at_a_github_only_repository_says_whether_it_was_confirmed() {
+    let t = Test::reached("rule-look-github");
+    t.remote("origin", HUB);
+    let look = t.look();
+    assert_eq!(look.kind, HostKind::GitHubOnly);
+    assert_eq!(look.forgejo, outlook(None, Err(No::NotOnForgejo)));
+    assert_eq!(look.github, outlook(Some("origin"), Err(No::NotConfirmed)));
+    t.confirm().unwrap();
+    assert_eq!(t.look().github, outlook(Some("origin"), Ok(())));
+
+    t.forgejo_is_down();
+    let failure = t.refresh().unwrap_err();
+    assert_eq!(t.rule.forgejo(), (true, Some(failure)));
+    let look = t.look();
+    assert!(matches!(look.kind, HostKind::Unknown(Why::NoAnswer(_))));
+    assert!(matches!(look.github.push, Err(No::Unknown(_))));
+}
+
+#[test]
+fn a_look_warns_about_an_origin_that_leads_to_github_without_its_token() {
+    let t = Test::reached("rule-look-origin");
+    t.forgejo_has(&["thing"]);
+    t.refresh().unwrap();
+    t.remote("origin", HUB);
+    // Only the name ties it to Forgejo, so it may be a stranger's repository.
+    let look = t.look();
+    let warning = look.origin_warning.unwrap();
+    let caveat = warning.find("If that is another repository, rename");
+    let steps = warning.find(CONVERT);
+    assert!(caveat.is_some() && caveat < steps, "{warning}");
+    assert_eq!(look.forgejo, outlook(None, Err(No::NoForgejoRemote)));
+    // The page shows a shared text once.
+    assert_eq!(look.github.push.unwrap_err().to_string(), warning);
+
+    let t = Test::reached("rule-look-name-push");
+    t.forgejo_has(&["thing"]);
+    t.refresh().unwrap();
+    t.s.config(&format!(
+        "[remote \"origin\"]\n\turl = https://code.example.com/o/thing\n\tpushurl = {HUB}\n"
+    ));
+    let warning = t.look().origin_warning.unwrap();
+    assert!(
+        warning.contains("If that is another repository"),
+        "{warning}"
+    );
+    assert!(!warning.contains("git remote"), "{warning}");
+
+    let t = Test::reached("rule-look-push");
+    let secret = "s3cret";
+    t.s.config(&format!(
+        "[remote \"origin\"]\n\turl = {FORGE}\n\tpushurl = https://me:{secret}@github.com/o/thing\n"
+    ));
+    let warning = t.look().origin_warning.unwrap();
+    assert!(warning.contains("github.com/o/thing"), "{warning}");
+    assert!(!warning.contains(secret), "{warning}");
 }
 
 #[test]

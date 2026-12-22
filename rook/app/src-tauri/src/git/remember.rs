@@ -85,10 +85,11 @@ impl Store {
         (side, now.last_repository.map(PathBuf::from))
     }
 
-    pub fn remember_last(&self, side: Side, repo: &Path) -> Result<(), StoreError> {
+    /// `repo` is None while the owner has chosen a host but no repository on it.
+    pub fn remember_last(&self, side: Side, repo: Option<&Path>) -> Result<(), StoreError> {
         self.update(|memory| {
             memory.last_host = Some(side.word().into());
-            memory.last_repository = Some(repo.to_string_lossy().into_owned());
+            memory.last_repository = repo.map(|repo| repo.to_string_lossy().into_owned());
         })
     }
 
@@ -221,9 +222,11 @@ mod tests {
         let file = path(&s.root.join("data"));
         let store = Store::open(file.clone());
         assert_eq!(store.last(), (None, None));
-        store.remember_last(Side::GitHub, &s.repo).unwrap();
+        store.remember_last(Side::GitHub, Some(&s.repo)).unwrap();
         let expected = (Some(Side::GitHub), Some(s.repo.clone()));
-        assert_eq!(Store::open(file).last(), expected);
+        assert_eq!(Store::open(file.clone()).last(), expected);
+        store.remember_last(Side::Forgejo, None).unwrap();
+        assert_eq!(Store::open(file).last(), (Some(Side::Forgejo), None));
     }
 
     #[test]

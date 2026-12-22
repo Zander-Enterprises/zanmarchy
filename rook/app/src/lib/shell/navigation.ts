@@ -16,4 +16,6 @@ export interface Section {
 // Parallel branches add lines here: one section per line, new ones at the end.
 // A line looks like this, and needs no import:
 //   { id: "doctor", label: "Doctor", view: () => import("../doctor/Doctor.svelte") },
-export const sections: Section[] = [];
+export const sections: Section[] = [
+  { id: "git", label: "Git", icon: "git", view: () => import("../git/frame/GitView.svelte") },
+];

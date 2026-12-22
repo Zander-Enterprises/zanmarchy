@@ -22,11 +22,29 @@ const out = join(app, "node_modules/.rook-shots");
 const dist = join(out, "dist");
 mkdirSync(out, { recursive: true });
 
-const build = spawnSync(join(app, "node_modules/.bin/vite"), ["build", "--outDir", dist, "--emptyOutDir"], {
-  cwd: app,
-  stdio: "inherit",
-});
-if (build.status !== 0) process.exit(1);
+/** Builds the app, or with `more` another page, into `to`. */
+function build(to, ...more) {
+  const words = ["build", ...more, "--outDir", to, "--emptyOutDir"];
+  const { status } = spawnSync(join(app, "node_modules/.bin/vite"), words, { cwd: app, stdio: "inherit" });
+  if (status !== 0) process.exit(1);
+}
+build(dist);
+
+// No page opens the Git page's GitHub-only question yet, so it gets one here.
+const question = join(out, "question");
+mkdirSync(question, { recursive: true });
+const asked = { id: "paper-planet", name: "paper-planet", to_confirm: "https://github.com/o/paper-planet" };
+writeFileSync(join(question, "index.html"), '<!doctype html><body><script type="module" src="./main.js"></script></body>');
+writeFileSync(
+  join(question, "main.js"),
+  `import { mount } from "svelte";
+import ${JSON.stringify(join(app, "src/lib/tokens/index.css"))};
+import { Frame } from ${JSON.stringify(join(app, "src/lib/git/frame/frame.svelte.ts"))};
+import Question from ${JSON.stringify(join(app, "src/lib/git/frame/GitHubOnlyQuestion.svelte"))};
+mount(Question, { target: document.body, props: { frame: new Frame(), repository: ${JSON.stringify(asked)}, onanswer() {} } });
+`,
+);
+build(join(dist, "question"), question, "--config", "vite.config.ts", "--base", "/question/");
 
 // The app is served with the policy it ships with, so anything the policy
 // would block in the real window is missing here too.
@@ -72,13 +90,73 @@ const sessions = [
   listed(3, "", view.folder),
   listed(4, "Rename the module", missing.folder),
 ];
+// The Git page: "/?git" is well, "/?git-unreached" has never reached Forgejo, and
+// in "/?git-origin" only a name ties a clone of GitHub to Forgejo. The texts are
+// those of src-tauri/src/git/rule.rs.
+const no = (reason, more = {}) => ({ listed: true, remote: null, access: "no_network", reason, ...more });
+const nowhere = no("This repository is on neither Forgejo nor GitHub, and Rook pushes only to those.");
+const noGitHub = no("This copy has no GitHub remote.");
+const repository = (name, kind, forgejo, github, more = {}) => ({
+  ...{ id: name, name, path: `${projects}/${name}`, kind, forgejo, github },
+  origin_warning: null,
+  to_confirm: null,
+  ...more,
+});
+const promoted = no("This repository is on Forgejo, and GitHub is only updated from there with `promote`.", {
+  remote: "github",
+  access: "read_only",
+});
+const repositories = [
+  repository("moonseed", "forgejo_first", no(null, { remote: "origin", access: "write" }), promoted),
+  repository("night-orchard", "this_pc", nowhere, nowhere),
+  repository(
+    "paper-planet",
+    "github_only",
+    no("This repository is not on Forgejo.", { listed: false }),
+    no("Confirm once that this repository is on GitHub only and has no copy on Forgejo.", {
+      remote: "origin",
+      access: "asks_first",
+    }),
+    { to_confirm: asked.to_confirm },
+  ),
+];
+// Before Forgejo's first answer Rook knows no Forgejo remote either.
+const readOnly = (remote) => no(null, { remote, access: "read_only" });
+const unreached = [
+  repository("moonseed", "unknown", no(null), readOnly("github")),
+  repository("night-orchard", "unknown", no(null), noGitHub),
+  repository("paper-planet", "unknown", no(null), readOnly("origin")),
+];
+const byName =
+  "Forgejo has a repository with the name of this folder or of the repository in a remote's address, and GitHub is only updated from there with `promote`. If that is another repository, rename what has its name: this folder, or the repository on its host and then the address in its remote. Only if it is this repository: To make `origin` Forgejo, run these in a terminal in this repository: `git remote rename origin github`, `git remote set-url --push github DISABLED`, `git remote add origin <its address on Forgejo>` and `git fetch origin`. If it already has a `github` remote, run `git remote set-url origin <its address on Forgejo>` in place of the rename and the add.";
+const fromGitHub = repository(
+  "moonseed",
+  "forgejo_first",
+  no("This copy has no Forgejo remote."),
+  no(byName, { remote: "origin", access: "read_only" }),
+  { origin_warning: byName },
+);
+const last = { host: "forgejo", repository: "moonseed" };
+const git = {
+  "?git": { repositories, forgejo: { reached: true, problem: null }, last },
+  "?git-unreached": {
+    repositories: unreached,
+    forgejo: { reached: false, problem: { kind: "no_answer", why: "Forgejo did not answer: it took too long" } },
+    last,
+  },
+  "?git-origin": { repositories: [fromGitHub], forgejo: { reached: true, problem: null }, last },
+};
+for (const state of Object.keys(git)) views[state] = view;
 const bridge = `const views = ${JSON.stringify(views)};
+const git = ${JSON.stringify(git)};
 window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command) => {
   if (command === "session_list" && views[location.search]) {
     return ${JSON.stringify(sessions)}.map((entry) => entry.session === 1 ? { ...entry, folder: views[location.search].folder } : entry);
   }
   if (command === "project_list") return ${JSON.stringify({ path: projects, real: projects, names: ["app", "site"], left_out: 1 })};
   if (command === "chat_open" && views[location.search]) return views[location.search];
+  if (command === "git_look" && git[location.search]) return git[location.search];
+  if (command === "git_ask_forgejo" || command === "git_remember") return null;
   if (command === "plugin:event|listen") return 1;
   if (command === "take_asks") return location.search.endsWith("ask") ? ["A line of a long text.\\n".repeat(60)] : [];
   if (command === "app_version" && !location.search.includes("down")) return "0.1.0";
@@ -167,10 +245,10 @@ await call("Log.enable");
 await call("Runtime.enable");
 
 /**
- * Opens a page at a window size, clicks the button named `click` and chooses the
- * folder `choose`, if they are given, presses Tab `tabs` times, types `typed` in the
- * text box with an Enter after it, if there is any, scrolls the content to `top`, if
- * it is given, and saves a picture.
+ * Opens a page at a window size, clicks the button named `click` (or several, in
+ * order) and chooses `choose` in the first select, if they are given, presses Tab
+ * `tabs` times, types `typed` in the text box with an Enter after it, if there is
+ * any, scrolls the content to `top`, if it is given, and saves a picture.
  */
 async function shot(name, path, width, height, { click = "", choose = "", tabs = 0, typed = "", top } = {}) {
   complaints.length = 0;
@@ -180,8 +258,8 @@ async function shot(name, path, width, height, { click = "", choose = "", tabs =
   await call("Page.navigate", { url: origin + path });
   await pause(800);
   await evaluate("document.fonts.ready.then(() => true)");
-  if (click) {
-    await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(click)}).click()`);
+  for (const label of [click].flat().filter(Boolean)) {
+    await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
     await pause(200);
   }
   if (choose) {
@@ -227,8 +305,8 @@ try {
     await shot(`design-${width}`, "/design/Rook.html#v1", width, height);
   }
   await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 2 });
-  // Past New session, the list, Chat, the conversation and Ask again.
-  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 6 });
+  // Past New session, the list, Chat, Git, the conversation and Ask again.
+  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 7 });
   await shot("app-1000-new-session", "/", 1000, 700, { click: "New session" });
   await shot("app-1000-relink", "/?missing", 1000, 700, { click: "Relink…" });
   await shot("app-600-relink", "/?missing", 600, 700, { click: "Relink…" });
@@ -240,6 +318,13 @@ try {
   await shot("app-1000-missing-long-ask", "/?missing-ask", 1000, 500);
   await shot("app-1000-long-top", "/?long", 1000, 700, { top: 0 });
   await shot("app-1000-long-middle", "/?long", 1000, 700, { top: 900 });
+  await shot("app-1000-git", "/?git", 1000, 700, { click: "Git" });
+  await shot("app-1000-git-github", "/?git", 1000, 700, { click: "Git", choose: "github" });
+  await shot("app-1000-git-list", "/?git", 1000, 700, { click: ["Git", "Repository: moonseed"], tabs: 1 });
+  await shot("app-600-git-list", "/?git", 600, 700, { click: ["Git", "Repository: moonseed"] });
+  await shot("app-1000-git-unreached", "/?git-unreached", 1000, 700, { click: "Git" });
+  await shot("app-1000-git-origin", "/?git-origin", 1000, 700, { click: "Git" });
+  await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
   // The stand-in knows no chat_send, so this fails.
   await shot("app-1000-failed-send", "/", 1000, 700, { typed: "Is this kept?" });
