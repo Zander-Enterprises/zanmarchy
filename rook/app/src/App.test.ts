@@ -1,11 +1,15 @@
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import App from "./App.svelte";
+import { Backend } from "./lib/chat/fixtures/backend";
 
 let app: ReturnType<typeof mount>;
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   await unmount(app);
   clearMocks();
 });
@@ -25,40 +29,44 @@ test("shows the shell, with the version in the status line", async () => {
   );
 });
 
-test("says that chat is not connected yet", () => {
-  mockIPC(() => "9.8.7");
+test("opens a conversation and says how to send", async () => {
+  new Backend();
   app = mount(App, { target: document.body });
-  expect(document.querySelector("main > section")?.textContent).toContain("Chat isn't connected yet.");
-  expect(document.querySelector("section[aria-label=Composer]")?.textContent).toContain(
-    "Nothing you type here is sent or saved.",
+  await vi.waitFor(() =>
+    expect(document.querySelector("main > section")?.textContent).toContain("What would you like to do?"),
   );
+  expect(document.querySelector("section[aria-label=Composer]")?.textContent).toContain("Enter sends.");
 });
 
 test("says so when the backend does not answer", async () => {
   mockIPC(() => Promise.reject("no backend"));
   app = mount(App, { target: document.body });
   await vi.waitFor(() =>
-    expect(document.querySelector("[role=alert]")?.textContent).toContain("no backend"),
+    expect(document.querySelector("footer [role=alert]")?.textContent).toContain("no backend"),
   );
   // The design's mark for an error, which a screen reader skips.
-  expect(document.querySelector("[role=alert] [aria-hidden=true]")?.textContent).toBe("! ");
+  expect(document.querySelector("footer [role=alert] [aria-hidden=true]")?.textContent).toBe("! ");
 });
 
 test("puts text from rook --ask in the message box and sends nothing", async () => {
-  const calls: string[] = [];
-  const waiting = [['asked "this"\nplease']];
-  mockIPC(
-    (command) => {
-      calls.push(command);
-      if (command === "app_version") return "9.8.7";
-      if (command === "take_asks") return waiting.shift() ?? [];
-    },
-    { shouldMockEvents: true },
-  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  // Each look at the clock is 2 s later, so the pause after such text is always
+  // over and can't be what holds a send back.
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 2000));
+  const backend = new Backend();
+  const waiting = [['asked "this"\nplease'], ["and that"]];
+  backend.replies.take_asks = () => waiting.shift() ?? [];
   app = mount(App, { target: document.body });
-  await vi.waitFor(() =>
-    expect(document.querySelector("textarea")?.value).toBe('asked "this"\nplease'),
-  );
-  const own = calls.filter((call) => !call.startsWith("plugin:"));
-  expect(new Set(own)).toEqual(new Set(["app_version", "take_asks"]));
+  const box = () => document.querySelector("textarea")?.value;
+  // One waits as Rook starts, one comes later, once a message could go out.
+  await vi.waitFor(() => expect(box()).toBe('asked "this"\nplease'));
+  const send = () =>
+    [...document.querySelectorAll("button")].find((button) => button.textContent === "Send");
+  await vi.waitFor(() => expect(send()?.disabled).toBe(false));
+  await emit("rook://ask");
+  await vi.waitFor(() => expect(box()).toBe('asked "this"\nplease\n\nand that'));
+  // Time enough for a send that would follow, also after the pause.
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(backend.calls.map((call) => call.command)).toEqual(["chat_open"]);
 });

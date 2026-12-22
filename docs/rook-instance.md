@@ -13,8 +13,10 @@ running Rook does with a request).
   below anything already typed.
 
 **The text is never sent.** Any program can run `rook --ask`, and a cloud engine
-must never get a prompt the owner has not seen, so the owner reads it and sends
-it.
+must never get a prompt the owner has not seen. So the box grows to show the text,
+up to a limit after which it scrolls, and Enter doesn't send until you press Send
+or empty the box. Send itself does nothing for the first second after the text
+came. If that Send fails, the text stays and Enter may send it: you have read it.
 
 | Exit code | Meaning |
 |---|---|

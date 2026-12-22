@@ -1,8 +1,8 @@
 //! What the running Rook does with a request from a second call: keep the
 //! `--ask` text until the window takes it, and bring the window forward.
-//! The text only fills the message box. Sending is the owner's click, because
-//! any program can run `rook --ask`, and a cloud engine must never get a
-//! prompt the owner has not seen.
+//! The text only fills the message box. Until the owner has pressed Send, the
+//! Enter key doesn't send it either, because any program can run `rook --ask`,
+//! and a cloud engine must never get a prompt the owner has not seen.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

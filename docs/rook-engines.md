@@ -346,7 +346,7 @@ Not tested:
   server,
 - any other OpenCode version. 2.5.1 has no pass, so Rook refuses it,
 - how long a context the model really gets (#8),
-- a card on a screen, which doesn't exist yet,
+- a card answered on a screen: the chat (#58) shows it but can't answer it yet,
 - real private folders: how long a check takes there, and whether the 200,000
   files are enough,
 - network and bind mounts, and a home folder on a file system that ignores

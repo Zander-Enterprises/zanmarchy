@@ -93,6 +93,8 @@
   --page-top: var(--f);
   --dock-text: var(--base);
   --field-height: 54px;
+  /* The most a text box grows to when it shows all of its text. */
+  --field-limit: 40dvh;
   --status-height: 38px;
 }
 

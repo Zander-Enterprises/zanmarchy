@@ -1,9 +1,10 @@
-# Rook's chat, without the screen
+# Rook's chat
 
 The chat sends the owner's message to an engine, passes the answer on while it is
 written, stops or repeats it, and saves it all in the conversation store. The
 code is in `rook/app/src-tauri/src/chat/` (issue #50, R9a in the
-[plan](plans/zanmarchy.md)). The screen is #58.
+[plan](plans/zanmarchy.md)). [The screen](#the-screen) (#58) is in
+`rook/app/src/lib/chat/`.
 
 It knows only the `Engine` trait ([rook-engines.md](rook-engines.md)). Which
 engine and model the app uses is decided in `engines/chosen.rs`: the session's
@@ -180,3 +181,34 @@ that isn't local.
 **Not tested:** a chat with a real engine or a real model, offline on the laptop
 or anywhere else; a real window as the listener; a full disk while an answer is
 saved; and the time a very long history takes to open.
+
+## The screen
+
+`conversation.svelte.ts` holds the open session and catches up as described
+above. It lives in the app, so an answer goes on while a section is open. Keys and
+focus are in `rook/app/src/lib/shell/interaction.md`.
+
+- **Text only.** Paragraphs and fenced code blocks are shown as text. Markdown
+  isn't drawn, and links and images stay as they were written. In code, tool names,
+  paths and a card's input, invisible, direction and control characters are written
+  out, such as `\u{202e}`.
+- **The typed text** leaves the box only once `chat_send` has worked. A window that
+  reloads loses it: it is kept nowhere else.
+- **Text from `rook --ask`** isn't sent by Enter until you press Send or empty the
+  box. See [rook-instance.md](rook-instance.md).
+- **Following.** The view stays at the end of a growing answer until the reader
+  scrolls up. It draws 100 messages at first, and more on request.
+- **What the view of a session lacks:** a title, so the breadcrumb says
+  "Conversation"; why an answer waits; and that a folder went missing or came back,
+  which shows only when a message is sent or the session is opened again.
+
+The tests use Tauri's `mockIPC` and a browser stand-in that lays nothing out. The
+layout was looked at in the pictures of `rook/shots.mjs`, from Chromium with made-up
+conversations, from 1440x900 down to 1000x500 and 600x700. In a window too short for
+a notice and a long text at once, the part with the text box scrolls, and the status
+line with the folder stays in view.
+
+**Not tested:** a real window, with real scrolling, growing of the box and focus in
+WebKit; Enter and Space on the real buttons; a real input method; a screen reader; a
+real backend or engine behind the screen; and the speed with an answer near 1 MiB or
+thousands of messages.
