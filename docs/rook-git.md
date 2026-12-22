@@ -931,6 +931,146 @@ All tests ran with Git 2.56.1 only. They do not cover:
 - **Deleting:** a branch that only `rebase-merge/update-refs` names, and a real
   server's answer about its default branch.
 
+## Discarding and stashing (G8)
+
+`git/discard.rs`, `git/trash.rs` and `git/stash.rs`. `git/replace.rs` changes single
+files for them, and `git/lines.rs` picks lines, as for staging. All of it waits for Git
+and the disk, so call it from a worker thread.
+
+### Discarding
+
+`ask_to_discard` takes `Choice`s: a `FileDiff` the owner saw with a `Pick` (the whole
+file, one hunk or single lines). An unstaged diff goes back to what is staged, a
+staged one to the last commit. `discard` takes the same choices with the token.
+
+- **The question** says what happens to each file, which files were never in Git, and
+  that copies, also of passwords, go to the Trash. It names the first 20 of each list;
+  `ToDiscard::files` has all of them. The token is void when a diff or any byte or
+  permission of the files has changed.
+- **The order:** take the index lock; check everything again; write the new files next
+  to the old ones, as `.rook-discard-<random>`; copy to the Trash; change the files; put
+  the new index in place. A failure before the first change leaves the files alone.
+- **Each file is swapped in one step** (`renameat2`), and only then does Rook look at
+  the old one once more. If it is not what was copied, or if its size or times changed
+  while Rook read it, it goes back and Rook stops. A drive that can't swap files is
+  refused. A stop at a later file says which are done.
+- **Filters and line endings** come from the `.gitattributes` on the disk. If one of
+  those is itself among the files, they come from the version being gone back to. Git
+  before 2.41 can't do that: Rook then refuses it together with other files (`OldGit`),
+  here and for a stash. While any file is in conflict, a `.gitattributes` can't be
+  discarded at all, since Git can't make a tree from such an index.
+- **Lines** are worked out as for staging. Other changes stay, staged ones included. If
+  a filter makes Git's lines differ from the disk's in more than Windows line endings,
+  single lines are refused.
+- **Refused:** conflicts, submodules and other repositories; staged changes of a file
+  with later ones, or during a merge or the like; files marked `--assume-unchanged` or
+  `--skip-worktree`, whose later changes no status shows; a file kept after
+  `git rm --cached`; a file that would come back where something else is now, ignored or
+  not, such as a file in the place of its folder. Ignored files are never touched.
+
+If Rook is killed in the middle, a `.rook-discard-<random>` file can stay. It may be the
+owner's old file, so Rook never deletes it later. Folders that become empty stay after
+a discard; a stash removes them, as Git does.
+
+### The Trash
+
+`copy_then_change` copies files to the Trash and only then runs a change. Other code
+that writes over files, such as keeping one side of a conflict, calls it too, with the
+repository's lock, and changes the files with `replace::Ready`. It follows the
+freedesktop.org specification: `files/` and `info/`, names taken without writing over
+any, and folders only the owner can open. Links are copied as links. Every copy is
+synced to the disk and compared.
+
+Files on the home folder's drive go to `$XDG_DATA_HOME/Trash`. Another drive has its
+own: `.Trash/<user>` if there is a safe `.Trash`, else `.Trash-<user>`. If that can't be
+used, nothing is changed; there is no way to discard without a copy. A Trash inside the
+repository is refused unless Git ignores it: a copy could end up in a commit.
+
+### Stashes
+
+A stash is known by its commit, since its position changes whenever any working folder
+adds or deletes one. `log::commit_diff` reads the lines of what `contents` lists.
+
+- **Putting aside** takes staged, unstaged and new files, never ignored ones. It does
+  not run `git stash push`, which resets the files after it saved them and so loses an
+  edit made in between. Rook makes the same commits on a private copy of the index,
+  checks that no file changed meanwhile, lists the stash, and then swaps each file as
+  for a discard. A file that changed even later stays, the others are cleared, and
+  `NotCleared` names the stash and what stayed. `StillStaged` means that every file is
+  cleared, but the index could not be replaced. Without a name and email, Rook signs as
+  `git <git@stash>`, as Git does.
+- **Files a stash can't give back exactly**, because a filter or the line endings lose
+  something, go to the Trash first and are named in `PutAside::copies`. Without that
+  copy, nothing changes. If listing the stash then fails, the copies stay in the Trash.
+- **Private files:** Git keeps no permissions but the program bit, so a file only the
+  owner could open comes back readable for others, as any new file. Rook does not change
+  it back, since Git has written it by then. `PutAside::private` names these files when
+  they are put aside. That is the only time Rook can tell: a restore doesn't know them.
+- **It refuses** what a stash can't hold: changed files marked `--assume-unchanged` or
+  `--skip-worktree`, an ignored file where a deleted one comes back, a file kept after
+  `git rm --cached` (`KeptOnDisk`), and repositories inside this one. A file in the place
+  of a tracked folder, or the reverse, works. A stop before the stash is listed changes
+  nothing. After that, Rook finishes.
+- **Restoring** needs a folder without changes to tracked files, and refuses if anything
+  is in the way of a file, if a file is marked as above, or if the stash holds more than
+  10,000 files (`TooManyInStash`). Stashes made by Git itself work too. After a stop or a
+  timeout some files can be back and others not (`Halfway`). The stash always stays, with
+  conflicts or without. If what was staged no longer fits, Git restores only the files as
+  they were on the disk, and `staged_again` is false: the staged version is then only in
+  the stash.
+- **Deleting** asks first. The position is looked up right before `git stash drop`, and
+  Git's answer says which commit it dropped. If another program moved the stashes in
+  between, Rook puts the wrong one back, as the newest, and says so. The command that
+  brings a deleted stash back keeps its title, unless that can't be typed safely.
+
+Every `stash` call runs with `merge.directoryRenames=false`, so that files keep the
+names Rook checked.
+
+### What the Changes view must show (#112)
+
+- **`ToDiscard::files`, in full**, before a discard. The question's text names only the
+  first 20.
+- **`PutAside::copies` and `PutAside::private`** after putting aside: which files the
+  stash can't give back exactly, with their copies in the Trash, and which files a
+  restore makes readable for others.
+- **`NotCleared` and `StillStaged`** as what they are: the stash is there. `Left` has the
+  same two lists, the files that stayed, and whether what was staged still shows so.
+- **`Restored::conflicts`** after a restore, and that the stash was kept.
+- **`replace::leftovers`** when a repository is opened, with the advice to look at each
+  file before moving or deleting it. `Busy` means that Rook is changing something: ask
+  again later. To Git these are untracked files, so "stage all" and "discard all" must
+  skip every name for which `replace::is_leftover` is true.
+
+### For merging (#110)
+
+Keeping one side of a conflict goes through `copy_then_change` and `replace::Ready`. Run
+`attributes_change` on all the files first. If it says yes, give `Ready::make` the commit
+or tree the files come from, or else None. If it returns `OldGit`, refuse in the words of
+that screen. `discard` takes that tree from the index, which Git can't do while a file is
+in conflict, so a merge has to name a commit.
+
+**Still open: how to abort a merge that was begun outside Rook.** It counts as a discard,
+so it needs a confirmation and copies in the Trash. But `git merge --abort` changes the
+files itself, without `Ready`, so nothing looks at them once more, and an edit made after
+the copy would be lost. #110 has to choose: accept and document that, or replace the
+files with `Ready` and then clear the merge.
+
+### Not tested
+
+The tests do not cover:
+
+- a program that keeps writing to a file it has open while that file is discarded or
+  put aside: what it writes after the swap can be lost;
+- a file that is edited while Git restores a stash;
+- files that a changed `.gitattributes` counts for when that one is not among the files
+  to discard, and a real Git before 2.41 (only its version number is faked);
+- a Rook or a computer that stops in the middle, a drive that is really full, a drive
+  without `renameat2`, network drives, and how file managers show the copies;
+- a timeout while putting aside (only a stop is tested, which ends Git the same way),
+  and `Unsure`, when Git can't say afterwards which stashes there are;
+- putting thousands of files aside, sparse checkouts, Git LFS, SHA-256 repositories and
+  Git versions other than the installed one.
+
 ## The Git screen's frame (G12)
 
 The frame is the page behind "Git" in the sidebar: a host switcher, a repository

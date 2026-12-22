@@ -1,6 +1,8 @@
 //! What all reads of a repository share: the `Reader` that runs them, names
 //! as bytes, and the parts of Git's answers that several of them hold.
 
+use std::borrow::Borrow;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
@@ -62,6 +64,29 @@ impl Serialize for Name {
         name.serialize_field("id", &hex(self.bytes()))?;
         name.end()
     }
+}
+
+/// How many files each list in a text for the owner names.
+pub(super) const NAMES_SHOWN: usize = 20;
+
+/// The first names, and how many there are besides. `more`: `files` is itself
+/// not the whole list.
+pub(super) fn list<N: Borrow<Name>>(files: &[N], more: bool) -> String {
+    let shown = files.iter().map(|name| {
+        let name: &Name = name.borrow();
+        name.shown()
+    });
+    first_lines(&shown.collect::<Vec<_>>(), more)
+}
+
+pub(super) fn first_lines(all: &[String], more: bool) -> String {
+    let mut lines: Vec<String> = all.iter().take(NAMES_SHOWN).cloned().collect();
+    if more {
+        lines.push("and more".into());
+    } else if all.len() > NAMES_SHOWN {
+        lines.push(format!("and {} more", all.len() - NAMES_SHOWN));
+    }
+    lines.join("\n")
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -193,6 +218,28 @@ impl<'a> Reader<'a> {
             Err(GitError::Failed { code: Some(1), .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Those of `names` that are marked with `git update-index
+    /// --assume-unchanged` or `--skip-worktree`. Git does not see changes on the
+    /// disk in them: no status shows them, and nothing stops before they go.
+    pub(super) fn not_looked_at(&self, names: &HashSet<&Name>) -> Result<Vec<Name>, GitError> {
+        let answer = self.read(&Args::new("ls-files").opt("-v").opt("-z"))?;
+        let mut found = Vec::new();
+        for entry in answer.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
+            // A letter, a space and the name. The letter is a small one for the
+            // first mark and an S for the second.
+            let [letter, b' ', name @ ..] = entry else {
+                return Err(odd("ls-files"));
+            };
+            if letter.is_ascii_lowercase() || *letter == b'S' {
+                let name = Name::new(name);
+                if names.contains(&name) {
+                    found.push(name);
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub(super) fn empty_tree(&self) -> Result<String, GitError> {

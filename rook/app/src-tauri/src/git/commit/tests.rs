@@ -8,8 +8,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::super::lines::{LineAt, Pick};
 use super::super::run::{Cancel, Kind};
-use super::super::stage::{LineAt, Pick, carry_over};
+use super::super::stage::carry_over;
 use super::super::status::Area;
 use super::super::test_repo::{TestRepo, script};
 use super::*;

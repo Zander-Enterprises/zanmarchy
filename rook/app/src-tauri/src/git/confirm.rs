@@ -146,8 +146,9 @@ impl Confirmations {
     }
 
     /// Uses up the token, whatever the outcome, and checks that it was given
-    /// for this repository, action and current state. Only the runner calls
-    /// it, holding the repository's lock until the action has run.
+    /// for this repository, action and current state. Only the runner, `discard`
+    /// and `stash` call it, holding the repository's lock until the action has
+    /// run.
     pub(super) fn check(
         &self,
         token: Option<&str>,

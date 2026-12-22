@@ -4,6 +4,8 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
+use super::super::diff::Content;
+use super::super::patch::LineKind;
 use super::super::status::Change;
 use super::super::test_repo::TestRepo;
 use super::*;
@@ -389,7 +391,7 @@ fn lines_of_an_untracked_file() {
     r.write("g", "a\nb\n");
     let before = index(&r);
     let refused = try_do(&r, "g", Area::Unstaged, &["+a"]);
-    assert_eq!(refused, Err(StageError::Cannot(Why::StoredDifferently)));
+    assert_eq!(refused, Err(NoPick::StoredDifferently.into()));
     assert_eq!(index(&r), before);
 }
 
@@ -494,7 +496,7 @@ fn a_renamed_file_is_staged_with_both_names() {
         (None, Some(Kind::Renamed))
     );
     let refused = try_do(&r, "new", Area::Unstaged, &["+7"]);
-    assert_eq!(refused, Err(StageError::Cannot(Why::Renamed)));
+    assert_eq!(refused, Err(NoPick::Renamed.into()));
     stage_these(&r, "new", &[]);
     expected(&r);
 }
@@ -635,19 +637,23 @@ fn what_cannot_be_done_safely_is_refused_with_a_reason() {
 
     let before = state(&r);
     let cases = [
-        ("binary", Pick::Hunk(0), Why::NoLines),
-        ("mode", Pick::Hunk(0), Why::NoLines),
-        ("becomes-link", Pick::Hunk(0), Why::KindChanged),
-        ("link", Pick::Hunk(0), Why::KindChanged),
+        ("binary", Pick::Hunk(0), Why::Lines(NoPick::NoLines)),
+        ("mode", Pick::Hunk(0), Why::Lines(NoPick::NoLines)),
+        (
+            "becomes-link",
+            Pick::Hunk(0),
+            Why::Lines(NoPick::KindChanged),
+        ),
+        ("link", Pick::Hunk(0), Why::Lines(NoPick::KindChanged)),
         ("nested/", Pick::File, Why::NestedRepository),
-        ("nested/", Pick::Hunk(0), Why::NoLines),
-        ("long", Pick::Hunk(0), Why::CutOff),
-        ("f", Pick::Lines(&[]), Why::NotAChange),
-        ("f", Pick::Hunk(1), Why::NotAChange),
+        ("nested/", Pick::Hunk(0), Why::Lines(NoPick::NoLines)),
+        ("long", Pick::Hunk(0), Why::Lines(NoPick::CutOff)),
+        ("f", Pick::Lines(&[]), Why::Lines(NoPick::NotAChange)),
+        ("f", Pick::Hunk(1), Why::Lines(NoPick::NotAChange)),
         (
             "f",
             Pick::Lines(&[LineAt { hunk: 0, line: 1 }]),
-            Why::NotAChange,
+            Why::Lines(NoPick::NotAChange),
         ),
     ];
     for (name, pick, why) in cases {
@@ -665,7 +671,7 @@ fn a_context_line_is_not_a_change() {
     r.commit_all();
     r.write("f", "a\nb\nc\n");
     let refused = try_do(&r, "f", Area::Unstaged, &[" a", "+c"]);
-    assert_eq!(refused, Err(StageError::Cannot(Why::NotAChange)));
+    assert_eq!(refused, Err(NoPick::NotAChange.into()));
 }
 
 #[test]
@@ -769,7 +775,7 @@ fn a_file_changed_while_git_reads_it_is_not_staged() {
         let refused = carry_over(&reader, &diff, pick);
         let is_refused = matches!(
             refused,
-            Err(StageError::Stale | StageError::Cannot(Why::StoredDifferently))
+            Err(StageError::Stale | StageError::Cannot(Why::Lines(NoPick::StoredDifferently)))
         );
         assert!(is_refused, "{name}: {refused:?}");
     }

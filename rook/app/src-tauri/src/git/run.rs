@@ -21,6 +21,9 @@ use crate::group_signal::{exited, signal, still_runs};
 /// of switching the watcher off.
 pub const MINIMUM: Version = Version(2, 36, 0);
 
+/// The first Git with `--attr-source` and `GIT_ATTR_SOURCE`.
+pub(super) const KNOWS_ATTR_SOURCE: Version = Version(2, 41, 0);
+
 /// How long a call may take unless the caller says otherwise.
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
 
@@ -429,11 +432,19 @@ impl Args {
         // `git diff --cached -- '*.py'` would then find no file and pass.
         let runs_hooks = self.words[0] == "commit" || self.words[0] == "switch";
         let for_hooks = runs_hooks && self.paths.is_empty();
+        // It refuses the option. It takes names literally but for a `:` in
+        // front, so the caller starts them with `./`.
+        let not_literal = for_hooks || self.words[0] == "check-ignore";
         let mut argv: Vec<OsString> = ALWAYS
             .iter()
-            .filter(|option| !(for_hooks && **option == "--literal-pathspecs"))
+            .filter(|option| !(not_literal && **option == "--literal-pathspecs"))
             .map(OsString::from)
             .collect();
+        if self.words[0] == "stash" {
+            // Otherwise restoring could move a new file into a folder that was
+            // renamed since, over an ignored file nobody looked for there.
+            argv.extend(["-c", "merge.directoryRenames=false"].map(OsString::from));
+        }
         if self.push_remote.is_some() {
             // By default Git follows a redirect on its first request and then
             // pushes to wherever that led.
@@ -540,6 +551,11 @@ pub struct Options<'a> {
     /// `info/grafts`. Both can make a commit look like another one, or make
     /// commits look merged that are not.
     pub(super) as_stored: bool,
+    /// Take `.gitattributes` from this commit or tree, not from the working
+    /// folder. A Git older than `KNOWS_ATTR_SOURCE` ignores it without a word.
+    pub(super) attributes: Option<String>,
+    /// Sign as Git's own stash does when the owner has set no name.
+    pub(super) stand_in: bool,
     /// Keep only this many bytes of standard output. The rest is read and
     /// dropped, so Git still ends by itself.
     pub(super) keep: Option<u64>,
@@ -557,6 +573,8 @@ impl Default for Options<'_> {
             windows: false,
             no_fetch: false,
             as_stored: false,
+            attributes: None,
+            stand_in: false,
             keep: None,
         }
     }
@@ -838,6 +856,19 @@ impl Git {
             command.env("GIT_NO_REPLACE_OBJECTS", "1");
             // Not there. Git writes a hint for any file it can open.
             command.env("GIT_GRAFT_FILE", "/dev/null/none");
+        }
+        if let Some(tree) = &options.attributes {
+            command.env("GIT_ATTR_SOURCE", tree);
+        }
+        if options.stand_in {
+            for (name, value) in [
+                ("GIT_AUTHOR_NAME", "git"),
+                ("GIT_AUTHOR_EMAIL", "git@stash"),
+                ("GIT_COMMITTER_NAME", "git"),
+                ("GIT_COMMITTER_EMAIL", "git@stash"),
+            ] {
+                command.env(name, value);
+            }
         }
         for (key, value) in &self.inherited {
             if options.windows && WINDOW_VARIABLES.iter().any(|window| key == window) {

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::read::{Reader, failed};
 use super::run::{Args, GitError, Held, Kind, Options, Output};
@@ -71,15 +71,36 @@ impl<'a> PrivateIndex<'a> {
         if meta.is_symlink() {
             return Err(failed("Rook does not change an index that is a link"));
         }
-        let mut index = File::open(&self.index).map_err(not_copied)?;
-        let mut copy = File::create_new(self.on_disk("")).map_err(not_copied)?;
-        io::copy(&mut index, &mut copy).map_err(not_copied)?;
-        copy.set_permissions(meta.permissions())
-            .map_err(not_copied)?;
-        // Git compares this time with each file's to find those that changed
-        // right after they were staged. A newer time would hide them.
-        let time = meta.modified().map_err(not_copied)?;
-        copy.set_modified(time).map_err(not_copied)
+        copy_index(&self.index, &self.on_disk("")).map_err(not_copied)
+    }
+
+    pub(super) fn held(&self) -> &Held<'a> {
+        &self.held
+    }
+
+    /// A second copy, for work that `keep` must not put in the index's place.
+    /// It starts as the first copy is now.
+    pub(super) fn fill_second(&self) -> Result<(), GitError> {
+        let copied = copy_index(&self.on_disk(""), &self.on_disk(".second"));
+        copied.map_err(|e| cannot("copy the index", e))
+    }
+
+    /// Without the file, Git takes the second copy as an empty index.
+    pub(super) fn empty_second(&self) -> Result<(), GitError> {
+        let removed = fs::remove_file(self.on_disk(".second"));
+        removed.map_err(|e| cannot("remove a copy of the index", e))
+    }
+
+    pub(super) fn run_on_second(
+        &self,
+        args: &Args,
+        options: Options<'_>,
+    ) -> Result<Output, GitError> {
+        let options = Options {
+            index_file: Some(with_ending(&self.copy, ".second")),
+            ..options
+        };
+        self.held.run(args, options)
     }
 
     /// The copy, or a file of Rook's next to it.
@@ -144,8 +165,8 @@ impl<'a> PrivateIndex<'a> {
 
 impl Drop for PrivateIndex<'_> {
     fn drop(&mut self) {
-        // The copy's own lock is there only if Git had to be killed.
-        for ending in ["", ".lock", ".text"] {
+        // A copy's own lock is there only if Git had to be killed.
+        for ending in ["", ".lock", ".text", ".second", ".second.lock"] {
             let _ = fs::remove_file(self.on_disk(ending));
         }
         // Never another Git's.
@@ -155,7 +176,18 @@ impl Drop for PrivateIndex<'_> {
     }
 }
 
-fn with_ending(path: &std::path::Path, ending: &str) -> PathBuf {
+fn copy_index(from: &Path, to: &Path) -> io::Result<()> {
+    let mut index = File::open(from)?;
+    let meta = index.metadata()?;
+    let mut copy = File::create_new(to)?;
+    io::copy(&mut index, &mut copy)?;
+    copy.set_permissions(meta.permissions())?;
+    // Git compares this time with each file's to find those that changed right
+    // after they were staged. A newer time would hide them.
+    copy.set_modified(meta.modified()?)
+}
+
+fn with_ending(path: &Path, ending: &str) -> PathBuf {
     let mut path = path.as_os_str().to_os_string();
     path.push(ending);
     path.into()

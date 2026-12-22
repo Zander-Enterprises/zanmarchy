@@ -33,7 +33,7 @@ impl InTheWay {
         self.files.len() >= NAME_LIMIT
     }
 
-    fn add(&mut self, name: Name) {
+    pub(super) fn add(&mut self, name: Name) {
         if self.is_full() {
             self.more = true;
         } else if !self.files.contains(&name) {
@@ -73,6 +73,10 @@ impl Reader<'_> {
     /// Every file that differs between the current commit and `target`. A
     /// renamed one is two: the old name goes, the new one comes.
     pub(super) fn changes_to(&self, target: &str) -> Result<Vec<Record>, GitError> {
+        self.changes_between(&self.head_or_empty()?, target)
+    }
+
+    pub(super) fn changes_between(&self, old: &str, target: &str) -> Result<Vec<Record>, GitError> {
         let mut tree = target.to_string();
         tree.push_str("^{tree}");
         let tree = self.read_line(&Args::new("rev-parse").opt("--verify").name(tree))?;
@@ -82,7 +86,7 @@ impl Reader<'_> {
             .opt("--raw")
             .opt("--no-renames")
             .opt("--no-abbrev")
-            .name(self.head_or_empty()?)
+            .name(old)
             .name(text(&tree)?);
         records(&self.read(&changes)?)
     }
@@ -160,6 +164,44 @@ impl Reader<'_> {
             Here::File => true,
             Here::Folder => matches!(self.look_at(name.bytes()), Here::Folder),
         }
+    }
+
+    /// Whether anything besides the files in `going` is at this name, or above
+    /// or below it. An empty folder counts: it goes with no file.
+    pub(super) fn is_taken(&self, name: &Name, going: &HashSet<Name>) -> bool {
+        let bytes = name.bytes();
+        let slashes = bytes.iter().enumerate().filter(|&(_, &b)| b == b'/');
+        for (end, _) in slashes {
+            match self.look_at(&bytes[..end]) {
+                Here::Nothing => return false,
+                Here::Folder => {}
+                Here::File => return !going.contains(&Name::new(&bytes[..end])),
+            }
+        }
+        self.holds_others(bytes, going)
+    }
+
+    fn holds_others(&self, name: &[u8], going: &HashSet<Name>) -> bool {
+        match self.look_at(name) {
+            Here::Nothing => return false,
+            Here::File => return !going.contains(&Name::new(name)),
+            Here::Folder => {}
+        }
+        let Ok(entries) = fs::read_dir(self.path.join(Name::new(name))) else {
+            return true;
+        };
+        let mut is_empty = true;
+        for entry in entries {
+            is_empty = false;
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let below = [name, b"/", entry.file_name().as_bytes()].concat();
+            if self.holds_others(&below, going) {
+                return true;
+            }
+        }
+        is_empty
     }
 
     /// The first thing above a name that is not a real folder, or `Folder`.

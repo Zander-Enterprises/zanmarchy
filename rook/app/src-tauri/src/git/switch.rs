@@ -9,22 +9,16 @@ use serde::Serialize;
 
 use super::branch::{BranchError, commit_at, in_use, only_at_head, quoted, whole_local};
 use super::overwrite::InTheWay;
-use super::read::{Name, Reader, Record, SUBMODULE, config_pairs};
-use super::run::{Args, Cancel, Deadline, GitError, Options, Version};
+use super::read::{NAMES_SHOWN, Name, Reader, Record, SUBMODULE, config_pairs, list};
+use super::run::{Args, Cancel, Deadline, GitError, KNOWS_ATTR_SOURCE, Options, Version};
 use super::status::{Operation, Status};
 
 /// Long: a switch can write a whole project, and stopping one leaves it in the
 /// middle.
 const SWITCH_LIMIT: Duration = Duration::from_secs(15 * 60);
 
-/// How many files each list in an error's text names.
-const NAMES_SHOWN: usize = 20;
-
 /// Goes with every `git status --ignored` in an error's text.
 const OWN_TOO: &str = "It also shows changes and files of your own, which are not from the switch: leave those alone.";
-
-/// The first Git with `--attr-source`.
-const KNOWS_ATTR_SOURCE: Version = Version(2, 41, 0);
 
 /// How long comparing the files that a stopped switch left may take in all.
 const COMPARE_LIMIT: Duration = Duration::from_secs(20);
@@ -260,17 +254,6 @@ impl Halfway {
     fn can_be_typed(&self, name: &Name) -> bool {
         quoted(&self.top).is_some() && quoted(name).is_some()
     }
-}
-
-fn list(files: &[&Name], more: bool) -> String {
-    let shown = files.iter().take(NAMES_SHOWN);
-    let mut lines: Vec<String> = shown.map(|name| name.shown()).collect();
-    if more {
-        lines.push("and more".into());
-    } else if files.len() > NAMES_SHOWN {
-        lines.push(format!("and {} more", files.len() - NAMES_SHOWN));
-    }
-    lines.join("\n")
 }
 
 /// Switches to a local branch.
