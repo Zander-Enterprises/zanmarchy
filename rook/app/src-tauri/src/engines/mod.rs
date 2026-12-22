@@ -1,14 +1,16 @@
 //! The one interface to every engine: OpenCode, `claude` and `codex`. An
 //! adapter turns its engine's messages into `Event`s and Rook's answers back
-//! into the engine's own. It decides nothing: `Conversation` has every tool
-//! call judged by `policy`, and an adapter can only allow one with the `Pass`
-//! that comes from there. See docs/rook-engines.md.
+//! into the engine's own. It never allows a tool call by itself: `Conversation`
+//! has each one judged by `policy`, and a "yes" needs the `Pass` that comes from
+//! there. It may refuse one by itself, and then says so with `Event::Refused`.
+//! See docs/rook-engines.md.
 //
 // Parallel branches add lines here: one adapter per line, new ones at the end.
 #[cfg(test)]
 pub mod fake;
 #[cfg(test)]
 pub mod gate;
+pub mod opencode;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -61,6 +63,13 @@ pub enum Event {
         name: String,
         input: Value,
     },
+    /// The adapter or the engine refused a tool call without asking Rook.
+    /// Nothing waits for an answer. `tool` is what the engine asked to do if
+    /// the call itself can't be found.
+    Refused {
+        tool: String,
+        why: Refusal,
+    },
     /// The answer to the last prompt is complete. `model` is the one that gave
     /// it as the engine reports it, or None if the engine doesn't say. Never
     /// the one that was asked for.
@@ -69,7 +78,9 @@ pub enum Event {
     },
 }
 
-/// Ends one request, from any thread.
+/// Ends one request, from any thread. It may take up to 15 seconds, because it
+/// waits for an answer that is just being sent and then tells the engine. So
+/// call it off the main thread.
 pub type Stopper = Arc<dyn Fn() + Send + Sync>;
 
 /// Rook's answer to one tool call. An adapter sends "yes" for this one call,
@@ -134,7 +145,8 @@ pub trait Engine {
 }
 
 /// One session of a running engine. Dropping it ends the session, with "no"
-/// for any tool call that still waits.
+/// for any tool call that still waits. Like a `Stopper`, that may take up to 15
+/// seconds and belongs off the main thread.
 pub trait EngineSession: Send {
     /// The folder the engine itself says it works in.
     fn folder(&mut self) -> Result<PathBuf, EngineError>;
@@ -148,6 +160,9 @@ pub trait EngineSession: Send {
     /// waits already, and `answer` return `Stopped`, and no "yes" reaches the
     /// engine. So an adapter must check for a stop and send its answer in one
     /// step, with nothing able to come between.
+    ///
+    /// One case is late: a `next_event` or `answer` that waits for the GPU's
+    /// turn can't be woken until #50. It returns `Stopped` once it has the turn.
     fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError>;
 
     /// Waits for the next event. If the engine asks for several tool calls at
@@ -167,8 +182,9 @@ pub enum Step {
     Allowed {
         call: Call,
     },
-    /// Rook's rules or the owner refused this call. `call` is None for a
-    /// command, or if Rook doesn't know the tool or one of its fields.
+    /// Rook's rules, the owner, the adapter or the engine refused this call.
+    /// `call` is None for a command, if Rook doesn't know the tool or one of
+    /// its fields, or if the adapter or the engine refused it.
     Refused {
         tool: String,
         call: Option<Call>,
@@ -253,6 +269,13 @@ impl Conversation {
         let (id, name, input) = match self.engine.next_event()? {
             Event::Text(text) => return Ok(Step::Text(text)),
             Event::Done { model } => return Ok(Step::Done { model }),
+            Event::Refused { tool, why } => {
+                return Ok(Step::Refused {
+                    tool,
+                    call: None,
+                    why,
+                });
+            }
             Event::Tool { id, name, input } => (id, name, input),
         };
         let call = match Call::read(self.tools, &name, input) {
@@ -302,5 +325,21 @@ impl Conversation {
             return Err(EngineError::Waiting);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KEPT_ENV;
+
+    /// Every engine gets these, so a new name needs a look at what it can hold.
+    #[test]
+    fn engines_get_nine_plain_variables() {
+        assert_eq!(
+            KEPT_ENV,
+            [
+                "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TMPDIR"
+            ]
+        );
     }
 }

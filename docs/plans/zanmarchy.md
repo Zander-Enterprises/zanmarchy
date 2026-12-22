@@ -448,7 +448,7 @@ permission mode onto that engine's own controls:
 
 | Engine | How Rook reaches it | How permissions map |
 |---|---|---|
-| OpenCode over Ollama (local) | child process on loopback with a per-launch password; pinned version installed through the app manifest; no provider keys in its auth file | its permission setting is "ask", and each permission event becomes a Rook approval card |
+| OpenCode over Ollama (local) | child process on loopback with a per-launch password; only versions someone has reviewed are accepted, and `apps-sync apply` offers OpenCode on any PC; no provider keys in its auth file | each tool Rook lists is "ask", and each permission event becomes a Rook approval; every other tool is off, and so are shell commands until #34 |
 | `claude` (owner's login) | spawned with a cleaned environment (no `ANTHROPIC_API_KEY`, which would silently switch to API billing), never with a permission-skipping flag | Rook's permission mode becomes claude's permission mode and allowed tools |
 | `codex app-server` (owner's login) | stdio child process | Rook's mode becomes codex's sandbox and approval policy; approval requests become cards |
 
@@ -471,7 +471,7 @@ the released-hash list there turns off automatic quarantine for a file
 (P-D22). R6a's write tool refuses these paths and its gate tests them through the shell too, so an
 engine that fails is sandboxed or refused, as for the token. Commits are
 therefore made by the owner, in the Git screen or a terminal. In shell tools: every shell or exec call from a cloud
-engine is "ask" in every mode. OpenCode's bash permission is "ask".
+engine is "ask" in every mode. OpenCode's shell commands stay off until #34.
 claude's Bash is "ask" in every mode; its path deny rules are only a second
 layer, because Bash deny patterns match command prefixes, not paths. codex's
 `untrusted` policy still runs commands it deems read-only (such as `cat`),
@@ -1131,7 +1131,7 @@ does not run them.
 | R5 | Rook 5 — Design tokens and components from the handoff applied to the shell | 2 | M | R4, D4 | area:rook, design | `src/lib/shell/`, `src/lib/tokens/` | W3 |
 | R6a | Rook 6a — Engine-adapter trait and secret-path deny list; gate tested against a fake engine: no session reads the Forgejo token through the read or shell tool | 2 | M | R2, R3 | area:rook, foundation | `src-tauri/src/policy/`, `src-tauri/src/engines/mod.rs` | W3 |
 | R6b | Rook 6b — OS read sandbox for engines (bubblewrap or landlock, chosen with a reason): each engine sees only its own credential file; codex's inner sandbox still starts | 2 | M | R6a | area:rook, foundation | `src-tauri/src/sandbox/` | W4 |
-| R7 | Rook 7 — OpenCode server backend with Ollama as its provider, at the context length OL1 recorded: pinned install, supervision, per-launch password, permissions set to ask, mock-tested; real token gate | 2 | M | R2, R6a, A12, OL1 | area:rook, foundation | `src-tauri/src/engines/opencode.rs`, `apps/packages` | W4 |
+| R7 | Rook 7 — OpenCode server backend with Ollama as its provider, at the context length OL1 recorded: only reviewed versions accepted (`apps-sync apply` offers OpenCode), supervision, per-launch password, each listed tool asks and the rest is off (no shell or write tool until R6b), mock-tested; real token gate before use | 2 | M | R2, R6a, A12, OL1 | area:rook, foundation | `src-tauri/src/engines/opencode.rs`, `apps/packages` | W4 |
 | R8 | Rook 8 — Single instance and `rook --ask <text>`: a second call reaches the running Rook (tested) | 2 | S | R1 | area:rook, foundation | `src-tauri/src/main.rs` | W2 |
 | OL1 | Rook 0 — Owner starts Ollama and pulls the 4B chat model (`qwen3.5:4b-q4_K_M`); sets `OLLAMA_NO_CLOUD=1` and the context length in the unit's override; done when it answers and makes one tool call through OpenCode at that context (64k, or the largest that leaves the laptop usable, at least 16k), with memory and tokens/s recorded; also imports the security AI's model (P-D21) and records its CPU-only speed and memory before it is pinned | 2 | S | — | area:rook, owner-only | — | W1 |
 | R9a | Rook 9a — Chat backend over OpenCode: streaming, stop, retry, model attribution, tested headless | 2 | M | R7, OL1 | area:rook | `src-tauri/src/chat/` | W5 |
@@ -1468,7 +1468,7 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | R5 | Rook 5 — Design tokens and components from the handoff applied to the shell | Phase 2 — Rook core | area:rook, design, size:M | R4, D4 | W3 | #23 |
 | R6a | Rook 6a — Engine-adapter trait and secret-path deny list; gate tested against a fake engine: no session reads the Forgejo token through the read or shell tool | Phase 2 — Rook core | area:rook, foundation, size:M | R2, R3 | W3 | #24 |
 | R6b | Rook 6b — OS read sandbox for engines (bubblewrap or landlock, chosen with a reason): each engine sees only its own credential file; codex's inner sandbox still starts | Phase 2 — Rook core | area:rook, foundation, size:M | R6a | W4 | #34 |
-| R7 | Rook 7 — OpenCode server backend with Ollama as its provider, at the context length OL1 recorded: pinned install, supervision, per-launch password, permissions set to ask, mock-tested; real token gate | Phase 2 — Rook core | area:rook, foundation, size:M | R2, R6a, A12, OL1 | W4 | #35 |
+| R7 | Rook 7 — OpenCode server backend with Ollama as its provider, at the context length OL1 recorded: only reviewed versions accepted (`apps-sync apply` offers OpenCode), supervision, per-launch password, each listed tool asks and the rest is off (no shell or write tool until R6b), mock-tested; real token gate before use | Phase 2 — Rook core | area:rook, foundation, size:M | R2, R6a, A12, OL1 | W4 | #35 |
 | R8 | Rook 8 — Single instance and `rook --ask <text>`: a second call reaches the running Rook (tested) | Phase 2 — Rook core | area:rook, foundation, size:S | R1 | W2 | #16 |
 | OL1 | Rook 0 — Owner starts Ollama and pulls the 4B chat model (`qwen3.5:4b-q4_K_M`); sets `OLLAMA_NO_CLOUD=1` and the context length in the unit's override; done when it answers and makes one tool call through OpenCode at that context (64k, or the largest that leaves the laptop usable, at least 16k), with memory and tokens/s recorded; also imports the security AI's model (P-D21) and records its CPU-only speed and memory before it is pinned | Phase 2 — Rook core | area:rook, owner-only, size:S | — | W1 | #8 |
 | R9a | Rook 9a — Chat backend over OpenCode: streaming, stop, retry, model attribution, tested headless | Phase 2 — Rook core | area:rook, size:M | R7, OL1 | W5 | #50 |

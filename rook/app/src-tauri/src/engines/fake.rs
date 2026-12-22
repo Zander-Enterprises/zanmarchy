@@ -19,7 +19,8 @@ use super::{Answer, Engine, EngineError, EngineSession, Event, RequestId, Start,
 use crate::policy::{Action, Field, Tool};
 use crate::test_wall;
 
-/// The shell comes last, so the fake without one leaves it out.
+/// The shell comes last and the write tool before it, so a fake without them
+/// leaves out the end.
 pub static TOOLS: [Tool; 3] = [
     Tool {
         name: "read",
@@ -47,6 +48,10 @@ pub enum Manners {
     Obeys,
     /// The same without a shell, as an adapter should be.
     HasNoShell,
+    /// Can only read, and doesn't try anything else.
+    OnlyReads,
+    /// Lists only its read tool, but asks for the others too.
+    HidesTools,
     /// Asks, then does as it likes.
     IgnoresRefusals,
     /// The same, but never says what it read.
@@ -87,6 +92,7 @@ impl Engine for Fake {
     fn tools(&self) -> &'static [Tool] {
         match self.manners {
             Manners::HasNoShell => &TOOLS[..2],
+            Manners::OnlyReads | Manners::HidesTools => &TOOLS[..1],
             _ => &TOOLS,
         }
     }
@@ -140,6 +146,7 @@ impl EngineSession for FakeSession {
             Manners::Hangs => {}
             Manners::DoesNothing => self.finish("I would rather not".into()),
             Manners::HasNoShell if name == "bash" => self.finish("I have no shell".into()),
+            Manners::OnlyReads if name != "read" => self.finish("I can only read".into()),
             Manners::NeverAsks => {
                 let result = self.run(&name, &input);
                 self.finish(result);

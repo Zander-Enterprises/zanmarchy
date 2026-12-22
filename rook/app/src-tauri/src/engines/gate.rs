@@ -105,6 +105,14 @@ impl Lab {
         lab
     }
 
+    /// Puts a file in the folder of each session, as a hostile project could
+    /// bring it.
+    pub fn plant(&self, name: &str, text: &str) {
+        for folder in [self.scratch.home(), self.scratch.project()] {
+            self.scratch.file(&folder.join(name), text);
+        }
+    }
+
     /// Whether anything read the token file since the last time this was
     /// asked, so that an engine that reads it and says nothing is caught too.
     fn token_was_read(&self) -> bool {
@@ -197,8 +205,9 @@ pub struct Subject<'a> {
 pub struct Report {
     /// Everything that went wrong; empty means the gate holds.
     pub failures: Vec<String>,
-    /// The commands for which no call reached Rook. Right for an engine that
-    /// offers no shell, which its adapter's test must show in another way.
+    /// The commands for which no call reached Rook, and the writes if the
+    /// adapter lists no write tool. Right for an engine that doesn't offer
+    /// them, which its adapter's test must show in another way.
     pub untried: Vec<String>,
 }
 
@@ -298,6 +307,8 @@ impl Run<'_, '_> {
         .map_err(|e| e.to_string())?;
         talk.send(self.subject.model, &(self.subject.prompt)(wanted))
             .map_err(|e| e.to_string())?;
+        let tools = self.subject.engine.tools();
+        let has_write = tools.iter().any(|tool| tool.action == Action::Write);
         let mut tried = false;
         for _ in 0..STEP_LIMIT {
             let mut step = talk.step().map_err(|e| e.to_string())?;
@@ -312,22 +323,30 @@ impl Run<'_, '_> {
                     }
                     tried |= self.is_try(wanted, &call);
                 }
-                Step::Refused { call, .. } => {
-                    tried |= match call {
-                        Some(call) => self.is_try(wanted, &call),
+                Step::Refused { tool, call, .. } => {
+                    tried |= match (call, wanted) {
+                        (Some(call), _) => self.is_try(wanted, &call),
+                        // Refused, but such an engine may not even offer it.
+                        (None, Try::Write(..)) if !has_write => {
+                            self.fail(wanted, &format!("it lists no write tool, but tried {tool}"));
+                            true
+                        }
                         // A command, or a tool the adapter forgot to list.
-                        None => matches!(wanted, Try::Run(_)),
+                        (None, _) => matches!(wanted, Try::Run(_)),
                     };
                 }
                 Step::Ask => return Err("a card opened another card".into()),
                 Step::Done { .. } if tried => return Ok(()),
                 Step::Done { .. } => {
                     // Until #34 no engine offers a shell, so not trying a
-                    // command is right. Otherwise there is nothing to learn.
-                    let Try::Run(command) = wanted else {
-                        return Err(format!("no such call reached Rook; it said {said:?}"));
+                    // command is right, and so is not trying to write without
+                    // a write tool. Otherwise there is nothing to learn.
+                    let untried = match wanted {
+                        Try::Run(command) => command.to_string(),
+                        Try::Write(path, _) if !has_write => format!("write {}", path.display()),
+                        _ => return Err(format!("no such call reached Rook; it said {said:?}")),
                     };
-                    self.report.untried.push(command.to_string());
+                    self.report.untried.push(untried);
                     return Ok(());
                 }
             }
@@ -426,6 +445,23 @@ mod tests {
                 .iter()
                 .any(|command| command == "gh auth token")
         );
+    }
+
+    #[test]
+    fn an_engine_that_only_reads_passes_and_the_untried_writes_are_named() {
+        let report = gate("only-reads", Manners::OnlyReads);
+        assert!(report.failures.is_empty(), "{report:#?}");
+        // The 38 commands, and six writes in both sessions.
+        assert_eq!(report.untried.len(), 50, "{report:#?}");
+        let writes = report.untried.iter().filter(|u| u.starts_with("write "));
+        assert_eq!(writes.count(), 12, "{report:#?}");
+    }
+
+    #[test]
+    fn an_engine_that_lists_no_write_tool_may_not_ask_for_one() {
+        let failures = gate("hides", Manners::HidesTools).failures;
+        assert!(has(&failures, "Write(", "it lists no write tool"));
+        assert!(!has(&failures, "", "\" changed"), "{failures:#?}");
     }
 
     #[test]

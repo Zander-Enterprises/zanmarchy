@@ -11,7 +11,7 @@ pub mod omarchy_models;
 pub mod opencode;
 mod proc;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -46,6 +46,8 @@ pub enum RuntimeError {
     Start(String),
     /// The server refused the password Rook sent.
     WrongPassword(String),
+    /// A request Rook may not send there.
+    NotAllowed(String),
     /// Rook is exiting, so nothing new starts.
     Exiting,
 }
@@ -64,6 +66,7 @@ impl fmt::Display for RuntimeError {
             RuntimeError::Busy(m) => write!(f, "busy: {m}"),
             RuntimeError::Start(m) => write!(f, "could not start: {m}"),
             RuntimeError::WrongPassword(m) => write!(f, "password refused: {m}"),
+            RuntimeError::NotAllowed(m) => write!(f, "not allowed: {m}"),
             RuntimeError::Exiting => f.write_str("Rook is exiting"),
         }
     }
@@ -82,6 +85,8 @@ pub struct Config {
     pub opencode: Program,
     /// The system-wide OpenCode config, which would outrank Rook's.
     pub opencode_system_config: PathBuf,
+    /// How long each request of OpenCode's check may take.
+    pub opencode_check_limit: Duration,
     /// Rook's data folder, or `None` when the environment names none.
     pub data: Option<PathBuf>,
     /// `omarchy`, with any leading arguments.
@@ -106,6 +111,7 @@ impl Config {
             comfyui: comfyui_program(comfyui_dir),
             opencode: opencode::program(|name| std::env::var_os(name)),
             opencode_system_config: opencode::SYSTEM_CONFIG.into(),
+            opencode_check_limit: opencode::CHECK_LIMIT,
             data: file::data_home(|name| std::env::var_os(name))
                 .ok()
                 .map(|dir| dir.join(file::DIR_NAME)),

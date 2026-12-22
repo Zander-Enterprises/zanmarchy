@@ -6,22 +6,27 @@ use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 
 use super::*;
 use crate::runtime::Config;
 use crate::runtime::locality::Endpoint;
 use crate::runtime::testing::{self, free_port, is_gone, wait_gone};
 
-const CHAT: &str = "qwen3.5:4b-q4_K_M";
+mod sessions;
+
+pub(crate) const CHAT: &str = "qwen3.5:4b-q4_K_M";
 const OTHER: &str = "qwen3.5:9b-q4_K_M";
-const CLOUD: &str = "tiny:latest";
-const CONTEXT: u32 = 16_384;
+pub(crate) const CLOUD: &str = "tiny:latest";
+pub(crate) const CONTEXT: u32 = 16_384;
+/// How long the "late" stand-in takes for one answer.
+const LATE: Duration = Duration::from_secs(3);
 
 /// A runtime whose OpenCode is the stand-in, in a data folder of its own.
 /// Dropping the runtime stops the stand-in; the files go with the wall's
 /// `/tmp`.
-struct Bench {
-    runtime: Runtime,
+pub(crate) struct Bench {
+    pub(crate) runtime: Arc<Runtime>,
     data: PathBuf,
     /// Where the stand-in writes one line for each launch.
     launches: PathBuf,
@@ -33,7 +38,7 @@ impl Bench {
         Bench::with(fault, |_| {})
     }
 
-    fn with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
+    pub(crate) fn with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
         let local = json!({"show": {"details": {"format": "gguf"}}});
         let cloud = json!({
             "show": {"details": {"format": "gguf"}, "remote_host": "https://ollama.com:443"},
@@ -69,17 +74,28 @@ impl Bench {
         ]);
         change(&mut config);
         Bench {
-            runtime: Runtime::new(config),
+            runtime: Arc::new(Runtime::new(config)),
             data,
             launches,
         }
     }
 
     /// The arguments and environment of each launch so far.
-    fn launches(&self) -> Vec<Value> {
+    pub(crate) fn launches(&self) -> Vec<Value> {
         let text = std::fs::read_to_string(&self.launches).unwrap_or_default();
         text.lines()
             .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The bodies POSTed so far to a path that ends in `end`.
+    pub(crate) fn posted(&self, end: &str) -> Vec<Value> {
+        let log = self.launches.with_extension("posted");
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(path, _)| path.ends_with(end))
+            .map(|(_, body)| serde_json::from_str(body).unwrap())
             .collect()
     }
 
@@ -88,8 +104,14 @@ impl Bench {
         answer.err().expect("OpenCode should be refused")
     }
 
-    fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         self.runtime.children.is_running(Name::OpenCode)
+    }
+
+    /// Waits until the stand-in has ended by itself. Its connections close
+    /// just before that.
+    pub(crate) fn has_crashed(&self) -> bool {
+        wait_gone(self.runtime.children.pid(Name::OpenCode).unwrap())
     }
 }
 
@@ -125,7 +147,7 @@ fn fake_opencode() {
     let mut log = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(launches)
+        .open(&launches)
         .unwrap();
     writeln!(log, "{}", json!({ "args": args, "env": env })).unwrap();
 
@@ -138,16 +160,29 @@ fn fake_opencode() {
     let login = Client::new(free_port(), &password).authorization;
     let mut booting = fault == "slow";
     let mut provider_lists = 0;
+    let mut sessions = sessions::Sessions::new(&fault, &config);
+    let mut posted = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(&launches).with_extension("posted"))
+        .unwrap();
     for stream in TcpListener::bind(addr).unwrap().incoming().flatten() {
-        let Some((path, authorization)) = read_request(&stream) else {
+        let Some(request) = read_request(&stream) else {
             continue;
         };
-        if authorization.as_deref() != Some(login.as_str()) {
+        let Request { method, path, .. } = &request;
+        if request.authorization.as_deref() != Some(login.as_str()) {
             reply(stream, 401, &json!({"error": "unauthorized"}));
             continue;
         }
+        if method == "POST" {
+            writeln!(posted, "{path} {}", request.body).unwrap();
+        }
         if path == "/api/provider" {
             provider_lists += 1;
+            if fault == "late" && provider_lists == 2 {
+                std::thread::sleep(LATE);
+            }
         }
         // What is wrong only in one of the provider lists it sends.
         let fault = match (fault.as_str(), provider_lists) {
@@ -163,22 +198,46 @@ fn fake_opencode() {
             }
             path => match offer(path, &config, fault) {
                 Some(body) => reply(stream, 200, &body),
-                None => reply(stream, 404, &json!({"error": "not found"})),
+                None => {
+                    let (status, body) = sessions.answer(method, path, &request.body);
+                    reply(stream, status, &body);
+                }
             },
         }
     }
 }
 
-/// The path and `Authorization` header, or nothing for a connection that only
-/// tried the port.
-fn read_request(stream: &TcpStream) -> Option<(String, Option<String>)> {
-    let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
-    let path = lines.next()?.split(' ').nth(1)?.to_string();
-    let authorization = lines
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| Some(line.strip_prefix("Authorization: ")?.to_string()))
-        .last();
-    Some((path, authorization))
+struct Request {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: Value,
+}
+
+/// One request, or nothing for a connection that only tried the port.
+fn read_request(stream: &TcpStream) -> Option<Request> {
+    let mut reader = BufReader::new(stream);
+    let mut lines = reader.by_ref().lines().map_while(Result::ok);
+    let first = lines.next()?;
+    let mut words = first.split(' ').map(str::to_string);
+    let (method, path) = (words.next()?, words.next()?);
+    let (mut authorization, mut length) = (None, 0);
+    for line in lines.take_while(|line| !line.is_empty()) {
+        if let Some(login) = line.strip_prefix("Authorization: ") {
+            authorization = Some(login.to_string());
+        }
+        if let Some(bytes) = line.strip_prefix("Content-Length: ") {
+            length = bytes.parse().ok()?;
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some(Request {
+        method,
+        path,
+        authorization,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    })
 }
 
 fn reply(mut stream: TcpStream, status: u16, body: &Value) {
@@ -285,7 +344,12 @@ fn a_launch_reads_nothing_an_earlier_one_left() {
     let second = &bench.launches()[1];
     let config = folder(second, "XDG_CONFIG_HOME").join("opencode");
     assert_eq!(names_in(&config), [CONFIG_FILE]);
-    for name in ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+    for name in [
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "TMPDIR",
+    ] {
         assert!(names_in(&folder(second, name)).is_empty(), "{name}");
     }
 
@@ -364,6 +428,7 @@ fn opencode_gets_nothing_else_of_rooks_environment() {
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
         "XDG_CACHE_HOME",
+        "TMPDIR",
     ] {
         let dir = env[name].as_str().unwrap();
         assert!(Path::new(dir).starts_with(&own), "{name} is {dir}");
@@ -374,20 +439,188 @@ fn opencode_gets_nothing_else_of_rooks_environment() {
 }
 
 #[test]
+fn git_starts_no_program_of_a_hostile_folder_under_these_switches() {
+    crate::test_wall::require();
+    let folder = testing::temp_file("hostile");
+    let marker = testing::temp_file("lazy-fetch");
+    fs::create_dir(&folder).unwrap();
+    let git = |switches: &[&str], words: &[&str]| {
+        let env = switches.iter().map(|name| (name, "1"));
+        std::process::Command::new("git")
+            .args(words)
+            .current_dir(&folder)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &folder)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(env)
+            .output()
+            .unwrap()
+    };
+    assert!(git(&[], &["init", "--quiet"]).status.success());
+    // A partial clone: the commit of its branch is missing, and its remote is
+    // a program.
+    let config = format!(
+        "[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\tpartialClone = origin\n\
+         [protocol \"ext\"]\n\tallow = always\n\
+         [remote \"origin\"]\n\tpromisor = true\n\turl = ext::touch {}\n",
+        marker.display()
+    );
+    fs::write(folder.join(".git/config"), config).unwrap();
+    fs::write(folder.join(".git/HEAD"), format!("{}\n", "1".repeat(40))).unwrap();
+
+    // As OpenCode runs it when a session begins.
+    let look = ["rev-list", "--max-parents=0", "HEAD"];
+    git(&SWITCHES, &look);
+    assert!(!marker.exists(), "git started the folder's program");
+    // The folder is really hostile.
+    git(&[], &look);
+    assert!(
+        marker.exists(),
+        "this git fetches nothing, so nothing is shown"
+    );
+}
+
+#[test]
 fn a_crashed_opencode_is_started_again_with_a_new_password() {
     crate::test_wall::require();
     let bench = Bench::new("");
     let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
     let pid = bench.runtime.children.pid(Name::OpenCode).unwrap();
-    assert!(opencode.call("GET", "/crash", None, CHECK_LIMIT).is_err());
+    let launch = opencode.launch().clone();
+    let children = &bench.runtime.children;
+    let crash = launch
+        .client
+        .call(children, "GET", "/crash", None, CHECK_LIMIT);
+    assert!(crash.is_err());
     assert!(wait_gone(pid));
     drop(opencode);
 
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    // A conversation that began in it can't go on, and starts nothing.
+    let gone = |launch: &Launch| {
+        let again = bench.runtime.opencode_again(launch).err();
+        matches!(again, Some(RuntimeError::NotRunning(m)) if m.contains("start a new conversation"))
+    };
+    assert!(gone(&launch));
+    assert_eq!(bench.launches().len(), 1);
+
+    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let second = opencode.launch().clone();
+    drop(opencode);
     let launches = bench.launches();
     assert_eq!(launches.len(), 2);
     let password = |launch: &Value| launch["env"]["OPENCODE_PASSWORD"].clone();
     assert_ne!(password(&launches[0]), password(&launches[1]));
+    // Nor in the new one, which knows none of its sessions.
+    assert!(gone(&launch));
+    assert!(bench.is_running());
+    assert!(!gone(&second));
+}
+
+#[test]
+fn a_conversation_goes_on_only_in_an_opencode_that_still_passes() {
+    crate::test_wall::require();
+    // Its second provider list is empty.
+    let bench = Bench::new("empties");
+    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let launch = opencode.launch().clone();
+    drop(opencode);
+    let error = bench.runtime.opencode_again(&launch).err().unwrap();
+    assert!(matches!(error, RuntimeError::NotReady(_)), "{error:?}");
+    assert!(!bench.is_running());
+}
+
+#[test]
+fn an_opencode_that_only_answers_late_runs_on() {
+    crate::test_wall::require();
+    // Its second provider list takes longer than Rook waits, but is over
+    // before the wait after that is.
+    let bench = Bench::with("late", |config| {
+        config.opencode_check_limit = LATE - Duration::from_secs(1);
+    });
+    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let launch = opencode.launch().clone();
+    drop(opencode);
+    let error = bench.runtime.opencode_again(&launch).err().unwrap();
+    assert!(matches!(error, RuntimeError::TimedOut(_)), "{error:?}");
+    assert!(bench.is_running());
+    assert!(bench.runtime.opencode_again(&launch).is_ok());
+}
+
+#[test]
+fn a_system_wide_config_ends_a_running_conversation() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let launch = opencode.launch().clone();
+    drop(opencode);
+    fs::write(bench.data.join("no-system-config"), "").unwrap();
+    let error = bench.runtime.opencode_again(&launch).err().unwrap();
+    assert!(
+        matches!(&error, RuntimeError::Start(m) if m.contains("outrank")),
+        "{error:?}"
+    );
+    assert!(!bench.is_running());
+}
+
+#[test]
+fn rook_sends_opencode_nothing_but_the_requests_on_its_list() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    for (method, path) in [
+        // These run commands without the shell tool.
+        ("POST", "/api/shell"),
+        ("POST", "/api/pty"),
+        ("POST", "/api/vcs/init"),
+        ("POST", "/api/session/ses_1/shell"),
+        ("POST", "/api/session/ses_1/command"),
+        ("PUT", "/api/experimental/mcp/x"),
+        // These loosen what OpenCode may do.
+        ("PATCH", "/api/experimental/config"),
+        ("POST", "/api/session/ses_1/permission"),
+        ("GET", "/api/permission/saved"),
+        // Another method, more, less, or an ID that spells another path.
+        ("DELETE", "/api/session/ses_1"),
+        ("GET", "/api/session/ses_1/prompt"),
+        ("POST", "/api/session/ses_1/prompt/"),
+        ("POST", "/api/session/ses_1/prompt?x=1"),
+        ("GET", "/api/session/ses_"),
+        ("GET", "/api/session/ses_../active"),
+        ("GET", "/api/session/ses_1%2Fshell"),
+        ("GET", "/api/session/ses_1?x"),
+        ("GET", "/api/session/ses_1 HTTP/1.1\r\nX: y"),
+        ("GET", "/api/session/ses_1/message"),
+        ("GET", "/crash"),
+        ("GET", ""),
+    ] {
+        let answer = opencode.call(method, path, None, CHECK_LIMIT);
+        assert!(
+            matches!(answer, Err(RuntimeError::NotAllowed(_))),
+            "{method} {path}: {answer:?}"
+        );
+    }
+    let launch = opencode.launch().clone();
+    let other = bench.runtime.interrupt_opencode(&launch, "x/../..");
+    assert!(matches!(other, Err(RuntimeError::NotAllowed(_))));
+    assert!(bench.posted("").is_empty());
+    assert!(
+        opencode
+            .call("GET", "/api/session/active", None, CHECK_LIMIT)
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_approval_can_be_answered_and_its_session_read() {
+    for (method, path) in [
+        ("POST", "/api/session"),
+        ("GET", "/api/session/ses_0aZ"),
+        ("POST", "/api/session/ses_0aZ/permission/per_0aZ/reply"),
+        ("GET", "/api/session/ses_0aZ/message?order=desc&limit=200"),
+    ] {
+        assert!(is_route(method, path), "{method} {path}");
+    }
 }
 
 #[test]
@@ -511,6 +744,20 @@ fn a_system_wide_config_keeps_opencode_from_starting() {
 }
 
 #[test]
+fn a_data_folder_in_a_mercurial_repository_keeps_opencode_from_starting() {
+    crate::test_wall::require();
+    let above = testing::temp_file("mercurial");
+    fs::create_dir_all(above.join(".hg")).unwrap();
+    let bench = Bench::with("", |config| config.data = Some(above.join("data")));
+    let error = bench.error(CHAT);
+    assert!(
+        matches!(&error, RuntimeError::NotAllowed(m) if m.contains("Mercurial")),
+        "{error:?}"
+    );
+    assert!(bench.launches().is_empty());
+}
+
+#[test]
 fn a_server_rook_did_not_start_is_not_used() {
     crate::test_wall::require();
     let theirs = testing::serve(|_, _, _| (200, Value::Null));
@@ -569,23 +816,28 @@ fn the_config_allows_one_provider_and_no_tool_without_asking() {
     assert_eq!(of("experimental.server.pair"), [(&all, &deny)]);
     assert_eq!(of("experimental.permission.save"), [(&all, &deny)]);
     assert_eq!(of("tool.use"), [(&json!("shell:*"), &deny)]);
+    let nothing = json!({"action": "*", "resource": "*", "effect": "deny"});
+    let ask = |action: &str| json!({"action": action, "resource": "*", "effect": "ask"});
     assert_eq!(
         config["permissions"],
+        json!([nothing, ask("read"), ask("external_directory")])
+    );
+    for agent in ["title", "summary"] {
+        let permissions = &config["agents"][agent]["permissions"];
+        assert_eq!(*permissions, json!([nothing]), "{agent}");
+    }
+    assert_eq!(
+        config["plugins"],
         json!([
-            {"action": "*", "resource": "*", "effect": "ask"},
-            {"action": "shell", "resource": "*", "effect": "deny"},
+            "-opencode.tool.*",
+            "opencode.tool.read",
+            "-opencode.tools",
+            "-opencode.tools.*",
+            "-opencode.config.instruction",
         ])
     );
-    let denied = |action: &str| json!({"action": action, "resource": "*", "effect": "deny"});
-    let helper = json!([denied("question"), denied("subagent")]);
-    let nothing = json!([denied("*")]);
-    for (agent, permissions) in [
-        ("general", &helper),
-        ("explore", &helper),
-        ("title", &nothing),
-        ("summary", &nothing),
-    ] {
-        assert_eq!(&config["agents"][agent]["permissions"], permissions);
+    for program in ["snapshots", "formatter", "lsp"] {
+        assert_eq!(config[program], false, "{program}");
     }
 
     assert_eq!(config["share"], "disabled");

@@ -71,14 +71,15 @@ where
         body => format!("{method} {path} {body}"),
     });
     let (status, reply) = handler(&method, &path, &body);
-    // Null stands for an empty body.
-    let reply = match reply {
-        Value::Null => String::new(),
-        reply => reply.to_string(),
+    // Null stands for an empty body, and a text for a stream of events.
+    let (kind, reply) = match reply {
+        Value::Null => ("application/json", String::new()),
+        Value::String(events) => ("text/event-stream", events),
+        reply => ("application/json", reply.to_string()),
     };
     // Chunked, as Go's server sends a larger answer, so both ways are read.
     let response = format!(
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\
+        "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nTransfer-Encoding: chunked\r\n\
          Connection: close\r\n\r\n{}0\r\n\r\n",
         chunk(&reply)
     );

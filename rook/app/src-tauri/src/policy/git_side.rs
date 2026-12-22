@@ -16,14 +16,18 @@ use super::secrets::{Places, holds_name};
 
 /// Names that belong to Git wherever they are. `.husky` and `.githooks` are
 /// the usual hooks folders inside a project; husky's scripts lie beside the
-/// folder its `core.hooksPath` names.
-const GIT_NAMES: [&str; 6] = [
+/// folder its `core.hooksPath` names. The last three are Mercurial's, whose
+/// settings can start a program as well.
+const GIT_NAMES: [&str; 9] = [
     ".git",
     ".gitconfig",
     ".gitmodules",
     ".config/git",
     ".husky",
     ".githooks",
+    ".hg",
+    ".hgrc",
+    ".config/hg",
 ];
 
 /// The most settings files Rook reads for one tool call.
@@ -79,8 +83,8 @@ impl GitSide {
         let head = path.file_name().is_some_and(|name| fold(name) == "head");
         if listed || head || path.ancestors().any(is_git_dir) {
             return Err(Refusal::new(format!(
-                "{path:?} belongs to Git (a Git directory, a hooks folder or a Git config \
-                 file), which engines may not write"
+                "{path:?} belongs to Git or Mercurial (a repository's own folder, a hooks \
+                 folder or a config file), which engines may not write"
             )));
         }
         Ok(())

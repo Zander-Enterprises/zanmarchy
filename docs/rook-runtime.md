@@ -108,8 +108,12 @@ loaded while Rook is closed.
 ## OpenCode
 
 `Runtime::opencode(model, context)` in `runtime/opencode.rs` is the only way to
-start or reach OpenCode. It returns a handle that holds the `Turn`, so take a
-new one for each request and drop it when the request is done.
+start OpenCode. It returns a handle that holds the `Turn`, so take a new one for
+each request and drop it when the request is done. `opencode_again` gives a
+later handle to the same start, after the same checks. It never starts OpenCode:
+if that start has ended, so have its sessions. `interrupt_opencode` ends what a
+session does without waiting for the turn. What this section says about OpenCode
+itself was read in the source of 2.5.1 and 2.6.6, not tried.
 
 A private prompt must only reach a model on this PC. In this order:
 
@@ -118,7 +122,7 @@ A private prompt must only reach a model on this PC. In this order:
 2. If `/etc/opencode` exists, Rook refuses: OpenCode puts that config above
    every other, and has no switch to ignore it.
 3. OpenCode starts with a clean environment: `PATH`, `HOME`, the user, shell,
-   language, time zone and `TMPDIR`, and what Rook adds. No provider key, proxy
+   language and time zone, and what Rook adds. No provider key, proxy
    or OpenCode setting of the owner's gets through. A project's OpenCode config
    is switched off, since it could point the provider at another address.
 4. Each start gets new, empty folders (see "Folders" below), so OpenCode doesn't
@@ -134,12 +138,15 @@ A private prompt must only reach a model on this PC. In this order:
    its version, providers and models. Anything but a known version, that one
    provider at that address and that one model stops OpenCode at once and is an
    error. Only a server Rook just started is asked again, for up to 30 seconds,
-   while it gives no answer, answers 503 or lists nothing.
+   while it gives no answer, answers 503 or lists nothing. If `opencode_again`
+   gets no answer in time, that is an error too, but OpenCode runs on: it may
+   just be busy, and stopping it would end every conversation in it.
 
 A request must also name `model()`, or OpenCode picks a model by itself. For
-another model or context length, OpenCode is started again. `context` only tells
-OpenCode how much fits. It doesn't change Ollama, so it must match the length
-Ollama itself uses (`OLLAMA_CONTEXT_LENGTH`, #8).
+another model or context length, OpenCode is started again, which ends the
+conversations in the old one. `context` only tells OpenCode how much fits. It
+doesn't change Ollama, so it must match the length Ollama itself uses
+(`OLLAMA_CONTEXT_LENGTH`, #8).
 
 - **Password.** Each start gets a new one, 256 random bits, through the
   environment: any user can read a command line, only the owner a process's
@@ -147,35 +154,69 @@ Ollama itself uses (`OLLAMA_CONTEXT_LENGTH`, #8).
   connection open, Rook checks in `/proc` that the socket listening on the port
   belongs to the process it started. If not, it sends nothing. An OpenCode whose
   command only starts another process that listens would be refused too.
-- **Folders.** Config, data, state, cache and working folder are in
+- **Requests.** An adapter can send only the nine in `ROUTES`: start and read a
+  session, prompt, interrupt, list what runs, read messages and permission
+  requests, and answer one. An ID in a path may hold only letters and digits.
+  This matters because OpenCode's API can do far more than its tools. These run
+  commands around the denied shell tool: `/api/shell`, a session's `shell` and
+  `command`, `/api/pty` and the experimental terminals, MCP servers, automations,
+  `/api/vcs/init`, worktrees and a project's start commands. Others write files,
+  change the config or save approvals. A prompt that names files makes the server
+  read them without asking, so the adapter sends only text.
+- **Folders.** Config, data, state, cache, temporary and working folder are in
   `$XDG_DATA_HOME/rook/opencode/<random name>/`, which only the owner can open.
   OpenCode would load an `opencode.jsonc`, plugins, agents, skills or an
   `AGENTS.md` from its config folder, and its database in the data folder holds
   saved approvals and logins. So nothing in these folders is used twice.
-  OpenCode also makes a folder `opencode` in `$TMPDIR` or `/tmp`, which every
-  start shares; what it reads from there wasn't checked. The config folder is
-  read-only, because OpenCode also loads changes while it runs; a program with
+  OpenCode also makes a folder `opencode` in `$TMPDIR` or `/tmp`, through a link
+  if one is planted there. Both versions use it for generated images, updates and
+  as the temporary folder the model is told of, and read no config or code from
+  it. Whether the program unpacks parts of itself into
+  `$TMPDIR` is unknown. So each start gets a `$TMPDIR` of its own. The config
+  folder is read-only, because OpenCode also loads changes while it runs; a program with
   the owner's rights can still lift that. When OpenCode has ended, Rook removes
   the config and the folders it made there if they are empty. If Rook exits
   while OpenCode is still being stopped, it leaves them. What OpenCode
   wrote stays, sessions included, and no later start reads it. Rook never
   deletes a folder with contents, so these add up until the owner removes them.
-  That is accepted for now, because nothing sends prompts yet. Before #50 sends
-  the first one, it must settle how these folders are cleaned up and which
-  sessions carry over to a new start; it must bring over nothing but sessions.
-- **Permissions.** The rule for all tools and agents is "ask", with these
-  exceptions:
-  - the shell tool is denied, by a permission and by a policy, which nothing
-    later can lift;
-  - web search and skills are denied by a policy;
-  - the title and summary agents may use no tool;
-  - the general and explore agents may not ask the owner questions or start
-    other agents.
+  That is accepted for now, because the window sends no prompts yet. Before #50
+  does, it must settle how these folders are cleaned up and which sessions carry
+  over to a new start; it must bring over nothing but sessions.
+- **Permissions.** Every tool is denied except the one the adapter lists, which
+  asks. A path outside the session's folder and the Git worktree around it asks
+  as `external_directory` too.
+  - The other built-in tools are also removed as plugins, which takes out one
+    that changes a call's input after OpenCode recorded it. OpenCode's own tools
+    (`opencode.tools`, which can remove a worktree) have a name of their own, so
+    the config names them too.
+  - The shell tool is also denied by a policy, which nothing later can lift. Web
+    search and skills are denied by a policy too.
+  - The title and summary agents may use no tool.
 
-  The plan agent, which by default can't edit, asks instead. "Ask" covers only
-  what OpenCode puts to its permission check. An approval counts once: "allow
-  always" is switched off and saved approvals are ignored. Passing the questions
-  on as Rook approvals is the adapter's job (see the end of this section).
+  An approval counts once: "allow always" is switched off and saved approvals are
+  ignored. Which tool is listed, and how a question gets its answer, is in
+  [rook-engines.md](rook-engines.md).
+- **Programs OpenCode starts by itself.** Formatters, language servers and
+  snapshots are switched off. A snapshot would run `git add`, `write-tree`,
+  `diff` and `pack` over the session's folder, into a Git directory in OpenCode's
+  data folder. What stays, since no setting stops it, is a look at the project:
+  `git rev-parse`, `git remote`, `git remote get-url origin`, `git for-each-ref`,
+  `git config init.defaultBranch`, `git rev-list --max-parents=0 HEAD`,
+  `git symbolic-ref` and, in a linked worktree, `git worktree list`. None writes
+  in the repository. In a partial clone `rev-list` could fetch a missing commit,
+  through a program that the folder's own Git config names. Rook sets
+  `GIT_NO_LAZY_FETCH=1`, which forbids that. In a Mercurial repository OpenCode
+  would run `hg`, whose settings there can start any program. Rook's own check
+  makes OpenCode look at its working folder first, so Rook doesn't start it if
+  Rook's data folder lies in such a repository. The adapter refuses a session in
+  one (rook-engines.md). Only features Rook's config leaves out use `git clone`,
+  `fetch`, `checkout -B` and `reset --hard` (`references` and plugins from Git),
+  and only API requests Rook can't send use `git init` and add or remove
+  worktrees.
+- **Instructions.** OpenCode's switch for a project's config doesn't cover
+  `AGENTS.md`, so the plugin that loads the project's and the owner's at the start
+  is removed. After a `read`, OpenCode still looks for one near the file; see
+  rook-engines.md.
 - **Version.** Rook holds the pin, not the package: it accepts only the versions
   in `KNOWN_VERSIONS`, 2.5.1 and 2.6.6. The app manifest installs the rolling
   package, so after an OpenCode update Rook refuses to use it until someone has
@@ -190,12 +231,16 @@ To add an OpenCode version:
    environment variables, the login check, `/api/info`, `/api/provider` and
    `/api/model`, where config is read from and which file wins, policies,
    permissions and the shipped agents, and how a session and its title pick a
-   model.
+   model. For the adapter: the plugin IDs, the `read` tool with its fields and
+   what it asks, what a "reject" ends, the requests in `ROUTES` and their answers,
+   what runs `git` or `hg` and how the project's folder is found, and where
+   `AGENTS.md` is read.
 2. If a step above no longer holds, change Rook first.
 3. Add the version to `KNOWN_VERSIONS` in `runtime/opencode.rs`, the only list,
    and to the "Version" point above.
-4. Run `rook/verify`. Its stand-in can't show how the real program behaves, so
-   write down what was checked against the real one.
+4. Run `rook/verify`, and the token gate with the real program (see "The token
+   gate" in [rook-engines.md](rook-engines.md)). The stand-in in `rook/verify`
+   can't show how the real one behaves.
 
 **Why the shell tool is denied.** OpenCode gives its commands its own
 environment, password included. A command the owner allows could use it to
@@ -207,18 +252,10 @@ in `/proc/<pid>/environ`. That is reasoned, not tested. Commands would also see
 the changed `XDG_*` folders, so `git`, for example, would miss a config in
 `~/.config/git`.
 
-Rook's deny list and the token gate exist (#24, see
-[rook-engines.md](rook-engines.md)). Not built yet: the OpenCode adapter and its
-run through that gate (#35), the measured context length (#8), and prompts,
-streaming, stop and retry (#50).
-
-To meet the rules in `rook-engines.md`, the adapter must still, among other
-things:
-
-- **Turn off every tool it doesn't list.** Today the config's rule for `"*"` is
-  "ask", so a tool that nobody listed asks instead of being off.
-- **Give each session its real folder.** The server starts in `work`, inside
-  Rook's data folder, and the deny list refuses that as a session's folder.
+The adapter in `engines/opencode.rs` is described in
+[rook-engines.md](rook-engines.md), which also says what must pass before
+OpenCode may be used. Not built yet: the measured context length (#8), and
+streaming and retry for the chat screen (#50).
 
 ## omarchy-models
 
@@ -337,6 +374,17 @@ permissions, that a tool set to "ask" waits for an answer, that it runs with a
 read-only config folder, that its own process holds the port, that its first
 non-empty lists are already Rook's, that titles and summaries use the same
 model, and that it makes no other connection.
+
+The same goes for what the adapter relies on: that the removed plugins stay out,
+that denied tools aren't offered to the model, the shape of sessions, messages
+and permission requests, and what OpenCode does with `git`, `AGENTS.md` and its
+temporary folder.
+
+Since 2026-12-22 the tests also cover the list of allowed requests, a later
+handle to the same start, also when it answers late or a system-wide config
+appeared, a data folder in a Mercurial repository, the config's plugins and
+switches, and `GIT_NO_LAZY_FETCH` with the real `git` in a hostile folder. Each
+of these checks was broken on purpose, and a test failed.
 
 The judge in the review of #182 also confirmed three claims from 2.5.1's source:
 those on saved approvals, remote config and plugin sources. No real OpenCode ran

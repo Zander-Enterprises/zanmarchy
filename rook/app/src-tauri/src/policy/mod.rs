@@ -18,6 +18,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use call::{Action, Call, Field, Tool};
+pub(crate) use paths::plain;
 
 use git_side::GitSide;
 use paths::{Budget, Found, Id, Lost, Node};

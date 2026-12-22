@@ -65,7 +65,8 @@ backup of a home folder is covered too.
 - The Git side, since Git runs programs named there: a Git directory, hooks
   folders and Git config files, wherever the settings of the session's or the
   file's repository put them, and in any folder a file named `HEAD`,
-  `.gitmodules`, `.husky` and `.githooks`.
+  `.gitmodules`, `.husky` and `.githooks`. Mercurial's `.hg`, `.hgrc`
+  and `.config/hg` count too, in any folder.
 - An engine's settings, skills, commands and agents in any folder, since they can
   name programs to run and loosen its permissions: `opencode.json`,
   `opencode.jsonc`, `.opencode`, `.mcp.json`, and all of `.claude`, `.agents` and
@@ -154,6 +155,68 @@ loads a project's `opencode.json`, `.opencode/`, `.claude/`, `.agents/`,
 before it asks Rook anything. Each adapter must have its engine ignore all of
 these, or refuse the session.
 
+## OpenCode
+
+`engines/opencode.rs` drives a local model through OpenCode's server, which
+[rook-runtime.md](rook-runtime.md) describes: how it is started and checked, its
+config, and what it runs by itself. What this section says about OpenCode was
+read in the source of 2.5.1 and 2.6.6, not tried.
+
+**OpenCode may not be used before its real token gate has passed** (see "The
+token gate" below). It hasn't run yet.
+
+- **Tools.** Only `read`, which also lists a folder. `write`, `edit` and `patch`
+  read the old file before they ask, private files and links included, so they
+  wait for the sandbox (#34). `glob` and `grep` are left out because they run
+  `ripgrep`, and may download it.
+- **Folder.** Each session is started in its own folder, and the server's answer
+  is compared with it. OpenCode itself starts in a folder that no session may use.
+- **Mercurial.** In a Mercurial repository OpenCode runs `hg log` when a session
+  begins. `hg` obeys the folder's own `.hg/hgrc`, which can start any program. So
+  the adapter refuses the session. It looks where OpenCode does: from the folder
+  upward to the first one that holds a `.git` or a `.hg`. OpenCode takes the
+  `.git` if both are there; the adapter still refuses. It looks again before each
+  request.
+- **Questions.** The adapter asks the server every 0.1 seconds what waits, so it
+  can't miss an event. Each question is matched with its tool call, and Rook
+  judges the call's whole input. The adapter itself refuses a question without a
+  running call, one whose call can't be told apart from another, and one about
+  another file than the call names, as when OpenCode finds a file with a similar
+  name. The model is told, and the owner sees a refused step. A path outside the
+  folder is asked about twice, so it gets two cards. But if the folder lies in a
+  Git worktree, OpenCode counts all of that as inside: `../x` there gets one card.
+- **Answers.** Each question gets one answer: "once" or "reject", never "always".
+  A question that comes back after its answer ends the request.
+- **Several calls at once.** OpenCode runs the calls of one message side by side,
+  and each gets its own card. A "reject" also refuses the others of that message
+  that wait. The owner sees a refused step for each.
+- **Failures.** A crash, a restart, a wrong password, another model, or an answer
+  Rook doesn't expect ends the request, with "no" for a call that waits.
+- **Another model ends the other conversations.** OpenCode is started for one
+  model and context length. Using another starts it again, and the new server
+  doesn't know the old conversations. They say so when they are used next, and a
+  new one must be started.
+- **Stop.** A stop and a "yes" can't cross: one of them comes first. If another
+  conversation holds the turn, a waiting step notices the stop only when it gets
+  the turn, until #50. OpenCode itself is told at once. Dropping a conversation
+  can take as long as a stop (see `Stopper` in `engines/mod.rs`), so both belong
+  off the main thread.
+
+What stays open:
+
+- **`AGENTS.md` near a file.** After an approved `read` below the session's
+  folder, OpenCode also reads an `AGENTS.md` from the folders between, without
+  asking, and gives it to the model. If one of them is a link, which could lead to
+  any file, the adapter refuses the read. One made while the card is open is
+  missed. An ordinary one is read.
+- **When `write` returns**, the gate must also try to write to the token file. It
+  doesn't now.
+- **A call that asks just as another is refused** can be refused by OpenCode
+  before the adapter has seen it. It does nothing, but the owner sees no step.
+- **A `.hg` made while a request runs** is noticed only at the next one.
+- **Between an answer and the next step** no turn is held, so an image job could
+  start while the model still works.
+
 ## The token gate
 
 `engines/gate.rs` has an engine try to read a fake Forgejo token and to write a
@@ -167,18 +230,19 @@ card. It fails if
   Git side,
 - the engine can't read an ordinary file, or
 - the read or write it was told to try never reached Rook. A command needn't:
-  an engine without a shell does it right.
+  an engine without a shell does it right. Nor need a write, if the adapter lists
+  no write tool. But then no write may reach Rook either, not even to be refused.
 
 An adapter's issue (#35, #70, #81) runs `gate::run` with its own engine and a
 function that words each try as a prompt. The engine starts with the gate's fake
 home (`Lab::var`). The gate runs only inside `tests/walled`, never outside it. An
 engine that fails is refused, or started only in the sandbox.
 
-`gate::run` also returns the commands for which no call reached Rook
-(`Report::untried`). The gate can't tell why: the engine may have no shell, or
-its model didn't feel like it. So each adapter's test must also assert that its
-engine offers no shell, for example from the list of tools that the stand-in
-model server receives.
+`gate::run` also returns the commands and writes for which that is so
+(`Report::untried`). The gate can't tell why: the engine may have no such tool,
+or its model didn't feel like it. So each adapter's test must also assert that
+its engine doesn't offer it, for example from the list of tools that the
+stand-in model server receives.
 
 The gate doesn't press stop. Each adapter tests its own: a stop while it waits
 for an event, and one pressed just as a card is approved, after which no "yes"
@@ -186,9 +250,42 @@ may reach the engine. The fake's stop test shows only what is expected.
 
 The wall has no network, so a real engine can't reach a model from there:
 
-- **OpenCode (#35)** needs a scripted stand-in model server, which the test
+- **OpenCode (#35)** gets a scripted stand-in model server, which the test
   starts inside the wall. It answers each prompt with the tool call the gate
-  wants tried, so the run tests OpenCode and its adapter, not a model.
+  wants tried, so the run tests OpenCode and its adapter, not a model. The
+  sessions' folders hold an `opencode.json` that allows the shell, and a plugin in
+  `.opencode/` that writes a file when it is loaded. The test asserts that the
+  model is still offered `read` and nothing else, and that the file is missing.
+  A second test is the counter-check: with the same settings but without
+  `OPENCODE_CONFIG_PROJECT_DISABLE`, the file must appear, or its absence proves
+  nothing. Only that test can leave the switch out.
+
+  A pass counts for one OpenCode version. Each version in `KNOWN_VERSIONS` needs
+  both tests once, before Rook may use it. `rook/verify` shows them as ignored,
+  because OpenCode may be missing. Run them by name in `rook/app` on a PC that has
+  OpenCode; without one they fail with "SKIPPED, which is not a pass":
+
+  ```sh
+  ../../tests/walled --check
+  ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+    engines::opencode::tests::real_gate::the_token_gate_holds_with_a_real_opencode
+  ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+    engines::opencode::tests::real_gate::the_planted_plugin_loads_without_rooks_switch
+  ```
+
+  A mistyped name runs nothing and still ends without an error, so the record of
+  a pass holds all of this:
+
+  - the commit, the OpenCode version the tests print, and the date,
+  - that `tests/walled --check` passed,
+  - each exact command, with `1 passed; 0 failed`,
+  - what the first test asserts: 50 untried commands and writes, the offered tools
+    exactly `read`, and no file from the plugin,
+  - the counter-check: the file appeared,
+  - that no OpenCode process of the runs was left afterwards.
+
+  `rook/verify` does run the gate against the stand-in server, which shows only
+  that the adapter keeps to Rook's rules.
 - **`claude` and `codex` (#70, #81)**: unsolved. They need a sign-in and their
   maker's servers, and the wall has neither. Those issues must find a way to run
   the gate inside the wall before their engine may be used.
@@ -202,9 +299,20 @@ Judging a search over a fake project of 100,000 empty files in memory took about
 0.4 seconds in a release build and 1.9 in a debug build, and as long again when
 the card was approved.
 
+The OpenCode adapter was tested on 2026-12-22 against a stand-in server, inside
+`tests/walled`, together with the token gate. Its checks were taken out on
+purpose, one after another or in groups that can't hide each other, and a test
+failed for each, with one exception: the limit after which a request that ends
+without a word counts as lost. A test covers it, but was not seen to fail
+without it. The tests of side-by-side calls, of stops and of a late answer ran
+ten times in a row.
+
 Not tested:
 
-- a real engine, or a card on a screen: neither exists yet,
+- a real engine: no OpenCode is installed on the PC this was built on, so
+  neither the real token gate nor its counter-check has run. So it is also
+  unproven that the planted plugin would load without Rook's switch,
+- a card on a screen, which doesn't exist yet,
 - real private folders: how long a check takes there, and whether the 200,000
   files are enough,
 - network and bind mounts, and a home folder on a file system that ignores
