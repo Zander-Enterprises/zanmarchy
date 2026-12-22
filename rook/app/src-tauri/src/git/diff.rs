@@ -54,6 +54,19 @@ pub struct FileDiff {
     pub(super) change: Change,
 }
 
+/// One file of a commit, for showing only. It is a type of its own, without a
+/// fingerprint, so that nothing can stage from it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CommittedDiff {
+    pub path: Name,
+    /// The old name of a renamed file.
+    pub from: Option<Name>,
+    /// As in `FileDiff`.
+    pub old_mode: Option<String>,
+    pub new_mode: Option<String>,
+    pub content: Content,
+}
+
 /// Bytes before and after. None when the file is not there on that side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Sizes {
@@ -119,6 +132,8 @@ enum Side {
     Staged { base: String },
     /// The working file, and the sides of a conflict (empty without one).
     Unstaged { disk: OnDisk, stages: Vec<u8> },
+    /// Two commits or trees. The change counts as a staged one.
+    Committed { from: String, to: String },
 }
 
 /// Both sides of a diff at one moment.
@@ -160,8 +175,9 @@ impl Snapshot {
         }
         let disk = match &self.side {
             // Not the base: a new commit that leaves this file alone changes
-            // nothing here, and one that does not changes the record.
-            Side::Staged { .. } => {
+            // nothing here, and one that does not changes the record. A
+            // committed diff never changes, so nothing asks for its fingerprint.
+            Side::Staged { .. } | Side::Committed { .. } => {
                 add(b"staged");
                 return Fingerprint(hex(&hash.finalize()));
             }
@@ -197,7 +213,7 @@ impl Snapshot {
             return (there(&record.old_mode), there(&record.new_mode));
         }
         let new = match &self.side {
-            Side::Staged { .. } => None,
+            Side::Staged { .. } | Side::Committed { .. } => None,
             Side::Unstaged { disk, .. } => match disk {
                 OnDisk::Missing | OnDisk::Special => None,
                 OnDisk::Folder => Some(SUBMODULE),
@@ -310,6 +326,16 @@ impl Reader<'_> {
         if record.is_none() && !conflicted {
             return Ok(None);
         }
+        Ok(Some(self.with_commits(change, side, record)?))
+    }
+
+    /// Adds a submodule's commits, which Git's record may not hold.
+    fn with_commits(
+        &self,
+        change: &Change,
+        side: Side,
+        record: Option<Record>,
+    ) -> Result<Snapshot, GitError> {
         let is_submodule = record
             .as_ref()
             .is_some_and(|r| r.old_mode == SUBMODULE || r.new_mode == SUBMODULE);
@@ -322,10 +348,40 @@ impl Reader<'_> {
         } else {
             None
         };
-        Ok(Some(Snapshot {
+        Ok(Snapshot {
             side,
             record,
             commits,
+        })
+    }
+
+    /// The lines that differ in one file between two commits or trees. `change`
+    /// has its kind on the staged side. None when there is no such change.
+    pub(super) fn diff_committed(
+        &self,
+        from: &str,
+        to: &str,
+        change: &Change,
+    ) -> Result<Option<CommittedDiff>, GitError> {
+        let side = Side::Committed {
+            from: from.into(),
+            to: to.into(),
+        };
+        let raw = self.compare(change, &side, &["--raw", "--no-abbrev", "-z"])?;
+        let Some(record) = only_record(&raw, change)? else {
+            return Ok(None);
+        };
+        let both = self.with_commits(change, side, Some(record))?;
+        let Some(content) = self.content(change, &both)? else {
+            return Ok(None);
+        };
+        let (old_mode, new_mode) = both.modes();
+        Ok(Some(CommittedDiff {
+            path: change.path.clone(),
+            from: both.record.and_then(|record| record.from),
+            old_mode,
+            new_mode,
+            content,
         }))
     }
 
@@ -347,6 +403,7 @@ impl Reader<'_> {
         let (subcommand, kind) = match side {
             Side::Staged { .. } => ("diff-index", change.kind(Area::Staged)),
             Side::Unstaged { .. } => ("diff-files", change.kind(Area::Unstaged)),
+            Side::Committed { .. } => ("diff-tree", change.kind(Area::Staged)),
         };
         let mut args = Args::new(subcommand)
             .opt("--no-ext-diff")
@@ -375,6 +432,7 @@ impl Reader<'_> {
             Side::Staged { base } => args.opt("--cached").name(base),
             Side::Unstaged { .. } if change.conflict.is_some() => args.opt("--ours"),
             Side::Unstaged { .. } => args,
+            Side::Committed { from, to } => args.opt("-r").name(from).name(to),
         };
         if let (Some(Kind::Renamed), Some(from)) = (kind, &change.from) {
             args = args.path(from);
@@ -394,7 +452,7 @@ impl Reader<'_> {
             return Ok(Some(Content::Submodule { old, new }));
         }
         let disk = match &now.side {
-            Side::Staged { .. } => None,
+            Side::Staged { .. } | Side::Committed { .. } => None,
             Side::Unstaged { disk, .. } => Some(disk),
         };
         if now.record.is_none() && matches!(disk, Some(OnDisk::Folder)) {
@@ -458,7 +516,7 @@ impl Reader<'_> {
             None => None,
         };
         let new = match &now.side {
-            Side::Staged { .. } => match &now.record {
+            Side::Staged { .. } | Side::Committed { .. } => match &now.record {
                 Some(record) => in_git(&record.new_mode, &record.new_id)?,
                 None => None,
             },

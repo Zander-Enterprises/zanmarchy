@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::read::{Name, Reader, SUBMODULE, records, text};
+use super::read::{Name, Reader, Record, SUBMODULE, records, text};
 use super::run::{Args, GitError};
 
 /// How many files are named. One is enough to refuse.
@@ -49,24 +49,16 @@ impl Reader<'_> {
     ///
     /// Changes to tracked files are not listed; those are in the status.
     pub fn in_the_way(&self, target: &str) -> Result<InTheWay, GitError> {
-        let mut tree = target.to_string();
-        tree.push_str("^{tree}");
-        let tree = self.read_line(&Args::new("rev-parse").opt("--verify").name(tree))?;
-        let tree = text(&tree)?;
-        let changes = Args::new("diff-tree")
-            .opt("-r")
-            .opt("-z")
-            .opt("--raw")
-            .opt("--no-renames")
-            .opt("--no-abbrev")
-            .name(self.head_or_empty()?)
-            .name(tree);
-        let changes = self.read(&changes)?;
+        self.in_the_way_of(&self.changes_to(target)?)
+    }
+
+    /// The same for changes that `changes_to` gave.
+    pub(super) fn in_the_way_of(&self, changes: &[Record]) -> Result<InTheWay, GitError> {
         let index = self.read(&Args::new("ls-files").opt("-z"))?;
         let tracked: HashSet<&[u8]> = index.split(|&b| b == 0).collect();
 
         let mut found = InTheWay::default();
-        for record in records(&changes)? {
+        for record in changes {
             if record.status != b'D' {
                 let submodule = record.new_mode == SUBMODULE;
                 self.check(record.path.bytes(), submodule, &tracked, &mut found);
@@ -76,6 +68,23 @@ impl Reader<'_> {
             }
         }
         Ok(found)
+    }
+
+    /// Every file that differs between the current commit and `target`. A
+    /// renamed one is two: the old name goes, the new one comes.
+    pub(super) fn changes_to(&self, target: &str) -> Result<Vec<Record>, GitError> {
+        let mut tree = target.to_string();
+        tree.push_str("^{tree}");
+        let tree = self.read_line(&Args::new("rev-parse").opt("--verify").name(tree))?;
+        let changes = Args::new("diff-tree")
+            .opt("-r")
+            .opt("-z")
+            .opt("--raw")
+            .opt("--no-renames")
+            .opt("--no-abbrev")
+            .name(self.head_or_empty()?)
+            .name(text(&tree)?);
+        records(&self.read(&changes)?)
     }
 
     /// Adds what is in the way of one file of the target.
@@ -134,6 +143,33 @@ impl Reader<'_> {
                 }
             }
         }
+    }
+
+    /// Whether there is a file or a link at exactly this name, not one that a
+    /// link on the way to it leads to.
+    pub(super) fn is_file_at(&self, name: &Name) -> bool {
+        matches!(self.look_above(name), Here::Folder)
+            && matches!(self.look_at(name.bytes()), Here::File)
+    }
+
+    /// Whether writing a file at this name would first remove something that
+    /// has another name: a folder in its place, or a file or link above it.
+    pub(super) fn is_blocked(&self, name: &Name) -> bool {
+        match self.look_above(name) {
+            Here::Nothing => false,
+            Here::File => true,
+            Here::Folder => matches!(self.look_at(name.bytes()), Here::Folder),
+        }
+    }
+
+    /// The first thing above a name that is not a real folder, or `Folder`.
+    fn look_above(&self, name: &Name) -> Here {
+        let name = name.bytes();
+        let slashes = name.iter().enumerate().filter(|&(_, &b)| b == b'/');
+        let mut above = slashes.map(|(end, _)| self.look_at(&name[..end]));
+        above
+            .find(|here| !matches!(here, Here::Folder))
+            .unwrap_or(Here::Folder)
     }
 
     fn look_at(&self, name: &[u8]) -> Here {

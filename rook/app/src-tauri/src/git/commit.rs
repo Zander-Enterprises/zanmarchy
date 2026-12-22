@@ -91,17 +91,9 @@ impl fmt::Display for CommitError {
             CommitError::NothingStaged => "Nothing is staged, so there is nothing to commit.",
             CommitError::Conflicted => "Some files are in conflict: settle them first.",
             CommitError::Unfinished(operation) => {
-                let name = match operation {
-                    Operation::Merge => "merge",
-                    Operation::Rebase => "rebase",
-                    Operation::ApplyPatches => "series of patches",
-                    Operation::CherryPick => "cherry-pick",
-                    Operation::Revert => "revert",
-                    Operation::Bisect => "bisect",
-                };
                 return write!(
                     f,
-                    "A {name} is half finished here: finish or stop it first."
+                    "A {operation} is half finished here: finish or stop it first."
                 );
             }
             CommitError::Stale => {
@@ -221,6 +213,7 @@ fn commit_within(
         cancel: reader.cancel.cloned(),
         progress,
         hooks: true,
+        windows: true,
         ..Options::default()
     };
     let ran = index.run(&args, options);

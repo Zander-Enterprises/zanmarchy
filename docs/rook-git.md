@@ -29,7 +29,8 @@ outside goes in one of four ways:
   refused;
 - file names (`Args::path`) all go after `--`, and every call has
   `--literal-pathspecs`, so `*` or `:(top)` in a name is just part of the name.
-  Only `commit` goes without it, because hooks would inherit it (G4, below).
+  Only `commit` and `switch` go without it, because hooks would inherit it (G4,
+  below).
 
 **Every call also gets** `--no-pager`, `-c core.fsmonitor=false`,
 `-c credential.interactive=never`, `-c safe.bareRepository=explicit`,
@@ -121,8 +122,8 @@ that engines can write.
 listed subcommand (`status`, `log`, `diff`, `show`, `ls-files`, `ls-remote`,
 `rev-parse`, `for-each-ref` and a few more), or `config --get-regexp` or
 `remote get-url`; anything else is refused, so a change cannot skip the lock.
-Rook runs one change per repository at a time; a
-second one is refused with "still running", not queued. Reads take no lock:
+Rook runs one change per repository at a time, all its working folders
+included; a second one is refused with "still running", not queued. Reads take no lock:
 not Rook's, and not Git's (`GIT_OPTIONAL_LOCKS=0`). Only `ls-remote` may contact
 a server; every other read has the network switched off (G3, below).
 
@@ -754,3 +755,178 @@ being killed in the middle, Git LFS, a sparse checkout (staging lines of a file
 outside it may bring the file back into view), a split index, an older Git, and a
 file changed in the same clock tick as the index. No test shows that `look` reads
 the staged content before the status.
+
+## Branches and history (G5)
+
+`git/branch.rs` lists, creates and deletes branches, `git/switch.rs` switches, and
+`git/log.rs` reads the history. There are no Tauri commands or screens for them
+yet. Deleting a branch on a server is not part of this.
+
+**Names.** A branch is always addressed by its whole name (`refs/heads/…`), because
+for Git a tag beats a branch with the same short name. Branch names, titles, people
+and messages come from others: control characters, and characters that change the
+direction of text, are shown as escapes.
+
+### Listing
+
+`branches` returns up to 5,000 branches, local ones first, and says when there are
+more. Ahead and behind are as of the last fetch. An upstream that no longer exists is
+`Gone`. When counting takes longer than two minutes, the list is read once more
+without it, and every distance is `NotKnown`. The caller passes the default branch, the answer of `repos::default_branch`,
+because finding it may ask a server.
+
+### Creating
+
+`create` starts at the current commit or at a listed branch, and does not switch.
+`git check-ref-format --branch` decides on the name. Rook also refuses names with
+characters that can't be seen, `@`, which Git takes here but reads as HEAD elsewhere,
+and shorthands such as `@{-1}`. A branch follows a
+remote one only when it has the same name: `topic` made from `origin/main` gets no
+upstream, whatever `branch.autoSetupMerge` says.
+
+### Switching
+
+`switch` refuses, names the reason and changes nothing when:
+
+- a merge, rebase, patch series, cherry-pick, revert or bisect is half finished;
+- the branch is open in another working folder, or a rebase or bisect there needs it;
+- a changed file has other content on the other branch. This also holds when the
+  change happens to be the same as on the other branch;
+- an untracked or ignored file, such as `.env`, is where the other branch has one;
+- HEAD is on no branch and has commits that no branch, tag or remote branch has;
+- a partial clone lacks files of the other branch. Rook never fetches them;
+- more than 10,000 tracked files are changed, so not all of them are known.
+
+Up to 20 files are named in each list of the text, and the error holds them all (up to
+1,000 of those in the way). Rook never
+offers to throw changes away. Git checks again by itself, with
+`--no-overwrite-ignore`, so a file that appears after Rook's look is kept too.
+
+**Afterwards** Rook always looks at the repository again. Git writes the files first
+and moves to the branch last, and it also ends well when it could not write a file or
+a filter that is not `required` failed.
+
+- On the new branch: it switched. `note` holds what Git and the hooks wrote, which
+  can be an error or only a message. `differ` names the files of the switch that are
+  not as on the new branch. A file that a filter left unchanged is not among them,
+  because for Git its content is right; only the note tells of it.
+- On the old branch, with files changed: `Halfway` names them, also those that the
+  old branch ignores. Rook had found no change of the owner's in them right before.
+  A file counts as left from the switch only when it is gone or, byte for byte, as one
+  of the two branches stores it. Any other (from a filter or a line-end rule, a link,
+  or edited by the owner since) is in `not_known`: the text says to copy and compare it
+  first and offers no command for it. Comparing has 20 seconds, and a second stop ends
+  it; what was not compared then is not known either. 8,000 files took under 2 seconds.
+- On the old branch, with nothing changed: `NotSwitched`, with Git's words.
+- Not readable, or moved by something else: `Unsure`.
+
+**The way back from `Halfway`.** Rook restores and deletes nothing by itself. The text
+says not to commit these files and gives the steps: remove the new files by hand, then
+run the `git restore` command it shows for the others. New files that are staged are
+first taken out of the index. The steps lose an edit made to one of these files after
+the switch began, and the text says so. `git restore` runs the owner's filters: while
+the filter that stopped the switch is still broken it fails too, or waits, and it can
+be run again once the filter works.
+
+The command must not touch anything that it does not name:
+
+- `git restore` removes a whole folder that is in a file's place, and a file or link
+  that is where the file's folder was. Such files are in `blocked`, without a command.
+- Submodules have no command, and `--no-recurse-submodules` beats the owner's
+  `submodule.recurse`.
+- `--attr-source=HEAD` takes the old branch's `.gitattributes`. Otherwise the other
+  branch's, still on the disk, could write wrong line ends without a word. It needs
+  Git 2.41; an older one refuses the command and changes nothing.
+- `--source=HEAD --staged`, because the index can already be the new branch's.
+- `--literal-pathspecs`, because a file can be called `*`.
+- A name with a `\` or a control character has no command: shells read those
+  differently. `-C` names the top folder, so the command works from any folder.
+
+`Halfway::way_back` gives the commands without the text, and says whether they name
+all files to put back. With a Git before 2.41, the text says to update Git first.
+
+When a list is cut, the text points to `git status --ignored`, and warns that it also
+shows the owner's own changes and files. After the steps, another try at the switch
+names what is still left, and only files that the switch touches.
+
+Rook looks once. Something put in a file's place after that, before the owner runs the
+command, is replaced; the text says not to do that. In a sparse checkout, a file that
+is normally left out but differs between the branches is named too, and the command
+writes it to the disk. Other files that are left out stay as they are. On a file system that takes `A` and `a` for one
+name, a branch that only changes the case of a name is refused before the switch,
+because the new name counts as in the way.
+
+A switch gets 15 minutes. Until it or a commit ends, hooks included, Rook refuses
+every other change in all working folders of that repository, because they share one
+lock. Its hooks run as for a commit (G4), but without a display.
+Filters from the owner's own settings, such as Git LFS, run too, and Git LFS may
+download. A repository whose own config names a filter is refused, as for every read.
+Submodules are not updated.
+
+### Deleting
+
+`ask_to_delete` returns the question, and `delete` needs its token (G1). The question
+names the branch, its commit, how many commits exist only there, and the command that
+brings it back.
+
+- **Counted against** all other local branches, all tags, and all remote branches as
+  of the last fetch. The stash, and a HEAD that is on no branch in another working
+  folder, do not count as keeping a commit. `refs/replace` and `info/grafts` are
+  ignored, since both can make commits look merged that are not.
+- **The token is void** when the branch has another commit, when the count changed, or
+  when the branch came into use. Git itself compares the commit once more
+  (`update-ref -d <branch> <commit>`), so a commit made in the last moment is safe.
+- **Refused:** the current branch; a branch open in another working folder; one that
+  a half-finished rebase or bisect goes back to; one that is another name for a
+  branch, or has one; and the default branch of any remote. If a remote's default
+  branch is not known, or there are no remotes, `main` and `master` are refused. This
+  is checked when asking. The remotes are asked side by side, eight at a time, and
+  have 20 seconds together.
+- **Afterwards** the branch's settings (`branch.<name>.*`) go too, as with
+  `git branch -D`, and so does Git's record of where the branch was (its reflog).
+- **Bringing it back:** `git branch '<name>' <commit>`, without its upstream and its
+  description, as the question and the answer after deleting say. This works until Git
+  cleans up.
+  By default that is no sooner than two weeks after the commit was written, but an
+  old commit can go with the next clean-up.
+
+### History
+
+`newest` gives the commit a history starts at, and `page` reads up to 500 commits from
+there, after skipping a number. The screen keeps the starting commit for all its
+pages, so new commits do not shift them; for a fresh view it calls `newest` again.
+Git walks past the skipped commits each time, so far-back pages of a very long
+history take longer.
+
+Each entry has the title, author, date, parents, and the branches and tags on it.
+Commits are shown as they were made, without replacements and grafts. Where a shallow
+clone ends, `is_cut_off` says so.
+
+`commit` reads the message (up to 256 KiB) and the changed files (up to 10,000);
+`commit_diff` reads one file's diff with the types and limits of G3. A merge is
+compared with its first parent, the first commit with nothing. Where a shallow
+clone ends, no files are listed, because what the commit changed is not known. In a
+partial clone, a diff whose content is missing is an error.
+
+### Not tested
+
+All tests ran with Git 2.56.1 only. They do not cover:
+
+- **Git and repositories:** an older Git (2.36 is allowed, and one before 2.44 may
+  answer some of these calls differently), a reftable or SHA-256 repository, a sparse
+  checkout (but for one stopped switch), a clone with `--filter=tree:0`, and Git LFS.
+- **Listing and history:** HEAD on no branch in the list, when creating, and in the
+  marks of the history; thousands of branches; a history of more than 3,000 commits; a
+  commit with more than 10,000 changed files.
+- **Switching:** a switch that had to be killed and left `index.lock`; `Unsure`;
+  another program that changes a branch in the middle of a switch; a free branch that
+  has another name; leaving a branch without commits; a half-finished rebase, patch
+  series, cherry-pick or revert (only merge and bisect are tried).
+- **After a stopped switch:** a link that the switch wrote or changed; a file over
+  64 MiB; a file that can't be read, which makes up to 200 files not known; more than
+  10,000 changed files; a submodule that only one branch has; a file system that takes
+  `A` and `a` for one name; the commands in fish or zsh (only `sh` ran them); and a
+  real Git before 2.41, which does not know `--attr-source` (only the text for it is
+  tested).
+- **Deleting:** a branch that only `rebase-merge/update-refs` names, and a real
+  server's answer about its default branch.

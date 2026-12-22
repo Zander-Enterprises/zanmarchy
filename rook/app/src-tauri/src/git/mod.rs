@@ -2,12 +2,14 @@
 //! `run`, and dangerous actions through `confirm`. See docs/rook-git.md.
 //
 // Parallel branches add lines here: one module per line, new ones at the end.
+pub mod branch;
 pub mod commit;
 pub mod confirm;
 pub mod diff;
 pub mod forgejo;
 pub mod hosts;
 mod index;
+pub mod log;
 pub mod overwrite;
 pub mod patch;
 pub mod read;
@@ -17,6 +19,7 @@ pub mod rule;
 pub mod run;
 pub mod stage;
 pub mod status;
+pub mod switch;
 #[cfg(test)]
 mod test_repo;
 pub mod watch;

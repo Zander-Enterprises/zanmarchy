@@ -7,10 +7,13 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::run::{Args, Git, Kind, Options};
+use super::run::{Args, Deadline, Git, Kind};
 
-/// How long the remote may take to name its default branch.
-const ASK_LIMIT: Duration = Duration::from_secs(20);
+/// How long remotes may take to name their default branches.
+pub(super) const ASK_LIMIT: Duration = Duration::from_secs(20);
+
+/// How many remotes are asked at the same time.
+const ASK_AT_ONCE: usize = 8;
 
 /// The repositories directly under `~/Documents/Projects`, by their real
 /// paths, sorted. A link that leads outside that folder is skipped, and so is
@@ -61,18 +64,58 @@ fn git_dir(repo: &Path) -> Option<PathBuf> {
     repo.join(named).canonicalize().ok()
 }
 
+/// The real Git directory that all working trees of one repository share.
+pub(super) fn common_dir(repo: &Path) -> Option<PathBuf> {
+    let own = git_dir(repo)?;
+    match fs::read_to_string(own.join("commondir")) {
+        Ok(named) => own.join(named.trim()).canonicalize().ok(),
+        Err(_) => Some(own),
+    }
+}
+
 /// The default branch of `remote`: what the remote says now, or else what it
 /// said at the last clone or fetch. None when neither is known.
 pub fn default_branch(git: &Git, repo: &Path, remote: &str) -> Option<String> {
+    default_branch_within(git, repo, remote, &Deadline::new(ASK_LIMIT, None))
+}
+
+/// Whether `branch` is the default branch of one of `remotes`, or could be
+/// because that is not known. They are asked side by side and share the time;
+/// the default branch of one that does not answer in it counts as not known.
+pub(super) fn is_protected_by_any(
+    git: &Git,
+    repo: &Path,
+    remotes: &[String],
+    branch: &str,
+    within: &Deadline,
+) -> bool {
+    remotes.chunks(ASK_AT_ONCE).any(|remotes| {
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = remotes
+                .iter()
+                .map(|remote| scope.spawn(move || default_branch_within(git, repo, remote, within)))
+                .collect();
+            asked.into_iter().any(|answer| {
+                let default = answer.join().unwrap_or(None);
+                is_protected(branch, default.as_deref())
+            })
+        })
+    })
+}
+
+fn default_branch_within(
+    git: &Git,
+    repo: &Path,
+    remote: &str,
+    within: &Deadline,
+) -> Option<String> {
     let ask = Args::new("ls-remote")
         .opt("--symref")
         .name(remote)
         .opt("HEAD");
-    let options = Options {
-        time_limit: ASK_LIMIT,
-        ..Options::default()
-    };
-    if let Ok(out) = git.run(repo, Kind::Read, &ask, options) {
+    if !within.is_over()
+        && let Ok(out) = git.run(repo, Kind::Read, &ask, within.options(ASK_LIMIT))
+    {
         let text = String::from_utf8_lossy(&out.stdout);
         let branch = text.lines().find_map(|line| {
             let (target, name) = line.strip_prefix("ref: ")?.split_once('\t')?;
@@ -104,7 +147,7 @@ pub fn is_protected(branch: &str, default: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_repo::TestRepo;
+    use super::super::test_repo::{TestRepo, script};
     use super::*;
     use std::os::unix::fs::symlink;
 
@@ -207,6 +250,29 @@ mod tests {
             default_branch(&s.git, &s.repo, "origin").as_deref(),
             Some("trunk")
         );
+    }
+
+    /// `ssh` never answers here, and notes which server it was started for.
+    #[test]
+    fn remotes_that_do_not_answer_share_one_time_limit() {
+        let mut s = TestRepo::new("repos-slow");
+        let asked = s.root.join("asked");
+        let note = format!("echo \"$*\" >> '{}'\nexec sleep 60", asked.display());
+        script(&s.stand_ins().join("ssh"), &note);
+        let names: Vec<String> = (0..=ASK_AT_ONCE).map(|n| format!("r{n}")).collect();
+        for name in &names {
+            s.config(&format!(
+                "[remote \"{name}\"]\n\turl = ssh://{name}.example/x\n"
+            ));
+        }
+        let within = Deadline::new(Duration::from_secs(10), None);
+        let is_kept = |branch| is_protected_by_any(&s.git, &s.repo, &names, branch, &within);
+        assert!(!is_kept("topic"));
+        // The last one was not asked: the others had used up the time.
+        let asked = fs::read_to_string(asked).unwrap();
+        assert!(asked.contains("r0.example"), "{asked}");
+        assert!(!asked.contains(&format!("r{ASK_AT_ONCE}.example")));
+        assert!(is_kept("main"));
     }
 
     #[test]

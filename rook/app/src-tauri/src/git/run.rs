@@ -7,12 +7,13 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::confirm::{Action, Confirmations, Refused, State};
+use super::repos::common_dir;
 use super::rule::{No, Rule, Write};
 use crate::group_signal::{exited, signal, still_runs};
 
@@ -107,6 +108,7 @@ const READS: &[&str] = &[
     "cat-file",
     "check-attr",
     "check-ignore",
+    "check-ref-format",
     "describe",
     "diff",
     "diff-files",
@@ -129,8 +131,10 @@ const READS: &[&str] = &[
 /// Subcommands that are reads only in one form: the word straight after the
 /// subcommand must be one of these. Their other forms change things
 /// (`remote add`, `config --unset`), and Git refuses a second action word.
+/// `hash-object` would take a `-w`, which stores the file: `is_read` refuses it.
 const READ_FORMS: &[(&str, &str)] = &[
     ("config", "--get-regexp"),
+    ("hash-object", "--no-filters"),
     ("remote", "get-url"),
     ("var", "GIT_AUTHOR_IDENT"),
     ("var", "GIT_COMMITTER_IDENT"),
@@ -423,7 +427,8 @@ impl Args {
         }
         // Hooks inherit `--literal-pathspecs`. A check such as
         // `git diff --cached -- '*.py'` would then find no file and pass.
-        let for_hooks = self.words[0] == "commit" && self.paths.is_empty();
+        let runs_hooks = self.words[0] == "commit" || self.words[0] == "switch";
+        let for_hooks = runs_hooks && self.paths.is_empty();
         let mut argv: Vec<OsString> = ALWAYS
             .iter()
             .filter(|option| !(for_hooks && **option == "--literal-pathspecs"))
@@ -484,17 +489,28 @@ pub enum Kind {
 
 /// Lets another thread stop a running call.
 #[derive(Clone, Debug, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel {
+    presses: Arc<AtomicUsize>,
+    /// How many of them were for something earlier.
+    earlier: usize,
+}
 
 impl Cancel {
     pub fn new() -> Cancel {
         Cancel::default()
     }
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.presses.fetch_add(1, Ordering::SeqCst);
     }
-    fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.presses.load(Ordering::SeqCst) > self.earlier
+    }
+    /// For what comes after a stop: only another press stops it.
+    pub(super) fn next(&self) -> Cancel {
+        Cancel {
+            presses: self.presses.clone(),
+            earlier: self.presses.load(Ordering::SeqCst),
+        }
     }
 }
 
@@ -508,11 +524,25 @@ pub struct Options<'a> {
     pub push_rule: Option<&'a Rule>,
     /// Work on this copy of the index. Only `PrivateIndex` sets it.
     pub(super) index_file: Option<PathBuf>,
-    /// The call is a commit: it runs the owner's hooks and may sign. A failure
-    /// is then always `Failed` or `Stopped` with everything they wrote (see
-    /// `HOOK_OUTPUT`), never read as one of Git's own errors. It is stopped as
-    /// Ctrl+C would, and hooks get `HOOK_GRACE` to clean up.
+    /// The call is a commit or a switch: it runs the owner's hooks, and a
+    /// commit may sign. A failure is then always `Failed` or `Stopped` with
+    /// everything they wrote (see `HOOK_OUTPUT`), never read as one of Git's
+    /// own errors. It is stopped as Ctrl+C would, and hooks get `HOOK_GRACE` to
+    /// clean up.
     pub(super) hooks: bool,
+    /// Git and the hooks may open a window. Only a commit sets it: `gpg` may
+    /// ask for a passphrase.
+    pub(super) windows: bool,
+    /// A change that must not fetch what a partial clone lacks. A read never
+    /// does. Hooks inherit this.
+    pub(super) no_fetch: bool,
+    /// Take commits as they are stored, without `refs/replace` and
+    /// `info/grafts`. Both can make a commit look like another one, or make
+    /// commits look merged that are not.
+    pub(super) as_stored: bool,
+    /// Keep only this many bytes of standard output. The rest is read and
+    /// dropped, so Git still ends by itself.
+    pub(super) keep: Option<u64>,
 }
 
 impl Default for Options<'_> {
@@ -524,6 +554,10 @@ impl Default for Options<'_> {
             push_rule: None,
             index_file: None,
             hooks: false,
+            windows: false,
+            no_fetch: false,
+            as_stored: false,
+            keep: None,
         }
     }
 }
@@ -564,6 +598,10 @@ impl Deadline {
             time_limit,
             ..options
         })
+    }
+
+    pub(super) fn is_over(&self) -> bool {
+        self.left().is_zero()
     }
 
     fn left(&self) -> Duration {
@@ -648,6 +686,12 @@ impl Git {
 
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    /// As if Rook had been started with this variable.
+    #[cfg(test)]
+    pub(super) fn inherit(&mut self, name: &str, value: &str) {
+        self.inherited.push((name.into(), value.into()));
     }
 
     pub fn read(&self, repo: &Path, args: &Args) -> Result<Output, GitError> {
@@ -787,8 +831,16 @@ impl Git {
         if let Some(index) = &options.index_file {
             command.env("GIT_INDEX_FILE", index);
         }
+        if options.no_fetch {
+            command.env("GIT_NO_LAZY_FETCH", "1");
+        }
+        if options.as_stored {
+            command.env("GIT_NO_REPLACE_OBJECTS", "1");
+            // Not there. Git writes a hint for any file it can open.
+            command.env("GIT_GRAFT_FILE", "/dev/null/none");
+        }
         for (key, value) in &self.inherited {
-            if options.hooks && WINDOW_VARIABLES.iter().any(|window| key == window) {
+            if options.windows && WINDOW_VARIABLES.iter().any(|window| key == window) {
                 command.env(key, value);
             }
         }
@@ -884,8 +936,10 @@ impl Git {
         command.envs(self.env.iter().map(|(k, v)| (k, v)));
     }
 
+    /// All working folders of one repository share its lock, because they share
+    /// its branches.
     fn lock(&self, repo: &Path) -> Result<Busy<'_>, GitError> {
-        let key = full_path(repo);
+        let key = common_dir(repo).unwrap_or_else(|| full_path(repo));
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         if !busy.insert(key.clone()) {
             return Err(GitError::Busy);
@@ -903,6 +957,7 @@ fn is_read(args: &Args) -> bool {
     READ_FORMS
         .iter()
         .any(|(name, form)| *name == sub && args.words.get(1).is_some_and(|w| w == form))
+        && !args.words.iter().any(|word| word == "-w")
 }
 
 fn full_path(repo: &Path) -> PathBuf {
@@ -991,9 +1046,11 @@ fn supervise(
 
     let (out_tx, out_rx) = mpsc::channel();
     let mut stdout = child.stdout.take().expect("stdout is piped");
+    let keep = options.keep.unwrap_or(u64::MAX);
     std::thread::spawn(move || {
         let mut buffer = Vec::new();
-        let _ = stdout.read_to_end(&mut buffer);
+        let _ = stdout.by_ref().take(keep).read_to_end(&mut buffer);
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
         let _ = out_tx.send(buffer);
     });
     let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
@@ -1791,15 +1848,60 @@ mod tests {
         let file = s.root.join("env");
         let hook = format!("env > '{}'", file.display());
         script(&s.repo.join(".git/hooks/pre-commit"), &hook);
-        for (hooks, expected) in [(false, &[][..]), (true, &WINDOW_VARIABLES[..])] {
+        for (windows, expected) in [(false, &[][..]), (true, &WINDOW_VARIABLES[..])] {
             let args = Args::new("commit").opt("--allow-empty").opt("--message=x");
             let options = Options {
-                hooks,
+                hooks: true,
+                windows,
                 ..Options::default()
             };
             s.git.run(&s.repo, Kind::Change, &args, options).unwrap();
-            assert_eq!(given(fs::read(&file).unwrap()), expected, "{hooks}");
+            assert_eq!(given(fs::read(&file).unwrap()), expected, "{windows}");
         }
+    }
+
+    #[test]
+    fn working_folders_of_one_repository_share_the_lock() {
+        let s = sandbox("shared-lock");
+        commit(&s, "first").unwrap();
+        let linked = s.root.join("linked");
+        let add = Args::new("worktree")
+            .opt("add")
+            .opt("--quiet")
+            .path("../linked");
+        s.git.change(&s.repo, &add).unwrap();
+        let held = s.git.hold(&s.repo).unwrap();
+        let other = Args::new("branch").name("other");
+        assert_eq!(s.git.change(&linked, &other).unwrap_err(), GitError::Busy);
+        drop(held);
+        s.git.change(&linked, &other).unwrap();
+    }
+
+    #[test]
+    fn output_past_what_is_kept_is_dropped_and_git_still_ends_well() {
+        let s = sandbox("keep");
+        // More than a pipe holds, so Git would wait for a reader for ever.
+        fs::write(s.repo.join("f"), "x".repeat(1024 * 1024)).unwrap();
+        s.git.change(&s.repo, &Args::new("add").path("f")).unwrap();
+        commit(&s, "large").unwrap();
+        let show = Args::new("diff-tree")
+            .opt("--root")
+            .opt("--patch")
+            .name("HEAD");
+        let options = |keep| Options {
+            keep,
+            ..Options::default()
+        };
+        let part = s
+            .git
+            .run(&s.repo, Kind::Read, &show, options(Some(100)))
+            .unwrap();
+        let whole = s
+            .git
+            .run(&s.repo, Kind::Read, &show, options(None))
+            .unwrap();
+        assert_eq!(part.stdout, whole.stdout[..100]);
+        assert!(whole.stdout.len() > 1024 * 1024);
     }
 
     #[test]
@@ -1892,8 +1994,10 @@ mod tests {
         assert_eq!(error, GitError::NotARead("commit".into()));
         let log = s.git.read(&s.repo, &Args::new("rev-list").opt("--all"));
         assert_eq!(log.unwrap().stdout, b"");
-        // Only the reading form of these two.
+        // Only the reading form of these.
         for args in [
+            Args::new("hash-object").path("x"),
+            Args::new("hash-object").opt("--no-filters").opt("-w"),
             Args::new("remote").opt("remove").name("x"),
             Args::new("remote"),
             Args::new("config").opt("--unset").name("user.name"),

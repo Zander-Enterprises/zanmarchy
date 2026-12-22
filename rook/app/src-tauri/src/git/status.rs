@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -99,6 +100,20 @@ pub enum Operation {
     CherryPick,
     Revert,
     Bisect,
+}
+
+/// As it reads in "A … is half finished here".
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Operation::Merge => "merge",
+            Operation::Rebase => "rebase",
+            Operation::ApplyPatches => "series of patches",
+            Operation::CherryPick => "cherry-pick",
+            Operation::Revert => "revert",
+            Operation::Bisect => "bisect",
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -315,7 +330,7 @@ fn tracked(part: &[u8], count: usize, from: Option<Name>) -> Result<Change, GitE
     })
 }
 
-fn kind(letter: u8) -> Result<Option<Kind>, GitError> {
+pub(super) fn kind(letter: u8) -> Result<Option<Kind>, GitError> {
     Ok(Some(match letter {
         b'.' => return Ok(None),
         b'A' => Kind::Added,

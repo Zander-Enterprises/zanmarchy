@@ -118,6 +118,7 @@ pub struct Reader<'a> {
     pub(super) git: &'a Git,
     pub(super) path: &'a Path,
     pub(super) cancel: Option<&'a Cancel>,
+    as_stored: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -126,6 +127,16 @@ impl<'a> Reader<'a> {
             git,
             path,
             cancel: None,
+            as_stored: false,
+        }
+    }
+
+    /// Reads commits as they are stored, without `refs/replace` and
+    /// `info/grafts`: for the history, and for counting what would be lost.
+    pub(super) fn stored(self) -> Reader<'a> {
+        Reader {
+            as_stored: true,
+            ..self
         }
     }
 
@@ -138,8 +149,16 @@ impl<'a> Reader<'a> {
     }
 
     pub(super) fn read(&self, args: &Args) -> Result<Vec<u8>, GitError> {
+        self.read_part(args, None)
+    }
+
+    /// The first `keep` bytes of an answer that can be of any length. As many
+    /// as `keep` mean that it may have been longer.
+    pub(super) fn read_part(&self, args: &Args, keep: Option<u64>) -> Result<Vec<u8>, GitError> {
         let options = Options {
             cancel: self.cancel.cloned(),
+            as_stored: self.as_stored,
+            keep,
             ..Options::default()
         };
         let output = self.git.run(self.path, CallKind::Read, args, options)?;
@@ -157,16 +176,26 @@ impl<'a> Reader<'a> {
 
     /// The commit HEAD is at, or the empty tree when there are no commits.
     pub(super) fn head_or_empty(&self) -> Result<String, GitError> {
-        let head = Args::new("rev-parse")
+        match self.head()? {
+            Some(id) => Ok(id),
+            None => self.empty_tree(),
+        }
+    }
+
+    /// The commit HEAD is at. None when there are no commits.
+    pub(super) fn head(&self) -> Result<Option<String>, GitError> {
+        let args = Args::new("rev-parse")
             .opt("--verify")
             .opt("--quiet")
             .name("HEAD");
-        match self.read_line(&head) {
-            Ok(id) => return text(&id),
-            // 1: HEAD names a branch without commits.
-            Err(GitError::Failed { code: Some(1), .. }) => {}
-            Err(e) => return Err(e),
+        match self.read_line(&args) {
+            Ok(id) => text(&id).map(Some),
+            Err(GitError::Failed { code: Some(1), .. }) => Ok(None),
+            Err(e) => Err(e),
         }
+    }
+
+    pub(super) fn empty_tree(&self) -> Result<String, GitError> {
         let format = self.read_line(&Args::new("rev-parse").opt("--show-object-format"))?;
         // Git knows the empty tree by these ids without storing it.
         let empty = match format.as_slice() {

@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::super::run::{Cancel, Kind};
@@ -59,6 +60,19 @@ fn read(r: &TestRepo, words: &[&'static str]) -> String {
 
 fn head(r: &TestRepo) -> String {
     read(r, &["rev-parse", "HEAD"])
+}
+
+/// `gpg` asks for a passphrase in a window. The value is made up.
+#[test]
+fn a_commit_may_open_a_window() {
+    let mut r = staged("commit-window");
+    let git = Arc::get_mut(&mut r.git).unwrap();
+    git.inherit("DISPLAY", ":made-up");
+    let seen = r.root.join("seen");
+    let body = format!("echo \"$DISPLAY\" > '{}'", seen.display());
+    hook(&r, "pre-commit", &body);
+    commit_now(&r).unwrap();
+    assert_eq!(fs::read_to_string(seen).unwrap(), ":made-up\n");
 }
 
 /// Files that Rook or Git left in the Git folder.
