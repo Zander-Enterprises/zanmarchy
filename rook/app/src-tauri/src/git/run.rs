@@ -480,25 +480,66 @@ impl Args {
     /// Moves the current branch, which is `branch`, forward to `commit`, or
     /// fails: it never makes a commit of its own.
     pub(super) fn fast_forward(branch: impl AsRef<OsStr>, commit: &str) -> Args {
-        let branch = branch.as_ref();
+        Args::merge_as(branch.as_ref(), "--ff-only").name(commit)
+    }
+
+    /// Merges `commit` into the current branch, which is `branch`, always with
+    /// a commit of its own. Git stops before that commit at a conflict.
+    pub(super) fn merge_commit(branch: impl AsRef<OsStr>, commit: &str, message: &str) -> Args {
+        Args::merge_as(branch.as_ref(), "--no-ff")
+            .merging_as_previewed()
+            .opt("--commit")
+            .opt("--no-edit")
+            .opt("--no-log")
+            .opt("--no-stat")
+            .opt("--no-rerere-autoupdate")
+            .opt("--cleanup=whitespace")
+            .opt_value("--message", message)
+            .name(commit)
+    }
+
+    /// Computes the same merge without touching a file, the index or a branch.
+    /// It only adds objects. Run it with `Options::one_is_an_answer`: Git ends
+    /// with 1 at a conflict.
+    pub(super) fn merge_preview(commit: &str) -> Args {
+        Args::new("merge-tree")
+            .merging_as_previewed()
+            .opt("--write-tree")
+            .opt("-z")
+            .opt("--name-only")
+            .opt("--no-messages")
+            // The names of the sides become part of file names such as
+            // `x~HEAD`, so they are the ones `git merge` uses.
+            .name("HEAD")
+            .name(commit)
+    }
+
+    /// `merge` and `merge-tree` need not read the same settings. Both get
+    /// Git's defaults for what decides which files a merge writes.
+    fn merging_as_previewed(self) -> Args {
+        self.setting("merge.renames=true")
+            .setting("merge.directoryRenames=conflict")
+    }
+
+    fn merge_as(branch: &OsStr, how: &'static str) -> Args {
         // The branch's own options could name the strategy `ours`, which does
-        // not move forward but makes a merge that drops the server's changes.
+        // not move forward but makes a merge that drops the other changes.
         let mut options = OsString::from("branch.");
         options.push(branch);
-        options.push(".mergeOptions=--ff-only");
+        options.push(".mergeOptions=");
+        options.push(how);
         let mut args = Args::new("merge")
             .setting(options)
             // It would go on in the background after Rook has closed.
             .setting("maintenance.auto=false")
             .opt("--quiet")
-            .opt("--ff-only")
+            .opt(how)
             // `pull.twohead` could name the same strategy.
             .opt("--strategy=ort")
             .opt("--no-squash")
             .opt("--no-autostash")
             // Git's own check for ignored files, for one that appears only now.
-            .opt("--no-overwrite-ignore")
-            .name(commit);
+            .opt("--no-overwrite-ignore");
         // Git would end the setting's name at the first `=`.
         if branch.as_encoded_bytes().contains(&b'=') {
             args.refuse(branch);
@@ -760,8 +801,8 @@ pub struct Options<'a> {
     /// one of Git's own errors. It is stopped as Ctrl+C would, and hooks get `HOOK_GRACE` to
     /// clean up.
     pub(super) hooks: bool,
-    /// Git and the hooks may open a window. Only a commit sets it: `gpg` may
-    /// ask for a passphrase.
+    /// Git and the hooks may open a window. Only a commit and a merge set it:
+    /// `gpg` may ask for a passphrase.
     pub(super) windows: bool,
     /// A change that must not fetch what a partial clone lacks. A read never
     /// does. Hooks inherit this.
@@ -778,6 +819,8 @@ pub struct Options<'a> {
     /// Keep only this many bytes of standard output. The rest is read and
     /// dropped, so Git still ends by itself.
     pub(super) keep: Option<u64>,
+    /// Exit code 1 is an answer and no failure: see `Output::is_one`.
+    pub(super) one_is_an_answer: bool,
     /// Settings for this call that win over every file. They go by the
     /// environment, because a program's arguments are readable by everyone on
     /// this PC and an address can hold a password.
@@ -799,6 +842,7 @@ impl Default for Options<'_> {
             attributes: None,
             stand_in: false,
             keep: None,
+            one_is_an_answer: false,
             settings: Vec::new(),
         }
     }
@@ -875,6 +919,8 @@ pub struct Output {
     pub stdout: Vec<u8>,
     /// With any address that held a token, and its query string, redacted.
     pub stderr: String,
+    /// Git ended with 1, and the caller had set `Options::one_is_an_answer`.
+    pub(super) is_one: bool,
 }
 
 impl Output {
@@ -1490,8 +1536,13 @@ fn supervise(
     let stdout = out_rx
         .recv_timeout(DRAIN)
         .map_err(|_| GitError::Start("its output did not end".into()))?;
-    if status.success() {
-        return Ok(Output { stdout, stderr });
+    let is_one = options.one_is_an_answer && status.code() == Some(1);
+    if status.success() || is_one {
+        return Ok(Output {
+            stdout,
+            stderr,
+            is_one,
+        });
     }
     if options.hooks {
         // Git says on stdout that nothing is left to commit, and what a
@@ -2416,6 +2467,30 @@ mod tests {
         ] {
             assert!(merge.iter().any(|w| w == word), "{word}");
         }
+    }
+
+    #[test]
+    fn a_merge_leaves_no_choice_to_settings_and_is_computed_as_it_was_shown() {
+        let merge = for_hooks(&Args::merge_commit("topic", "abc", "-m"));
+        for word in [
+            "branch.topic.mergeOptions=--no-ff",
+            "maintenance.auto=false",
+            "--no-ff",
+            "--strategy=ort",
+            "--no-squash",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            "--message=-m",
+        ] {
+            assert!(merge.iter().any(|w| w == word), "{word}");
+        }
+        let preview = Args::merge_preview("abc").to_argv().unwrap();
+        for setting in ["merge.renames=true", "merge.directoryRenames=conflict"] {
+            assert!(merge.iter().any(|w| w == setting), "{setting}");
+            assert!(preview.iter().any(|w| w == setting), "{setting}");
+        }
+        let odd = Args::merge_commit("a=b", "abc", "m").to_argv();
+        assert!(matches!(odd, Err(GitError::BadName(_))));
     }
 
     #[test]

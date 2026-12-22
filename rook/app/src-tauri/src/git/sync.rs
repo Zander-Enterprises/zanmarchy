@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use super::branch::{commit_at, quoted};
+use super::branch::{Place, commit_at, quoted};
 use super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::hosts::{self, Address, Remote};
 use super::read::{Name, Reader, failed, hex, list, odd, plain, text};
@@ -86,8 +86,12 @@ pub enum SyncError {
     Setting(String),
     /// `fetch.bundleURI` is set.
     Bundles,
-    /// Both sides have commits the other one lacks.
-    BothSides(Distance),
+    /// Both sides have commits the other one lacks. `theirs` is the server's
+    /// branch as just fetched: give it to `merge::look`.
+    BothSides {
+        distance: Distance,
+        theirs: Place,
+    },
     /// A partial clone that lacks files of the new commits.
     MissingContent {
         remote: String,
@@ -165,17 +169,19 @@ impl fmt::Display for SyncError {
                     None => f.write_str("."),
                 };
             }
-            SyncError::BothSides(distance) => {
+            SyncError::BothSides { distance, theirs } => {
                 return write!(
                     f,
-                    "Both sides have new commits, {} here and {} on the server, so nothing was changed. They have to be merged.",
-                    distance.ahead, distance.behind
+                    "Both sides have new commits, {} here and {} on the server, so nothing was changed. To bring them together, merge {} into this branch.",
+                    distance.ahead,
+                    distance.behind,
+                    theirs.short().shown()
                 );
             }
             SyncError::NotPulled(why) => return not_pulled(f, why),
             SyncError::ConfirmGitHubOnly => return write!(f, "{}", No::NotConfirmed),
             SyncError::Rejected(_) => {
-                "The server has commits on this branch that are not here, so it refused the push. Pull first. If there are new commits here too, a pull changes nothing: merge the two in a terminal, and push again."
+                "The server has commits on this branch that are not here, so it refused the push. Pull first. If there are new commits here too, a pull changes nothing: merge the server's branch into this one, and push again."
             }
             SyncError::Moved => {
                 "Someone pushed to this branch after Rook last looked, so nothing was replaced: fetch, and look at what is new."
@@ -396,7 +402,12 @@ impl<'a> Server<'a> {
             return Ok(Pulled::NothingNew);
         }
         if distance.ahead > 0 {
-            return Err(SyncError::BothSides(distance));
+            let folder = format!("{}/", self.remote.name);
+            let theirs = Name::new(&[folder.as_bytes(), branch.bytes()].concat());
+            return Err(SyncError::BothSides {
+                distance,
+                theirs: Place::Remote(theirs),
+            });
         }
         let changes = match check_files(reader, &target, &before) {
             Err(SwitchError::MissingContent) => {
@@ -727,7 +738,7 @@ fn on_branch(status: &Status) -> Result<(Name, String), SyncError> {
 
 /// Commits that only `here` has, and only `there`. As they are stored:
 /// `refs/replace` could make two sides look like one line.
-fn distance(reader: &Reader<'_>, here: &str, there: &str) -> Result<Distance, GitError> {
+pub(super) fn distance(reader: &Reader<'_>, here: &str, there: &str) -> Result<Distance, GitError> {
     let args = Args::new("rev-list")
         .opt("--left-right")
         .opt("--count")

@@ -335,7 +335,7 @@ fn untracked_lines(
 }
 
 /// The mode and content the private index has for exactly this file.
-fn entry(index: &PrivateIndex, path: &Name) -> Result<(String, String), GitError> {
+pub(super) fn entry(index: &PrivateIndex, path: &Name) -> Result<(String, String), GitError> {
     let answer = index.read(&Args::new("ls-files").opt("--stage").opt("-z").path(path))?;
     let entries = index_entries(&answer, path)?;
     let entry = text(entries.first().ok_or_else(|| odd("entry"))?)?;
@@ -358,7 +358,13 @@ pub(super) fn store(
     enter(index, mode, &id, path)
 }
 
-fn enter(index: &PrivateIndex, mode: &str, id: &str, path: &Name) -> Result<(), GitError> {
+/// Records content that Git has already. Every entry of a file in conflict goes.
+pub(super) fn enter(
+    index: &PrivateIndex,
+    mode: &str,
+    id: &str,
+    path: &Name,
+) -> Result<(), GitError> {
     let args = Args::new("update-index").opt("--add");
     index.change(&args.index_entry(mode, id, path))?;
     Ok(())

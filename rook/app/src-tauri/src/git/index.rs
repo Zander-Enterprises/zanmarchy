@@ -147,6 +147,12 @@ impl<'a> PrivateIndex<'a> {
 
     /// The copy becomes the index, in one step.
     pub(super) fn keep(self) -> Result<(), GitError> {
+        self.put()
+    }
+
+    /// The same, with the locks still held after it. The copy is then gone, so
+    /// nothing can work on it any more.
+    pub(super) fn put(&self) -> Result<(), GitError> {
         // Someone removed the lock by hand, and another Git may be at work.
         if !self.lock_is_ours() {
             return Err(GitError::IndexLocked(self.lock.clone()));

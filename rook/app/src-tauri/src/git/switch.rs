@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::branch::{BranchError, commit_at, in_use, only_at_head, quoted, whole_local};
 use super::overwrite::InTheWay;
-use super::read::{NAMES_SHOWN, Name, Reader, Record, SUBMODULE, config_pairs, list};
+use super::read::{NAMES_SHOWN, Name, Reader, Record, SUBMODULE, list};
 use super::run::{Args, Cancel, Deadline, GitError, KNOWS_ATTR_SOURCE, Options, Version};
 use super::status::{Operation, Status};
 
@@ -30,11 +30,13 @@ pub(super) const COMPARE_LIMIT: Duration = Duration::from_secs(20);
 /// How many files one call compares.
 const COMPARED_AT_ONCE: usize = 200;
 
-/// What replaces the files. A pull (`sync.rs`) goes the same way as a switch.
+/// What replaces the files. A pull (`sync.rs`) and a merge (`merge.rs`) go the
+/// same way as a switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
     Switch,
     Pull,
+    Merge,
 }
 
 impl fmt::Display for By {
@@ -42,6 +44,7 @@ impl fmt::Display for By {
         f.write_str(match self {
             By::Switch => "switch",
             By::Pull => "pull",
+            By::Merge => "merge",
         })
     }
 }
@@ -172,7 +175,7 @@ impl fmt::Display for Halfway {
         let own_too = own_too(by);
         let still = match by {
             By::Switch => "you are still on the old branch",
-            By::Pull => "the branch is still at its old commit",
+            By::Pull | By::Merge => "the branch is still at its old commit",
         };
         write!(
             f,
@@ -392,14 +395,16 @@ fn names_in(status: &Status) -> HashSet<&Name> {
         .collect()
 }
 
+/// Whether the clone was made without all files.
+pub(super) fn is_partial(reader: &Reader<'_>) -> Result<bool, GitError> {
+    let set = reader.settings(r"^(extensions\.partialclone|remote\..+\.promisor)$")?;
+    Ok(!set.is_empty())
+}
+
 /// Ids of the target's files that a partial clone has not fetched. Without
 /// this check, Git would find out after it has replaced other files.
 fn missing_from(reader: &Reader<'_>, target: &str) -> Result<HashSet<String>, GitError> {
-    let partial = Args::new("config")
-        .opt("--get-regexp")
-        .opt("--null")
-        .opt(r"^(extensions\.partialclone|remote\..+\.promisor)$");
-    if config_pairs(reader.read(&partial))?.is_empty() {
+    if !is_partial(reader)? {
         return Ok(HashSet::new());
     }
     let list = Args::new("rev-list")

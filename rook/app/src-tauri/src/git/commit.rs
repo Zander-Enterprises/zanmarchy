@@ -9,6 +9,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::index::PrivateIndex;
+use super::merge::record::{self, heads};
 use super::read::{Name, Reader, config_pairs, hex, odd, records, text};
 use super::run::{Args, GitError, Options};
 use super::status::{Operation, Status};
@@ -36,6 +37,8 @@ pub struct ToCommit {
     committer: Person,
     /// Stands for the exact content and modes of all that is staged.
     staged: String,
+    /// The commits that this one merges. Only `look_at_merge` gives any.
+    merges: Vec<String>,
 }
 
 /// What the owner typed. It is only borrowed, so a failed commit loses nothing.
@@ -135,11 +138,28 @@ impl From<GitError> for CommitError {
 /// be one. The status is read last: whatever is staged after the other part was
 /// read makes `commit` refuse, so nothing newer than what is shown gets in.
 pub fn look(reader: &Reader<'_>) -> Result<(Status, Result<ToCommit, CommitError>), GitError> {
-    let to_commit = to_commit(reader);
+    let to_commit = to_commit(reader, Finishes::Nothing);
     Ok((reader.status()?, to_commit))
 }
 
-fn to_commit(reader: &Reader<'_>) -> Result<ToCommit, CommitError> {
+/// The same for the commit that finishes a merge whose conflicts are settled.
+/// `merge::now` says when there is one. Give the answer to `commit` as usual.
+pub fn look_at_merge(
+    reader: &Reader<'_>,
+) -> Result<(Status, Result<ToCommit, CommitError>), GitError> {
+    let to_commit = to_commit(reader, Finishes::Merge);
+    Ok((reader.status()?, to_commit))
+}
+
+/// What the owner knows the commit to be, so that a commit never finishes a
+/// merge by surprise.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finishes {
+    Nothing,
+    Merge,
+}
+
+fn to_commit(reader: &Reader<'_>, finishes: Finishes) -> Result<ToCommit, CommitError> {
     let args = Args::new("diff-index")
         .opt("--cached")
         .opt("--raw")
@@ -151,11 +171,13 @@ fn to_commit(reader: &Reader<'_>) -> Result<ToCommit, CommitError> {
         .name(reader.head_or_empty()?);
     let raw = reader.read(&args)?;
     let status = reader.tracked_status()?;
-    if let Some(operation) = status.operation
-        && operation != Operation::Bisect
-    {
-        return Err(CommitError::Unfinished(operation));
-    }
+    let merges = match (finishes, status.operation) {
+        (Finishes::Merge, Some(Operation::Merge)) => heads(reader)?,
+        // The merge has ended since.
+        (Finishes::Merge, None) => return Err(CommitError::Stale),
+        (Finishes::Nothing, None | Some(Operation::Bisect)) => Vec::new(),
+        (_, Some(operation)) => return Err(CommitError::Unfinished(operation)),
+    };
     let staged = records(&raw)?;
     if staged.iter().any(|record| record.status == b'U') {
         return Err(CommitError::Conflicted);
@@ -168,6 +190,7 @@ fn to_commit(reader: &Reader<'_>) -> Result<ToCommit, CommitError> {
         author,
         committer,
         staged: hex(&Sha256::digest(&raw)),
+        merges,
     })
 }
 
@@ -194,11 +217,17 @@ fn commit_within(
     // From here to `keep`, no other Git can change what is staged. Hooks work
     // on the copy, so one that fails leaves the index as it was.
     let index = PrivateIndex::take(reader)?;
-    let now = to_commit(reader)?;
+    let finishes = if seen.merges.is_empty() {
+        Finishes::Nothing
+    } else {
+        Finishes::Merge
+    };
+    let now = to_commit(reader, finishes)?;
     if now != *seen {
         return Err(CommitError::Stale);
     }
-    if now.files == 0 {
+    // A merge that kept every file as it was still records the other side.
+    if now.files == 0 && now.merges.is_empty() {
         return Err(CommitError::NothingStaged);
     }
     let before = reader.head_or_empty()?;
@@ -253,10 +282,16 @@ fn commit_within(
     if let Err(e) = index.keep() {
         notes.push(e.to_string());
     }
+    if !now.merges.is_empty() {
+        record::remove(&after);
+    }
     let (commit, changed_by_hook) = match made {
         Ok((head, tree)) => {
             let is_changed = tree != shown;
-            if is_changed && tree_of(&after, &before).is_ok_and(|parent| parent == tree) {
+            if is_changed
+                && now.merges.is_empty()
+                && tree_of(&after, &before).is_ok_and(|parent| parent == tree)
+            {
                 notes.push("A hook unstaged everything, so this commit is empty.".into());
             }
             (Some(head), is_changed)
@@ -338,7 +373,7 @@ fn signs(reader: &Reader<'_>) -> bool {
 
 /// The author and the committer, as Git resolves them. Git falls back to the
 /// login and host name when none is set, so the settings are checked first.
-fn identity(reader: &Reader<'_>) -> Result<(Person, Person), CommitError> {
+pub(super) fn identity(reader: &Reader<'_>) -> Result<(Person, Person), CommitError> {
     let args = Args::new("config")
         .opt("--get-regexp")
         .opt("--null")

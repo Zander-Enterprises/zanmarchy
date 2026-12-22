@@ -1,6 +1,6 @@
 //! Replaces, removes or brings back one file of the working folder in one step,
-//! or puts it back as it was. `discard` and `stash` change files with it, inside
-//! `trash::copy_then_change`. The rules are in docs/rook-git.md.
+//! or puts it back as it was. `discard`, `stash` and `merge` change files with
+//! it, inside `trash::copy_then_change`. The rules are in docs/rook-git.md.
 
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Permissions};
@@ -16,7 +16,7 @@ use super::trash::{Found, look_at};
 use crate::random::random_hex;
 
 /// Git's mode for a file that may be run as a program.
-const PROGRAM: &str = "100755";
+pub(super) const PROGRAM: &str = "100755";
 
 /// How the names of Rook's own files next to the owner's begin.
 const BESIDE: &str = ".rook-discard-";
@@ -150,6 +150,35 @@ pub(super) struct Ready<'a> {
 pub(super) struct Stopped {
     pub(super) is_changed: bool,
     pub(super) why: String,
+}
+
+/// Where `swap_all` stopped. Nothing was changed when `done` is empty.
+pub(super) struct StoppedAt {
+    pub(super) done: Vec<Name>,
+    pub(super) why: String,
+}
+
+/// Swaps every file, and stops at the first that can't be. `after_each` also
+/// runs for that one.
+pub(super) fn swap_all(
+    ready: &[Ready<'_>],
+    after_each: impl Fn(&Ready<'_>),
+) -> Result<(), StoppedAt> {
+    let mut done = Vec::new();
+    for file in ready {
+        let swapped = file.swap();
+        after_each(file);
+        let Err(stopped) = swapped else {
+            done.push(file.name().clone());
+            continue;
+        };
+        if stopped.is_changed {
+            done.push(file.name().clone());
+        }
+        let why = format!("{}: {}", file.name().shown(), stopped.why);
+        return Err(StoppedAt { done, why });
+    }
+    Ok(())
 }
 
 impl<'a> Ready<'a> {

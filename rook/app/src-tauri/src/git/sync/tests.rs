@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::super::confirm::Refused;
+use super::super::merge;
 use super::super::remember;
 use super::super::run::Version;
 use super::super::test_repo::{TestRepo, script, wait_for};
@@ -764,14 +765,24 @@ fn a_pull_goes_by_the_attributes_it_brings() {
 }
 
 #[test]
-fn a_pull_with_commits_on_both_sides_changes_nothing() {
+fn a_pull_with_commits_on_both_sides_changes_nothing_and_leads_to_a_merge() {
     let t = Test::apart("sync-pull-apart");
     let before = t.here();
-    let both = Distance {
+    let distance = Distance {
         ahead: 1,
         behind: 1,
     };
-    assert_eq!(t.forgejo().pull(), Err(SyncError::BothSides(both)));
+    let theirs = Place::Remote(named("origin/topic"));
+    let both = SyncError::BothSides {
+        distance,
+        theirs: theirs.clone(),
+    };
+    assert_eq!(t.forgejo().pull(), Err(both));
+    assert_eq!(t.here(), before);
+
+    // The same code as for any other branch brings the two together.
+    let seen = merge::look(&t.s.reader(), &theirs).unwrap();
+    assert_eq!(seen.commits, 1);
     assert_eq!(t.here(), before);
 }
 

@@ -18,7 +18,7 @@ use super::lines::{
 use super::read::{
     NO_FILE, Name, Reader, Record, SUBMODULE, failed, first_lines, hex, list, odd, text,
 };
-use super::replace::{After, OldGit, Planned, Ready, attributes_change};
+use super::replace::{After, OldGit, Planned, Ready, StoppedAt, attributes_change, swap_all};
 use super::run::{Args, GitError, KNOWS_ATTR_SOURCE};
 use super::stage::{forget, store, unstage_file};
 use super::status::{Area, Kind, Operation, Status};
@@ -337,7 +337,7 @@ pub fn discard(
         .map(|file| (file.name.clone(), file.found.clone()))
         .collect();
     let copies = copy_then_change(index.held(), trash, reader, &before, |copies| {
-        swap_all(&ready, copies)?;
+        swap_all(&ready, |_| {}).map_err(|stopped| stopped_at(stopped, copies))?;
         Ok::<_, DiscardError>(copies.to_vec())
     })?;
 
@@ -357,28 +357,15 @@ pub fn discard(
     })
 }
 
-fn swap_all(ready: &[Ready<'_>], copies: &[Copied]) -> Result<(), DiscardError> {
-    let mut done = Vec::new();
-    for file in ready {
-        let Err(stopped) = file.swap() else {
-            done.push(file.name().clone());
-            continue;
-        };
-        if stopped.is_changed {
-            done.push(file.name().clone());
-        }
-        let why = format!("{}: {}", file.name().shown(), stopped.why);
-        return Err(if done.is_empty() {
-            DiscardError::NotChanged(why)
-        } else {
-            DiscardError::Partly(Box::new(Partly {
-                done,
-                copies: copies.to_vec(),
-                why,
-            }))
-        });
+fn stopped_at(StoppedAt { done, why }: StoppedAt, copies: &[Copied]) -> DiscardError {
+    if done.is_empty() {
+        return DiscardError::NotChanged(why);
     }
-    Ok(())
+    DiscardError::Partly(Box::new(Partly {
+        done,
+        copies: copies.to_vec(),
+        why,
+    }))
 }
 
 fn plan_all(reader: &Reader<'_>, choices: &[Choice<'_>]) -> Result<Vec<Plan>, DiscardError> {

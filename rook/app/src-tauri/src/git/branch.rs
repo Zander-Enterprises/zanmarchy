@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::confirm::{Action, Confirmations, Dangerous, Question, State};
-use super::read::{Name, Reader, config_pairs, failed, hex, odd, plain, text};
+use super::read::{Name, Reader, failed, hex, odd, plain, text};
 use super::repos::{ASK_LIMIT, is_protected, is_protected_by_any};
 use super::run::{Args, Cancel, DEFAULT_TIME_LIMIT, Deadline, GitError, Kind, Options};
 use super::status::Distance;
@@ -47,6 +47,14 @@ impl Place {
             Place::Current => Name::new(b"HEAD"),
             Place::Local(name) => with_prefix(HEADS, name),
             Place::Remote(name) => with_prefix(REMOTES, name),
+        }
+    }
+
+    /// Without `refs/heads/` or `refs/remotes/`.
+    pub(super) fn short(&self) -> Name {
+        match self {
+            Place::Current => Name::new(b"HEAD"),
+            Place::Local(name) | Place::Remote(name) => name.clone(),
         }
     }
 }
@@ -664,28 +672,46 @@ fn is_in_an_operation(reader: &Reader<'_>, name: &Name) -> Result<bool, GitError
 
 /// Whether it is the default branch of any remote, or could be one because a
 /// remote's is not known.
-fn may_be_default(reader: &Reader<'_>, name: &Name) -> Result<bool, GitError> {
+pub(super) fn may_be_default(reader: &Reader<'_>, name: &Name) -> Result<bool, GitError> {
     let name = String::from_utf8_lossy(name.bytes());
-    let urls = Args::new("config")
-        .opt("--get-regexp")
-        .opt("--null")
-        .opt(r"^remote\..+\.url$");
-    // A remote can have several addresses.
-    let remotes: BTreeSet<String> = config_pairs(reader.read(&urls))?
-        .iter()
-        .filter_map(|(key, _)| key.strip_prefix("remote.")?.strip_suffix(".url"))
-        .map(String::from)
-        .collect();
+    let remotes = remotes(reader)?;
     if remotes.is_empty() {
         return Ok(is_protected(&name, None));
     }
-    let remotes: Vec<String> = remotes.into_iter().collect();
     let within = Deadline::new(ASK_LIMIT, reader.cancel.cloned());
     let is_default = is_protected_by_any(reader.git, reader.path, &remotes, &name, &within);
     if reader.cancel.is_some_and(Cancel::is_cancelled) {
         return Err(GitError::Cancelled);
     }
     Ok(is_default)
+}
+
+fn remotes(reader: &Reader<'_>) -> Result<Vec<String>, GitError> {
+    // A remote can have several addresses.
+    let remotes: BTreeSet<String> = reader
+        .settings(r"^remote\..+\.url$")?
+        .iter()
+        .filter_map(|(key, _)| key.strip_prefix("remote.")?.strip_suffix(".url"))
+        .map(String::from)
+        .collect();
+    Ok(remotes.into_iter().collect())
+}
+
+/// Whether `place` is what a server has of the local branch `name`.
+pub(super) fn is_servers_copy(
+    reader: &Reader<'_>,
+    place: &Place,
+    name: &Name,
+) -> Result<bool, GitError> {
+    let Place::Remote(copy) = place else {
+        return Ok(false);
+    };
+    // Not by the ending alone: `origin/x/main` is another branch than `main`.
+    let is_copy = |remote: &String| {
+        let rest = copy.bytes().strip_prefix(remote.as_bytes());
+        rest.and_then(|rest| rest.strip_prefix(b"/")) == Some(name.bytes())
+    };
+    Ok(remotes(reader)?.iter().any(is_copy))
 }
 
 /// Commits that go with the branch: no other local branch, no tag and no

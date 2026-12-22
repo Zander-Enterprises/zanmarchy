@@ -183,11 +183,16 @@ impl Reader<'_> {
         Ok((status, answer))
     }
 
+    /// The Git folder of this working folder: a linked one has its own.
+    pub(super) fn git_folder(&self) -> Result<PathBuf, GitError> {
+        let folder = self.read_line(&Args::new("rev-parse").opt("--absolute-git-dir"))?;
+        Ok(PathBuf::from(OsString::from_vec(folder)))
+    }
+
     /// Git keeps no single record of this: like `git status`, it looks for
     /// the files each operation leaves in the Git folder.
     fn operation(&self) -> Result<Option<Operation>, GitError> {
-        let folder = self.read_line(&Args::new("rev-parse").opt("--absolute-git-dir"))?;
-        let folder = PathBuf::from(OsString::from_vec(folder));
+        let folder = self.git_folder()?;
         let has = |name: &str| folder.join(name).exists();
         if has("rebase-apply/applying") {
             return Ok(Some(Operation::ApplyPatches));

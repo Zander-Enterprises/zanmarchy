@@ -729,8 +729,9 @@ For the screen (#107): call `look` again after each staging or unstaging. The
   a pinentry that needs one fails. So does an SSH key with a passphrase that is not
   in the SSH agent. A commit that can't be signed is not made (`NotSigned`).
 - **Refused:** nothing staged, a file in conflict, and a half-finished merge,
-  rebase, patch series, cherry-pick or revert (#110 finishes merges). A bisect
-  is fine.
+  rebase, patch series, cherry-pick or revert. A bisect is fine. A merge is finished
+  with `look_at_merge` in place of `look` (G9), so that no ordinary commit does it by
+  surprise.
 - **Stopped too late.** If the time limit or Stop comes while a `post-commit`
   hook runs, the commit exists. Rook compares HEAD and says that it was made,
   with a note. Once there is a commit, the private index always becomes the real
@@ -981,7 +982,9 @@ A fetch and a push report no progress yet; the screen (#108) will need that.
 ### Pulling
 
 `pull` fetches, and then only moves the branch forward (`git merge --ff-only`). With new
-commits on both sides it says how many and changes nothing. The checks for files in the
+commits on both sides it says how many and changes nothing. `SyncError::BothSides` then
+names the server's branch, and `merge::look` takes that as it is (G9). So a pull and a
+merge of any other branch use the same code. The checks for files in the
 way, and what happens after a stop, are those of a switch (G5), with the same `Halfway`.
 Moving forward runs the owner's `post-merge`, `post-index-change` and
 `reference-transaction` hooks, and none of a commit or a checkout.
@@ -1202,20 +1205,6 @@ names Rook checked.
   again later. To Git these are untracked files, so "stage all" and "discard all" must
   skip every name for which `replace::is_leftover` is true.
 
-### For merging (#110)
-
-Keeping one side of a conflict goes through `copy_then_change` and `replace::Ready`. Run
-`attributes_change` on all the files first. If it says yes, give `Ready::make` the commit
-or tree the files come from, or else None. If it returns `OldGit`, refuse in the words of
-that screen. `discard` takes that tree from the index, which Git can't do while a file is
-in conflict, so a merge has to name a commit.
-
-**Still open: how to abort a merge that was begun outside Rook.** It counts as a discard,
-so it needs a confirmation and copies in the Trash. But `git merge --abort` changes the
-files itself, without `Ready`, so nothing looks at them once more, and an edit made after
-the copy would be lost. #110 has to choose: accept and document that, or replace the
-files with `Ready` and then clear the merge.
-
 ### Not tested
 
 The tests do not cover:
@@ -1231,6 +1220,174 @@ The tests do not cover:
   and `Unsure`, when Git can't say afterwards which stashes there are;
 - putting thousands of files aside, sparse checkouts, Git LFS, SHA-256 repositories and
   Git versions other than the installed one.
+
+## Merging (G9)
+
+`git/merge.rs` brings another branch into the current one. `git/merge/` holds what comes
+after a conflict: `now` (what is half finished), `settle` (one file), `abort`, `edit`
+(the owner's editor) and `record` (what Rook remembers). Rook never squashes, rebases or
+pushes here.
+
+### Before a merge
+
+`look` says what would happen: nothing new, the branch only moves forward, both sides fit
+together, or which files are in conflict. It uses `git merge-tree --write-tree`, which
+computes the merge in Git's object store. No file, branch or index entry changes. The
+computed objects stay behind unused in `.git/objects`, until Git clears them away
+by itself.
+
+Refused, with every file as it was:
+
+- **Any uncommitted change to a tracked file**, also in one the merge does not touch.
+  Otherwise nobody could tell the owner's changes from the merge's afterwards.
+- **An ignored or untracked file where the merge puts one.** In a trial, a real
+  `git merge` overwrote an ignored `.env`. Rook checks the tree that the merge results
+  in, because Git can move a file to a name that neither branch has.
+- A file marked `--assume-unchanged` or `--skip-worktree` that the merge changes, a
+  half-finished operation, no branch, no commit in common, and a partial clone that lacks
+  content.
+- A merge of more than 10,000 files, because an abort goes by the status, which lists no
+  more. And a Git before 2.41, which can't write files with the last commit's
+  `.gitattributes`.
+
+`merge` looks again under Rook's lock and refuses if anything differs from what was shown.
+Straight before it starts Git, it looks once more for files in the way. An ignored file
+that appears after even that look, before Git writes, can still be lost: Git gets
+`--no-overwrite-ignore`, but a real merge does not always heed it.
+
+**The default branch.** Merging into it needs `ask_to_merge` and its token. The question
+suggests a pull request. When no server says which branch is the default, `main` and
+`master` count as it. The plan (`docs/plans/zanmarchy.md`, "What always asks the owner") and
+#110 ask for the question at every merge into the default branch, so it also comes when the server's own new commits
+are merged into the local copy. A pull request makes no sense there, so the question then
+only says that this brings in the server's new commits.
+
+**After a pull.** When both sides have new commits, a pull changes nothing, and merging is a
+step of its own, even without a conflict. #101 decided that ("say so and change nothing;
+merging is #110"), and #115 offers the merge from there.
+
+**How Git is run.** The settings that could change the outcome are overridden for both
+calls (`merge.renames`, `merge.directoryRenames`), and so are the branch's `mergeOptions`.
+Rook merges the commit, not the branch's name, since a fetch can move a remote branch
+meanwhile. So the markers in a file say `HEAD` and a commit's id. The owner's hooks run,
+and a merge commit is signed if the settings say so.
+
+`Done::undo` is a command that undoes the merge until it is pushed. If a hook refuses, the
+merge stays under way without conflicts, and can be finished or aborted.
+
+### What Rook remembers
+
+When a merge stops, Rook writes `rook-merge.json` into the Git folder: the branch, both
+commits, the name of the other branch, the permissions of the files before the merge, and a
+checksum of each file as the merge should have left it. It holds file names, but no content,
+and only the owner can read it. That is how an abort is exact after a restart.
+
+- **The checksums come from the computed merge, never from the disk.** A hook or a
+  passphrase window can keep a merge waiting for minutes. An edit made meanwhile would
+  otherwise pass for the merge's own work, and an abort would replace it without a copy.
+  `merge/left.rs` works out what Git writes: content with filters and line endings, and the
+  permissions of a new file.
+- **Whatever is not surely the same counts as edited**: the abort asks, and copies it. That
+  includes a file whose filter gives another result each time, one that `rerere` settled,
+  and the rest of a merge so large that this takes longer than 20 seconds.
+- **It belongs to one merge.** The same two commits can be merged again in a terminal after
+  a `git merge --abort` there. So the file also holds the inode number and the times of
+  `MERGE_HEAD`, which Git writes anew for each merge.
+- If it is missing, does not fit, or holds permissions other than plain ones, the merge
+  counts as begun outside Rook. So does one during which Rook was killed. Its abort asks and
+  copies, but can't make a private file private again.
+
+### Settling a file
+
+- **`keep`** takes one side's version. It counts as a discard: it always asks, and the
+  file as it is now goes to the Trash first. If that side does not have the file, the file
+  goes. If the copy fails, nothing changes.
+- **`settle`** records the file as it is on the disk. It returns a `Doubt` first if the
+  file still has conflict markers, is gone, or is exactly one side's version. Git leaves
+  binary files, and those that one side deleted, as one side has them, so such a file may
+  not have been looked at. A yes to the doubt counts only while the file, its versions in the
+  index and both commits are the same. Markers count in the length that the
+  `conflict-marker-size` attribute gives and in the usual one of 7, because the attribute can
+  have changed since.
+- A renamed file is in conflict under each of its names, and each is settled for itself.
+  When one side has a folder where the other has a file, Git gives the file a name such as
+  `x~HEAD`, and Rook keeps it under that name.
+- A `.gitattributes` in conflict has to be settled before another file can be kept: it
+  decides on line endings and filters. Submodules are left to a terminal.
+- When no file is left, `commit::look_at_merge` and `commit::commit` finish the merge.
+
+### Aborting
+
+Rook never runs `git merge --abort`. That changes files without another look, so an edit
+made after the copy would be lost. Instead `abort` puts every file that the merge changed or
+that is staged back to the last commit with `replace::Ready`, puts the index back, and only
+then lets Git forget the merge (`git merge --quit`). Files with only unstaged changes of the
+owner's stay.
+
+Files get back the permissions they had before the merge. One that the abort does not write,
+because a kept side made it the same as the last commit, gets them only if it still has
+those of a new file, and may be run as a program just as before: others are the owner's
+choice.
+
+It asks and copies unless Rook began the merge and every file is still exactly as the
+merge should have left it. So after an edit, or after the other branch's side was kept, an
+abort asks. A version that was staged and then edited again gets no copy, and the question
+names it. Changes that Git had put aside when a merge began elsewhere (`--autostash`) go to
+the stash list.
+
+If it stops in the middle, the merge is still under way, and it can be aborted again.
+
+### Opening the editor
+
+`edit::open` runs `omarchy-launch-editor`, which starts the editor the owner chose in
+Omarchy. Nothing in the repository chooses the program: `core.editor` is not read, and
+neither is the kind of the file, as `xdg-open` would do. Only a plain file in conflict is
+opened, by its whole path. The editor starts in the home folder, because some run settings
+they find in the folder they start in. What an editor does with the file itself is up to it.
+
+### Open questions for the owner
+
+The code does the first thing named in each. Neither is decided.
+
+1. When there is nothing new here, the branch only moves forward. Should there always be a
+   merge commit?
+2. A merge without conflicts gets Git's usual message. Should the owner be able to change
+   it first? After a conflict they can.
+
+### For the merge screen (#115)
+
+- Call `look`, show the outcome, and ask when `ask_to_merge` returns a question. Then call
+  `merge` with the same `ToMerge`. `look` may ask the server for its default branch, so it
+  can take up to 20 seconds.
+- Keep `ToMerge`, `ToCommit` and `Doubt` in the backend, and give the page only an id: they
+  hold what must still be true.
+- After `SyncError::BothSides`, offer a merge of `theirs`.
+- Call `now` whenever the repository is opened or changes. Name the sides by
+  `ours` and `theirs` in it, never "ours" and "theirs" alone, and explain that the markers
+  say `HEAD` and a commit's id.
+- `Now::Other` and `Now::SeveralBranches` are only shown, with the advice to use a terminal.
+- Before an abort, always call `ask_to_abort`. It returns no question when nothing can be
+  lost.
+- After `edit::open`, wait for the owner to say that the file is settled.
+
+For amend and undo (#111): `parents` in `git/merge.rs` reads a commit's parents as they are
+stored, whatever `refs/replace` says. More than one means a merge, which #111 refuses to undo.
+
+### Not tested
+
+- a merge that is stopped, or a Rook that is killed, while Git writes the files;
+- a Rook that is killed in the middle of an abort or of `keep`;
+- a commit that can't be signed at the end of a merge, and an edit while a passphrase window
+  waits (tested with a hook instead);
+- an edit in the very moment of a swap (tested for `replace::Ready` itself);
+- a merge whose checksums take longer than 20 seconds, `rerere`, and filters that give another
+  result each time or fail;
+- the refusal of a merge that changes more than 10,000 files (tested for an abort);
+- `NotCleared`, when `git merge --quit` fails after an abort;
+- submodules, partial clones, Git LFS, sparse checkouts, linked worktrees, SHA-256
+  repositories, and Git versions other than the installed one;
+- `--autostash` of a merge begun elsewhere;
+- Omarchy's real launcher and editors: the test uses a stand-in.
 
 ## The Git screen's frame (G12)
 

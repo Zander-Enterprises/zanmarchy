@@ -15,6 +15,7 @@ pub mod hosts;
 mod index;
 pub mod lines;
 pub mod log;
+pub mod merge;
 pub mod overwrite;
 pub mod patch;
 pub mod read;
