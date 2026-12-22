@@ -1,7 +1,11 @@
 // Parallel branches add lines here: one module and one command per line, new
 // ones at the end.
 pub mod git;
+mod group_signal;
+pub mod runtime;
 pub mod store;
+#[cfg(test)]
+mod test_wall;
 mod version;
 
 use tauri::{Builder, Runtime};
@@ -9,10 +13,13 @@ use tauri::{Builder, Runtime};
 /// Everything Rook adds to Tauri. The tests run this same registration on
 /// Tauri's mock runtime, so they need no window.
 fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    builder.invoke_handler(tauri::generate_handler![
-        version::app_version,
-        //
-    ])
+    builder
+        .plugin(runtime::plugin(runtime::Config::from_env()))
+        .invoke_handler(tauri::generate_handler![
+            version::app_version,
+            runtime::runtime_status,
+            //
+        ])
 }
 
 pub fn run() {

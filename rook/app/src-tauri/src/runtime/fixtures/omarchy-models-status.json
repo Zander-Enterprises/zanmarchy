@@ -1,0 +1,20 @@
+{
+  "_source": "From the 0.22.0 source, not recorded: the shape omarchy-local-ai's `status --json` writes, with only some of its fields. Replace it with a real, scrubbed capture.",
+  "models": {
+    "inkling-2-mini-gufo-strix-halo": {
+      "recipe": "inkling-2-mini-gufo-strix-halo",
+      "name": "Inkling 2 Mini",
+      "kind": "text",
+      "unit": "active",
+      "port": 8080
+    },
+    "z-image-turbo": {
+      "recipe": "z-image-turbo",
+      "name": "Z-Image Turbo",
+      "kind": "image",
+      "unit": "inactive",
+      "port": 8081
+    }
+  },
+  "last": "inkling-2-mini-gufo-strix-halo"
+}

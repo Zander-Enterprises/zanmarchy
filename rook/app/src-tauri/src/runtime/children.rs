@@ -1,0 +1,315 @@
+//! OpenCode and ComfyUI as Rook's child processes (P-D10): started on demand,
+//! stopped when Rook exits, and gone even when Rook crashes.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, Read};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use super::RuntimeError;
+use super::locality::Loopback;
+use super::proc::{Proc, own_session_ending_with_rook};
+
+const TICK: Duration = Duration::from_millis(50);
+/// How many of a child's last stderr lines are kept for an error message.
+const STDERR_LINES: usize = 20;
+/// The most bytes kept as one line; a longer line is kept in pieces.
+const LINE_BYTES: u64 = 4096;
+
+/// The fixed names of the programs Rook runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Name {
+    OpenCode,
+    ComfyUi,
+}
+
+/// How to start one program, and the loopback address it answers on once it
+/// is ready.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub command: OsString,
+    pub args: Vec<OsString>,
+    pub dir: Option<PathBuf>,
+    pub env: Vec<(OsString, OsString)>,
+    pub addr: Loopback,
+    pub ready_within: Duration,
+}
+
+/// What `start` found or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    /// Rook started it now.
+    Now,
+    /// Rook had already started it.
+    Already,
+    /// Another program, not Rook's, answers on its address. Rook uses it and
+    /// never stops it.
+    NotRooks,
+}
+
+struct Running {
+    /// Tells this child from a later one with the same name.
+    generation: u64,
+    proc: Proc,
+    stderr: Arc<Mutex<VecDeque<String>>>,
+    stderr_closed: mpsc::Receiver<()>,
+}
+
+type SpawnRequest = (Command, mpsc::Sender<io::Result<Child>>);
+
+/// The children Rook runs. Dropping it stops them.
+pub struct Children {
+    running: Mutex<HashMap<Name, Running>>,
+    spawner: Mutex<Option<(mpsc::Sender<SpawnRequest>, JoinHandle<()>)>>,
+    exiting: AtomicBool,
+    next_generation: AtomicU64,
+    grace: Duration,
+}
+
+impl Default for Children {
+    fn default() -> Self {
+        Children::with_grace(Duration::from_secs(3))
+    }
+}
+
+impl Children {
+    /// `grace` is how long a child gets to end after SIGTERM before SIGKILL.
+    pub fn with_grace(grace: Duration) -> Children {
+        Children {
+            running: Mutex::new(HashMap::new()),
+            spawner: Mutex::new(None),
+            exiting: AtomicBool::new(false),
+            next_generation: AtomicU64::new(0),
+            grace,
+        }
+    }
+
+    /// Starts `name` unless it runs already, and waits until it answers.
+    pub fn start(&self, name: Name, program: &Program) -> Result<Started, RuntimeError> {
+        let (started, generation) = {
+            let mut running = lock(&self.running);
+            if self.exiting.load(Ordering::SeqCst) {
+                return Err(RuntimeError::Exiting);
+            }
+            match running.get(&name) {
+                Some(child) if !child.proc.has_ended() => (Started::Already, child.generation),
+                _ => {
+                    if let Some(mut ended) = running.remove(&name) {
+                        ended.proc.stop(Duration::ZERO);
+                    }
+                    if answers(program.addr) {
+                        return Ok(Started::NotRooks);
+                    }
+                    let child = self.spawn(program)?;
+                    let generation = child.generation;
+                    running.insert(name, child);
+                    (Started::Now, generation)
+                }
+            }
+        };
+        self.wait_ready(name, generation, program)?;
+        Ok(started)
+    }
+
+    /// Whether Rook's own `name` is running.
+    pub fn is_running(&self, name: Name) -> bool {
+        let running = lock(&self.running);
+        running.get(&name).is_some_and(|c| !c.proc.has_ended())
+    }
+
+    /// The PID of Rook's own `name`, for tests.
+    #[cfg(test)]
+    pub(crate) fn pid(&self, name: Name) -> Option<u32> {
+        let running = lock(&self.running);
+        running.get(&name).map(|c| c.proc.pid())
+    }
+
+    /// Stops Rook's own `name`, and everything it started.
+    #[cfg(test)]
+    pub fn stop(&self, name: Name) {
+        let child = lock(&self.running).remove(&name);
+        if let Some(mut child) = child {
+            child.proc.stop(self.grace);
+        }
+    }
+
+    /// Stops every child and refuses new ones. Rook calls it on exit.
+    pub fn stop_all(&self) {
+        self.exiting.store(true, Ordering::SeqCst);
+        let all: Vec<Running> = lock(&self.running).drain().map(|(_, c)| c).collect();
+        for mut child in all {
+            child.proc.stop(self.grace);
+        }
+    }
+
+    /// Starts the program on the spawner thread, with stdin closed, stdout
+    /// dropped and the last lines of stderr kept.
+    fn spawn(&self, program: &Program) -> Result<Running, RuntimeError> {
+        let mut command = Command::new(&program.command);
+        command
+            .args(&program.args)
+            .envs(program.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some(dir) = &program.dir {
+            command.current_dir(dir);
+        }
+        own_session_ending_with_rook(&mut command);
+        let mut child = self
+            .spawn_on_thread(command)
+            .map_err(|e| RuntimeError::Start(format!("{:?}: {e}", program.command)))?;
+        let stderr = Arc::new(Mutex::new(VecDeque::new()));
+        let pipe = child.stderr.take().expect("stderr is piped");
+        let lines = Arc::clone(&stderr);
+        let (closed, stderr_closed) = mpsc::channel();
+        std::thread::spawn(move || {
+            keep_last_lines(pipe, &lines);
+            let _ = closed.send(());
+        });
+        Ok(Running {
+            generation: self.next_generation.fetch_add(1, Ordering::SeqCst),
+            proc: Proc::new(child),
+            stderr,
+            stderr_closed,
+        })
+    }
+
+    /// The kernel's "stop me when my parent ends" follows the thread that
+    /// started a child, not the process. So every child is started by one
+    /// thread that lives as long as these children.
+    fn spawn_on_thread(&self, command: Command) -> io::Result<Child> {
+        let mut spawner = lock(&self.spawner);
+        let (requests, _) = spawner.get_or_insert_with(|| {
+            let (requests, incoming) = mpsc::channel::<SpawnRequest>();
+            let thread = std::thread::spawn(move || {
+                for (mut command, reply) in incoming {
+                    let _ = reply.send(command.spawn());
+                }
+            });
+            (requests, thread)
+        });
+        let (reply, answer) = mpsc::channel();
+        requests
+            .send((command, reply))
+            .map_err(|_| io::Error::other("the spawner thread ended"))?;
+        answer
+            .recv()
+            .map_err(|_| io::Error::other("the spawner thread ended"))?
+    }
+
+    /// Waits until the child answers on its address. If it ends or takes too
+    /// long, it is stopped and the error carries its last stderr lines. A
+    /// later child with the same name is left alone.
+    fn wait_ready(
+        &self,
+        name: Name,
+        generation: u64,
+        program: &Program,
+    ) -> Result<(), RuntimeError> {
+        let started = Instant::now();
+        loop {
+            if answers(program.addr) {
+                return Ok(());
+            }
+            let ended = {
+                let running = lock(&self.running);
+                match running.get(&name) {
+                    Some(child) if child.generation == generation => child.proc.has_ended(),
+                    _ => return Err(self.stopped_meanwhile(name)),
+                }
+            };
+            let late = started.elapsed() > program.ready_within;
+            if ended || late {
+                return Err(self.failed(name, generation, program, ended));
+            }
+            std::thread::sleep(TICK);
+        }
+    }
+
+    /// The error when a child was stopped by someone else while its caller
+    /// waited for it.
+    fn stopped_meanwhile(&self, name: Name) -> RuntimeError {
+        if self.exiting.load(Ordering::SeqCst) {
+            return RuntimeError::Exiting;
+        }
+        RuntimeError::Start(format!("{name:?} was stopped before it answered"))
+    }
+
+    fn failed(&self, name: Name, generation: u64, program: &Program, ended: bool) -> RuntimeError {
+        let child = {
+            let mut running = lock(&self.running);
+            match running.get(&name) {
+                Some(child) if child.generation == generation => running.remove(&name),
+                _ => None,
+            }
+        };
+        let Some(mut child) = child else {
+            return self.stopped_meanwhile(name);
+        };
+        child.proc.stop(self.grace);
+        // Its group is gone, so the pipe closes once the last lines are read.
+        let _ = child.stderr_closed.recv_timeout(Duration::from_secs(1));
+        let tail: Vec<String> = lock(&child.stderr).iter().cloned().collect();
+        let what = if ended {
+            "ended before it answered"
+        } else {
+            "did not answer in time"
+        };
+        RuntimeError::Start(format!(
+            "{name:?} {what} on {}: {}",
+            program.addr,
+            tail.join("\n")
+        ))
+    }
+}
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        self.stop_all();
+        let spawner = lock(&self.spawner).take();
+        if let Some((requests, thread)) = spawner {
+            drop(requests);
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Locks `mutex` even after a thread panicked while holding it: the children
+/// must still be found and stopped then.
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether something accepts connections on `addr`.
+pub(crate) fn answers(addr: Loopback) -> bool {
+    TcpStream::connect_timeout(&addr.addr(), Duration::from_millis(200)).is_ok()
+}
+
+/// Reads `pipe` to its end, whatever bytes it holds: a child whose stderr
+/// nobody reads would be stopped by its next write.
+fn keep_last_lines(pipe: impl Read, lines: &Mutex<VecDeque<String>>) {
+    let mut pipe = BufReader::new(pipe);
+    loop {
+        let mut line = Vec::new();
+        let read = pipe.by_ref().take(LINE_BYTES).read_until(b'\n', &mut line);
+        if !matches!(read, Ok(1..)) {
+            return;
+        }
+        let line = String::from_utf8_lossy(&line);
+        let mut lines = lock(lines);
+        if lines.len() == STDERR_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests;

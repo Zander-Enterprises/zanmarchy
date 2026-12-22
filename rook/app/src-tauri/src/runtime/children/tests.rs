@@ -1,0 +1,274 @@
+//! Rook's children against stand-in servers. They start and signal
+//! processes, so each runs only inside the wall of tests/walled.
+
+use std::net::TcpListener;
+
+use super::*;
+use crate::runtime::testing::{fake_program, free_port, is_gone, read_pid, temp_file, wait_gone};
+
+fn pid_of(children: &Children, name: Name) -> u32 {
+    children.pid(name).expect("Rook runs it")
+}
+
+/// Not a test: a stand-in for Rook that starts a child and then ends
+/// without stopping it, as a crash would. Does nothing when run by hand.
+#[test]
+#[ignore]
+fn fake_rook() {
+    let (Ok(addr), Ok(pid_file)) = (
+        std::env::var("ROOK_FAKE_CHILD_ADDR"),
+        std::env::var("ROOK_FAKE_PID_FILE"),
+    ) else {
+        return;
+    };
+    let children = Children::default();
+    let addr = Loopback::new(addr.parse().unwrap()).unwrap();
+    // It ignores SIGTERM, so only the SIGKILL of the parent-death signal ends it.
+    let started = children
+        .start(Name::OpenCode, &fake_program(addr, None, true))
+        .unwrap();
+    assert_eq!(started, Started::Now);
+    std::fs::write(pid_file, pid_of(&children, Name::OpenCode).to_string()).unwrap();
+    // Ends the process at once: no destructor runs, as in a crash.
+    std::process::exit(0);
+}
+
+#[test]
+fn children_and_what_they_started_are_gone_after_rook_exits() {
+    crate::test_wall::require();
+    let grandchild = temp_file("grandchild");
+    let children = Children::default();
+    let opencode = fake_program(free_port(), Some(&grandchild), false);
+    let comfyui = fake_program(free_port(), None, false);
+    assert_eq!(children.start(Name::OpenCode, &opencode), Ok(Started::Now));
+    assert_eq!(children.start(Name::ComfyUi, &comfyui), Ok(Started::Now));
+    assert_eq!(
+        children.start(Name::ComfyUi, &comfyui),
+        Ok(Started::Already)
+    );
+    let pids = [
+        pid_of(&children, Name::OpenCode),
+        pid_of(&children, Name::ComfyUi),
+    ];
+    let sleep = read_pid(&grandchild);
+    assert!(!is_gone(sleep));
+
+    children.stop_all();
+    for pid in pids.into_iter().chain([sleep]) {
+        assert!(wait_gone(pid), "{pid} still runs");
+    }
+    assert!(!answers(opencode.addr));
+    let _ = std::fs::remove_file(grandchild);
+}
+
+#[test]
+fn dropping_the_children_stops_them() {
+    crate::test_wall::require();
+    let children = Children::default();
+    let started = children
+        .start(Name::ComfyUi, &fake_program(free_port(), None, false))
+        .unwrap();
+    assert_eq!(started, Started::Now);
+    let pid = pid_of(&children, Name::ComfyUi);
+    drop(children);
+    assert!(wait_gone(pid));
+}
+
+#[test]
+fn a_child_goes_when_rook_crashes() {
+    crate::test_wall::require();
+    let pid_file = temp_file("crash");
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "runtime::children::tests::fake_rook",
+        ])
+        .env("ROOK_FAKE_CHILD_ADDR", free_port().to_string())
+        .env("ROOK_FAKE_PID_FILE", &pid_file)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let child = read_pid(&pid_file);
+    assert!(wait_gone(child), "the child outlived Rook");
+    let _ = std::fs::remove_file(pid_file);
+}
+
+#[test]
+fn a_child_that_ignores_sigterm_is_killed_after_the_grace() {
+    crate::test_wall::require();
+    let children = Children::with_grace(Duration::from_millis(300));
+    let started = children
+        .start(Name::ComfyUi, &fake_program(free_port(), None, true))
+        .unwrap();
+    assert_eq!(started, Started::Now);
+    let pid = pid_of(&children, Name::ComfyUi);
+    let asked = Instant::now();
+    children.stop(Name::ComfyUi);
+    assert!(asked.elapsed() >= Duration::from_millis(300));
+    assert!(wait_gone(pid));
+    assert!(!children.is_running(Name::ComfyUi));
+}
+
+#[test]
+fn a_program_already_on_the_port_is_used_and_never_stopped() {
+    crate::test_wall::require();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = Loopback::new(listener.local_addr().unwrap()).unwrap();
+    let children = Children::default();
+    let program = fake_program(addr, None, false);
+    assert_eq!(
+        children.start(Name::ComfyUi, &program),
+        Ok(Started::NotRooks)
+    );
+    assert!(!children.is_running(Name::ComfyUi));
+    drop(children);
+    assert!(answers(addr));
+}
+
+#[test]
+fn a_child_that_fails_to_start_is_explained_and_cleaned_up() {
+    crate::test_wall::require();
+    let program = Program {
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), "echo boom >&2; exit 3".into()],
+        dir: None,
+        env: Vec::new(),
+        addr: free_port(),
+        ready_within: Duration::from_secs(10),
+    };
+    let children = Children::default();
+    let error = children.start(Name::OpenCode, &program).unwrap_err();
+    assert!(
+        matches!(&error, RuntimeError::Start(m) if m.contains("ended before") && m.contains("boom")),
+        "{error:?}"
+    );
+    assert!(children.running.lock().unwrap().is_empty());
+
+    let missing = Program {
+        command: "/nonexistent/opencode".into(),
+        ..program
+    };
+    assert!(matches!(
+        children.start(Name::OpenCode, &missing),
+        Err(RuntimeError::Start(_))
+    ));
+}
+
+#[test]
+fn a_child_that_never_answers_is_explained_and_stopped() {
+    crate::test_wall::require();
+    let pid_file = temp_file("silent");
+    let program = Program {
+        command: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "echo $$ > \"$1\"; echo waiting >&2; exec sleep 300".into(),
+            "sh".into(),
+            pid_file.clone().into(),
+        ],
+        dir: None,
+        env: Vec::new(),
+        addr: free_port(),
+        ready_within: Duration::from_secs(1),
+    };
+    let children = Children::default();
+    let error = children.start(Name::OpenCode, &program).unwrap_err();
+    assert!(
+        matches!(&error, RuntimeError::Start(m) if m.contains("did not answer in time") && m.contains("waiting")),
+        "{error:?}"
+    );
+    assert!(wait_gone(read_pid(&pid_file)), "the child still runs");
+    assert!(!children.is_running(Name::OpenCode));
+    let _ = std::fs::remove_file(pid_file);
+}
+
+#[test]
+fn a_late_caller_leaves_a_replacement_alone() {
+    crate::test_wall::require();
+    let children = Children::default();
+    let program = fake_program(free_port(), None, false);
+    let generation = || {
+        let running = children.running.lock().unwrap();
+        running[&Name::ComfyUi].generation
+    };
+    assert_eq!(children.start(Name::ComfyUi, &program), Ok(Started::Now));
+    let first = generation();
+    children.stop(Name::ComfyUi);
+    assert_eq!(children.start(Name::ComfyUi, &program), Ok(Started::Now));
+    assert_ne!(generation(), first);
+
+    // What a caller still waiting for the first child would do now.
+    let silent = Program {
+        addr: free_port(),
+        ..program.clone()
+    };
+    let asked = Instant::now();
+    for error in [
+        children.failed(Name::ComfyUi, first, &program, true),
+        children
+            .wait_ready(Name::ComfyUi, first, &silent)
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(&error, RuntimeError::Start(m) if m.contains("was stopped")),
+            "{error:?}"
+        );
+    }
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "it waited for the replacement"
+    );
+    assert!(children.is_running(Name::ComfyUi));
+}
+
+#[test]
+fn stderr_is_read_to_its_end_whatever_it_holds() {
+    let mut stderr = b"first\r\n\xff\xfe broken\nafter\n".to_vec();
+    stderr.extend(vec![b'x'; 3 * LINE_BYTES as usize]);
+    let mut pipe = stderr.as_slice();
+    let lines = Mutex::new(VecDeque::new());
+    keep_last_lines(&mut pipe, &lines);
+    assert!(pipe.is_empty());
+    let lines = lines.into_inner().unwrap();
+    assert_eq!(lines[0], "first");
+    assert_eq!(lines[1], "\u{fffd}\u{fffd} broken");
+    assert_eq!(lines[2], "after");
+    assert_eq!(lines.len(), 6);
+    assert!(lines.iter().all(|line| line.len() <= LINE_BYTES as usize));
+
+    let lines = Mutex::new(VecDeque::new());
+    keep_last_lines("line\n".repeat(100).as_bytes(), &lines);
+    assert_eq!(lines.into_inner().unwrap().len(), STDERR_LINES);
+}
+
+#[test]
+fn nothing_starts_after_rook_began_to_exit() {
+    crate::test_wall::require();
+    let children = Children::default();
+    children.stop_all();
+    assert_eq!(
+        children.start(Name::OpenCode, &fake_program(free_port(), None, false)),
+        Err(RuntimeError::Exiting)
+    );
+}
+
+#[test]
+fn a_panic_that_poisoned_the_lock_still_leaves_no_child_behind() {
+    crate::test_wall::require();
+    let children = Children::default();
+    let program = fake_program(free_port(), None, false);
+    assert_eq!(children.start(Name::ComfyUi, &program), Ok(Started::Now));
+    let pid = pid_of(&children, Name::ComfyUi);
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let _held = children.running.lock().unwrap();
+            panic!("on purpose: poisons the lock");
+        });
+        assert!(holder.join().is_err());
+    });
+    assert!(children.running.is_poisoned());
+    drop(children);
+    assert!(wait_gone(pid), "the child outlived Rook");
+}

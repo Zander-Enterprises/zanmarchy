@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::confirm::{Action, Confirmations, Refused, State};
+use crate::group_signal::{exited, signal};
 
 /// Before 2.36, `core.fsmonitor=false` names a program called `false` instead
 /// of switching the watcher off.
@@ -822,91 +823,6 @@ fn supervise(
     Err(classify(status.code(), stderr))
 }
 
-/// Why a group was not signalled.
-#[derive(Debug, PartialEq, Eq)]
-enum NoSignal {
-    /// 0 or 1: kill(0) is this process's own group and kill(-1) every process
-    /// the user owns.
-    Reserved,
-    /// `waitid` failed: not this process's child, or reaped already, so the
-    /// number may name someone else's group by now.
-    NotOurChild,
-    /// `getpgid` failed.
-    NoGroup,
-    /// It no longer leads a group of its own.
-    NotLeader,
-}
-
-/// Sends `signal` to the process group `leader` leads, only while `leader` is
-/// this process's own child, not yet reaped, and still the leader of its
-/// group. An unreaped child keeps its PID, and with it the group's number, out
-/// of anyone else's hands. Only `supervise` reaps Git, and only after this.
-fn signal(leader: libc::pid_t, signal: libc::c_int) -> Result<(), NoSignal> {
-    may_signal(
-        leader,
-        |pid| exited(pid).map(|_| ()),
-        |pid| {
-            // SAFETY: getpgid only reads.
-            match unsafe { libc::getpgid(pid) } {
-                -1 => Err(std::io::Error::last_os_error()),
-                group => Ok(group),
-            }
-        },
-    )?;
-    // SAFETY: kill has no memory effects; the negative pid names the group
-    // that setsid made for this call, led by our unreaped child.
-    unsafe { libc::kill(-leader, signal) };
-    Ok(())
-}
-
-/// The checks `signal` makes, with `waitid` and `getpgid` passed in so each
-/// refusal can be tested on its own. Any error refuses.
-fn may_signal(
-    leader: libc::pid_t,
-    still_ours: impl FnOnce(libc::pid_t) -> std::io::Result<()>,
-    group_of: impl FnOnce(libc::pid_t) -> std::io::Result<libc::pid_t>,
-) -> Result<(), NoSignal> {
-    if leader <= 1 {
-        return Err(NoSignal::Reserved);
-    }
-    still_ours(leader).map_err(|_| NoSignal::NotOurChild)?;
-    match group_of(leader) {
-        Err(_) => Err(NoSignal::NoGroup),
-        Ok(group) if group != leader => Err(NoSignal::NotLeader),
-        Ok(_) => Ok(()),
-    }
-}
-
-/// Whether our child `pid` has ended, without reaping it
-/// (`waitid(WEXITED | WNOHANG | WNOWAIT)`). An error means it is not an
-/// unreaped child of this process.
-fn exited(pid: libc::pid_t) -> std::io::Result<bool> {
-    if pid <= 0 {
-        return Err(std::io::Error::from(ErrorKind::InvalidInput));
-    }
-    loop {
-        // SAFETY: an all-zero siginfo_t is valid; waitid only writes into it.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: WNOWAIT leaves the child unreaped; `info` outlives the call.
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        if result == 0 {
-            // SAFETY: waitid filled `info`; si_pid stays 0 while it runs.
-            return Ok(unsafe { info.si_pid() } != 0);
-        }
-        let error = std::io::Error::last_os_error();
-        if error.kind() != ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
 /// Passes each finished line (ended by `\n` or the `\r` of a progress meter)
 /// to the progress callback.
 fn report_lines(pending: &mut Vec<u8>, progress: &mut Option<&mut dyn FnMut(&str)>, all: bool) {
@@ -1018,6 +934,7 @@ mod tests {
     }
 
     fn sandbox(name: &str) -> Sandbox {
+        crate::test_wall::require();
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, Ordering::SeqCst);
         let root = std::env::temp_dir().join(format!("rook-git-{name}-{}-{n}", std::process::id()));
@@ -2186,90 +2103,5 @@ mod tests {
             redact("fönster https://ä@ö.example.com/ü"),
             "fönster https://***@ö.example.com/ü"
         );
-    }
-
-    fn ours(_: libc::pid_t) -> std::io::Result<()> {
-        Ok(())
-    }
-    fn leads(pid: libc::pid_t) -> std::io::Result<libc::pid_t> {
-        Ok(pid)
-    }
-    fn failed<T>(_: libc::pid_t) -> std::io::Result<T> {
-        Err(std::io::Error::from_raw_os_error(libc::ECHILD))
-    }
-
-    // Each case passes every other check, so it fails if its own guard goes.
-    #[test]
-    fn each_check_alone_refuses_a_group_signal() {
-        for reserved in [-1, 0, 1] {
-            assert_eq!(
-                may_signal(reserved, ours, leads),
-                Err(NoSignal::Reserved),
-                "group {reserved}"
-            );
-        }
-        // waitid failed: reaped, not our child, or an error.
-        assert_eq!(may_signal(4242, failed, leads), Err(NoSignal::NotOurChild));
-        // getpgid failed.
-        assert_eq!(may_signal(4242, ours, failed), Err(NoSignal::NoGroup));
-        // It joined another group.
-        assert_eq!(
-            may_signal(4242, ours, |_| Ok(4243)),
-            Err(NoSignal::NotLeader)
-        );
-        assert_eq!(may_signal(4242, ours, leads), Ok(()));
-    }
-
-    /// `cat` waiting on a pipe: it runs until the pipe closes, and is never
-    /// signalled to end. With `own_group`, it leads a session of its own.
-    fn waiting_child(own_group: bool) -> std::process::Child {
-        let mut command = Command::new("cat");
-        command.stdin(Stdio::piped()).stdout(Stdio::null());
-        if own_group {
-            // SAFETY: setsid is async-signal-safe and touches no memory.
-            unsafe {
-                command.pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
-        command.spawn().unwrap()
-    }
-
-    // Signal 0 only: these send nothing, they ask whether a signal would go.
-    #[test]
-    fn a_group_is_signalled_only_while_its_leader_is_an_unreaped_child() {
-        let mut child = waiting_child(true);
-        let pid = child.id() as libc::pid_t;
-        assert!(!exited(pid).unwrap(), "cat still runs");
-        assert_eq!(signal(pid, 0), Ok(()), "a running child's own group");
-
-        // Ended but not reaped: the zombie still holds the group's number.
-        drop(child.stdin.take());
-        let start = Instant::now();
-        while !exited(pid).unwrap() {
-            assert!(start.elapsed() < Duration::from_secs(5), "cat did not end");
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(signal(pid, 0), Ok(()), "an ended, unreaped child");
-
-        // Reaped: the number is free for anyone, so it is never signalled.
-        child.wait().unwrap();
-        assert!(exited(pid).is_err());
-        assert_eq!(signal(pid, 0), Err(NoSignal::NotOurChild));
-
-        // A child in this process's group leads no group of its own.
-        let mut child = waiting_child(false);
-        let pid = child.id() as libc::pid_t;
-        assert_eq!(signal(pid, 0), Err(NoSignal::NotLeader));
-        drop(child.stdin.take());
-        child.wait().unwrap();
-
-        assert_eq!(signal(0, 0), Err(NoSignal::Reserved));
-        assert_eq!(signal(1, 0), Err(NoSignal::Reserved));
-        assert!(exited(0).is_err() && exited(-1).is_err());
     }
 }
