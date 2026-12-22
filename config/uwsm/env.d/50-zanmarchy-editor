@@ -1,0 +1,5 @@
+# Wait for the tab to close when a desktop command needs an edited file.
+# Without Sublime Text, Omarchy's editor stays.
+if command -v subl >/dev/null 2>&1; then
+  export EDITOR='subl -w' VISUAL='subl -w'
+fi

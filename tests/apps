@@ -1,0 +1,158 @@
+#!/bin/bash
+# Check package differences and copied default roles without touching a live package database.
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh" || exit 1
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+source "$REPO/tests/apps-home.sh" || exit 1
+cd "$ZANMARCHY_REPO/apps" || exit 1
+
+for file in packages aur; do
+  origin=${file/packages/repo}
+  grep -v '^#' "$file" | sort >/tmp/flat || fail "$file" "could not read audit list"
+  awk -v s="$origin" '$3==s {print $1}' manifest | sort >/tmp/wanted || fail "$file" "could not read manifest"
+  delta=$(diff -u /tmp/wanted /tmp/flat)
+  check "$file matches manifest" 0 "$?${delta:+ $delta}"
+done
+for tool in default-app apps-sync close-app google-search hypr-errors-ai zanmarchy; do
+  path=$HOME/.local/bin/$tool
+  if [[ -x $path && -f $path && ! -L $path ]]; then echo "ok    copied $tool"
+  else fail "copied $tool" "expected regular executable, got $(ls -ld "$path" 2>&1)"
+  fi
+done
+
+unset DEFAULT_APPS_CONF
+stub pacman 'case "$*" in
+  -Qq) printf "%s\n" firefox unlisted omawrite linux git; exit "${QUERY_ERROR:-0}" ;;
+  "-Q -- sublime-text-4") exit "${ABSENT:-0}" ;;
+  "-Q -- "*) exit 0 ;;
+  *) echo "pacman $*" >>/tmp/calls; exit 1 ;;
+esac'
+status=$(default-app status)
+check "default-app status exit" 0 "$?"
+if grep -q 'editor .*Sublime Text' <<<"$status"; then echo "ok    editor role"
+else fail "editor role" "expected Sublime Text, got [$status]"
+fi
+
+: >/tmp/calls
+ABSENT=1 default-app apply editor
+check "skip absent editor exit" 0 "$?"
+check "absent editor makes no calls" "" "$(< /tmp/calls)"
+: >/tmp/calls
+default-app apply editor
+check "apply editor exit" 0 "$?"
+if grep -qx 'omarchy-default-editor sublime_text' /tmp/calls; then echo "ok    editor setter"
+else fail "editor setter" "expected omarchy-default-editor sublime_text, got [$(< /tmp/calls)]"
+fi
+check "editor MIME count" 28 "$(awk '/^xdg-mime default sublime_text.desktop / {print NF-3}' /tmp/calls)"
+: >/tmp/calls
+default-app apply files >/dev/null
+check "apply file manager" "xdg-mime default folio.desktop inode/directory" "$(< /tmp/calls)"
+mv /tmp/calls /tmp/defaults || exit 1
+
+# The audit accepts installed packages the manifest excludes, and still reports unlisted ones.
+audit=$(
+  section() { :; }
+  result() { echo "$1 $2 $3"; }
+  has_pacman() { true; }
+  drop_ignored() { cat; }
+  listed() { grep -v '^#' "$APPS_DIR/$1" | sort -u; }
+  pacman() { [[ $1 != -Qqe ]] || printf '%s\n' firefox omawrite unlisted; }
+  APPS_DIR=$ZANMARCHY_REPO/apps ALLOWED_EXTRA_REPOS=omarchy PRIMARY_USER=
+  source "$ZANMARCHY_REPO/rook/security/checks/05-packages.sh"
+  run_check
+)
+check "audit accepts excluded packages" "WARN unexpected-packages Installed but not in apps: unlisted" \
+  "$(grep ' unexpected-packages ' <<<"$audit")"
+if grep -q '^cp "$REPO_DIR"/apps/{[^}]*\bmanifest\b[^}]*} "$staging/apps/"$' "$ZANMARCHY_REPO/rook/security/bin/install-zempire"; then
+  echo "ok    installed audit gets the manifest"
+else fail "installed audit gets the manifest" "install-zempire does not copy apps/manifest"
+fi
+
+printf '%s\n' 'linux system repo all' 'test-firmware system repo all' >>manifest || exit 1
+export ZANMARCHY_SYSFS=/tmp/sys ZANMARCHY_SESSION_DIR=/tmp/share
+for probe in omarchy-battery-present omarchy-hw-touchpad omarchy-hw-nvidia; do
+  stub "$probe" 'exit 1'
+done
+mkdir -p "$HOME/.config/zanmarchy" || exit 1
+echo laptop >"$HOME/.config/zanmarchy/profile" || exit 1
+cp -a "$HOME" /tmp/before || exit 1
+cp -a "$ZANMARCHY_REPO" /tmp/before-repo || exit 1
+zanmarchy apps plan >/tmp/detected
+check "detected plan exit" 0 "$?"
+check "profile override" 'Profile: laptop' "$(head -1 /tmp/detected)"
+for profile in desktop laptop headless; do
+  zanmarchy apps plan --profile "$profile" --json >/tmp/plan
+  check "$profile JSON exit" 0 "$?"
+  python3 - "$profile" <<'PY' || failed=1
+import json, sys
+profile = sys.argv[1]
+failed = False
+
+def check(name, expected, actual):
+    global failed
+    if actual == expected:
+        print(f"ok    {profile} {name}")
+    else:
+        print(f"FAIL  {profile} {name}: expected {expected!r}, got {actual!r}")
+        failed = True
+
+try:
+    d = json.load(open('/tmp/plan'))
+    data = d.get('data') or {}
+    apps = {a['package']: a for a in data.get('apps', [])}
+except (ValueError, TypeError, KeyError, AttributeError) as error:
+    sys.exit(f"FAIL  {profile} plan: expected JSON app list, got {error}")
+check('success', True, d.get('ok'))
+check('command', 'apps', d.get('command'))
+check('profile', profile, data.get('profile'))
+def field(name, key='status'):
+    return apps.get(name, {}).get(key)
+
+check('git', 'present', field('git'))
+check('nano', 'missing', field('nano'))
+check('ignored packages', set(), {'linux','test-firmware','unlisted'}.intersection(apps))
+for name in ('obsidian','omarchy-nvim','omawrite','notion'):
+    check(name, 'excluded', field(name))
+    check(name + ' has reason', True, bool(field(name, 'reason')))
+if profile == 'headless':
+    check('desktop packages', set(), {'firefox','sublime-text-4','hyprland'}.intersection(apps))
+else:
+    check('firefox', 'present', field('firefox'))
+    check('firefox class', 'user', field('firefox', 'class'))
+    check('hyprland class', 'system', field('hyprland', 'class'))
+    check('Sublime', 'missing', field('sublime-text-4'))
+sys.exit(failed)
+PY
+done
+zanmarchy apps plan --profile=headless >/tmp/text
+check "headless text exit" 0 "$?"
+if grep -qx 'missing system nano' /tmp/text; then echo "ok    headless nano"
+else fail "headless nano" "expected missing system nano, got [$(< /tmp/text)]"
+fi
+delta=$(diff -r /tmp/before "$HOME")
+check "plan leaves HOME unchanged" 0 "$?${delta:+ $delta}"
+delta=$(diff -r --no-dereference /tmp/before-repo "$ZANMARCHY_REPO")
+check "plan leaves the checkout unchanged" 0 "$?${delta:+ $delta}"
+if [[ -e /tmp/calls ]]; then fail "read-only plan" "expected no calls, got [$(< /tmp/calls)]"
+else echo "ok    read-only plan"
+fi
+
+reject() {
+  if zanmarchy apps plan --profile desktop --json >/tmp/error; then
+    fail "$1 exit" "expected failure, got success"
+  else echo "ok    $1 exit"
+  fi
+  if python3 -c 'import json, sys; d=json.load(open("/tmp/error")); sys.exit(not (d["ok"] is False and d["errors"]))'; then
+    echo "ok    $1 error"
+  else fail "$1 error" "expected JSON failure with errors, got [$(< /tmp/error)]"
+  fi
+}
+QUERY_ERROR=1 reject "failed inventory"
+mv manifest /tmp/manifest || exit 1
+reject "missing manifest"
+: >manifest || exit 1
+reject "empty manifest"
+echo '# empty' >manifest || exit 1
+reject "comment-only manifest"
+exit "$failed"

@@ -1,0 +1,291 @@
+#!/bin/bash
+# Exercise login overrides and pane commands with only fake editors on PATH.
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh" || exit 1
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+source "$REPO/tests/apps-home.sh" || exit 1
+cd "$HOME" || exit 1
+unset SSH_TTY SSH_CONNECTION
+printf 'export EDITOR=original VISUAL=original\n' >/tmp/10-omarchy
+source /tmp/10-omarchy
+source .config/uwsm/env.d/50-zanmarchy-editor
+check "session EDITOR" "subl -w" "$EDITOR"
+check "session VISUAL" "subl -w" "$VISUAL"
+
+# Without subl, neither file replaces Omarchy's editor.
+mkdir /tmp/no-editors || exit 1
+(
+  PATH=/tmp/no-editors DISPLAY=:1 failed=0
+  source /tmp/10-omarchy
+  source .config/uwsm/env.d/50-zanmarchy-editor
+  check "session without subl exit" 0 "$?"
+  source .config/bash/zanmarchy/editor.bash
+  check "session without subl EDITOR" original "$EDITOR"
+  check "session without subl VISUAL" original "$VISUAL"
+  exit "$failed"
+) || failed=1
+
+# The stand-ins log only what is typed into a pane; new panes are %1 and p1.
+stub tmux 'case $1 in
+  split-window) echo %1 ;;
+  send-keys) echo "tmux $*" >>/tmp/calls ;;
+  passthrough) printf "<%s>" "${@:2}"; exit 7 ;;
+esac'
+stub herdr 'case "$1 $2" in
+  "pane split") echo "{\"result\":{\"pane\":{\"pane_id\":\"p1\"}}}" ;;
+  "pane run") echo "herdr $*" >>/tmp/calls ;;
+  passthrough*) printf "<%s>" "${@:2}"; exit 7 ;;
+esac'
+stub nvim 'echo "nvim $*" >>/tmp/calls'
+stub fzf 'echo "my file"'
+
+# Source the documented line after Omarchy 4.6.1's own definitions, copied from
+# default/bash/aliases, fns/tmux and fns/herdr. ff is an alias there.
+shopt -s expand_aliases
+cat >/tmp/rc <<'RC'
+export EDITOR=original VISUAL=original SUDO_EDITOR=original
+alias ff="fzf --preview 'bat --style=numbers --color=always {}'"
+unalias eff 2>/dev/null || true
+eff() { local file; file=$(ff) && [[ -n $file ]] && $EDITOR "$file" "$@"; }
+n() { if [ "$#" -eq 0 ]; then command nvim . ; else command nvim "$@"; fi; }
+
+tdl() {
+  [[ -z $1 ]] && { echo "Usage: tdl <c|cx|codex|other_ai> [<second_ai>]"; return 1; }
+  [[ -z $TMUX ]] && { echo "You must start tmux to use tdl."; return 1; }
+
+  local current_dir="${PWD}"
+  local editor_pane ai_pane ai2_pane
+  local ai="$1"
+  local ai2="${2:-}"
+
+  # Use TMUX_PANE for the pane we're running in (stable even if active window changes)
+  editor_pane="$TMUX_PANE"
+
+  # Name the current window after the base directory name
+  tmux rename-window -t "$editor_pane" "$(basename "$current_dir")"
+
+  # Split window vertically - top 85%, bottom 15% (target editor pane explicitly)
+  tmux split-window -v -p 15 -t "$editor_pane" -c "$current_dir"
+
+  # Split editor pane horizontally - AI on right 30% (capture new pane ID directly)
+  ai_pane=$(tmux split-window -h -p 30 -t "$editor_pane" -c "$current_dir" -P -F '#{pane_id}')
+
+  # If second AI provided, split the AI pane vertically
+  if [[ -n $ai2 ]]; then
+    ai2_pane=$(tmux split-window -v -t "$ai_pane" -c "$current_dir" -P -F '#{pane_id}')
+    tmux send-keys -t "$ai2_pane" "$ai2" C-m
+  fi
+
+  # Run ai in the right pane
+  tmux send-keys -t "$ai_pane" "$ai" C-m
+
+  # Run nvim in the left pane
+  tmux send-keys -t "$editor_pane" "$EDITOR ." C-m
+
+  # Select the nvim pane for focus
+  tmux select-pane -t "$editor_pane"
+}
+
+tds() {
+  [[ -n $1 ]] && { echo "Usage: tds"; return 1; }
+  [[ -z $TMUX ]] && { echo "You must start tmux to use tds."; return 1; }
+
+  local current_dir="${PWD}"
+  local editor_pane diff_pane terminal_pane opencode_pane
+
+  editor_pane="$TMUX_PANE"
+
+  tmux rename-window -t "$editor_pane" "$(basename "$current_dir")"
+
+  terminal_pane=$(tmux split-window -v -p 50 -t "$editor_pane" -c "$current_dir" -P -F '#{pane_id}')
+  diff_pane=$(tmux split-window -h -p 50 -t "$editor_pane" -c "$current_dir" -P -F '#{pane_id}')
+  opencode_pane=$(tmux split-window -h -p 50 -t "$terminal_pane" -c "$current_dir" -P -F '#{pane_id}')
+
+  tmux send-keys -t "$editor_pane" -l "nvim ."
+  tmux send-keys -t "$editor_pane" C-m
+  tmux send-keys -t "$diff_pane" -l "hunk diff --watch"
+  tmux send-keys -t "$diff_pane" C-m
+  tmux send-keys -t "$opencode_pane" -l "opencode"
+  tmux send-keys -t "$opencode_pane" C-m
+
+  tmux select-pane -t "$editor_pane"
+}
+
+_herdr_split() {
+  herdr pane split "$1" --direction "$2" --ratio "$3" --cwd "$4" --no-focus |
+    jq -r '.result.pane.pane_id'
+}
+
+_herdr_tab_rename() {
+  mkdir -p "${_herdr_tab_state%/*}"
+  echo "$1" >"$_herdr_tab_state"
+  herdr tab rename "$HERDR_TAB_ID" "$1" >/dev/null
+}
+
+hdl() {
+  [[ -z $1 ]] && { echo "Usage: hdl <c|cx|codex|other_ai> [<second_ai>]"; return 1; }
+  [[ -z $HERDR_PANE_ID ]] && { echo "You must start herdr to use hdl."; return 1; }
+
+  local current_dir="${PWD}"
+  local editor_pane ai_pane ai2_pane
+  local ai="$1"
+  local ai2="${2:-}"
+
+  # Use HERDR_PANE_ID for the pane we're running in (stable even if focus moves)
+  editor_pane="$HERDR_PANE_ID"
+
+  # Name the current tab after the base directory name
+  _herdr_tab_rename "$(basename "$current_dir")"
+
+  # Split tab vertically - top 85%, bottom 15%
+  _herdr_split "$editor_pane" down 0.85 "$current_dir" >/dev/null
+
+  # Split editor pane horizontally - AI on right 30%
+  ai_pane=$(_herdr_split "$editor_pane" right 0.7 "$current_dir")
+
+  # If second AI provided, split the AI pane vertically
+  if [[ -n $ai2 ]]; then
+    ai2_pane=$(_herdr_split "$ai_pane" down 0.5 "$current_dir")
+    herdr pane run "$ai2_pane" "$ai2" >/dev/null
+  fi
+
+  # Run ai in the right pane
+  herdr pane run "$ai_pane" "$ai" >/dev/null
+
+  # Run nvim in the left pane
+  herdr pane run "$editor_pane" "$EDITOR ." >/dev/null
+}
+
+hds() {
+  [[ -n $1 ]] && { echo "Usage: hds"; return 1; }
+  [[ -z $HERDR_PANE_ID ]] && { echo "You must start herdr to use hds."; return 1; }
+
+  local current_dir="${PWD}"
+  local editor_pane diff_pane terminal_pane opencode_pane
+
+  editor_pane="$HERDR_PANE_ID"
+
+  _herdr_tab_rename "$(basename "$current_dir")"
+
+  terminal_pane=$(_herdr_split "$editor_pane" down 0.5 "$current_dir")
+  diff_pane=$(_herdr_split "$editor_pane" right 0.5 "$current_dir")
+  opencode_pane=$(_herdr_split "$terminal_pane" right 0.5 "$current_dir")
+
+  herdr pane run "$editor_pane" "nvim ." >/dev/null
+  herdr pane run "$diff_pane" "hunk diff --watch" >/dev/null
+  herdr pane run "$opencode_pane" "opencode" >/dev/null
+}
+RC
+override=$(grep ' # zanmarchy:editor$' "$REPO/apps/README.md")
+check "documented editor line" 0 "$?"
+mkdir folder || exit 1
+
+# n fails and says why when it is given a folder without a display.
+refuses() {
+  local label=$1 status
+  shift
+  "$@" 2>/tmp/error >/dev/null
+  status=$?
+  check "$label exit" 1 "$status"
+  check "$label message" "nano can't open a folder: folder" "$(< /tmp/error)"
+}
+
+# Each login starts with the same upstream definitions and its own PATH.
+scenario() (
+  local label=$1 expected=$2 mode=$3 tool args last
+  shift 3
+  failed=0
+  for var do export "$var"; done
+  mkdir "/tmp/$label" || exit 1
+  for tool in nano subl tmux herdr nvim fzf; do
+    [[ $mode != "missing-$tool" ]] || continue
+    cp "/tmp/stubs/$tool" "/tmp/$label/" || exit 1
+  done
+  cp /usr/bin/{ls,jq,basename,mkdir} "/tmp/$label/" || exit 1
+  # Pretend to be inside a tmux pane and a herdr pane. No server is reachable.
+  TMUX=fake TMUX_PANE=%0 HERDR_PANE_ID=p0 HERDR_TAB_ID=t0
+  _herdr_tab_state=/tmp/$label/state/tab
+  set +u  # as in a login shell: Omarchy's functions read a missing $1
+  if [[ $mode == missing-override ]]; then
+    export HOME="/tmp/$label"
+    cd "$HOME" || exit 1
+  fi
+  echo 'source /tmp/rc' >.bashrc
+  if [[ $mode == changed ]]; then
+    echo 'tds() { tmux send-keys -t "$TMUX_PANE" "changed ." C-m; }' >>.bashrc
+  fi
+  echo "$override" >>.bashrc
+  PATH="/tmp/$label"
+  source .bashrc >/tmp/output 2>&1
+  check "$label login exit" 0 "$?"
+  check "$label quiet login" "" "$(< /tmp/output)"
+  check "$label EDITOR" "$expected" "$EDITOR"
+  check "$label VISUAL" "$expected" "$VISUAL"
+  check "$label SUDO_EDITOR" "$expected" "$SUDO_EDITOR"
+  : >/tmp/calls
+  if [[ $mode == changed ]]; then
+    tds
+    check "$label tds" 'tmux send-keys -t %0 changed . C-m' "$(< /tmp/calls)"
+    exit "$failed"
+  elif [[ $expected == original ]]; then
+    n </dev/null
+    check "$label n" 'nvim .' "$(< /tmp/calls)"
+    exit "$failed"
+  fi
+  for fn in "n 'my file'" 'eff second' tds hds 'tdl c' 'hdl c'; do
+    eval "$fn"
+    check "$label $fn exit" 0 "$?"
+  done
+  # Called from anywhere else, arguments and exit code pass through unchanged.
+  for tool in tmux herdr; do
+    args=$("$tool" passthrough 'nvim .' "$EDITOR ." '' 'two words')
+    check "$label $tool exit code" 7 "$?"
+    check "$label $tool arguments" "<nvim .><$EDITOR .><><two words>" "$args"
+  done
+  if [[ $expected == nano ]]; then
+    refuses "$label prompt directory" n <<<folder
+    refuses "$label directory" n folder
+    refuses "$label mixed arguments" n file folder
+    n <<<"" >/dev/null
+    check "$label blank prompt exit" 0 "$?"
+    n <<<answer >/dev/null
+    check "$label prompt file exit" 0 "$?"
+    expected=$'nano -- my file\nnano -- my file second'
+    last='nano -- answer'
+  else
+    n </dev/null
+    check "$label current directory exit" 0 "$?"
+    expected=$'subl my file\nsubl my file second'
+    last='subl .'
+  fi
+  check "$label editor and pane calls" "$expected
+tmux send-keys -t %0 -l n
+tmux send-keys -t %0 C-m
+tmux send-keys -t %1 -l hunk diff --watch
+tmux send-keys -t %1 C-m
+tmux send-keys -t %1 -l opencode
+tmux send-keys -t %1 C-m
+herdr pane run p0 n
+herdr pane run p1 hunk diff --watch
+herdr pane run p1 opencode
+tmux send-keys -t %1 c C-m
+tmux send-keys -t %0 n C-m
+herdr pane run p1 c
+herdr pane run p0 n
+$last" "$(< /tmp/calls)"
+  exit "$failed"
+)
+run() {
+  scenario "$@" || failed=1
+}
+run wayland 'subl -w' normal WAYLAND_DISPLAY=wayland
+run x11 'subl -w' normal DISPLAY=:1
+run console nano normal
+run forwarded nano normal DISPLAY=:1 SSH_CONNECTION=forwarded
+run remote nano normal WAYLAND_DISPLAY=wayland SSH_TTY=tty
+run upstream nano changed
+run no-subl original missing-subl DISPLAY=:1
+run no-nano original missing-nano
+run no-override original missing-override
+exit "$failed"

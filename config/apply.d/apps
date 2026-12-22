@@ -1,0 +1,11 @@
+# Put the commands and role mapping in place before bindings depend on them.
+own | bin/zanmarchy | ~/.local/bin/zanmarchy | 0755 | copy | all
+own | bin/apps-sync | ~/.local/bin/apps-sync | 0755 | copy | laptop,desktop
+own | bin/default-app | ~/.local/bin/default-app | 0755 | copy | laptop,desktop
+own | bin/close-app | ~/.local/bin/close-app | 0755 | copy | laptop,desktop
+own | bin/google-search | ~/.local/bin/google-search | 0755 | copy | laptop,desktop
+own | bin/hypr-errors-ai | ~/.local/bin/hypr-errors-ai | 0755 | copy | laptop,desktop
+own | lib/zanmarchy/ | ~/.local/lib/zanmarchy/ | 0644 | copy | all
+own | apps/default-apps.conf | ~/.config/default-apps/apps.conf | 0644 | copy | laptop,desktop
+own | config/uwsm/env.d/50-zanmarchy-editor | ~/.config/uwsm/env.d/50-zanmarchy-editor | 0644 | copy | laptop,desktop
+own | config/bash/zanmarchy/editor.bash | ~/.config/bash/zanmarchy/editor.bash | 0644 | copy | all

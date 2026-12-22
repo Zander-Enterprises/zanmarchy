@@ -184,7 +184,8 @@ Commands:
 `apps-sync` and `apply` stop with an error if a list is missing or empty, so `save`
 stops too, keeping the old lists, on a machine with no AUR packages or no web apps/TUIs.
 
-After installing or removing apps, run `apps-sync save` and commit. On the other
+After installing or removing apps, run `apps-sync save`, make the same change in
+`apps/manifest` (`save` never writes it) and commit. On the other
 machine, `git pull` then `apps-sync apply` (or re-run `install.sh`).
 
 ## Menu Web Search

@@ -22,7 +22,7 @@ as root). Read it before installing, and read the *changes* on every update.
    - A `.install` file that does more than print messages or reload a service
    - Writing to `~`, `/etc/profile.d`, systemd units or cron that the app doesn't obviously need
    - `-bin` packages: you're trusting a prebuilt binary. Fine for well-known vendors, but check the URL is theirs.
-5. **Install**, then record it: `apps-sync save` (adds it to `dotfiles/.config/apps/aur`, so the audit expects it).
+5. **Install**, then record it: add it to `apps/manifest` and `apps/aur`, so the audit expects it.
 
 ## On every AUR update
 

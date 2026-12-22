@@ -68,7 +68,7 @@ fi
 
 git_() { git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" "$@"; }
 commit=$(git_ rev-parse --short HEAD)
-uncommitted=$(git_ status --porcelain -- rook/security apps/packages apps/aur apps/ignore)
+uncommitted=$(git_ status --porcelain -- rook/security apps/packages apps/aur apps/ignore apps/manifest)
 
 echo "Installing Zempire security for $HOST from $REPO_DIR (commit $commit)"
 echo
@@ -99,7 +99,7 @@ confirm "Proceed?" || exit 1
 staging=$(mktemp -d "$DEST.new.XXXXXX")
 mkdir -p "$staging/rook" "$staging/apps"
 cp -r "$SECURITY_DIR" "$staging/rook/security"
-cp "$REPO_DIR"/apps/{packages,aur,ignore} "$staging/apps/"
+cp "$REPO_DIR"/apps/{packages,aur,ignore,manifest} "$staging/apps/"
 echo "$commit${uncommitted:+-uncommitted}" >"$staging/VERSION"
 chown -R root:root "$staging"
 chmod -R u=rwX,go=rX "$staging"

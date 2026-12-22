@@ -142,7 +142,7 @@ check "doctor: no Omarchy version is a warning, not a failure" "0 True warn None
   "$(echo "$rc" "$(json 'd["ok"], d["data"]["checks"][1]["status"], d["data"]["omarchy_version"]' | tr -d "(),'")")"
 
 # A checkout under /tmp, which the sandbox empties, still runs.
-cp -a "$REPO"/{bin,lib,config} "$intmp/" && git -C "$intmp" init -q && git -C "$intmp" add -A
+cp -a "$REPO"/{bin,lib,config,apps} "$intmp/" && git -C "$intmp" init -q && git -C "$intmp" add -A
 saved=$REPO REPO=$intmp
 zm doctor --json
 REPO=$saved

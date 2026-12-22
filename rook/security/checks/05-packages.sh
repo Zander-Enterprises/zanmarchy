@@ -40,19 +40,21 @@ run_check() {
   aur_unexpected=$(comm -23 <(echo "$aur_installed") <(listed aur) | paste -sd ' ')
   if [[ -n $aur_unexpected ]]; then
     result WARN aur-unexpected "AUR/manual packages not in apps/aur: $aur_unexpected" \
-      "Remove them, or review and add them (apps-sync save)"
+      "Remove them, or review them and add them to apps/manifest and apps/aur"
   fi
   if [[ -n $aur_installed ]]; then
     result INFO aur-installed "AUR packages you trust: $(echo "$aur_installed" | paste -sd ' ')" \
       "Review PKGBUILD changes on every update: rook/security/docs/workflows/aur-review.md"
   fi
 
-  # Other explicitly installed packages not in the app lists.
-  local unexpected
-  unexpected=$(comm -23 <(pacman -Qqe | drop_ignored | sort) <(sort -u <(listed packages) <(listed aur)) | paste -sd ' ')
+  # Other explicitly installed packages not in the app lists. The manifest's excluded
+  # rows are only left out of the defaults, so having one installed is fine.
+  local unexpected excluded
+  excluded=$(awk '$3 == "excluded" {print $1}' "$APPS_DIR/manifest" 2>/dev/null)
+  unexpected=$(comm -23 <(pacman -Qqe | drop_ignored | sort) <(sort -u <(listed packages) <(listed aur) <(echo "$excluded")) | paste -sd ' ')
   if [[ -n $unexpected ]]; then
     result WARN unexpected-packages "Installed but not in apps: $unexpected" \
-      "Remove them, or record them with: apps-sync save"
+      "Remove them, or add them to apps/manifest and the matching list (apps/packages or apps/aur)"
   else
     result PASS unexpected-packages "Installed packages match apps"
   fi

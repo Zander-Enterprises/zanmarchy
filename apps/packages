@@ -83,6 +83,7 @@ mise-bin
 moonlight-qt
 mpv
 mpv-mpris
+nano
 nautilus
 nautilus-python
 networkmanager
@@ -97,7 +98,6 @@ omarchy
 omarchy-keyring
 omarchy-settings
 omarchy-task-manager
-omawrite
 openbsd-netcat
 pacman-contrib
 pamixer

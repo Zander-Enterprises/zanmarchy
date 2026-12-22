@@ -213,6 +213,19 @@ not a manifest entry, so no module can add a second edit.
 - Rollback removes the line before the files. If it can't remove the line, it keeps
   the files. A line that leads nowhere is a Lua error at login.
 
+A second edit is agreed but not written yet (#33): `~/.bashrc` gets one marked line that
+sources `~/.config/bash/zanmarchy/editor.bash`. The exact line is in
+[`apps/README.md`](../apps/README.md#editor). It is not a manifest entry either.
+
+- It ends in the comment `# zanmarchy:editor`. If a line with that marker exists,
+  apply adds nothing.
+- **The anchor** is Omarchy's own line, `source "$OMARCHY_PATH/default/bash/rc"`. The new
+  line goes directly after it, so it overrides Omarchy's functions and the user's own
+  lines below still win. If the anchor is missing, apply changes nothing and says so.
+- If `~/.bashrc` is a link, the line is not added.
+- Apply adds it only when `editor.bash` is in place, and rollback removes the line first.
+  A line left behind is harmless, because it checks that the file is readable.
+
 ## Precedence
 
 Low to high; a later layer wins:
@@ -282,8 +295,8 @@ plan doesn't settle that, so there are none for now.
 | `shell.json`, `omarchy-menu.jsonc`, `hyprland-portals.conf`, `starship.toml`, lazygit, `.conf` files in `hypr/` | None used | | Never touched |
 
 git, alacritty and ghostty need a line in a file Omarchy seeds, and only `hyprland.lua`
-may be edited. So when that file already exists, apply **prints the line for the owner to
-add once**. When it is missing, the seeded copy includes it. Only git needs this today.
+and `~/.bashrc` may be edited. So when that file already exists, apply **prints the line
+for the owner to add once**. When it is missing, the seeded copy includes it. Only git needs this today.
 
 Fonts need no include. `omarchy font set` rewrites the font in the alacritty, ghostty
 and foot files and replaces `fontconfig/fonts.conf`, so Zanmarchy uses that command.
@@ -299,6 +312,8 @@ The class describes the file's own path in `~/.config` unless the note names ano
 |---|---|---|
 | `README.md` | repo | |
 | `apply.d/*` | repo | The manifests |
+| `bash/zanmarchy/editor.bash` | own | Editor selection after Omarchy’s Bash rc |
+| `uwsm/env.d/50-zanmarchy-editor` | own | Desktop editor after 10-omarchy |
 | `hypr/hyprland.lua` | never | Omarchy's; gets the one marked line. Its additions move to owned files (#49) |
 | `hypr/*.lua` | never | Omarchy's or the user's path. The content moves to owned files (#49) |
 | `hypr/.luarc.json` | never | Same as Omarchy's |
