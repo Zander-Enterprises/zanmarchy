@@ -4,22 +4,21 @@
 # Omarchy's shipped defaults; writes only to a temp folder.
 
 set -uo pipefail
-cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 2
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd) || exit 2
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+cd "$REPO" || exit 2
+source "$REPO/lib/zanmarchy/common.sh"
 work=$(mktemp -d)
 [[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
 trap 'rm -rf "${work:?}"' EXIT
 failed=0
 bad() { echo "FAIL  $*"; failed=1; }
-trim() { local v=$1; v=${v#"${v%%[![:space:]]*}"}; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
-
-# Omarchy seeds a file from either place. $1 is the path below ~.
-skel=/etc/skel shipped=/usr/share/omarchy/config
-seeded() { [[ -e $skel/$1 || ($1 == .config/* && -e $shipped/${1#.config/}) ]]; }
 
 # --- the class table
 patterns=() classes=() used=()
 while IFS='|' read -r _ pattern class _; do
-  pattern=$(trim "$pattern") class=$(trim "$class")
+  pattern=$(zm_trim "$pattern") class=$(zm_trim "$class")
   [[ $pattern == \`*\` ]] || continue
   pattern=${pattern//\`/}
   [[ $class =~ ^(own|seed|never|repo)$ ]] || bad "$pattern: unknown class '$class'"
@@ -37,30 +36,16 @@ while IFS= read -r -d '' file; do
   count=$((count + 1))
   [[ -n $hit ]] || { bad "config/$file has no class"; continue; }
   used[hit]=1
-  [[ ${classes[hit]} == own ]] && seeded ".config/$file" && bad "config/$file is 'own', but Omarchy seeds it"
+  [[ ${classes[hit]} == own ]] && zm_omarchy_seeds "~/.config/$file" && bad "config/$file is 'own', but Omarchy seeds it"
 done < <(git ls-files -z config)
 ((count)) || bad "no files found in config/"
 for i in "${!patterns[@]}"; do ((used[i])) || bad "row '${patterns[i]}' matches no file"; done
 
 # --- the never-manage list
-mapfile -t never < <(grep -vE '^[[:space:]]*(#|$)' config/apply.d/never-manage.list)
-off_limits() {
-  local rule path=${1%/} part
-  for rule in "${never[@]}"; do
-    if [[ $rule == '~/'* ]]; then
-      [[ $path == "$rule" || $path == "$rule"/* ]] && return 0
-    else
-      while IFS= read -r part; do
-        # shellcheck disable=SC2053
-        [[ ${part,,} == ${rule,,} ]] && return 0
-      done < <(tr / '\n' <<<"$path")
-    fi
-  done
-  return 1
-}
+zm_load_never_list "$REPO" || bad "cannot load never-manage.list"
 # One path per rule that no other rule covers, so removing a rule fails here.
 while IFS= read -r path; do
-  off_limits "$path" || bad "never-manage.list misses $path"
+  zm_off_limits "$path" || bad "never-manage.list misses $path"
 done <<'PATHS'
 ~/.ssh/config
 ~/.gnupg/pubring.kbx
@@ -112,53 +97,16 @@ done <<'PATHS'
 ~/keys/x.kdbx
 PATHS
 for path in '~/.config/hypr/hyprland.lua' '~/.claude/CLAUDE.md' '~/.config/git/config'; do
-  off_limits "$path" && bad "never-manage.list blocks $path"
+  zm_off_limits "$path" && bad "never-manage.list blocks $path"
 done
 
-# --- manifest rules. Prints one line per problem, for all entries in the file $1.
-problems() {
-  local line pipes class source dest mode method profiles file key other i
-  local -a field nevers=() dests=()
-  local -A seen=()
-  while IFS= read -r line; do
-    pipes=${line//[!|]/}
-    ((${#pipes} == 5)) || { echo "not six fields: $line"; continue; }
-    IFS='|' read -r -a field <<<"$line"
-    class=$(trim "${field[0]}") source=$(trim "${field[1]}") dest=$(trim "${field[2]}")
-    mode=$(trim "${field[3]}") method=$(trim "${field[4]}") profiles=$(trim "${field[5]:-}")
-    [[ $dest == '~/'?* && /$dest/ != */../* ]] || echo "bad destination: $dest"
-    [[ $profiles =~ ^(all|(laptop|desktop|headless)(,(laptop|desktop|headless))*)$ ]] || echo "bad profiles: $line"
-    for key in ${profiles//,/ }; do
-      [[ -z ${seen[$key $dest]:-} ]] || echo "two entries for $dest"
-      seen[$key $dest]=1
-    done
-    if [[ $class == never ]]; then
-      [[ $source$mode$method == --- ]] || echo "a never entry takes no source, mode or method: $line"
-      nevers+=("$dest")
-      continue
-    fi
-    [[ $class =~ ^(own|seed)$ && $mode =~ ^0[0-7]{3}$ && $method =~ ^(copy|render)$ ]] || echo "bad class, mode or method: $line"
-    if [[ $source == */ && $dest != */ || $source != */ && $dest == */ ]]; then echo "slash mismatch: $line"; continue; fi
-    i=0
-    while IFS= read -r -d '' file; do
-      i=$((i + 1))
-      [[ $source == */ ]] && file=$dest${file#"$source"} || file=$dest
-      dests+=("$file")
-      off_limits "$file" && echo "$file is on the never-manage list"
-      [[ $class == own ]] && seeded "${file#\~/}" && echo "$file is 'own', but Omarchy seeds it"
-    done < <(git ls-files -z -- "$source")
-    ((i)) || echo "$source is not tracked"
-  done < <(grep -vE '^[[:space:]]*(#|$)' "$1")
-  for file in "${dests[@]}"; do
-    for other in "${nevers[@]}"; do
-      [[ $file == "$other" || ($other == */ && $file == "$other"*) ]] && echo "$file is also 'never'"
-    done
-  done
-  return 0
-}
-
+# Give the sample a manifest name without changing the checkout.
 sample=config/apply.d/example.sample
-while IFS= read -r line; do bad "sample: $line"; done < <(problems "$sample")
+cp "$sample" "$work/manifest" || exit 1
+zm_read_manifests "$REPO" "$work"
+[[ ${ZM_MANIFESTS[*]} == "$work/manifest" ]] || bad "wrong sample manifest path"
+for line in "${ZM_ERRORS[@]}"; do bad "sample: $line"; done
+((${#ZM_ENTRIES[@]})) || bad "no sample entries read"
 for want in own seed never copy render; do
   grep -qE "^[^#]*\b$want\b *\|" "$sample" || bad "sample shows no '$want'"
 done
@@ -166,27 +114,40 @@ done
 # The rules above catch each mistake, with stand-in Omarchy seeds.
 mkdir -p "$work"/skel/.config/a "$work/shipped/b"
 touch "$work/skel/.config/a/f" "$work/shipped/b/f"
-skel=$work/skel shipped=$work/shipped
+ZANMARCHY_SKEL_DIR=$work/skel ZANMARCHY_OMARCHY_CONFIG=$work/shipped
+repo=$work/repo
+fixtures=$repo/fixtures
 r=README.md
+git init -q "$repo" || exit 1
+mkdir -p "$fixtures" "$repo/config/hypr" || exit 1
+touch "$repo/$r" "$repo/config/hypr/input.lua" || exit 1
+git -C "$repo" add "$r" config/hypr/input.lua || exit 1
+
 rejects() { # name, expected message, lines
-  printf '%s\n' "${@:3}" >"$work/manifest"
-  [[ $(problems "$work/manifest") == *"$2"* ]] || bad "not caught: $1"
+  printf '%s\n' "${@:3}" >"$fixtures/manifest" || exit 1
+  zm_read_manifests "$repo" "$fixtures"
+  grep -Fxq -- "fixtures/manifest:$2" < <(printf '%s\n' "${ZM_ERRORS[@]}") || bad "not caught: $1"
 }
-rejects "duplicate" "two entries" "own|$r|~/x|0644|copy|all" "seed|$r|~/x|0644|copy|all"
-rejects "duplicate in one profile" "two entries" "own|$r|~/x|0644|copy|laptop,desktop" "own|$r|~/x|0644|copy|desktop"
-rejects "own beside never" "also 'never'" "never|-|~/x|-|-|all" "own|$r|~/x|0644|copy|all"
-rejects "own below a never folder" "also 'never'" "own|config/apply.d/|~/x/y/|0644|copy|all" "never|-|~/x/|-|-|all"
-rejects "own on a seed in skel" "Omarchy seeds it" "own|$r|~/.config/a/f|0644|copy|all"
-rejects "own on a shipped seed" "Omarchy seeds it" "own|$r|~/.config/b/f|0644|copy|all"
-rejects "slash mismatch" "slash mismatch" "own|config/hypr/|~/x|0644|copy|all"
-rejects "trailing separator" "not six fields" "own|$r|~/x|0644|copy|all|"
-rejects "missing field" "not six fields" "own|$r|~/x|0644|copy"
-rejects "leaves home" "bad destination" "own|$r|~/../x|0644|copy|all"
-rejects "untracked source" "not tracked" "own|no-such-file|~/x|0644|copy|all"
-rejects "never-manage path" "never-manage list" "own|$r|~/.ssh/config|0644|copy|all"
+rejects "duplicate" "2: ~/x also has an entry at fixtures/manifest:1 for the same profile" "own|$r|~/x|0644|copy|all" "seed|$r|~/x|0644|copy|all"
+rejects "duplicate in one profile" "2: ~/x also has an entry at fixtures/manifest:1 for the same profile" "own|$r|~/x|0644|copy|laptop,desktop" "own|$r|~/x|0644|copy|desktop"
+rejects "own beside never" "2: ~/x is 'never' at fixtures/manifest:1" "never|-|~/x|-|-|all" "own|$r|~/x|0644|copy|all"
+rejects "never all beats own laptop" "2: ~/x is 'never' at fixtures/manifest:1" "never|-|~/x|-|-|all" "own|$r|~/x|0644|copy|laptop"
+rejects "own below a never folder" "1: ~/x/y/input.lua is 'never' at fixtures/manifest:2" "own|config/hypr/|~/x/y/|0644|copy|all" "never|-|~/x/|-|-|all"
+rejects "own on a seed in skel" "1: ~/.config/a/f is 'own', but Omarchy seeds it; use seed or never" "own|$r|~/.config/a/f|0644|copy|all"
+rejects "own on a shipped seed" "1: ~/.config/b/f is 'own', but Omarchy seeds it; use seed or never" "own|$r|~/.config/b/f|0644|copy|all"
+rejects "slash mismatch" "1: the source and destination must both end in / or neither" "own|config/hypr/|~/x|0644|copy|all"
+rejects "trailing separator" "1: expected six fields separated by '|', found 7" "own|$r|~/x|0644|copy|all|"
+rejects "missing field" "1: expected six fields separated by '|', found 5" "own|$r|~/x|0644|copy"
+rejects "leaves home" "1: bad destination '~/../x': it starts with ~/ and has no empty, . or .. parts" "own|$r|~/../x|0644|copy|all"
+rejects "untracked source" "1: source no-such-file matches no file tracked by git" "own|no-such-file|~/x|0644|copy|all"
+rejects "never-manage path" "1: ~/.ssh/config is on the never-manage list" "own|$r|~/.ssh/config|0644|copy|all"
 printf '%s\n' "own|config/hypr/|~/x/|0644|copy|all" "own|$r|~/x/input.lua|0755|copy|all" \
-  "own|$r|~/y|0644|copy|all" "own|$r|~/y|0644|copy|laptop" "never|-|~/z/|-|-|all" >"$work/manifest"
-[[ -z $(problems "$work/manifest") ]] || bad "allowed overlaps are rejected: $(problems "$work/manifest")"
+  "own|$r|~/y|0644|copy|all" "own|$r|~/y|0644|copy|laptop" "never|-|~/z/|-|-|all" \
+  "never|-|~/shared|-|-|laptop" "own|$r|~/shared|0644|copy|desktop" >"$fixtures/manifest" || exit 1
+zm_read_manifests "$repo" "$fixtures"
+for line in "${ZM_ERRORS[@]}"; do bad "allowed overlaps: $line"; done
+expected=$(wc -l <"$fixtures/manifest") || exit 1
+((${#ZM_ENTRIES[@]} == expected)) || bad "expected $expected allowed entries"
 
 ((failed)) || echo "ok    $count files in config/ classified; sample, never-manage list and manifest rules hold"
 exit $failed

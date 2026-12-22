@@ -73,25 +73,26 @@ zm_omarchy_seeds() {
 }
 
 # --- manifests
-# zm_read_manifests REPO reads every manifest in config/apply.d and checks it against
+# zm_read_manifests REPO [DIR] checks manifests in DIR (default REPO/config/apply.d) against
 # docs/apply.md. Sets:
-#   ZM_MANIFESTS  manifest paths, relative to the repository
+#   ZM_MANIFESTS  manifest paths, relative to the repository when inside it
 #   ZM_ENTRIES    one per entry: "where|class|source|destination|mode|method|profiles"
 #   ZM_ERRORS     one per problem: "where: message", where is file:line
 zm_read_manifests() {
   local repo=$1 file name n line pipes class source dest mode method profiles where
   local -a field
   ZM_MANIFESTS=() ZM_ENTRIES=() ZM_ERRORS=() ZM_FILES=()
-  for file in "$repo"/config/apply.d/*; do
+  for file in "${2:-$repo/config/apply.d}"/*; do
     name=${file##*/}
     [[ -f $file && $name =~ ^[a-z0-9-]+$ ]] || continue
-    ZM_MANIFESTS+=("config/apply.d/$name")
-    if [[ ! -r $file ]]; then ZM_ERRORS+=("config/apply.d/$name: cannot be read"); continue; fi
+    name=${file#"$repo"/}
+    ZM_MANIFESTS+=("$name")
+    if [[ ! -r $file ]]; then ZM_ERRORS+=("$name: cannot be read"); continue; fi
     n=0
     while IFS= read -r line || [[ -n $line ]]; do
       n=$((n + 1))
       [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
-      where=config/apply.d/$name:$n
+      where=$name:$n
       pipes=${line//[!|]/}
       if ((${#pipes} != 5)); then
         zm_err "$where" "expected six fields separated by '|', found $((${#pipes} + 1))"
