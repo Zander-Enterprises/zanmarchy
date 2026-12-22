@@ -38,11 +38,17 @@ export function breadcrumb(
   return [folder.kind === "home" ? "Home" : folderName(folder.path), sessionTitle];
 }
 
+/** The folder notice in two parts: the path (empty without a folder) and the rest. */
+export function folderNoticeParts(folder: SessionFolder | null): { path: string; rest: string } {
+  if (folder === null) return { path: "", rest: "No session folder" };
+  if (folder.kind === "home") return { path: "~/", rest: " · Home · Broad access" };
+  return { path: folder.path, rest: " · Project folder" };
+}
+
 /** The persistent folder notice: what the session can reach, in words. */
 export function folderNotice(folder: SessionFolder | null): string {
-  if (folder === null) return "No session folder";
-  if (folder.kind === "home") return "~/ · Home · Broad access";
-  return `${folder.path} · Project folder`;
+  const { path, rest } = folderNoticeParts(folder);
+  return path + rest;
 }
 
 /**

@@ -1,0 +1,16 @@
+/*
+  Geist 1.800 and Geist Mono 1.701 from the handoff, bundled so nothing is
+  loaded from the network. SIL Open Font License 1.1: fonts/OFL.txt.
+*/
+@font-face {
+  font-family: Geist;
+  src: url("./fonts/Geist.ttf");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: GeistMono;
+  src: url("./fonts/GeistMono.ttf");
+  font-weight: 100 900;
+  font-display: swap;
+}

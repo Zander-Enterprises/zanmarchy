@@ -1,0 +1,37 @@
+/*
+  The Storage treemap's 30 colours, kept as the design supplied them (owner
+  decision in #6). From rook/design/storage.js: a tile's dark and light colour.
+*/
+:root {
+  --kind-models: #49336c;
+  --kind-models-light: #bd9bff;
+  --kind-media: #693051;
+  --kind-media-light: #ff98c7;
+  --kind-code: #21456e;
+  --kind-code-light: #7fbbff;
+  --kind-caches: #614416;
+  --kind-caches-light: #f9c35b;
+  --kind-documents: #15565d;
+  --kind-documents-light: #61d6e1;
+  --kind-apps: #33417c;
+  --kind-apps-light: #9daaff;
+  --kind-conversations: #18523e;
+  --kind-conversations-light: #68deb0;
+  --kind-quarantine: #712e39;
+  --kind-quarantine-light: #ff8990;
+  --kind-backups: #404f20;
+  --kind-backups-light: #c6dc75;
+  --kind-system: #414451;
+  --kind-system-light: #c2c9df;
+  --kind-other: #683825;
+  --kind-other-light: #ffa578;
+
+  --age-week: #154f54;
+  --age-week-light: #72ded3;
+  --age-month: #274376;
+  --age-month-light: #92baff;
+  --age-two-months: #523672;
+  --age-two-months-light: #c9a2ff;
+  --age-older: #653b26;
+  --age-older-light: #ffb279;
+}

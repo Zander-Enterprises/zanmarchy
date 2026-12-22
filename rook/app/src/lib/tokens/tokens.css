@@ -1,0 +1,127 @@
+/*
+  The accepted design's values (rook/design/rook.css), and the only place in
+  Rook with raw colours and sizes. tokens.test.ts fails if a named token
+  drifts from the handoff or a raw value appears in the shell.
+*/
+:root {
+  color-scheme: dark;
+
+  /* Colour */
+  --canvas: #000;
+  --surface: #111;
+  --soft: #191919;
+  --hover: #232323;
+  --edge: #303030;
+  --control: #787878;
+  --secondary: #B5B5B5;
+  --primary: #FAFAFA;
+  --veil: #000b;
+
+  /* Borders, focus ring and shadow */
+  --focus: 2px solid var(--primary);
+  --line: 1px solid var(--edge);
+  --outline: 1px solid var(--control);
+  --shadow: 0 16px 50px #0009;
+
+  /* Type */
+  --sans: Geist,system-ui,sans-serif;
+  --mono: GeistMono,monospace;
+  --xs: 12px;
+  --sm: 13px;
+  --base: 15px;
+  --lead: 18px;
+  --title: 26px;
+
+  /* Spacing, radius and hit size */
+  --a: 4px;
+  --b: 8px;
+  --c: 12px;
+  --d: 16px;
+  --e: 20px;
+  --f: 24px;
+  --g: 32px;
+  --r: 8px;
+  --lg: 14px;
+  --pill: 99px;
+  --hit: 34px;
+
+  /* Motion and layers */
+  --ease: 140ms ease;
+  --overlay: 10;
+  --popover: 20;
+  --tip: 30;
+}
+
+/* Values the handoff's rules use without naming them. The names are ours. */
+:root {
+  --title-weight: 560;
+  --lead-weight: 550;
+  --strong-weight: 560;
+  --primary-weight: 600;
+  --danger-weight: 650;
+  --title-tracking: -.04em;
+  --lead-tracking: -.02em;
+  --leading: 1.5;
+  --mono-leading: 1.65;
+
+  --ring-gap: 2px;
+  --ring-inset: -2px;
+  --chosen: inset 0 0 0 1px var(--edge);
+  --turn: 1s;
+
+  --icon: 17px;
+  --mark: 56px;
+  --logo-width: 105px;
+  --logo-height: 35px;
+  --spinner: 16px;
+  --hidden: 1px;
+
+  --window: 100dvh;
+  --sidebar: clamp(254px, 21vw, 308px);
+  --sidebar-top: var(--d);
+  --sidebar-gap: var(--b);
+  --nav-height: 32px;
+  --nav-inset: var(--c);
+  --button-inset: var(--c);
+  /* 52px is what the frames show; the base .bar rule's 56px is overridden. */
+  --bar-height: 52px;
+  --bar-inset: var(--e);
+  /* Breadcrumb items before the last one. */
+  --ancestors: block;
+  --page: 934px;
+  --gutter: var(--g);
+  --page-top: var(--f);
+  --dock-text: var(--base);
+  --field-height: 54px;
+  --status-height: 38px;
+}
+
+/* The handoff's narrow layout (its 960 px frames). */
+@media (max-width: 1050px) {
+  :root {
+    --sidebar: 226px;
+    --nav-inset: var(--b);
+    --button-inset: var(--b);
+    --bar-inset: var(--d);
+    --ancestors: none;
+    --gutter: var(--d);
+    --dock-text: var(--sm);
+  }
+}
+
+/* The handoff's short layout. */
+@media (max-height: 750px) {
+  :root {
+    --sidebar-top: var(--b);
+    --sidebar-gap: var(--a);
+    --nav-height: 29px;
+    --page-top: var(--c);
+    --field-height: 42px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ease: 0ms;
+  }
+}

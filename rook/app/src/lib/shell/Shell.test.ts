@@ -221,6 +221,47 @@ test("a location whose section is gone falls back to the session", () => {
   expect(navButton("Chat")?.getAttribute("aria-current")).toBe("page");
 });
 
+test("try again keeps keyboard focus, on the current section", async () => {
+  const broken: Section = { id: "broken", label: "Broken", view: () => Promise.reject(new Error("gone")) };
+  show({ sections: [broken] });
+  choose("Broken");
+  await vi.waitFor(() => expect(content()?.querySelector("[role=alert] button")).not.toBeNull());
+  const button = content()?.querySelector("[role=alert] button") as HTMLButtonElement;
+  button.focus();
+  button.click();
+  flushSync();
+  expect(document.activeElement).toBe(navButton("Broken"));
+});
+
+test("a section that does not load has the page's heading", async () => {
+  const broken: Section = { id: "broken", label: "Broken", view: () => Promise.reject(new Error("gone")) };
+  show({ sections: [broken] });
+  choose("Broken");
+  await vi.waitFor(() => expect(content()?.querySelector("h1")?.textContent).toContain("Broken did not load"));
+});
+
+test("the composer's hint describes the text box in every location", async () => {
+  show({ sections: [testSection], composerHint: "Nothing is sent." });
+  const described = () => {
+    const id = $("section[aria-label=Composer] textarea")?.getAttribute("aria-describedby");
+    return id ? document.getElementById(id)?.textContent : undefined;
+  };
+  expect(described()).toBe("Nothing is sent.");
+  choose("Test section");
+  await vi.waitFor(() => expect(content()?.textContent).toContain("Test section view"));
+  expect(described()).toBe("Nothing is sent.");
+});
+
+test("without a hint the text box has no description", () => {
+  show();
+  expect($("section[aria-label=Composer] textarea")?.hasAttribute("aria-describedby")).toBe(false);
+});
+
+test("a section's icon does not change its name", () => {
+  show({ sections: [{ ...testSection, icon: "storage" }] });
+  expect(navButton("Test section")?.querySelector("svg[aria-hidden=true]")).not.toBeNull();
+});
+
 test("a reused id does not stop the shell", () => {
   show({ sections: [testSection, { ...otherSection, id: "test" }] });
   expect(navButton("Other section")).toBeDefined();

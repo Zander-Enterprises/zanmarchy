@@ -74,6 +74,13 @@ The tests open no window. Rust tests use Tauri's mock runtime (see
 
 `tests/rook-verify` checks `rook/verify` itself, with stand-ins for the tools.
 
+To see the look without opening a window, run
+`tests/walled node rook/shots.mjs` with the pinned Node, after `npm ci`. It
+builds the frontend and has headless Chromium (which must be installed) take
+pictures of it beside the design's first screen, at four window sizes. They land
+in `rook/app/node_modules/.rook-shots`. It draws with Chromium, not the WebKitGTK
+Rook uses, so small differences from the real window are possible.
+
 ## Run
 
 Run `rook/verify` once first; it installs the npm packages. Then, from the
@@ -104,6 +111,11 @@ end of the list:
 - a Rust module or command: `src-tauri/src/lib.rs`
 - a crate or a shared dependency: `Cargo.toml`
 - a section in the navigation: `src/lib/shell/navigation.ts`
+
+Colours, sizes, times, font weights, line heights and layers come from the tokens
+in `src/lib/tokens/`. `tokens.test.ts` there fails on a raw one in any other
+`.svelte` or `.css` file under `src/`. It reads the source, so it can't see a
+value put together while Rook runs.
 
 The window may call only Rook's own commands. If a feature needs one of Tauri's,
 add that single permission to `src-tauri/capabilities/default.json`. The content

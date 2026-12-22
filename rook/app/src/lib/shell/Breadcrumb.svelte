@@ -15,3 +15,35 @@
     {/each}
   </ol>
 </nav>
+
+<style>
+  nav {
+    min-width: 0;
+    font-size: var(--sm);
+  }
+  ol {
+    display: flex;
+    align-items: center;
+    gap: var(--b);
+    padding: 0;
+    overflow: hidden;
+    list-style: none;
+    white-space: nowrap;
+  }
+  li {
+    display: var(--ancestors);
+    color: var(--secondary);
+  }
+  /* The second form keeps the slash out of what a screen reader says. */
+  li:not(:last-child)::after {
+    content: " /";
+    content: " /" / "";
+  }
+  li:last-child {
+    display: block;
+    overflow: hidden;
+    color: var(--primary);
+    font-weight: var(--strong-weight);
+    text-overflow: ellipsis;
+  }
+</style>

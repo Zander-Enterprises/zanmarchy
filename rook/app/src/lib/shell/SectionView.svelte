@@ -20,21 +20,35 @@
 </script>
 
 <script lang="ts">
-  let { section }: { section: Section } = $props();
+  import Button from "../components/Button.svelte";
+  import ErrorPanel from "../components/ErrorPanel.svelte";
+  import Spinner from "../components/Spinner.svelte";
+
+  interface Props {
+    section: Section;
+    /** Called after "Try again", whose button goes away: move focus somewhere. */
+    onretry: () => void;
+  }
+
+  let { section, onretry }: Props = $props();
 
   // Bumped by "Try again", so the load below runs again for the same section.
   let attempt = $state(0);
+
+  function tryAgain() {
+    attempt++;
+    onretry();
+  }
 </script>
 
 {#key attempt}
   {#await load(section)}
-    <p>Loading {section.label}…</p>
+    <Spinner>Loading {section.label}…</Spinner>
   {:then module}
     <module.default />
   {:catch error}
-    <div role="alert">
-      <p>{section.label} did not load: {error}</p>
-      <button type="button" onclick={() => attempt++}>Try again</button>
-    </div>
+    <ErrorPanel level={1} title="{section.label} did not load" reason={String(error)}>
+      <Button onclick={tryAgain}>Try again</Button>
+    </ErrorPanel>
   {/await}
 {/key}

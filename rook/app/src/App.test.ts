@@ -25,10 +25,21 @@ test("shows the shell, with the version in the status line", async () => {
   );
 });
 
+test("says that chat is not connected yet", () => {
+  mockIPC(() => "9.8.7");
+  app = mount(App, { target: document.body });
+  expect(document.querySelector("main > section")?.textContent).toContain("Chat isn't connected yet.");
+  expect(document.querySelector("section[aria-label=Composer]")?.textContent).toContain(
+    "Nothing you type here is sent or saved.",
+  );
+});
+
 test("says so when the backend does not answer", async () => {
   mockIPC(() => Promise.reject("no backend"));
   app = mount(App, { target: document.body });
   await vi.waitFor(() =>
     expect(document.querySelector("[role=alert]")?.textContent).toContain("no backend"),
   );
+  // The design's mark for an error, which a screen reader skips.
+  expect(document.querySelector("[role=alert] [aria-hidden=true]")?.textContent).toBe("! ");
 });

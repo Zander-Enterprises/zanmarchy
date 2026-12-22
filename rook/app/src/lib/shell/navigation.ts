@@ -1,11 +1,14 @@
 // The sections in Rook's sidebar, in one list, so a new section is one line.
 import type { Component } from "svelte";
+import type { IconName } from "../components/icons";
 
 export interface Section {
   /** Unique; lowercase letters, digits and dashes. */
   id: string;
   /** Shown in the sidebar and the breadcrumb. */
   label: string;
+  /** Shown before the label. The handoff draws one for each of its sections. */
+  icon?: IconName;
   /** Loads the section's view the first time it is opened. */
   view: () => Promise<{ default: Component }>;
 }

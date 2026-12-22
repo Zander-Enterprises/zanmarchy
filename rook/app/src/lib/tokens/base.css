@@ -1,0 +1,46 @@
+/* What every Rook screen starts from: the handoff's element rules, on tokens. */
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--primary);
+  font: var(--base) / var(--leading) var(--sans);
+  accent-color: var(--primary);
+}
+h1,
+h2,
+p,
+ul,
+ol {
+  margin: 0;
+}
+h1 {
+  font-size: var(--title);
+  font-weight: var(--title-weight);
+  letter-spacing: var(--title-tracking);
+}
+h2 {
+  font-size: var(--lead);
+  font-weight: var(--lead-weight);
+  letter-spacing: var(--lead-tracking);
+}
+code {
+  font: var(--xs) / var(--mono-leading) var(--mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+button,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+}
+:focus-visible {
+  outline: var(--focus);
+  outline-offset: var(--ring-gap);
+}
