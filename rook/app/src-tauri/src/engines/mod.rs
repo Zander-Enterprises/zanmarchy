@@ -1,0 +1,306 @@
+//! The one interface to every engine: OpenCode, `claude` and `codex`. An
+//! adapter turns its engine's messages into `Event`s and Rook's answers back
+//! into the engine's own. It decides nothing: `Conversation` has every tool
+//! call judged by `policy`, and an adapter can only allow one with the `Pass`
+//! that comes from there. See docs/rook-engines.md.
+//
+// Parallel branches add lines here: one adapter per line, new ones at the end.
+#[cfg(test)]
+pub mod fake;
+#[cfg(test)]
+pub mod gate;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
+use crate::store::Folder;
+
+/// All that an engine gets of Rook's environment. The rest could hold a token
+/// (`GH_TOKEN`), an API key, or the way to the keyring or an SSH agent.
+pub const KEPT_ENV: [&str; 9] = [
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TMPDIR",
+];
+
+/// How an adapter must start its engine. Only `Conversation::start` makes one.
+#[derive(Debug)]
+pub struct Start {
+    folder: PathBuf,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl Start {
+    /// The session's folder, which the engine must work in.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The engine's whole environment. An adapter clears the rest, and adds
+    /// only what its engine needs from Rook.
+    pub fn env(&self) -> &[(OsString, OsString)] {
+        &self.env
+    }
+}
+
+/// The engine's own number for a tool call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestId(pub String);
+
+/// What an engine says.
+#[derive(Debug)]
+pub enum Event {
+    Text(String),
+    /// The engine wants to use a tool and waits for the answer. An adapter
+    /// passes on the name and the whole input unchanged.
+    Tool {
+        id: RequestId,
+        name: String,
+        input: Value,
+    },
+    /// The answer to the last prompt is complete. `model` is the one that gave
+    /// it as the engine reports it, or None if the engine doesn't say. Never
+    /// the one that was asked for.
+    Done {
+        model: Option<String>,
+    },
+}
+
+/// Ends one request, from any thread.
+pub type Stopper = Arc<dyn Fn() + Send + Sync>;
+
+/// Rook's answer to one tool call. An adapter sends "yes" for this one call,
+/// never the engine's "always".
+#[derive(Debug)]
+pub enum Answer {
+    Allow(Pass),
+    Refuse(Refusal),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineError {
+    /// Rook's rules don't allow this session.
+    Refused(Refusal),
+    /// The engine works in another folder than the session's.
+    WrongFolder(PathBuf),
+    /// The engine could not be started or reached, or its answer made no sense.
+    Failed(String),
+    /// A tool call waits for the owner, so nothing else can happen first.
+    Waiting,
+    /// No tool call waits for an answer.
+    NothingToAnswer,
+    /// The request was ended with its `Stopper`.
+    Stopped,
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EngineError::Refused(refusal) => write!(f, "refused: {refusal}"),
+            EngineError::WrongFolder(folder) => {
+                write!(
+                    f,
+                    "the engine works in {folder:?}, not in the session's folder"
+                )
+            }
+            EngineError::Failed(why) => write!(f, "the engine failed: {why}"),
+            EngineError::Waiting => f.write_str("a tool call waits for your answer"),
+            EngineError::NothingToAnswer => f.write_str("no tool call waits for an answer"),
+            EngineError::Stopped => f.write_str("the request was stopped"),
+        }
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+/// An adapter: the code that drives one engine.
+pub trait Engine {
+    /// Every tool the engine may use, with every field of its input. A tool or
+    /// field that isn't here is refused.
+    fn tools(&self) -> &'static [Tool];
+
+    /// Starts a session as `start` says, or reaches a server that already runs
+    /// with that environment.
+    ///
+    /// The adapter sets the engine's own permissions by one rule, in every
+    /// mode: each tool in `tools()` asks Rook before every call, search tools
+    /// included, and everything else is off. No shell tool is offered until
+    /// #34. It also makes the engine ignore the project's own settings, or
+    /// refuses the session.
+    fn start(&mut self, start: &Start) -> Result<Box<dyn EngineSession>, EngineError>;
+}
+
+/// One session of a running engine. Dropping it ends the session, with "no"
+/// for any tool call that still waits.
+pub trait EngineSession: Send {
+    /// The folder the engine itself says it works in.
+    fn folder(&mut self) -> Result<PathBuf, EngineError>;
+
+    /// Starts a request to `model`, named as the engine names it, and doesn't
+    /// wait for the answer. Events left over from an earlier request are
+    /// dropped.
+    ///
+    /// The stopper it returns is for this request alone, and does nothing once
+    /// the next one is sent. Once it is called, `next_event`, also one that
+    /// waits already, and `answer` return `Stopped`, and no "yes" reaches the
+    /// engine. So an adapter must check for a stop and send its answer in one
+    /// step, with nothing able to come between.
+    fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError>;
+
+    /// Waits for the next event. If the engine asks for several tool calls at
+    /// once, the adapter queues them and gives one at a time.
+    fn next_event(&mut self) -> Result<Event, EngineError>;
+
+    fn answer(&mut self, id: &RequestId, answer: Answer) -> Result<(), EngineError>;
+}
+
+/// What the caller of a conversation sees.
+#[derive(Debug)]
+pub enum Step {
+    Text(String),
+    /// A card is open, in `Conversation::card`, and waits for `decide`.
+    Ask,
+    /// The owner approved this call.
+    Allowed {
+        call: Call,
+    },
+    /// Rook's rules or the owner refused this call. `call` is None for a
+    /// command, or if Rook doesn't know the tool or one of its fields.
+    Refused {
+        tool: String,
+        call: Option<Call>,
+        why: Refusal,
+    },
+    /// The answer is complete, from `model` if the engine says which.
+    Done {
+        model: Option<String>,
+    },
+}
+
+/// The owner's answer to a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Approve,
+    Deny,
+}
+
+/// A session with an engine, and the only way to one: every tool call goes
+/// through the policy before the engine gets an answer.
+pub struct Conversation {
+    engine: Box<dyn EngineSession>,
+    tools: &'static [Tool],
+    policy: Arc<Policy>,
+    session: Session,
+    /// The tool call whose card is open. It never leaves this struct, so an
+    /// answer can't reach another call than the one on the card.
+    waiting: Option<(RequestId, Box<Approval>)>,
+}
+
+impl Conversation {
+    /// Starts `engine` in the session's own folder. `var` reads one variable
+    /// of Rook's environment.
+    pub fn start(
+        engine: &mut dyn Engine,
+        policy: Arc<Policy>,
+        folder: &Folder,
+        mode: Mode,
+        var: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Conversation, EngineError> {
+        let folder = policy
+            .session_folder(folder.path())
+            .map_err(EngineError::Refused)?;
+        let start = Start {
+            folder: folder.clone(),
+            env: KEPT_ENV
+                .iter()
+                .filter_map(|name| Some((name.into(), var(name)?)))
+                .collect(),
+        };
+        let mut running = engine.start(&start)?;
+        let works_in = running.folder()?;
+        if works_in != folder {
+            return Err(EngineError::WrongFolder(works_in));
+        }
+        Ok(Conversation {
+            engine: running,
+            tools: engine.tools(),
+            policy,
+            session: Session { folder, mode },
+            waiting: None,
+        })
+    }
+
+    /// Starts a request. What it returns ends this request and no later one,
+    /// also while `step` waits in another thread. An open card still needs
+    /// `decide`, which then allows nothing.
+    pub fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError> {
+        self.nothing_waits()?;
+        self.engine.send(model, prompt)
+    }
+
+    /// The open card, if there is one.
+    pub fn card(&self) -> Option<&Approval> {
+        self.waiting.as_ref().map(|(_, approval)| &**approval)
+    }
+
+    /// Waits for the engine's next step, and refuses a tool call that the
+    /// rules don't allow.
+    pub fn step(&mut self) -> Result<Step, EngineError> {
+        self.nothing_waits()?;
+        let (id, name, input) = match self.engine.next_event()? {
+            Event::Text(text) => return Ok(Step::Text(text)),
+            Event::Done { model } => return Ok(Step::Done { model }),
+            Event::Tool { id, name, input } => (id, name, input),
+        };
+        let call = match Call::read(self.tools, &name, input) {
+            Ok(call) => call,
+            Err(why) => return self.refuse(&id, name, None, why),
+        };
+        match self.policy.judge(&self.session, call.clone()) {
+            Verdict::Ask(approval) => {
+                self.waiting = Some((id, approval));
+                Ok(Step::Ask)
+            }
+            Verdict::Refuse(why) => self.refuse(&id, name, Some(call), why),
+        }
+    }
+
+    /// Passes on the owner's answer to the open card. A yes is judged once
+    /// more, so it can still come out as `Step::Refused`.
+    pub fn decide(&mut self, decision: Decision) -> Result<Step, EngineError> {
+        let (id, approval) = self.waiting.take().ok_or(EngineError::NothingToAnswer)?;
+        let call = approval.call.clone();
+        let pass = match decision {
+            Decision::Approve => self.policy.approve(*approval),
+            Decision::Deny => Err(Refusal::new("the owner said no".into())),
+        };
+        match pass {
+            Ok(pass) => {
+                self.engine.answer(&id, Answer::Allow(pass))?;
+                Ok(Step::Allowed { call })
+            }
+            Err(why) => self.refuse(&id, call.tool.clone(), Some(call), why),
+        }
+    }
+
+    fn refuse(
+        &mut self,
+        id: &RequestId,
+        tool: String,
+        call: Option<Call>,
+        why: Refusal,
+    ) -> Result<Step, EngineError> {
+        self.engine.answer(id, Answer::Refuse(why.clone()))?;
+        Ok(Step::Refused { tool, call, why })
+    }
+
+    fn nothing_waits(&self) -> Result<(), EngineError> {
+        if self.waiting.is_some() {
+            return Err(EngineError::Waiting);
+        }
+        Ok(())
+    }
+}

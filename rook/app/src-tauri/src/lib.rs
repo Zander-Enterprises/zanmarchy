@@ -2,9 +2,11 @@
 // ones at the end.
 mod ask;
 pub mod cli;
+pub mod engines;
 pub mod git;
 mod group_signal;
 pub mod instance;
+pub mod policy;
 pub mod runtime;
 pub mod store;
 #[cfg(test)]
