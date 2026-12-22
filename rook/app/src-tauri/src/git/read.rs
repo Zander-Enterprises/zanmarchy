@@ -1,0 +1,281 @@
+//! What all reads of a repository share: the `Reader` that runs them, names
+//! as bytes, and the parts of Git's answers that several of them hold.
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
+
+use super::run::{Args, Cancel, Git, GitError, Kind as CallKind, Options};
+
+/// Git's modes for a file that is not there, and for the special kinds.
+pub(super) const NO_FILE: &str = "000000";
+pub(super) const SUBMODULE: &str = "160000";
+pub(super) const LINK: &str = "120000";
+
+/// A file or branch name, byte for byte as Git has it. It need not be UTF-8,
+/// and may hold line breaks.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Name(OsString);
+
+impl Name {
+    pub fn new(bytes: &[u8]) -> Name {
+        Name(OsString::from_vec(bytes.to_vec()))
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    /// For showing only: two different names can look the same here.
+    pub fn shown(&self) -> String {
+        plain(&String::from_utf8_lossy(self.bytes()), false)
+    }
+
+    /// Without the `/` Git puts after an untracked repository's folder.
+    pub(super) fn without_slash(&self) -> Name {
+        Name::new(self.bytes().strip_suffix(b"/").unwrap_or(self.bytes()))
+    }
+}
+
+impl AsRef<OsStr> for Name {
+    fn as_ref(&self) -> &OsStr {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Name {
+    fn as_ref(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+/// `shown` for the screen, and `id`, the exact bytes in hex, to tell names
+/// apart that look the same.
+impl Serialize for Name {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut name = serializer.serialize_struct("Name", 2)?;
+        name.serialize_field("shown", &self.shown())?;
+        name.serialize_field("id", &hex(self.bytes()))?;
+        name.end()
+    }
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Untrusted text with control characters, and those that reorder the text
+/// around them, written out as escapes such as `\n` and `\u{202e}`.
+pub(super) fn plain(text: &str, keep_tabs: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let reorders = matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        );
+        if (c.is_control() && !(keep_tabs && c == '\t')) || reorders {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What a file looks like from outside. It changes whenever the file does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Stamp([i64; 7]);
+
+impl Stamp {
+    pub(super) fn of(meta: &std::fs::Metadata) -> Stamp {
+        Stamp([
+            i64::from(meta.mode()),
+            meta.ino().cast_signed(),
+            meta.size().cast_signed(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ])
+    }
+
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        self.0.iter().flat_map(|n| n.to_be_bytes()).collect()
+    }
+}
+
+/// Reads one repository. `path` is the top of its working folder.
+#[derive(Clone, Copy)]
+pub struct Reader<'a> {
+    git: &'a Git,
+    pub(super) path: &'a Path,
+    cancel: Option<&'a Cancel>,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(git: &'a Git, path: &'a Path) -> Reader<'a> {
+        Reader {
+            git,
+            path,
+            cancel: None,
+        }
+    }
+
+    /// Lets another thread stop these reads.
+    pub fn cancel(self, cancel: &'a Cancel) -> Reader<'a> {
+        Reader {
+            cancel: Some(cancel),
+            ..self
+        }
+    }
+
+    pub(super) fn read(&self, args: &Args) -> Result<Vec<u8>, GitError> {
+        let options = Options {
+            cancel: self.cancel.cloned(),
+            ..Options::default()
+        };
+        let output = self.git.run(self.path, CallKind::Read, args, options)?;
+        Ok(output.stdout)
+    }
+
+    /// A read whose answer is one line, such as an object's id.
+    pub(super) fn read_line(&self, args: &Args) -> Result<Vec<u8>, GitError> {
+        let mut answer = self.read(args)?;
+        if answer.last() == Some(&b'\n') {
+            answer.pop();
+        }
+        Ok(answer)
+    }
+
+    /// The commit HEAD is at, or the empty tree when there are no commits.
+    pub(super) fn head_or_empty(&self) -> Result<String, GitError> {
+        let head = Args::new("rev-parse")
+            .opt("--verify")
+            .opt("--quiet")
+            .name("HEAD");
+        match self.read_line(&head) {
+            Ok(id) => return text(&id),
+            // 1: HEAD names a branch without commits.
+            Err(GitError::Failed { code: Some(1), .. }) => {}
+            Err(e) => return Err(e),
+        }
+        let format = self.read_line(&Args::new("rev-parse").opt("--show-object-format"))?;
+        // Git knows the empty tree by these ids without storing it.
+        let empty = match format.as_slice() {
+            b"sha256" => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+            _ => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        };
+        Ok(empty.into())
+    }
+}
+
+/// A read that failed in Rook's own part of the work.
+pub(super) fn failed(message: impl Into<String>) -> GitError {
+    GitError::Failed {
+        code: None,
+        message: message.into(),
+    }
+}
+
+/// Git answered in a form this code does not know. Never guess: a wrong list
+/// leads to a wrong commit.
+pub(super) fn odd(what: &str) -> GitError {
+    failed(format!("Rook could not read Git's answer ({what})"))
+}
+
+/// An id, a mode or a number of Git's.
+pub(super) fn text(bytes: &[u8]) -> Result<String, GitError> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text.to_string()),
+        Err(_) => Err(odd("not text")),
+    }
+}
+
+/// Git's own record of one changed file: modes, and ids of the content.
+#[derive(Debug)]
+pub(super) struct Record {
+    pub(super) status: u8,
+    pub(super) old_mode: String,
+    pub(super) new_mode: String,
+    pub(super) old_id: String,
+    /// Zeros for a file in the working folder.
+    pub(super) new_id: String,
+    /// The old name of a renamed file.
+    pub(super) from: Option<Name>,
+    pub(super) path: Name,
+}
+
+/// Reads what `--raw -z` prints: `:<mode> <mode> <id> <id> <status>`, then the
+/// name or, for a rename, both names, each ended by a NUL.
+pub(super) fn records(raw: &[u8]) -> Result<Vec<Record>, GitError> {
+    let mut records = Vec::new();
+    let mut parts = raw.split(|&b| b == 0);
+    while let Some(part) = parts.next() {
+        if part.is_empty() {
+            continue;
+        }
+        let line = text(part.strip_prefix(b":").ok_or_else(|| odd("raw diff"))?)?;
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [old_mode, new_mode, old_id, new_id, status] = fields[..] else {
+            return Err(odd("raw diff"));
+        };
+        let status = *status.as_bytes().first().ok_or_else(|| odd("raw diff"))?;
+        let mut name = || {
+            let name = parts.next().filter(|name| !name.is_empty());
+            name.map(Name::new).ok_or_else(|| odd("raw diff"))
+        };
+        let from = if status == b'R' { Some(name()?) } else { None };
+        records.push(Record {
+            status,
+            old_mode: old_mode.into(),
+            new_mode: new_mode.into(),
+            old_id: old_id.into(),
+            new_id: new_id.into(),
+            from,
+            path: name()?,
+        });
+    }
+    Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_shown_as_plain_text() {
+        let name = Name::new(b"a\nb\x1b[31m\xff\xe2\x80\xae.txt");
+        assert_eq!(name.shown(), "a\\nb\\u{1b}[31m\u{fffd}\\u{202e}.txt");
+        let json = serde_json::to_value(&name).unwrap();
+        assert_eq!(json["shown"], name.shown());
+        assert_eq!(json["id"], "610a621b5b33316dffe280ae2e747874");
+        assert_eq!(plain("a\tb", true), "a\tb");
+    }
+
+    #[test]
+    fn raw_records_are_read_whole_or_not_at_all() {
+        let raw = b":100644 100755 aa bb M\0f\0:100644 100644 aa bb R090\0old\0new\0";
+        let records = records(raw).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!((records[0].status, &records[0].from), (b'M', &None));
+        assert_eq!(records[1].from, Some(Name::new(b"old")));
+        assert_eq!(records[1].path, Name::new(b"new"));
+        let bad: [&[u8]; 4] = [
+            b"100644 100755 aa bb M\0f\0",
+            b":100644 aa bb M\0f\0",
+            b":100644 100755 aa bb M\0",
+            b":100644 100644 aa bb R090\0old\0",
+        ];
+        for raw in bad {
+            assert!(super::records(raw).is_err(), "{raw:?}");
+        }
+    }
+}

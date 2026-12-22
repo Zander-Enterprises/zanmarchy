@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use super::read::hex;
+
 /// How long the owner has to answer.
 pub const TIME_TO_ANSWER: Duration = Duration::from_secs(5 * 60);
 
@@ -185,7 +187,7 @@ fn key(repo: &Path) -> PathBuf {
 fn new_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(&bytes))
 }
 
 #[cfg(test)]

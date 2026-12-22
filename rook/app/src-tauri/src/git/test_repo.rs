@@ -1,0 +1,178 @@
+//! A temporary repository with a fake HOME, for the tests of the Git code.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use super::read::{Name, Reader};
+use super::run::{Args, Git, GitError, Output};
+use super::status::{Change, Status};
+
+/// Nothing deletes it: the wall's `/tmp` is its own and goes with the wall.
+pub struct TestRepo {
+    pub root: PathBuf,
+    pub repo: PathBuf,
+    pub git: Arc<Git>,
+    env: Vec<(OsString, OsString)>,
+}
+
+impl TestRepo {
+    pub fn new(name: &str) -> TestRepo {
+        TestRepo::with_format(name, "--object-format=sha1")
+    }
+
+    pub fn with_format(name: &str, format: &'static str) -> TestRepo {
+        crate::test_wall::require();
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::SeqCst);
+        let folder = format!("rook-git-{name}-{}-{n}", std::process::id());
+        let root = std::env::temp_dir().join(folder);
+        let home = root.join("home");
+        let repo = root.join("repo");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            home.join(".gitconfig"),
+            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
+        )
+        .unwrap();
+        let env: Vec<(OsString, OsString)> = vec![
+            ("HOME".into(), home.clone().into()),
+            ("XDG_CONFIG_HOME".into(), home.join(".config").into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ];
+        let git = Arc::new(Git::with_env("git", env.clone()).unwrap());
+        let made = TestRepo {
+            root,
+            repo,
+            git,
+            env,
+        };
+        made.git(&["init", "--quiet", format]);
+        made
+    }
+
+    pub fn try_git_in(&self, folder: &Path, words: &[&'static str]) -> Result<Output, GitError> {
+        let args = words[1..]
+            .iter()
+            .fold(Args::new(words[0]), |args, &word| args.opt(word));
+        self.git.change(folder, &args)
+    }
+
+    pub fn try_git(&self, words: &[&'static str]) -> Result<Output, GitError> {
+        self.try_git_in(&self.repo, words)
+    }
+
+    pub fn git(&self, words: &[&'static str]) {
+        self.try_git(words)
+            .unwrap_or_else(|e| panic!("{words:?}: {e:?}"));
+    }
+
+    pub fn commit_all(&self) {
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "--message=test"]);
+    }
+
+    pub fn write(&self, name: impl AsRef<Path>, content: impl AsRef<[u8]>) {
+        let file = self.repo.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+
+    /// An untracked repository of its own at `name`, with one commit.
+    pub fn nested(&self, name: &str) -> PathBuf {
+        let folder = self.repo.join(name);
+        self.write(format!("{name}/inside"), "1\n");
+        for words in [
+            &["init", "--quiet"][..],
+            &["add", "inside"],
+            &["commit", "--quiet", "--message=nested"],
+        ] {
+            self.try_git_in(&folder, words).unwrap();
+        }
+        folder
+    }
+
+    pub fn script(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.root.join(name);
+        script(&path, body);
+        path
+    }
+
+    /// A `git` that first runs `before`, a piece of shell, on every call.
+    /// `$*` holds the arguments of the call.
+    pub fn git_after(&self, before: &str) -> Arc<Git> {
+        let program = self.script("git-after", &format!("{before}\nexec git \"$@\""));
+        Arc::new(Git::with_env(program, self.env.clone()).unwrap())
+    }
+
+    pub fn config(&self, text: &str) {
+        append(&self.repo.join(".git/config"), text);
+    }
+
+    pub fn global_config(&self, text: &str) {
+        append(&self.root.join("home/.gitconfig"), text);
+    }
+
+    pub fn reader(&self) -> Reader<'_> {
+        Reader::new(&self.git, &self.repo)
+    }
+
+    pub fn status(&self) -> Status {
+        self.reader().status().unwrap()
+    }
+
+    pub fn change(&self, name: &str) -> Change {
+        let name = Name::new(name.as_bytes());
+        let status = self.status();
+        let found = status.changes.iter().find(|c| c.path == name);
+        found
+            .unwrap_or_else(|| panic!("{name:?} is not in {status:?}"))
+            .clone()
+    }
+
+    /// Every file in the Git folder, with its content and time.
+    pub fn git_folder(&self) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+        let mut found = BTreeMap::new();
+        let mut folders = vec![self.repo.join(".git")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let time = path.metadata().unwrap().modified().unwrap();
+                found.insert(path.clone(), (fs::read(&path).unwrap(), time));
+            }
+        }
+        found
+    }
+}
+
+pub fn script(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+pub fn wait_for(path: &Path) {
+    let start = Instant::now();
+    while !path.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{path:?} never appeared"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn append(file: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}

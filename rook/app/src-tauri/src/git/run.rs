@@ -581,6 +581,12 @@ impl Git {
         self.prepare(&mut command, Some(repo));
         if kind == Kind::Read {
             command.env("GIT_OPTIONAL_LOCKS", "0");
+            // In a partial clone, a read fetches the objects it misses. The
+            // first variable needs Git 2.44; no allowed protocol covers older.
+            if argv.get(ALWAYS.len()).is_some_and(|sub| sub != "ls-remote") {
+                command.env("GIT_NO_LAZY_FETCH", "1");
+                command.env("GIT_ALLOW_PROTOCOL", "none");
+            }
         }
         let lock_file = repo.join(".git/index.lock");
         let lock_file = repo.join(".git").is_dir().then_some(lock_file);
@@ -916,55 +922,15 @@ mod tests {
     use std::fs;
     use std::io::Write as _;
     use std::net::TcpListener;
-    use std::os::unix::fs::PermissionsExt;
     use std::thread;
 
-    /// A temporary folder with a fake HOME and one repository, removed when
-    /// the test ends. Nothing reads the owner's Git settings.
-    struct Sandbox {
-        root: PathBuf,
-        repo: PathBuf,
-        git: Git,
+    use super::super::test_repo::{TestRepo, script, wait_for};
+
+    fn sandbox(name: &str) -> TestRepo {
+        TestRepo::new(name)
     }
 
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    fn sandbox(name: &str) -> Sandbox {
-        crate::test_wall::require();
-        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = COUNT.fetch_add(1, Ordering::SeqCst);
-        let root = std::env::temp_dir().join(format!("rook-git-{name}-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        let repo = root.join("repo");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&repo).unwrap();
-        fs::write(
-            home.join(".gitconfig"),
-            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
-        )
-        .unwrap();
-        let env = vec![
-            ("HOME".into(), home.clone().into()),
-            ("XDG_CONFIG_HOME".into(), home.join(".config").into()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ];
-        let git = Git::with_env("git", env).unwrap();
-        git.change(&repo, &Args::new("init").opt("--quiet"))
-            .unwrap();
-        Sandbox { root, repo, git }
-    }
-
-    fn script(path: &Path, body: &str) {
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    fn commit(s: &Sandbox, message: &str) -> Result<Output, GitError> {
+    fn commit(s: &TestRepo, message: &str) -> Result<Output, GitError> {
         s.git.change(
             &s.repo,
             &Args::new("commit")
@@ -972,17 +938,6 @@ mod tests {
                 .opt("--allow-empty")
                 .opt_value("--message", message),
         )
-    }
-
-    fn wait_for(path: &Path) {
-        let start = Instant::now();
-        while !path.exists() {
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "{path:?} never appeared"
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
     }
 
     #[test]
@@ -1229,7 +1184,8 @@ mod tests {
             ),
         );
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        s.git.env.push(("PATH".into(), path.into()));
+        let git = Arc::get_mut(&mut s.git).unwrap();
+        git.env.push(("PATH".into(), path.into()));
         // The repository's own SSH command, which would accept any key.
         let theirs = s.root.join("repo-ssh");
         let theirs_ran = s.root.join("repo-ssh-ran");
@@ -1245,7 +1201,7 @@ mod tests {
         ));
         fs::write(&config, text).unwrap();
         // And inherited ones, which must not reach SSH either.
-        s.git.inherited.extend([
+        Arc::get_mut(&mut s.git).unwrap().inherited.extend([
             ("GIT_SSH_COMMAND".into(), theirs.clone().into()),
             ("SSH_ASKPASS".into(), theirs.clone().into()),
         ]);
@@ -1500,7 +1456,7 @@ mod tests {
         let other = sandbox("env-other");
         commit(&other, "in the other repository").unwrap();
         // As if Rook had been started with these set.
-        s.git.inherited.extend([
+        Arc::get_mut(&mut s.git).unwrap().inherited.extend([
             ("GIT_DIR".into(), other.repo.join(".git").into()),
             ("GIT_WORK_TREE".into(), other.repo.clone().into()),
             (
@@ -1828,7 +1784,7 @@ mod tests {
 
     /// Runs git directly in a sandbox, for setting up what the runner
     /// would refuse.
-    fn setup(s: &Sandbox, dir: &Path, args: &[&str]) {
+    fn setup(s: &TestRepo, dir: &Path, args: &[&str]) {
         let mut command = Command::new("git");
         command.args(args).current_dir(dir);
         s.git.prepare(&mut command, Some(dir));
