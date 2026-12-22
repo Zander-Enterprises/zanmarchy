@@ -68,6 +68,16 @@ fn plain_addresses_name_their_host() {
     assert_eq!(literal_host("file:///srv/r.git"), Host::Local);
 }
 
+#[test]
+fn a_password_in_a_push_address_is_kept_for_git_but_never_shown() {
+    let s = with_ssh("hosts-password");
+    let url = "https://me:hunter2@example.com/o/r.git";
+    s.config(&format!("[remote \"origin\"]\n\turl = {url}\n"));
+    let remote = only_remote(&s);
+    assert_eq!(remote.push_urls.0, [url]);
+    assert!(!format!("{remote:?}").contains("hunter2"));
+}
+
 /// Each of these is read one way by a simple parser and another by Git,
 /// ssh or curl, or can't be followed at all.
 #[test]

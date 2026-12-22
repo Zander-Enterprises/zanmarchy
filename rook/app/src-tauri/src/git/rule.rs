@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use super::forgejo::{self, Answer, Failure, Trouble};
-use super::hosts::{self, Address, Host, Remote, is_github};
+use super::hosts::{self, Address, Host, Remote, Urls, is_github};
 use super::remember::Store;
 use super::run::{Deadline, Git, GitError};
 
@@ -119,9 +119,8 @@ const FIND_SETTING: &str =
 /// Something that changes a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
-    Push {
-        remote: &'a str,
-    },
+    /// `side` is the one the owner chose; the remote is that side's.
+    Push { side: Side, remote: &'a str },
     /// Opening, changing or merging a pull request.
     PullRequest(Side),
 }
@@ -283,16 +282,17 @@ fn remedy(address: &Address) -> String {
 
 /// What the rule says when it does not refuse.
 enum Verdict {
-    Allowed,
+    /// For a push, to these addresses.
+    Allowed(Urls),
     /// Only once the owner confirms "GitHub only" for these addresses.
     IfConfirmed(String),
 }
 
 impl Verdict {
     /// The answer for a write that starts now, without a question.
-    fn now(self) -> Result<(), No> {
+    fn now(self) -> Result<Urls, No> {
         match self {
-            Verdict::Allowed => Ok(()),
+            Verdict::Allowed(urls) => Ok(urls),
             Verdict::IfConfirmed(_) => Err(No::NotConfirmed),
         }
     }
@@ -347,16 +347,8 @@ impl Rule {
         let kind = self.sort_and_drop_confirmation(repo, &remotes, &forgejo, &answer)?;
         let decide = |write: Write<'_>| self.decide(repo, &kind, &remotes, &forgejo, write);
         let push = |side: Side, remote: Option<&Remote>| match (side, &kind, remote) {
-            // Whatever its remote's push address says, this side only reads.
-            (Side::GitHub, HostKind::ForgejoFirst, Some(_)) => {
-                let by_name = !leads_to(&remotes, &forgejo);
-                Err(No::ForgejoFirst {
-                    by_name,
-                    // Else `origin_warning` alone has the steps.
-                    needs_conversion: by_name && origin_is_github(&remotes),
-                })
-            }
             (_, _, Some(remote)) => decide(Write::Push {
+                side,
                 remote: &remote.name,
             })
             .and_then(Verdict::now),
@@ -369,12 +361,14 @@ impl Rule {
         };
         let outlook = |side: Side| {
             let remote = match side {
-                Side::Forgejo => forgejo_remote(&remotes, &forgejo),
+                Side::Forgejo => {
+                    origin_or_first(&remotes, |r| leads_to(std::slice::from_ref(r), &forgejo))
+                }
                 Side::GitHub => github_remote(&remotes),
             };
             Outlook {
                 remote: remote.map(|r| r.name.clone()),
-                push: push(side, remote),
+                push: push(side, remote).map(drop),
             }
         };
         let is_named = |a: &Address| matches!(a.host, Host::Named(_));
@@ -394,6 +388,28 @@ impl Rule {
         })
     }
 
+    /// The remote that one side of the host switcher fetches from and pushes
+    /// to, by what is known now. It allows nothing: `check` does.
+    pub(super) fn remote_of(
+        &self,
+        git: &Git,
+        repo: &Path,
+        side: Side,
+        within: &Deadline,
+    ) -> Result<Option<Remote>, GitError> {
+        let remotes = hosts::remotes(git, repo, within)?;
+        let forgejo = self.forgejo_hosts();
+        let remote = match side {
+            Side::GitHub => github_remote(&remotes),
+            // Not one that only pushes there: its fetches would show another
+            // host's commits as Forgejo's.
+            Side::Forgejo => origin_or_first(&remotes, |r| {
+                r.fetch.first().is_some_and(|a| is_on(a, &forgejo))
+            }),
+        };
+        Ok(remote.cloned())
+    }
+
     /// What the rule says about a write to a repository of this kind. `check`
     /// goes by it, and `look` shows it.
     fn decide(
@@ -407,12 +423,12 @@ impl Rule {
         match kind {
             HostKind::ForgejoFirst => {
                 check_forgejo_first(remotes, forgejo, write)?;
-                Ok(Verdict::Allowed)
+                Ok(Verdict::Allowed(push_urls(remotes, write)))
             }
             HostKind::GitHubOnly => {
                 let github = identity(check_github_only(remotes, write)?);
                 if self.store.now().github_only.get(&key(repo)) == Some(&github) {
-                    Ok(Verdict::Allowed)
+                    Ok(Verdict::Allowed(push_urls(remotes, write)))
                 } else {
                     Ok(Verdict::IfConfirmed(github))
                 }
@@ -433,6 +449,17 @@ impl Rule {
         write: Write<'_>,
         within: &Deadline,
     ) -> Result<(), No> {
+        self.check_for_push(git, repo, write, within).map(drop)
+    }
+
+    /// `check`, with the addresses that the answer is for.
+    pub(super) fn check_for_push(
+        &self,
+        git: &Git,
+        repo: &Path,
+        write: Write<'_>,
+        within: &Deadline,
+    ) -> Result<Urls, No> {
         self.judge(git, repo, write, within)?.now()
     }
 
@@ -447,7 +474,7 @@ impl Rule {
         within: &Deadline,
     ) -> Result<(), No> {
         let github = match self.judge(git, repo, Write::PullRequest(Side::GitHub), within)? {
-            Verdict::Allowed => return Ok(()),
+            Verdict::Allowed(_) => return Ok(()),
             Verdict::IfConfirmed(github) => github,
         };
         if github != asked {
@@ -586,7 +613,11 @@ fn leads_to(remotes: &[Remote], forgejo: &BTreeSet<String>) -> bool {
     remotes
         .iter()
         .flat_map(Remote::addresses)
-        .any(|a| matches!(&a.host, Host::Named(host) if forgejo.contains(host)))
+        .any(|a| is_on(a, forgejo))
+}
+
+fn is_on(address: &Address, forgejo: &BTreeSet<String>) -> bool {
+    matches!(&address.host, Host::Named(host) if forgejo.contains(host))
 }
 
 /// The remote the GitHub side uses: the one called `github`, else an `origin`,
@@ -609,14 +640,11 @@ fn may_be_github(remotes: &[Remote]) -> bool {
         .any(|a| matches!(a.host, Host::Unidentified(_)))
 }
 
-/// The remote the Forgejo side uses: `origin` if it leads there, or else the
-/// first that does.
-fn forgejo_remote<'a>(remotes: &'a [Remote], forgejo: &BTreeSet<String>) -> Option<&'a Remote> {
-    let mut there = remotes
-        .iter()
-        .filter(|r| leads_to(std::slice::from_ref(*r), forgejo));
-    let origin = there.clone().find(|r| r.name == "origin");
-    origin.or_else(|| there.next())
+/// The remote the Forgejo side uses: `origin` if it `is_there`, or else the
+/// first that is.
+fn origin_or_first(remotes: &[Remote], is_there: impl Fn(&Remote) -> bool) -> Option<&Remote> {
+    let origin = remotes.iter().find(|r| r.name == "origin" && is_there(r));
+    origin.or_else(|| remotes.iter().find(|r| is_there(r)))
 }
 
 /// What to do about an `origin` that leads to GitHub, for a repository that is
@@ -666,21 +694,39 @@ fn find<'a>(remotes: &'a [Remote], name: &str) -> Result<&'a Remote, No> {
     Ok(remote)
 }
 
+fn push_urls(remotes: &[Remote], write: Write<'_>) -> Urls {
+    let Write::Push { remote, .. } = write else {
+        return Urls(Vec::new());
+    };
+    let remote = remotes.iter().find(|r| r.name == remote);
+    remote.map_or(Urls(Vec::new()), |r| r.push_urls.clone())
+}
+
 fn check_forgejo_first(
     remotes: &[Remote],
     forgejo: &BTreeSet<String>,
     write: Write<'_>,
 ) -> Result<(), No> {
     let by_name = !leads_to(remotes, forgejo);
-    let downstream = No::ForgejoFirst {
+    let needs_conversion = origin_is_github(remotes);
+    let downstream = |needs_conversion| No::ForgejoFirst {
         by_name,
-        needs_conversion: origin_is_github(remotes),
+        needs_conversion,
     };
     let remote = match write {
         Write::PullRequest(Side::Forgejo) => return Ok(()),
-        Write::PullRequest(Side::GitHub) => return Err(downstream),
-        Write::Push { remote } => find(remotes, remote)?,
+        Write::PullRequest(Side::GitHub) => return Err(downstream(needs_conversion)),
+        // This side only reads, wherever its remote pushes to. Unless only the
+        // name ties it to Forgejo, `Look::origin_warning` alone has the steps.
+        Write::Push {
+            side: Side::GitHub, ..
+        } => return Err(downstream(by_name && needs_conversion)),
+        Write::Push {
+            side: Side::Forgejo,
+            remote,
+        } => find(remotes, remote)?,
     };
+    let downstream = downstream(needs_conversion);
     let on_forgejo = |host: &str| forgejo.contains(host) && !is_github(host);
     let Err(no) = all_targets(remote, Side::Forgejo, on_forgejo) else {
         return Ok(());
@@ -700,11 +746,12 @@ fn check_forgejo_first(
 
 /// The GitHub remote, when this write goes there and nowhere else.
 fn check_github_only<'a>(remotes: &'a [Remote], write: Write<'_>) -> Result<&'a Remote, No> {
-    if write == Write::PullRequest(Side::Forgejo) {
+    let (Write::PullRequest(side) | Write::Push { side, .. }) = write;
+    if side == Side::Forgejo {
         return Err(No::NotOnForgejo);
     }
     let github = github_remote(remotes).ok_or(No::NoGitHubRemote)?;
-    if let Write::Push { remote } = write {
+    if let Write::Push { remote, .. } = write {
         let remote = find(remotes, remote)?;
         if remote.name != github.name {
             return Err(No::NotTheGitHubRemote {

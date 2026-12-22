@@ -13,9 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::confirm::{Action, Confirmations, Refused, State};
+use super::hosts::Urls;
 use super::repos::common_dir;
-use super::rule::{No, Rule, Write};
+use super::rule::{No, Rule, Side, Write};
 use crate::group_signal::{exited, signal, still_runs};
+use crate::random::random_hex;
 
 /// Before 2.36, `core.fsmonitor=false` names a program called `false` instead
 /// of switching the watcher off.
@@ -23,6 +25,10 @@ pub const MINIMUM: Version = Version(2, 36, 0);
 
 /// The first Git with `--attr-source` and `GIT_ATTR_SOURCE`.
 pub(super) const KNOWS_ATTR_SOURCE: Version = Version(2, 41, 0);
+
+/// From here on an empty `pushurl` drops the ones before it, which `only_to`
+/// needs. An older Git would push to all of them and to the empty one.
+const PUSH_MINIMUM: Version = Version(2, 46, 0);
 
 /// How long a call may take unless the caller says otherwise.
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
@@ -158,6 +164,20 @@ const SENDS: &[&str] = &[
     "svn",
 ];
 
+/// Subcommands that run the owner's hooks, which would inherit
+/// `--literal-pathspecs`. A check such as `git diff --cached -- '*.py'` would
+/// then find no file and pass.
+const RUN_HOOKS: [&str; 4] = ["commit", "merge", "push", "switch"];
+
+/// The only options a push may have, besides the one `Args::lease` adds.
+const PUSH_OPTIONS: [&str; 3] = [
+    "--no-follow-tags",
+    "--recurse-submodules=no",
+    "--set-upstream",
+];
+
+const LEASE: &str = "--force-with-lease=refs/heads/";
+
 /// Settings that name a program Git runs during a read. A read is refused
 /// when the repository's own config (or a file it includes) sets one. The
 /// owner's global config is theirs and is not checked. Settings that Rook
@@ -199,6 +219,8 @@ impl Version {
 pub enum GitError {
     Missing,
     TooOld(Version),
+    /// Good enough for all but a push.
+    TooOldToPush(Version),
     /// A name that would read as an option, a refspec or a transport, or that
     /// Git cannot take. Already redacted.
     BadName(String),
@@ -230,6 +252,8 @@ pub enum GitError {
     SignInNeeded,
     /// SSH does not know the server's key yet.
     UnknownHostKey,
+    /// The server has another key than the one SSH remembers.
+    HostKeyChanged,
     /// The server refused the SSH key.
     KeyRefused,
     /// Git ran and failed. The text has any address with a token removed.
@@ -246,6 +270,10 @@ impl fmt::Display for GitError {
             GitError::Missing => write!(
                 f,
                 "Rook needs Git, which is not installed: install it with `sudo pacman -S git`."
+            ),
+            GitError::TooOldToPush(v) => write!(
+                f,
+                "Rook needs Git {PUSH_MINIMUM} or newer to push, and this PC has {v}: update Git."
             ),
             GitError::TooOld(v) => write!(
                 f,
@@ -289,6 +317,10 @@ impl fmt::Display for GitError {
                 f,
                 "SSH does not know this server yet, and Rook never accepts a new key: connect once with `ssh` in a terminal and check its fingerprint."
             ),
+            GitError::HostKeyChanged => write!(
+                f,
+                "The server's key is not the one SSH remembers, so Rook did not connect: another machine may be answering in its place. Find out why it changed before you remove the old key from `~/.ssh/known_hosts`."
+            ),
             GitError::KeyRefused => write!(
                 f,
                 "The server refused your SSH key: check `ssh-add -l` and the key on the server, in a terminal."
@@ -309,33 +341,161 @@ impl std::error::Error for GitError {}
 /// can act as an option, a refspec or a transport.
 #[derive(Clone, Debug)]
 pub struct Args {
+    /// Before the subcommand, after `ALWAYS`: only for a change.
+    settings: Vec<OsString>,
     words: Vec<OsString>,
     paths: Vec<OsString>,
     bad: Option<String>,
     /// The remote a push goes to. Only `push_to` sets it.
     push_remote: Option<String>,
+    /// It can remove commits from the server. Only `lease` sets it, and it
+    /// runs only through `change_confirmed`.
+    forces: bool,
 }
 
 impl Args {
     pub fn new(subcommand: &'static str) -> Args {
         Args {
+            settings: Vec::new(),
             words: vec![subcommand.into()],
             paths: Vec::new(),
             bad: None,
             push_remote: None,
+            forces: false,
         }
     }
 
+    /// A setting for this call, as `-c <key>=<value>`.
+    fn setting(mut self, setting: impl Into<OsString>) -> Args {
+        self.settings.extend(["-c".into(), setting.into()]);
+        self
+    }
+
     /// A push to a configured remote: the only way to push. It takes no tags
-    /// or submodules along. Add the branch after it, and pass
+    /// or submodules along. Add `same_branch` or `lease` after it, and pass
     /// `Options::push_rule`.
     pub fn push_to(remote: &str) -> Args {
         let mut args = Args::new("push")
+            // An empty one drops the others. A server acts on them: Forgejo
+            // makes a repository public on `repo.private=false`.
+            .setting("push.pushOption=")
+            // By default Git follows a redirect on its first request and then
+            // pushes to wherever that led.
+            .setting("http.followRedirects=false")
+            // `sync.rs` reads what Git says about a refused branch.
+            .setting("color.push=false")
+            .setting("color.transport=false")
             .opt("--no-follow-tags")
             .opt("--recurse-submodules=no")
             .name(remote);
         args.push_remote = Some(remote.into());
         args
+    }
+
+    /// The refspec of a push: this local branch, to the branch of the same
+    /// name on the server. Whole names, so no tag can be meant.
+    pub(super) fn same_branch(mut self, branch: impl AsRef<OsStr>) -> Args {
+        let branch = self.plain_branch(branch.as_ref());
+        let mut word = OsString::from("refs/heads/");
+        word.push(&branch);
+        word.push(":refs/heads/");
+        word.push(&branch);
+        self.words.push(word);
+        self
+    }
+
+    /// Replaces the server's branch with the commit `new`, but only while it is
+    /// at `old`. Never `--force-with-lease` without a commit: that goes by the
+    /// remote branch as last fetched, which any fetch moves along unseen. And
+    /// never the branch here, which can move after the owner confirmed.
+    pub(super) fn lease(mut self, branch: impl AsRef<OsStr>, old: &str, new: &str) -> Args {
+        let branch = self.plain_branch(branch.as_ref());
+        // An empty `old` would mean "there is no such branch", and an empty
+        // `new` would delete it.
+        for commit in [old, new] {
+            if !is_commit(commit.as_bytes()) {
+                self.refuse(OsStr::new(commit));
+            }
+        }
+        let mut word = OsString::from(LEASE);
+        word.push(&branch);
+        word.push(":");
+        word.push(old);
+        self.words.push(word);
+        let mut word = OsString::from(new);
+        word.push(":refs/heads/");
+        word.push(&branch);
+        self.words.push(word);
+        self.forces = true;
+        self
+    }
+
+    /// Fetches the branches of a configured remote into `refs/remotes/`, and
+    /// nothing else, whatever the settings say. Run it as `Kind::Fetch`.
+    pub(super) fn fetch_from(remote: &str) -> Args {
+        let mut args = Args::new("fetch")
+            // Rook fetches without being asked, so no hook runs. The second
+            // setting is for hooks that the config itself holds.
+            .setting("core.hooksPath=/dev/null")
+            .setting("hook.reference-transaction.enabled=false")
+            .opt("--no-tags")
+            .opt("--no-prune")
+            .opt("--no-prune-tags")
+            .opt("--recurse-submodules=no")
+            // Without this, `remote.<name>.fetch` still says where branches
+            // are also stored, and `refs/heads/*` there would replace local ones.
+            .opt("--refmap=")
+            // It would go on in the background after Rook has closed.
+            .opt("--no-auto-maintenance")
+            .opt("--no-write-commit-graph")
+            // That file belongs to the owner's own fetches.
+            .opt("--no-write-fetch-head")
+            .name(remote);
+        let remote = args.plain_branch(OsStr::new(remote));
+        let mut word = OsString::from("+refs/heads/*:refs/remotes/");
+        word.push(remote);
+        word.push("/*");
+        args.words.push(word);
+        args
+    }
+
+    /// Moves the current branch, which is `branch`, forward to `commit`, or
+    /// fails: it never makes a commit of its own.
+    pub(super) fn fast_forward(branch: impl AsRef<OsStr>, commit: &str) -> Args {
+        let branch = branch.as_ref();
+        // The branch's own options could name the strategy `ours`, which does
+        // not move forward but makes a merge that drops the server's changes.
+        let mut options = OsString::from("branch.");
+        options.push(branch);
+        options.push(".mergeOptions=--ff-only");
+        let mut args = Args::new("merge")
+            .setting(options)
+            // It would go on in the background after Rook has closed.
+            .setting("maintenance.auto=false")
+            .opt("--quiet")
+            .opt("--ff-only")
+            // `pull.twohead` could name the same strategy.
+            .opt("--strategy=ort")
+            .opt("--no-squash")
+            .opt("--no-autostash")
+            // Git's own check for ignored files, for one that appears only now.
+            .opt("--no-overwrite-ignore")
+            .name(commit);
+        // Git would end the setting's name at the first `=`.
+        if branch.as_encoded_bytes().contains(&b'=') {
+            args.refuse(branch);
+        }
+        args
+    }
+
+    /// For a refspec: a `:` or a `*` in the name would mean another branch, or
+    /// all of them.
+    fn plain_branch(&mut self, name: &OsStr) -> OsString {
+        let bytes = name.as_encoded_bytes();
+        if bytes.is_empty() || bytes.iter().any(|b| matches!(b, 0 | b':' | b'*')) {
+            self.refuse(name);
+        }
+        name.into()
     }
 
     fn subcommand(&self) -> String {
@@ -365,7 +525,7 @@ impl Args {
     /// A branch, remote, commit or stash name. Refused when it starts with `-`
     /// (an option) or `+` (a forced refspec), or holds a `:` (a refspec such
     /// as `:main`, which deletes, or a transport such as `ext::`). Refspecs
-    /// will get a builder of their own.
+    /// have builders of their own (`same_branch`, `lease`, `fetch_from`).
     pub fn name(mut self, name: impl AsRef<OsStr>) -> Args {
         let name = name.as_ref();
         let bytes = name.as_encoded_bytes();
@@ -424,13 +584,50 @@ impl Args {
             .get_or_insert_with(|| redact(&word.to_string_lossy()));
     }
 
+    /// A push sends one branch to one remote. Anything else could send more or
+    /// delete something, and so could Git's settings when no branch is named.
+    fn check_push_words(&self, remote: &str) -> Result<(), GitError> {
+        let bad = |words: &[&OsString]| {
+            let words: Vec<_> = words.iter().map(|w| w.to_string_lossy()).collect();
+            Err(GitError::BadName(redact(&words.join(" "))))
+        };
+        let is_known = |option: &OsString| {
+            PUSH_OPTIONS.iter().any(|known| option == known)
+                || self.forces && option.as_encoded_bytes().starts_with(LEASE.as_bytes())
+        };
+        let is_one_branch = |refspec: &OsString| {
+            let refspec = refspec.as_encoded_bytes();
+            let Some(at) = refspec.iter().position(|&b| b == b':') else {
+                return false;
+            };
+            let (from, to) = (&refspec[..at], &refspec[at + 1..]);
+            let is_source = if self.forces {
+                is_commit(from)
+            } else {
+                from == to
+            };
+            is_source && to.starts_with(b"refs/heads/") && !to.contains(&b'*')
+        };
+        let words = self.words[1..].iter().chain(&self.paths);
+        let (options, others): (Vec<&OsString>, Vec<&OsString>) =
+            words.partition(|word| word.as_encoded_bytes().starts_with(b"-"));
+        if let Some(option) = options.into_iter().find(|option| !is_known(option)) {
+            return bad(&[option]);
+        }
+        match others[..] {
+            [to, refspec] if to == remote && is_one_branch(refspec) => Ok(()),
+            _ => bad(&others),
+        }
+    }
+
     fn to_argv(&self) -> Result<Vec<OsString>, GitError> {
         if let Some(bad) = &self.bad {
             return Err(GitError::BadName(bad.clone()));
         }
-        // Hooks inherit `--literal-pathspecs`. A check such as
-        // `git diff --cached -- '*.py'` would then find no file and pass.
-        let runs_hooks = self.words[0] == "commit" || self.words[0] == "switch";
+        if let Some(remote) = &self.push_remote {
+            self.check_push_words(remote)?;
+        }
+        let runs_hooks = RUN_HOOKS.iter().any(|sub| self.words[0] == *sub);
         let for_hooks = runs_hooks && self.paths.is_empty();
         // It refuses the option. It takes names literally but for a `:` in
         // front, so the caller starts them with `./`.
@@ -440,15 +637,11 @@ impl Args {
             .filter(|option| !(not_literal && **option == "--literal-pathspecs"))
             .map(OsString::from)
             .collect();
+        argv.extend(self.settings.iter().cloned());
         if self.words[0] == "stash" {
             // Otherwise restoring could move a new file into a folder that was
             // renamed since, over an ignored file nobody looked for there.
             argv.extend(["-c", "merge.directoryRenames=false"].map(OsString::from));
-        }
-        if self.push_remote.is_some() {
-            // By default Git follows a redirect on its first request and then
-            // pushes to wherever that led.
-            argv.extend(["-c", "http.followRedirects=false"].map(OsString::from));
         }
         argv.extend(self.words.iter().cloned());
         if !self.paths.is_empty() {
@@ -457,6 +650,10 @@ impl Args {
         }
         Ok(argv)
     }
+}
+
+fn is_commit(id: &[u8]) -> bool {
+    !id.is_empty() && id.iter().all(u8::is_ascii_hexdigit)
 }
 
 fn has_nul(word: &OsStr) -> bool {
@@ -491,11 +688,14 @@ fn url_is_allowed(url: &OsStr) -> bool {
 
 /// Whether a call can change the repository. Changes take Rook's
 /// one-at-a-time lock; reads take no lock at all, not even Git's, and may
-/// only use the subcommands in `READS`.
+/// only use the subcommands in `READS`. A fetch adds objects and moves remote
+/// branches, but no file, index or local branch. It takes a lock of its own,
+/// so a server that does not answer never holds up local work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Read,
     Change,
+    Fetch,
 }
 
 /// Lets another thread stop a running call.
@@ -531,14 +731,15 @@ pub struct Options<'a> {
     /// Called with each line Git writes to stderr while it runs, such as
     /// `Receiving objects:  40% (4/10)`. Pass `--progress` to get them.
     pub progress: Option<&'a mut dyn FnMut(&str)>,
-    /// Rook's one push rule. A push without it is refused.
-    pub push_rule: Option<&'a Rule>,
+    /// Rook's one push rule, and the side of the host switcher that pushes. A
+    /// push without them is refused.
+    pub push_rule: Option<(&'a Rule, Side)>,
     /// Work on this copy of the index. Only `PrivateIndex` sets it.
     pub(super) index_file: Option<PathBuf>,
-    /// The call is a commit or a switch: it runs the owner's hooks, and a
-    /// commit may sign. A failure is then always `Failed` or `Stopped` with
-    /// everything they wrote (see `HOOK_OUTPUT`), never read as one of Git's
-    /// own errors. It is stopped as Ctrl+C would, and hooks get `HOOK_GRACE` to
+    /// The call is a commit, a switch, a pull or a push: it runs the owner's
+    /// hooks, and a commit may sign. A failure is then always `Failed` or
+    /// `Stopped` with everything they wrote (see `HOOK_OUTPUT`), never read as
+    /// one of Git's own errors. It is stopped as Ctrl+C would, and hooks get `HOOK_GRACE` to
     /// clean up.
     pub(super) hooks: bool,
     /// Git and the hooks may open a window. Only a commit sets it: `gpg` may
@@ -559,6 +760,10 @@ pub struct Options<'a> {
     /// Keep only this many bytes of standard output. The rest is read and
     /// dropped, so Git still ends by itself.
     pub(super) keep: Option<u64>,
+    /// Settings for this call that win over every file. They go by the
+    /// environment, because a program's arguments are readable by everyone on
+    /// this PC and an address can hold a password.
+    pub(super) settings: Vec<(String, String)>,
 }
 
 impl Default for Options<'_> {
@@ -576,8 +781,26 @@ impl Default for Options<'_> {
             attributes: None,
             stand_in: false,
             keep: None,
+            settings: Vec::new(),
         }
     }
+}
+
+/// Settings that make a push to `remote` go to `urls`, whatever the files say
+/// by the time Git reads them. Git would still rewrite an address that a file's
+/// `insteadOf` fits, so it gets a random word in place of each one, which only
+/// the settings here turn into the address: the longest match wins.
+fn only_to(remote: &str, urls: &[String]) -> Result<Vec<(String, String)>, GitError> {
+    let key = format!("remote.{remote}.pushurl");
+    // The empty one drops those from the files.
+    let mut settings = vec![(key.clone(), String::new())];
+    for url in urls {
+        let word = random_hex::<16>().map_err(|e| GitError::Start(e.to_string()))?;
+        let word = format!("rook-{word}");
+        settings.push((key.clone(), word.clone()));
+        settings.push((format!("url.{url}.insteadOf"), word));
+    }
+    Ok(settings)
 }
 
 /// One time limit and one cancel for several calls in a row, such as the
@@ -735,6 +958,19 @@ impl Git {
                 self.read_checked(repo, args, within.rest(options)?)
             }
             Kind::Change => self.hold(repo)?.run(args, options),
+            Kind::Fetch => {
+                let sub = args.subcommand();
+                if sub != "fetch" {
+                    return Err(GitError::NotARead(sub));
+                }
+                let within = Deadline::new(options.time_limit, options.cancel.clone());
+                // Rook fetches when a repository is opened, without being asked.
+                self.check_programs(repo, within.options(LOOKUP_LIMIT))?;
+                let argv = args.to_argv()?;
+                // Nothing is at this path: it only names the lock.
+                let _lock = self.lock_as(common_or_own(repo).join("fetch"))?;
+                self.exec(repo, kind, argv, within.rest(options)?)
+            }
         }
     }
 
@@ -790,16 +1026,21 @@ impl Git {
         if !sub.starts_with('-') && !SENDS.contains(&sub.as_str()) {
             return Ok(options);
         }
-        let (Some(remote), Some(rule)) = (&args.push_remote, options.push_rule) else {
+        let (Some(remote), Some((rule, side))) = (&args.push_remote, options.push_rule) else {
             return Err(GitError::PushRefused(No::NotAsked));
         };
+        if self.version < PUSH_MINIMUM {
+            return Err(GitError::TooOldToPush(self.version));
+        }
         let within = Deadline::new(options.time_limit, options.cancel.clone());
-        let answer = rule.check(self, repo, Write::Push { remote }, &within);
+        let answer = rule.check_for_push(self, repo, Write::Push { side, remote }, &within);
         if options.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
             return Err(GitError::Cancelled);
         }
-        answer.map_err(GitError::PushRefused)?;
-        within.rest(options)
+        let Urls(urls) = answer.map_err(GitError::PushRefused)?;
+        let mut options = within.rest(options)?;
+        options.settings = only_to(remote, &urls)?;
+        Ok(options)
     }
 
     /// A dangerous change. Under the repository's lock, `state_now` reads the
@@ -857,6 +1098,13 @@ impl Git {
             // Not there. Git writes a hint for any file it can open.
             command.env("GIT_GRAFT_FILE", "/dev/null/none");
         }
+        if !options.settings.is_empty() {
+            command.env("GIT_CONFIG_COUNT", options.settings.len().to_string());
+        }
+        for (i, (key, value)) in options.settings.iter().enumerate() {
+            command.env(format!("GIT_CONFIG_KEY_{i}"), key);
+            command.env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
         if let Some(tree) = &options.attributes {
             command.env("GIT_ATTR_SOURCE", tree);
         }
@@ -876,7 +1124,9 @@ impl Git {
             }
         }
         let lock_file = repo.join(".git/index.lock");
-        let lock_file = repo.join(".git").is_dir().then_some(lock_file);
+        // While a fetch runs, that file can be another Git's.
+        let may_lock = kind != Kind::Fetch && repo.join(".git").is_dir();
+        let lock_file = may_lock.then_some(lock_file);
         supervise(command, options, lock_file.as_deref())
     }
 
@@ -970,7 +1220,10 @@ impl Git {
     /// All working folders of one repository share its lock, because they share
     /// its branches.
     fn lock(&self, repo: &Path) -> Result<Busy<'_>, GitError> {
-        let key = common_dir(repo).unwrap_or_else(|| full_path(repo));
+        self.lock_as(common_or_own(repo))
+    }
+
+    fn lock_as(&self, key: PathBuf) -> Result<Busy<'_>, GitError> {
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         if !busy.insert(key.clone()) {
             return Err(GitError::Busy);
@@ -989,6 +1242,11 @@ fn is_read(args: &Args) -> bool {
         .iter()
         .any(|(name, form)| *name == sub && args.words.get(1).is_some_and(|w| w == form))
         && !args.words.iter().any(|word| word == "-w")
+}
+
+/// What all working folders of one repository have in common.
+pub(super) fn common_or_own(repo: &Path) -> PathBuf {
+    common_dir(repo).unwrap_or_else(|| full_path(repo))
 }
 
 fn full_path(repo: &Path) -> PathBuf {
@@ -1018,6 +1276,9 @@ impl Held<'_> {
     pub(super) fn run(&self, args: &Args, options: Options<'_>) -> Result<Output, GitError> {
         let git = self.lock.git;
         let argv = args.to_argv()?;
+        if args.forces {
+            return Err(GitError::Refused(Refused::NotConfirmed));
+        }
         let options = git.check_push(self.repo, args, options)?;
         git.exec(self.repo, Kind::Change, argv, options)
     }
@@ -1206,15 +1467,13 @@ fn supervise(
         return Ok(Output { stdout, stderr });
     }
     if options.hooks {
-        // Git says on stdout that nothing is left to commit.
-        let only_stdout = stderr.trim().is_empty();
+        // Git says on stdout that nothing is left to commit, and what a
+        // `pre-push` hook writes there stays there.
+        let mut stdout = stdout;
+        leave_out_middle(&mut stdout);
         return Err(GitError::Failed {
             code: status.code(),
-            message: if only_stdout {
-                redact(&String::from_utf8_lossy(&stdout))
-            } else {
-                stderr
-            },
+            message: redact(&String::from_utf8_lossy(&stdout)) + &stderr,
         });
     }
     Err(classify(status.code(), stderr))
@@ -1249,7 +1508,7 @@ fn report_lines(pending: &mut Vec<u8>, progress: &mut Option<&mut dyn FnMut(&str
     }
 }
 
-fn classify(code: Option<i32>, message: String) -> GitError {
+pub(super) fn classify(code: Option<i32>, message: String) -> GitError {
     let lower = message.to_lowercase();
     if lower.contains("terminal prompts disabled")
         || lower.contains("could not read username")
@@ -1258,6 +1517,9 @@ fn classify(code: Option<i32>, message: String) -> GitError {
         || lower.contains("unable to get username")
     {
         GitError::SignInNeeded
+    } else if lower.contains("remote host identification has changed") {
+        // SSH ends this one with "Host key verification failed" too.
+        GitError::HostKeyChanged
     } else if lower.contains("host key verification failed") {
         GitError::UnknownHostKey
     } else if lower.contains("permission denied (publickey") {
@@ -2041,17 +2303,152 @@ mod tests {
 
     #[test]
     fn every_push_refuses_redirects_tags_and_submodules() {
-        let argv = Args::push_to("origin").name("main").to_argv().unwrap();
+        let args = Args::push_to("origin").same_branch("topic");
         let expected = [
             "-c",
+            "push.pushOption=",
+            "-c",
             "http.followRedirects=false",
+            "-c",
+            "color.push=false",
+            "-c",
+            "color.transport=false",
             "push",
             "--no-follow-tags",
             "--recurse-submodules=no",
             "origin",
-            "main",
+            "refs/heads/topic:refs/heads/topic",
         ];
-        assert_eq!(argv[ALWAYS.len()..], expected.map(OsString::from));
+        assert_eq!(for_hooks(&args), expected);
+    }
+
+    /// The words after `ALWAYS`, of which only `--literal-pathspecs` is gone.
+    fn for_hooks(args: &Args) -> Vec<String> {
+        let argv = args.to_argv().unwrap();
+        let argv: Vec<String> = argv.iter().map(|w| w.to_str().unwrap().into()).collect();
+        let (always, own) = argv.split_at(ALWAYS.len() - 1);
+        let expected = ALWAYS.iter().filter(|w| **w != "--literal-pathspecs");
+        assert!(always.iter().eq(expected), "{always:?}");
+        own.to_vec()
+    }
+
+    #[test]
+    fn a_fetch_and_a_fast_forward_leave_nothing_running_and_no_choice_to_settings() {
+        let fetch = Args::fetch_from("origin").to_argv().unwrap();
+        for option in [
+            "core.hooksPath=/dev/null",
+            "hook.reference-transaction.enabled=false",
+            "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
+            "--recurse-submodules=no",
+            "--refmap=",
+            "--no-auto-maintenance",
+        ] {
+            assert!(fetch.iter().any(|w| w == option), "{option}");
+        }
+        let refspec = "+refs/heads/*:refs/remotes/origin/*";
+        assert!(fetch.last().is_some_and(|word| word == refspec));
+
+        let merge = for_hooks(&Args::fast_forward("topic", "abc"));
+        for word in [
+            "branch.topic.mergeOptions=--ff-only",
+            "maintenance.auto=false",
+            "--ff-only",
+            "--strategy=ort",
+            "--no-overwrite-ignore",
+        ] {
+            assert!(merge.iter().any(|w| w == word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_refspec_or_a_lease_never_stands_for_more_than_one_branch() {
+        let push = || Args::push_to("origin");
+        let id = "a".repeat(40);
+        let bad = [
+            push().same_branch("*"),
+            push().same_branch("a:b"),
+            push().same_branch(""),
+            push().lease("*", &id, &id),
+            push().lease("topic", "", &id),
+            push().lease("topic", "topic", &id),
+            push().lease("topic", &id, ""),
+            push().lease("topic", &id, "topic"),
+            Args::fetch_from("*"),
+            Args::fetch_from("a:refs/heads/b"),
+            Args::fetch_from("--all"),
+            Args::fast_forward("a=b", &id),
+        ];
+        for args in bad {
+            let refused = args.to_argv();
+            assert!(matches!(refused, Err(GitError::BadName(_))), "{args:?}");
+        }
+        let new = "b".repeat(40);
+        let lease = for_hooks(&push().lease("topic", &id, &new));
+        let expected = [
+            format!("--force-with-lease=refs/heads/topic:{id}"),
+            format!("{new}:refs/heads/topic"),
+        ];
+        assert_eq!(lease[lease.len() - 2..], expected);
+    }
+
+    #[test]
+    fn a_push_takes_no_words_but_its_own() {
+        let push = || Args::push_to("origin").same_branch("topic");
+        assert!(push().opt("--set-upstream").to_argv().is_ok());
+        let id = "a".repeat(40);
+        let bad = [
+            push().opt("--force"),
+            push().opt("-f"),
+            push().opt("--mirror"),
+            push().opt("--delete"),
+            push().opt("--all"),
+            push().opt("--no-verify"),
+            push().opt("--force-with-lease"),
+            push().opt("--force-with-lease=refs/heads/topic:abc"),
+            push().opt_value("--push-option", "x"),
+            push().opt("+refs/heads/a:refs/heads/a"),
+            push().opt(":refs/heads/a"),
+            push().same_branch("another"),
+            push().path("x"),
+            // With no branch, or a short name, Git's settings decide.
+            Args::push_to("origin"),
+            Args::push_to("origin").name("topic"),
+            Args::push_to("origin").opt("refs/heads/a:refs/heads/b"),
+            Args::push_to("origin").opt("refs/tags/a:refs/tags/a"),
+            Args::push_to("origin").opt("refs/heads/*:refs/heads/*"),
+            // What is replaced goes by its commit.
+            Args::push_to("origin")
+                .lease("topic", &id, &id)
+                .same_branch("topic"),
+        ];
+        for args in bad {
+            let refused = args.to_argv();
+            assert!(matches!(refused, Err(GitError::BadName(_))), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_lease_never_runs_without_a_confirmation() {
+        let s = sandbox("lease");
+        let args = Args::push_to("origin").lease("topic", "abc", "def");
+        let refused = s.git.change(&s.repo, &args).unwrap_err();
+        assert_eq!(refused, GitError::Refused(Refused::NotConfirmed));
+    }
+
+    #[test]
+    fn a_changed_host_key_is_not_called_an_unknown_one() {
+        let changed = "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.\nfatal: Could not read from remote repository.";
+        assert_eq!(
+            classify(Some(128), changed.into()),
+            GitError::HostKeyChanged
+        );
+        let unknown = "No ED25519 host key is known for h.\nHost key verification failed.";
+        assert_eq!(
+            classify(Some(128), unknown.into()),
+            GitError::UnknownHostKey
+        );
     }
 
     /// Such as a push whose check used up all of the push's time.
@@ -2080,7 +2477,7 @@ mod tests {
             target.display()
         ));
         let plain = Args::new("push").name("origin").name("main");
-        let mut tries = vec![plain, Args::push_to("origin").name("main")];
+        let mut tries = vec![plain, Args::push_to("origin").same_branch("main")];
         tries.push(Args::new("-c").name("a.b=c").opt("push").name("origin"));
         // By name too: the list can't show that something is missing from it.
         tries.push(Args::new("imap-send"));

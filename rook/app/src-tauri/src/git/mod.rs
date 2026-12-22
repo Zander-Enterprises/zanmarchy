@@ -26,6 +26,7 @@ pub mod stage;
 pub mod stash;
 pub mod status;
 pub mod switch;
+pub mod sync;
 #[cfg(test)]
 mod test_repo;
 pub mod trash;

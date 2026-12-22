@@ -617,6 +617,7 @@ fn long_lists_and_odd_names_are_not_passed_over() {
         names.collect()
     };
     let mut left = Halfway {
+        by: By::Switch,
         changed: many("c"),
         blocked: many("b"),
         submodules: Vec::new(),

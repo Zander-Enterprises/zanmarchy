@@ -90,15 +90,39 @@ pub struct Remote {
     pub is_group: bool,
     /// Where fetches go: Git uses the first. Never empty.
     pub fetch: Vec<Address>,
+    fetch_urls: Urls,
     /// Every address a push goes to: Git pushes to all of them. Never empty.
     pub push: Vec<Address>,
+    pub(super) push_urls: Urls,
     /// Where LFS uploads may go besides the push addresses.
     pub lfs_push: Vec<Address>,
+}
+
+/// Addresses exactly as Git uses them, for the push itself. They can hold a
+/// password, so they are never shown.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Urls(pub(super) Vec<String>);
+
+impl fmt::Debug for Urls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Urls(..)")
+    }
 }
 
 impl Remote {
     pub fn fetches_from_github(&self) -> bool {
         self.fetch.first().is_some_and(Address::is_github)
+    }
+
+    /// Whether a push goes to the one address that Git also fetches from, so
+    /// that what that server says about its branches counts for the push.
+    pub(super) fn pushes_where_it_fetches(&self) -> bool {
+        matches!(&self.push_urls.0[..], [url] if self.fetch_urls.0.first() == Some(url))
+    }
+
+    /// The address fetches come from, without any password.
+    pub(super) fn fetched_from(&self) -> &str {
+        self.fetch.first().map_or("", |address| &address.shown)
     }
 
     /// Everything a push to this remote reaches.
@@ -120,21 +144,23 @@ pub fn remotes(git: &Git, repo: &Path, within: &Deadline) -> Result<Vec<Remote>,
     let settings = Settings::read(&look)?;
     let mut remotes = Vec::new();
     for (name, own) in &settings.remotes {
-        let of = |push: bool, command: &str| -> Result<Vec<Address>, GitError> {
-            let urls = look.urls(name, push)?;
+        let of = |push: bool, urls: Vec<String>, command: &str| {
             let found = urls
                 .into_iter()
                 .map(|url| settings.source(name, own, url, push));
-            Ok(look.follow(found.collect(), command, false))
+            look.follow(found.collect(), command, false)
         };
+        let (fetch_urls, push_urls) = (look.urls(name, false)?, look.urls(name, true)?);
         let mut remote = Remote {
             name: name.clone(),
             is_group: settings
                 .groups
                 .iter()
                 .any(|group| group.eq_ignore_ascii_case(name)),
-            fetch: of(false, "git-upload-pack")?,
-            push: of(true, "git-receive-pack")?,
+            fetch: of(false, fetch_urls.clone(), "git-upload-pack"),
+            fetch_urls: Urls(fetch_urls),
+            push: of(true, push_urls.clone(), "git-receive-pack"),
+            push_urls: Urls(push_urls),
             lfs_push: look.follow(
                 settings.lfs_uploads(name, own),
                 "git-lfs-authenticate",

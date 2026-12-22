@@ -1,6 +1,7 @@
 //! What the Git screen keeps between runs, in `$XDG_DATA_HOME/rook/git.json`
-//! at mode 0600: the last host and repository, Forgejo's address, and the
-//! repositories the owner confirmed are on GitHub only.
+//! at mode 0600: the last host and repository, Forgejo's address, the
+//! repositories the owner confirmed are on GitHub only, and when each remote
+//! was last fetched.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -9,10 +10,12 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::hosts::is_github;
+use super::hosts::{Remote, is_github};
 use super::rule::Side;
+use super::run::common_or_own;
 use crate::store::StoreError;
 use crate::store::file::{self, DIR_NAME, FILE_MODE};
 
@@ -28,6 +31,21 @@ pub struct Memory {
     /// The repositories the owner confirmed are on GitHub only: the folder,
     /// and the GitHub addresses it had then.
     pub github_only: BTreeMap<String, String>,
+    /// The last fetches that worked, by `fetch_key`.
+    pub fetched: BTreeMap<String, Fetched>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Fetched {
+    /// The address, without any password.
+    pub from: String,
+    /// In seconds since 1970.
+    pub at: i64,
+}
+
+/// The repository, the same for all its working folders, and the remote.
+fn fetch_key(repo: &Path, remote: &str) -> String {
+    format!("{}\n{remote}", common_or_own(repo).to_string_lossy())
 }
 
 /// Where the file lives, given `$XDG_DATA_HOME` (see `store::file::data_home`).
@@ -93,6 +111,27 @@ impl Store {
         })
     }
 
+    /// When a fetch from this remote last worked, in seconds since 1970. None
+    /// if the remote had another address then.
+    pub fn last_fetch(&self, repo: &Path, remote: &Remote) -> Option<i64> {
+        let now = self.now();
+        let last = now.fetched.get(&fetch_key(repo, &remote.name))?;
+        (last.from == remote.fetched_from()).then_some(last.at)
+    }
+
+    pub(super) fn remember_fetch(
+        &self,
+        repo: &Path,
+        remote: &Remote,
+        at: i64,
+    ) -> Result<(), StoreError> {
+        let key = fetch_key(repo, &remote.name);
+        let from = remote.fetched_from().into();
+        self.update(|memory| {
+            memory.fetched.insert(key, Fetched { from, at });
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -113,6 +152,7 @@ impl Memory {
         let text_of = |key: &str| value.get(key).and_then(Value::as_str).map(String::from);
         let hosts = value.get("forgejo_hosts").and_then(Value::as_array);
         let github_only = value.get("github_only").and_then(Value::as_object);
+        let fetched = value.get("fetched").and_then(Value::as_object);
         Memory {
             last_host: text_of("last_host"),
             last_repository: text_of("last_repository"),
@@ -129,6 +169,15 @@ impl Memory {
                 .flatten()
                 .filter_map(|(folder, address)| Some((folder.clone(), address.as_str()?.into())))
                 .collect(),
+            fetched: fetched
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, last)| {
+                    let from = last.get("from")?.as_str()?.into();
+                    let at = last.get("at")?.as_i64()?;
+                    Some((key.clone(), Fetched { from, at }))
+                })
+                .collect(),
         }
     }
 
@@ -142,6 +191,7 @@ impl Memory {
             "last_repository": self.last_repository,
             "forgejo_hosts": self.forgejo_hosts,
             "github_only": self.github_only,
+            "fetched": self.fetched,
         })
         .to_string();
         let next = real.with_extension("json.new");
@@ -177,11 +227,16 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     fn memory() -> Memory {
+        let fetched = Fetched {
+            from: "ssh://git@forge.example.com/o/r.git".into(),
+            at: 1_800_000_000,
+        };
         Memory {
             last_host: Some("forgejo".into()),
             last_repository: Some("/p/r".into()),
             forgejo_hosts: ["forge.example.com".to_string()].into(),
             github_only: [("/p/r".to_string(), "https://github.com/o/r".to_string())].into(),
+            fetched: [("/p/r/.git\norigin".to_string(), fetched)].into(),
         }
     }
 

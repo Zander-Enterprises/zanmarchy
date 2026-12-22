@@ -29,8 +29,8 @@ outside goes in one of four ways:
   refused;
 - file names (`Args::path`) all go after `--`, and every call has
   `--literal-pathspecs`, so `*` or `:(top)` in a name is just part of the name.
-  Only `commit` and `switch` go without it, because hooks would inherit it (G4,
-  below).
+  Only `commit`, `switch`, `merge` and `push` go without it, because hooks
+  would inherit it (G4 and G6, below). `fetch` keeps it: it runs no hooks.
 
 **Every call also gets** `--no-pager`, `-c core.fsmonitor=false`,
 `-c credential.interactive=never`, `-c safe.bareRepository=explicit`,
@@ -123,9 +123,10 @@ listed subcommand (`status`, `log`, `diff`, `show`, `ls-files`, `ls-remote`,
 `rev-parse`, `for-each-ref` and a few more), or `config --get-regexp` or
 `remote get-url`; anything else is refused, so a change cannot skip the lock.
 Rook runs one change per repository at a time, all its working folders
-included; a second one is refused with "still running", not queued. Reads take no lock:
-not Rook's, and not Git's (`GIT_OPTIONAL_LOCKS=0`). Only `ls-remote` may contact
-a server; every other read has the network switched off (G3, below).
+included; a second one is refused with "still running", not queued. A fetch is a third
+kind, `Kind::Fetch`, with a lock of its own (G6). Reads take no lock:
+not Rook's, and not Git's (`GIT_OPTIONAL_LOCKS=0`). Of the reads, only `ls-remote`
+may contact a server; every other read has the network switched off (G3, below).
 
 **Progress, cancelling and a time limit.** Every Git process Rook starts,
 including the version check and the config check before a read, runs with the
@@ -169,7 +170,8 @@ merging into the default branch always ask. There is no "don't ask again".
    first attempt, whether that succeeds or not.
 
 Hooks and commit signing are the owner's: no call passes an option that skips
-them (`--no-verify`, `--no-gpg-sign`).
+them (`--no-verify`, `--no-gpg-sign`). Only a fetch runs without hooks, because Rook
+fetches without being asked (G6).
 
 ### Tested
 
@@ -222,10 +224,13 @@ backend, where every push passes, not in a greyed-out button.
 
 `Git::run` and `Git::change_confirmed` refuse the subcommands listed in `SENDS`
 (`push`, `send-pack`, `lfs`, `subtree`, ...). The one way through
-is `Args::push_to(<remote>)` together with `Options::push_rule`. The runner then
+is `Args::push_to(<remote>)` together with `Options::push_rule`, which also names
+the side of the host switcher. The runner then
 calls `Rule::check` (`git/rule.rs`) itself, under the repository's lock, straight
 before Git starts. So a caller can't forget the rule, and a confirmation (for a
-force-push) does not replace it. Such a push takes no tags or submodules along.
+force-push) does not replace it. For a Forgejo-first repository the GitHub side
+is always refused, even if its remote pushes to Forgejo: Git would then note
+Forgejo's new commits as GitHub's. Such a push takes no tags or submodules along.
 The check shares the push's cancel and time limit, so Stop also works while
 Forgejo hangs. Status, diffs and `Watch` (G3) only make reads, and no
 subcommand that sends commits is on the list of reads.
@@ -350,7 +355,8 @@ git fetch --prune origin
 ### What is remembered
 
 `$XDG_DATA_HOME/rook/git.json` (mode 0600): the last host and repository,
-Forgejo's host names, and the confirmed GitHub-only repositories. A damaged file
+Forgejo's host names, the confirmed GitHub-only repositories, and for each remote when
+it was last fetched and from which address (without a password). A damaged file
 is a fresh start: pushes are refused until Forgejo answers again. A change that
 could not be saved still counts while Rook runs, and is saved with the next one;
 only a "GitHub only" confirmation that could not be saved does not count.
@@ -361,8 +367,8 @@ only a "GitHub only" confirmation that could not be saved does not count.
   owner's that pushes. Nor does it reach an engine's shell: Rook refuses every
   command an engine asks for until #34 (`rook-engines.md`), which must then keep
   engines from pushing to GitHub.
-- A change to Git's or SSH's settings in the moment between the check and Git's
-  own reading of them is not seen.
+- A change to some of Git's or to SSH's settings in the moment between the check and
+  Git's own reading of them is not seen; "Pushing" (G6) lists which.
 - What a server does with a push is not seen: a Forgejo mirror to GitHub, or an
   LFS server that sends uploads elsewhere.
 - If `core.worktree` points to another folder, Git LFS might read another
@@ -930,6 +936,159 @@ All tests ran with Git 2.56.1 only. They do not cover:
   tested).
 - **Deleting:** a branch that only `rebase-merge/update-refs` names, and a real
   server's answer about its default branch.
+
+## Fetch, pull and push (G6)
+
+`git/sync.rs`. `Server::find` takes the side of the host switcher and picks the
+remote: for GitHub the one the push rule uses, for Forgejo `origin` or else the first
+that fetches from Forgejo. There are no Tauri commands or screens for this yet.
+Everything goes between the current branch and the branch **of the same name** on that
+remote, even if the branch follows another one. All calls wait for Git, so make them on a
+worker thread.
+
+For the Forgejo side, `Rule::look`, which the frame shows (G12, below), also counts a
+remote that only pushes there. So for a clone with such a remote the two can name
+different ones; #108 has to settle that before it shows a button. On the GitHub side both
+name the same remote and give the same answer.
+
+### Fetching
+
+The screen calls `fetch` when a repository is opened and when the owner asks.
+`last_fetch` says when one last worked. That is kept in `git.json`, per remote, with the
+address: if the remote has another address now, there is no last fetch.
+
+`distance` says how far the current branch and the server's branch of the same name are
+apart, as of the last fetch or push, or that the server has no such branch. It asks no
+server. The distance in the status is to the upstream, which can be another branch.
+
+A fetch and a push report no progress yet; the screen (#108) will need that.
+
+- It gets all branches into `refs/remotes/<remote>/` and nothing else. The refspec is
+  Rook's own, and `--refmap=` keeps `remote.<name>.fetch` from storing branches
+  elsewhere, such as over local ones. Tags, submodules and pruning are off, whatever
+  the settings say. So a branch deleted on the server stays listed until the owner runs
+  `git fetch --prune`. A clone made with `--single-branch` gets all branches.
+- It runs no hooks. Git would run `reference-transaction`, which can also come from a
+  folder in the project (`core.hooksPath`) or from settings (`hook.<name>.command`).
+- It starts no maintenance and does not write `FETCH_HEAD`.
+- With `fetch.bundleURI` set it is refused: Git would first ask that other address.
+- It has a lock of its own (`Kind::Fetch`). A server that does not answer holds up only
+  other fetches, not commits or switches. So remote branches can move while a branch is
+  being deleted, as with a fetch in a terminal.
+
+### Pulling
+
+`pull` fetches, and then only moves the branch forward (`git merge --ff-only`). With new
+commits on both sides it says how many and changes nothing. The checks for files in the
+way, and what happens after a stop, are those of a switch (G5), with the same `Halfway`.
+Moving forward runs the owner's `post-merge`, `post-index-change` and
+`reference-transaction` hooks, and none of a commit or a checkout.
+
+A branch's own `mergeOptions`, or `pull.twohead`, can name the strategy `ours`. That
+one never moves forward but makes a merge, so Rook overrides both. For a
+branch with `=` in its name it can't, and the pull is refused.
+
+Git writes the files, not `replace::Ready` (G8, below). So a file that only the owner
+could open is readable for others once a pull has changed it, as in a terminal. A discard
+keeps such permissions; a pull does not, and it does not say so.
+
+### Pushing
+
+`push` sends `refs/heads/<branch>:refs/heads/<branch>`, with `--no-follow-tags` and
+`--recurse-submodules=no`. If the branch follows nothing yet, it then follows the one
+on the server; an existing upstream is left as it is. A remote with `mirror` set is
+refused, because Git would then push everything, by force. Push options from the settings
+are cleared: Forgejo makes a repository public on `repo.private=false`. The runner takes
+no other words in a push than these, so no `--force`, `--mirror` or `--delete`.
+
+The push rule (G2) runs in the runner, straight before Git starts, and Git then gets the
+very addresses the rule allowed. For this one push, settings in its environment clear
+`pushurl` and put a random word there for each address, which another setting turns into
+the address. No `insteadOf` in a file can fit more of that word, so changed settings
+can't move the push. A hook that reads `remote.<name>.pushurl` itself sees that word;
+`git remote get-url --push` shows the address. Before Git 2.46 an empty `pushurl` does not
+clear the others but is one more address, so with an older Git Rook refuses to push.
+
+This does not cover everything Git reads after the rule's look:
+
+- **Groups.** Since 2.55, `git push <name>` goes to the group `remotes.<name>` if there is
+  one. The command line can add to a group but not remove it.
+- **`remote.<name>.vcs`**, which hands the push to another program, can't be cleared
+  either: Git takes an empty value for a program's name.
+- **SSH's own settings**, which say where a host name leads, and **Git LFS's** addresses.
+- **`http.<url>.followRedirects`**, which beats the general setting that Rook turns off, so
+  a server could send the push elsewhere. The rule refuses it when it is there before.
+
+A follow-up could close the first two: a remote made for one push, with a random name that
+no setting can know.
+
+So Rook also compares the push addresses, and whether there is a group, before and after
+the push. If they differ, it reports `AddressesChanged` instead of success. Of these, a
+change that is undone again before the second look is not seen, and a push that went to a
+wrong address can't be taken back.
+
+How a push can end:
+
+- `ConfirmGitHubOnly`: ask the owner about the addresses in `Look::to_confirm`, call
+  `Rule::confirm_github_only` with those, push again.
+- `Rejected`: the server has commits that are not here. Rook takes this from the last line
+  about a refused branch. It must name this very branch, and Git's "failed to push some
+  refs" must follow it exactly once. After a hook that pushes the same branch to a mirror
+  and then fails, it follows twice, so that is `NotPushed`. A hook that writes Git's exact
+  lines itself and then fails can still pass for the server. So can a hook whose own push
+  to a mirror was refused, if Rook's push then dies without Git's closing line.
+- `Moved`: a force-push found another commit on the server than the owner was told about.
+- `ServerRefused`, `NotPushed`: the server, or Git or a `pre-push` hook here, said no.
+- `MayHaveArrived`: the push was stopped, or the connection was lost after it was made,
+  and the server may have taken the push.
+- `Offline`, `NoAccess`: the server was not reached, or did not let the owner in.
+
+A push gets 15 minutes, hooks included, and holds the repository's lock until then, so
+other changes are refused meanwhile. The owner can stop it.
+
+### Force-push
+
+`ask_to_force` needs the `Rejected` of a normal push of this same commit, so there is
+no other way to it. It names the server's commit and how many commits the server loses.
+`force_push` needs the token (G1).
+
+- The lease names that commit: `--force-with-lease=refs/heads/<branch>:<commit>`. The
+  form without a commit goes by the remote branch as last fetched, so a fetch in the
+  background would let the push replace commits nobody looked at. The runner refuses a
+  lease outside `change_confirmed`.
+- The token is void when the commit here, or the one Rook last saw there, is another.
+- It sends the confirmed commit (`<commit>:refs/heads/<branch>`), not whatever the branch
+  is by then. A `pre-push` hook sees that commit as the local name.
+- The server's default branch is always refused. The server is asked which one that is, for
+  the question and again before the push. Without an answer nothing is replaced; what a
+  fetch once stored does not count.
+- Git asks the address it fetches from. So the remote must push to that one address and no
+  other.
+- It is for one branch on one host. Never use it to get past a difference between
+  Forgejo and GitHub.
+
+### Between the hosts
+
+`between_hosts` counts the commits of one branch that only Forgejo or only GitHub has,
+as of the last fetch from each. Rook never runs `promote`.
+
+### Tested, and not
+
+The tests are in `git/sync/tests.rs` and `git/run.rs`. Temporary repositories are the
+servers, and a stand-in `ssh` runs the server's side.
+
+`--recurse-submodules=no` has a second guard, `submodule.recurse=false` (G1): a push of a
+submodule's commit is refused by Git only with both gone, so only the option's presence
+is tested on its own.
+
+Not tested: a real server, over SSH or HTTPS; Git LFS, also with the random word for an
+address; a partial or shallow clone; a
+submodule with a remote of its own; a push that is stopped while the commits are on their
+way (one that waits for the server, and one whose server goes away, are); a normal push to
+a remote with two addresses on Forgejo; that no maintenance runs (only the options are
+checked); and a real older Git (a stand-in names version 2.45). The words of Forgejo's and
+GitHub's refusals over SSH are only tested as texts. Also not tested: closing Rook during a
+fetch or a push, which leaves Git running.
 
 ## Discarding and stashing (G8)
 

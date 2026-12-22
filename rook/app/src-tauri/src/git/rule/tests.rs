@@ -129,17 +129,31 @@ esac"#
         self.look().kind
     }
 
-    /// What a look says about a push to each side's remote is what the check
-    /// says, but on the GitHub side of a Forgejo-first repository.
+    /// What a look says about a push from each side is what the check says.
     fn assert_look_agrees(&self, case: &str, sides: &[Side]) {
         let look = self.look();
-        for side in sides {
+        for &side in sides {
             let shown = match side {
                 Side::Forgejo => &look.forgejo,
                 Side::GitHub => &look.github,
             };
             let remote = shown.remote.as_deref().expect(case);
-            assert_eq!(shown.push, self.may_push(remote), "{case}");
+            let checked = self.check(Write::Push { side, remote });
+            assert_eq!(shown.push, checked, "{case}");
+        }
+    }
+
+    /// The side that uses this remote, by its first `url` in the settings.
+    fn side_of(&self, remote: &str) -> Side {
+        let config = fs::read_to_string(self.s.repo.join(".git/config")).unwrap();
+        let start = format!("[remote \"{remote}\"]\n\turl = ");
+        let rest = config.split(&start).nth(1).unwrap_or_default();
+        let url = rest.lines().next().unwrap_or_default();
+        // The stand-in `ssh` leads `hidden-hub` to GitHub.
+        if url.contains("github.com") || url.contains("hidden-hub") {
+            Side::GitHub
+        } else {
+            Side::Forgejo
         }
     }
 
@@ -149,7 +163,8 @@ esac"#
     }
 
     fn may_push(&self, remote: &str) -> Result<(), No> {
-        self.check(Write::Push { remote })
+        let side = self.side_of(remote);
+        self.check(Write::Push { side, remote })
     }
 
     /// Runs a real `git push` through the runner.
@@ -159,12 +174,12 @@ esac"#
 
     fn push_with(&self, remote: &str, time_limit: Duration, cancel: Option<Cancel>) -> GitError {
         let options = Options {
-            push_rule: Some(&self.rule),
+            push_rule: Some((&self.rule, self.side_of(remote))),
             time_limit,
             cancel,
             ..Options::default()
         };
-        let args = Args::push_to(remote).name("main");
+        let args = Args::push_to(remote).same_branch("main");
         let kind = super::super::run::Kind::Change;
         self.s
             .git
@@ -397,7 +412,13 @@ fn only_a_clone_that_fetches_from_github_is_told_to_convert() {
     t.remote("github", HUB);
     assert_eq!(t.look().origin_warning.as_deref(), Some(CONVERT));
     for remote in ["origin", "github"] {
-        let text = t.assert_refused(remote).to_string();
+        let no = t.assert_refused(remote);
+        assert!(matches!(no, No::ForgejoFirst { .. }), "{remote}: {no:?}");
+        // The warning has the steps, so this side doesn't repeat them.
+        assert!(!no.to_string().contains(CONVERT), "{remote}: {no}");
+        let side = Side::Forgejo;
+        let no = t.check(Write::Push { side, remote }).unwrap_err();
+        let text = no.to_string();
         for step in [
             "git remote rename origin github",
             "git remote set-url --push github DISABLED",
@@ -648,10 +669,10 @@ fn github_only_needs_one_confirmation_which_lapses() {
     t.restart();
     t.may_push("origin").unwrap();
     t.check(pull).unwrap();
-    assert_eq!(
-        t.check(Write::PullRequest(Side::Forgejo)).unwrap_err(),
-        No::NotOnForgejo
-    );
+    let (side, remote) = (Side::Forgejo, "origin");
+    for write in [Write::PullRequest(side), Write::Push { side, remote }] {
+        assert_eq!(t.check(write).unwrap_err(), No::NotOnForgejo);
+    }
 
     // Forgejo gets one of that name: noticed at the push itself, and the
     // confirmation stays gone when Forgejo's copy goes again.
@@ -847,6 +868,11 @@ fn a_look_shows_what_each_side_can_do_and_agrees_with_the_check() {
             "group",
             Side::Forgejo,
             origin(&format!("\turl = {FORGE}\n[remotes]\n\torigin = x\n")),
+        ),
+        (
+            "read-only",
+            Side::GitHub,
+            origin(&format!("\turl = {HUB}\n\tpushurl = {FORGE}\n")),
         ),
         ("hub", Side::GitHub, origin(&format!("\turl = {HUB}\n"))),
         (

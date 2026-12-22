@@ -18,13 +18,33 @@ use super::status::{Operation, Status};
 const SWITCH_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// Goes with every `git status --ignored` in an error's text.
-const OWN_TOO: &str = "It also shows changes and files of your own, which are not from the switch: leave those alone.";
+fn own_too(by: By) -> String {
+    format!(
+        "It also shows changes and files of your own, which are not from the {by}: leave those alone."
+    )
+}
 
 /// How long comparing the files that a stopped switch left may take in all.
-const COMPARE_LIMIT: Duration = Duration::from_secs(20);
+pub(super) const COMPARE_LIMIT: Duration = Duration::from_secs(20);
 
 /// How many files one call compares.
 const COMPARED_AT_ONCE: usize = 200;
+
+/// What replaces the files. A pull (`sync.rs`) goes the same way as a switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Switch,
+    Pull,
+}
+
+impl fmt::Display for By {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            By::Switch => "switch",
+            By::Pull => "pull",
+        })
+    }
+}
 
 /// The repository is on the new branch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -56,10 +76,12 @@ pub enum SwitchError {
     Halfway(Box<Halfway>),
 }
 
-/// What a switch that ended in the middle left. None of these files had a
-/// change of the owner's when it began.
+/// What a switch or a pull that ended in the middle left. None of these files
+/// had a change of the owner's when it began. For a pull, "the other branch" is
+/// the same one as the server has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Halfway {
+    pub by: By,
     /// Files of the old branch that are gone, or hold exactly what one of the
     /// two branches has. Only for these does the text show a command.
     pub changed: Vec<Name>,
@@ -146,9 +168,15 @@ impl From<GitError> for SwitchError {
 
 impl fmt::Display for Halfway {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let by = self.by;
+        let own_too = own_too(by);
+        let still = match by {
+            By::Switch => "you are still on the old branch",
+            By::Pull => "the branch is still at its old commit",
+        };
         write!(
             f,
-            "{}\n\nThe switch stopped in the middle; you are still on the old branch. Don't commit the files below. The steps lose any edit you make to them now, so save a copy first, and don't put anything else in their place.",
+            "{}\n\nThe {by} stopped in the middle; {still}. Don't commit the files below. The steps lose any edit you make to them now, so save a copy first, and don't put anything else in their place.",
             self.why
         )?;
         let (typed, not_typed): (Vec<&Name>, Vec<&Name>) = self
@@ -156,8 +184,11 @@ impl fmt::Display for Halfway {
             .iter()
             .partition(|name| self.can_be_typed(name));
         let not_known = format!(
-            "Rook can't tell whether the switch, a filter or you wrote these. Copy each one somewhere else first and compare the copy with what you expect. Only then put the file back, or remove it if it is new. `git status --ignored` shows how. {OWN_TOO} These are the files:"
+            "Rook can't tell whether the {by}, a filter or you wrote these. Copy each one somewhere else first and compare the copy with what you expect. Only then put the file back, or remove it if it is new. `git status --ignored` shows how. {own_too} These are the files:"
         );
+        let new = format!("These are new and came from the {by}. Remove them by hand:");
+        let typed_about =
+            format!("These are gone or changed by the {by}. The command below puts them back:");
         for (files, about) in [
             (self.not_known.iter().collect(), not_known.as_str()),
             (
@@ -168,18 +199,12 @@ impl fmt::Display for Halfway {
                 self.submodules.iter().collect(),
                 "These are submodules on one of the two branches. Rook shows no command for them, because work inside them could be lost. `git status` shows what is different:",
             ),
-            (
-                self.new.iter().collect(),
-                "These are new and came from the switch. Remove them by hand:",
-            ),
+            (self.new.iter().collect(), new.as_str()),
             (
                 not_typed,
                 "These have to be put back too, but Rook shows no command for them, because a name or the folder can't be typed safely in every shell. `git status` shows how:",
             ),
-            (
-                typed,
-                "These are gone or changed by the switch. The command below puts them back:",
-            ),
+            (typed, typed_about.as_str()),
         ] {
             if !files.is_empty() {
                 write!(f, "\n\n{about}\n{}", list(&files, false))?;
@@ -216,7 +241,7 @@ impl fmt::Display for Halfway {
         if !covers_all || lists.iter().any(|files| files.len() > NAMES_SHOWN) {
             write!(
                 f,
-                "\n\nNot all files are named above: `git status --ignored` shows the others. {OWN_TOO} After the steps, try the switch again: it names only files that the switch touches."
+                "\n\nNot all files are named above: `git status --ignored` shows the others. {own_too} After the steps, try the {by} again: it names only files that the {by} touches."
             )?;
         }
         Ok(())
@@ -282,18 +307,23 @@ fn switch_within(
         .opt("--no-overwrite-ignore")
         .opt("--no-recurse-submodules")
         .name(name);
-    let options = Options {
+    let ran = held.run(&args, moving(reader)).map(|output| output.stderr);
+    // The owner's stop may just have ended the switch. Another one ends the
+    // comparing.
+    let within = Deadline::new(compare_limit, reader.cancel.map(Cancel::next));
+    let arrived = |now: &Status| now.branch.as_ref() == Some(name);
+    look_again(reader, By::Switch, arrived, &before, &changes, ran, &within)
+}
+
+/// For the call that replaces the files.
+pub(super) fn moving(reader: &Reader<'_>) -> Options<'static> {
+    Options {
         time_limit: SWITCH_LIMIT,
         cancel: reader.cancel.cloned(),
         hooks: true,
         no_fetch: true,
         ..Options::default()
-    };
-    let ran = held.run(&args, options).map(|output| output.stderr);
-    // The owner's stop may just have ended the switch. Another one ends the
-    // comparing.
-    let within = Deadline::new(compare_limit, reader.cancel.map(Cancel::next));
-    look_again(reader, name, &before, &changes, ran, &within)
+    }
 }
 
 /// Every reason to refuse. Returns what the switch will change: none of these
@@ -316,9 +346,18 @@ fn check(reader: &Reader<'_>, name: &Name, before: &Status) -> Result<Vec<Record
             return Err(SwitchError::LeavesCommits(count));
         }
     }
+    check_files(reader, &target, before)
+}
 
-    let changes = reader.changes_to(&target)?;
-    let missing = missing_from(reader, &target)?;
+/// Every reason in the files not to go to the commit `target`. Returns what
+/// that will change.
+pub(super) fn check_files(
+    reader: &Reader<'_>,
+    target: &str,
+    before: &Status,
+) -> Result<Vec<Record>, SwitchError> {
+    let changes = reader.changes_to(target)?;
+    let missing = missing_from(reader, target)?;
     if changes
         .iter()
         .any(|change| missing.contains(&change.new_id))
@@ -380,9 +419,11 @@ fn missing_from(reader: &Reader<'_>, target: &str) -> Result<HashSet<String>, Gi
 /// Git's exit code does not say enough: a `post-checkout` hook that fails gives
 /// its own after the switch, and Git ends well when it could not write a file.
 /// So look, without the owner's cancel; `within` is only for comparing files.
-fn look_again(
+/// `arrived` says whether the repository is where it was to go.
+pub(super) fn look_again(
     reader: &Reader<'_>,
-    name: &Name,
+    by: By,
+    arrived: impl Fn(&Status) -> bool,
     before: &Status,
     changes: &[Record],
     ran: Result<String, GitError>,
@@ -402,7 +443,7 @@ fn look_again(
     };
     let changed_now = names_in(&now);
 
-    if now.branch.as_ref() == Some(name) {
+    if arrived(&now) {
         // A file that should be gone is not in the status any more.
         let differs = |change: &&Record| {
             changed_now.contains(&change.path)
@@ -425,6 +466,7 @@ fn look_again(
     let top = reader.path.canonicalize();
     let top = top.unwrap_or_else(|_| reader.path.to_path_buf());
     let mut left = Halfway {
+        by,
         changed: Vec::new(),
         blocked: Vec::new(),
         submodules: Vec::new(),

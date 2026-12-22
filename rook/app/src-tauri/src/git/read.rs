@@ -199,6 +199,19 @@ impl<'a> Reader<'a> {
         Ok(answer)
     }
 
+    /// Git's settings whose names match, in the order in which they count: the
+    /// last one wins.
+    pub(super) fn settings(
+        &self,
+        pattern: &'static str,
+    ) -> Result<Vec<(String, String)>, GitError> {
+        let args = Args::new("config")
+            .opt("--get-regexp")
+            .opt("--null")
+            .opt(pattern);
+        config_pairs(self.read(&args))
+    }
+
     /// The commit HEAD is at, or the empty tree when there are no commits.
     pub(super) fn head_or_empty(&self) -> Result<String, GitError> {
         match self.head()? {

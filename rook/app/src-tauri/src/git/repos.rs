@@ -109,21 +109,8 @@ fn default_branch_within(
     remote: &str,
     within: &Deadline,
 ) -> Option<String> {
-    let ask = Args::new("ls-remote")
-        .opt("--symref")
-        .name(remote)
-        .opt("HEAD");
-    if !within.is_over()
-        && let Ok(out) = git.run(repo, Kind::Read, &ask, within.options(ASK_LIMIT))
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let branch = text.lines().find_map(|line| {
-            let (target, name) = line.strip_prefix("ref: ")?.split_once('\t')?;
-            (name == "HEAD").then(|| target.strip_prefix("refs/heads/"))?
-        });
-        if branch.is_some() {
-            return branch.map(String::from);
-        }
+    if let Some(branch) = default_branch_now(git, repo, remote, within) {
+        return Some(branch);
     }
     let kept = Args::new("for-each-ref")
         .opt_value("--format", "%(symref)")
@@ -134,6 +121,31 @@ fn default_branch_within(
         .next()?
         .strip_prefix(&format!("refs/remotes/{remote}/"))
         .map(String::from)
+}
+
+/// Only the server's own answer. Git asks the address it fetches from.
+pub(super) fn default_branch_now(
+    git: &Git,
+    repo: &Path,
+    remote: &str,
+    within: &Deadline,
+) -> Option<String> {
+    if within.is_over() {
+        return None;
+    }
+    let ask = Args::new("ls-remote")
+        .opt("--symref")
+        .name(remote)
+        .opt("HEAD");
+    let out = git
+        .run(repo, Kind::Read, &ask, within.options(ASK_LIMIT))
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let branch = text.lines().find_map(|line| {
+        let (target, name) = line.strip_prefix("ref: ")?.split_once('\t')?;
+        (name == "HEAD").then(|| target.strip_prefix("refs/heads/"))?
+    });
+    branch.map(String::from)
 }
 
 /// Whether `branch` is the default branch. While that is not known, `main`
