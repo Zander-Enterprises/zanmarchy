@@ -71,7 +71,9 @@ git clone --recurse-submodules ssh://git@ez-se-01.tail04fc49.ts.net:2222/zan/dot
 - registers the wallpaper portal backend (reloads D-Bus, restarts xdg-desktop-portal)
 - applies the theme in `omarchy/theme` and the first image in `omarchy/backgrounds/<theme>/`
 - runs `apps-sync apply`: installs the recorded apps that are missing (asks
-  first, removes nothing), then `mise install`
+  first, removes nothing), then `mise install`. It sets no `APPS_DIR`, so this
+  uses the list in `~/.config/apps`, which may be older: say no there and see
+  [Installed Apps](#installed-apps)
 - keeps Claude Code background sessions until `claude rm`: enables the
   `claude-supervisor` service (takes over on next boot) and the
   `claude-keep-sessions` timer, enables linger, and sets `cleanupPeriodDays`
@@ -171,22 +173,38 @@ it is missing. Omarchy defaults that were uninstalled here stay on the other mac
   `Claude Code.desktop` opens the CLI in a terminal in `~/Work`; it's named so
   searching "claude" lists it before `Claude Web` (equal matches sort by name)
 - `apps/ignore` — kernel, driver, firmware and bootloader patterns; these depend
-  on the hardware and are never recorded or installed
+  on the hardware, so they are never recorded, or installed from the lists.
+  Steam still brings the 32-bit driver for the PC's graphics card
 
-Commands:
+Commands. Run each as `APPS_DIR=<checkout>/apps <checkout>/bin/apps-sync ...`, so
+neither the list nor the script is an older copy
+([why](../apps/README.md#apps)):
 
 - `apps-sync` — show what `apply` would install
-- `apps-sync save` — record this machine's apps (then commit and push)
+- `apps-sync save` — record this machine's apps (then commit and push). It shows
+  every row it would add or drop and asks before it writes; a no writes nothing.
+  It leaves out what `apps/manifest` marks `excluded`, the old Disk Usage
+  launcher, and packages from Omarchy's own lists that aren't listed yet (it
+  names those, so you can add one yourself). It keeps the rows for Ollama, its
+  add-ons, DaVinci Resolve, `electron45-bin` and `nano` even if this machine
+  doesn't have them. To drop one of those, take it out of the list yourself
 - `apps-sync apply` — install what's missing. Asks once first. Never removes
   anything: uninstall an app you no longer want yourself. Launchers and icons already
   there are kept as they are, even if the list has a different version.
+  It skips the Ollama add-ons for other graphics cards, and DaVinci Resolve until
+  its zip and OpenCL driver are there (it says what to do). An AUR app that won't
+  install is named at the end and doesn't stop the rest; Ctrl-C stops everything.
+
+`save` and `apply` refuse to run on a machine with the `headless` profile.
 
 `apps-sync` and `apply` stop with an error if a list is missing or empty, so `save`
 stops too, keeping the old lists, on a machine with no AUR packages or no web apps/TUIs.
 
 After installing or removing apps, run `apps-sync save`, make the same change in
 `apps/manifest` (`save` never writes it) and commit. On the other
-machine, `git pull` then `apps-sync apply` (or re-run `install.sh`).
+machine, `git pull` in the checkout, then
+`APPS_DIR=<checkout>/apps <checkout>/bin/apps-sync apply`. Re-running
+`install.sh` doesn't do this: it uses `~/.config/apps`.
 
 ## Menu Web Search
 

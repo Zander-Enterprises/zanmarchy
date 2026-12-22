@@ -58,4 +58,10 @@ check "default-app apply files: folders open in Folio" "pacman -Q -- folio|xdg-m
   "$(paste -sd'|' "$work/calls")"
 check "default-app launch files: passes" 0 "$(run bash "$REPO/bin/default-app" launch files)"
 check "default-app launch files: Omarchy's launcher" "omarchy-launch-files " "$(tail -n1 "$work/calls")"
+
+# Pictures and PDFs open in the viewers that replaced imv and Evince.
+check "default-app apply images: passes" 0 "$(run bash "$REPO/bin/default-app" apply images)"
+check "default-app apply images: Omaview" "xdg-mime default omaview.desktop image/png" "$(tail -n1 "$work/calls" | cut -d' ' -f1-4)"
+check "default-app apply pdf: passes" 0 "$(run bash "$REPO/bin/default-app" apply pdf)"
+check "default-app apply pdf: Papers" "xdg-mime default org.gnome.Papers.desktop application/pdf" "$(tail -n1 "$work/calls")"
 exit $failed

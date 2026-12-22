@@ -52,6 +52,7 @@ zm_apps_wanted() {
   for pattern in "${ignored[@]}"; do
     [[ $name != $pattern ]] || return 1
   done
+  zm_fits_card "$name"
 }
 
 # Adds one row's status to rows (text) or list (JSON).

@@ -1,6 +1,30 @@
 # shellcheck shell=bash
 zm_probe() {
-  type -P "$1" >/dev/null && "$1" >/dev/null 2>&1
+  type -P "$1" >/dev/null && "$@" >/dev/null 2>&1
+}
+
+# One of Omarchy's checks on this PC's PCI devices.
+zm_pci() {
+  OMARCHY_PCI_DEVICES_PATH="${ZANMARCHY_SYSFS:-/sys}/bus/pci/devices" zm_probe "$@"
+}
+
+# Whether a graphics card of this PCI vendor is in the PC.
+zm_has_card() { zm_pci omarchy-hw-pci --class 03 "$1:*"; }
+
+# Prints the Ollama add-on for this PC's card, or nothing. With two cards NVIDIA
+# goes first, then AMD. CUDA 13 needs a card with GSP firmware (Turing or newer).
+zm_ollama_addon() {
+  if zm_pci omarchy-hw-nvidia-gsp; then echo ollama-cuda
+  elif zm_has_card 10de; then echo ollama-vulkan
+  elif zm_pci omarchy-hw-amd-gfx6-8; then echo ollama-vulkan # Too old for ROCm.
+  elif zm_has_card 1002; then echo ollama-rocm
+  elif zm_has_card 8086; then echo ollama-vulkan
+  fi
+}
+
+# Whether a package suits this PC's card: of Ollama's add-ons only one does.
+zm_fits_card() {
+  [[ $1 != ollama-@(cuda|rocm|vulkan) || $1 == "$(zm_ollama_addon)" ]]
 }
 
 # zm_resolve_profile [touchpad]: sets ZM_PROFILE and ZM_REASONS. Only `touchpad` looks for one:
@@ -35,7 +59,7 @@ zm_resolve_profile() {
     done
   fi
 
-  OMARCHY_PCI_DEVICES_PATH="$sys/bus/pci/devices" zm_probe omarchy-hw-nvidia && gpu=NVIDIA
+  zm_pci omarchy-hw-nvidia && gpu=NVIDIA
   for path in "$sys"/class/drm/card[0-9]*; do
     [[ -d $path ]] || continue
     if [[ ${path##*/} =~ ^card[0-9]+- ]]; then

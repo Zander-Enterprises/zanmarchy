@@ -11,9 +11,55 @@ by whitespace. Use `all` or comma-separated profiles. Keep `repo` and `aur`
 rows in sync with `packages` and `aur` for the audit and legacy sync tool.
 Use `excluded` with a reason for deliberate omissions, including the Notion
 web app. The security audit accepts an excluded package that is installed.
-Hardware globs in `ignore` win. Unlisted packages are left alone.
+Hardware globs in `ignore` win. Unlisted packages are left alone: taking a
+row out never uninstalls anything.
 JSON returns `data.profile` and `data.apps` with package, class, source,
 status (present, missing or excluded) and reason.
+
+Every PC with a screen gets the whole list, so apps with windows have
+`laptop,desktop`. The server (`headless`) gets its own list later, and
+`apps-sync save` and `apply` refuse to run there.
+
+Two apps depend on the graphics card:
+
+- **Ollama**: every PC with a screen gets `ollama`. `apps plan` and `apps-sync`
+  add the one add-on that fits: `ollama-cuda` for NVIDIA cards from Turing on
+  (GTX 16, RTX 20 and newer), `ollama-rocm` for AMD, `ollama-vulkan` for Intel
+  and for older NVIDIA and AMD cards. With two cards, NVIDIA goes first, then
+  AMD. Without a known card it's plain `ollama`.
+- **Steam**: `apps-sync` first installs the 32-bit driver for the PC's card,
+  with Omarchy's own command, and says so before it asks. Run
+  `login-guard status` before you say yes.
+
+**Sunshine**: installing it reloads the input device rules and re-triggers the
+keyboard and mouse, and so does every upgrade of it. From then on, programs you
+run can create a virtual keyboard. `apps-sync` says so before it asks: save your
+work and run `login-guard status` first.
+
+Run it as `APPS_DIR=<checkout>/apps <checkout>/bin/apps-sync`. The plain
+`apps-sync` command can be an older copy without these safeguards, and
+`~/.config/apps` an older list without the new ignore patterns.
+
+Trilium needs `electron45-bin`, and it is listed because the audit warns about
+AUR packages that aren't in `apps/aur`. When Trilium moves to another Electron,
+change its row here and its name in `kept` in `bin/apps-sync`.
+
+`nautilus-megasync` stays by the owner's choice although Nautilus is gone, so
+don't remove it as a leftover.
+
+**DaVinci Resolve** needs two things by hand: its zip from Blackmagic's site in
+`~/Downloads`, which the AUR package can't fetch, and the OpenCL driver for the
+PC's card, or pacman picks an NVIDIA one. Until both are there, `apps-sync`
+skips only Resolve and says what is missing. An AUR package that fails to
+install doesn't stop the others; `apps-sync` names it at the end.
+
+## Dev apps installed another way
+
+These have no package in the manifest:
+
+- **MakeHuman 2**: the `makehumancommunity/makehuman2` source on GitHub, run
+  from a Python virtual environment. Installed by hand.
+- **Godot**: the official build, pinned and checked by `maintenance/bin/dev-tools`.
 
 ## Editor
 

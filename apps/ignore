@@ -1,5 +1,6 @@
-# Hardware-specific packages: apps-sync never records or installs these,
-# so each machine keeps the kernel, drivers and firmware Omarchy picked for it.
+# Hardware-specific packages: apps-sync never records these or installs them from
+# the lists, so each machine keeps the kernel, drivers and firmware Omarchy picked
+# for it. Apps can still bring one: Steam gets the 32-bit driver for the PC's card.
 # Shell glob patterns, one per line.
 
 # Kernel, boot
@@ -23,6 +24,11 @@ nvidia*
 lib32-nvidia*
 libva-*
 vulkan-*
+lib32-vulkan-*
+opencl-*
+rocm-*
+rocminfo
+amdsmi
 intel-*
 vpl-gpu-rt
 thermald

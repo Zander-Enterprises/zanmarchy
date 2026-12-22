@@ -71,7 +71,7 @@ fi
 
 printf '%s\n' 'linux system repo all' 'test-firmware system repo all' >>manifest || exit 1
 export ZANMARCHY_SYSFS=/tmp/sys ZANMARCHY_SESSION_DIR=/tmp/share
-for probe in omarchy-battery-present omarchy-hw-touchpad omarchy-hw-nvidia; do
+for probe in omarchy-battery-present omarchy-hw-touchpad omarchy-hw-nvidia omarchy-hw-nvidia-gsp omarchy-hw-amd-gfx6-8 omarchy-hw-pci; do
   stub "$probe" 'exit 1'
 done
 mkdir -p "$HOME/.config/zanmarchy" || exit 1
@@ -112,12 +112,21 @@ def field(name, key='status'):
 check('git', 'present', field('git'))
 check('nano', 'missing', field('nano'))
 check('ignored packages', set(), {'linux','test-firmware','unlisted'}.intersection(apps))
-for name in ('obsidian','omarchy-nvim','omawrite','notion'):
+for name in ('obsidian','omarchy-nvim','omawrite','notion','fantasi','flowtunes','gliff',
+             'monologue','owe','owe-lockfeed','xorg-xsetroot','dua-cli','evince','imv','mpv-mpris',
+             'nautilus','nautilus-python','sushi','tensaku','yaru-icon-theme'):
     check(name, 'excluded', field(name))
     check(name + ' has reason', True, bool(field(name, 'reason')))
+check('no known card, no Ollama add-on', set(), {'ollama-cuda','ollama-rocm','ollama-vulkan'}.intersection(apps))
+for name in ('smartmontools','syncthing'):
+    check(name, 'missing', field(name))
+screen_apps = {'davinci-resolve','electron45-bin','github-cli','ollama','openai-codex',
+               'qwen-code','steam','sunshine','wimlib'}
 if profile == 'headless':
-    check('desktop packages', set(), {'firefox','sublime-text-4','hyprland'}.intersection(apps))
+    check('desktop packages', set(), ({'firefox','sublime-text-4','hyprland'} | screen_apps).intersection(apps))
 else:
+    for name in sorted(screen_apps):
+        check(name, 'missing', field(name))
     check('firefox', 'present', field('firefox'))
     check('firefox class', 'user', field('firefox', 'class'))
     check('hyprland class', 'system', field('hyprland', 'class'))
@@ -130,6 +139,16 @@ check "headless text exit" 0 "$?"
 if grep -qx 'missing system nano' /tmp/text; then echo "ok    headless nano"
 else fail "headless nano" "expected missing system nano, got [$(< /tmp/text)]"
 fi
+addon() { zanmarchy apps plan --profile=laptop | grep -E ' ollama-(cuda|rocm|vulkan)$'; }
+vendor() { stub omarchy-hw-pci "[[ \$* == '--class 03 $1:*' ]]"; }
+vendor 8086; check "Intel card: ollama-vulkan" 'missing system ollama-vulkan' "$(addon)"
+vendor 1002; check "AMD card: ollama-rocm" 'missing system ollama-rocm' "$(addon)"
+stub omarchy-hw-amd-gfx6-8 'exit 0'
+check "older AMD card: ollama-vulkan" 'missing system ollama-vulkan' "$(addon)"
+stub omarchy-hw-amd-gfx6-8 'exit 1'
+vendor 10de; check "older NVIDIA card: ollama-vulkan" 'missing system ollama-vulkan' "$(addon)"
+stub omarchy-hw-nvidia-gsp 'exit 0'
+check "newer NVIDIA card: ollama-cuda" 'missing system ollama-cuda' "$(addon)"
 delta=$(diff -r /tmp/before "$HOME")
 check "plan leaves HOME unchanged" 0 "$?${delta:+ $delta}"
 delta=$(diff -r --no-dereference /tmp/before-repo "$ZANMARCHY_REPO")
