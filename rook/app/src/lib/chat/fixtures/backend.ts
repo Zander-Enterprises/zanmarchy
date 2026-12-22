@@ -2,7 +2,14 @@
 // a test tells it to and sends the events a test makes.
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { CHAT_EVENT, type ChatEvent, type ChatView, type Message } from "../protocol";
+import {
+  CHAT_EVENT,
+  type ChatEvent,
+  type ChatView,
+  type Folder,
+  type Message,
+  type SessionView,
+} from "../protocol";
 
 type Reply = (args: Record<string, unknown>) => unknown;
 type WithoutPlace<E> = E extends unknown ? Omit<E, "session" | "seq"> : never;
@@ -10,6 +17,22 @@ type WithoutPlace<E> = E extends unknown ? Omit<E, "session" | "seq"> : never;
 export type What = WithoutPlace<ChatEvent>;
 
 export const SESSION = 7;
+export const PROJECTS = "/home/user/Documents/Projects";
+export const project = (name: string, more: Partial<Folder> = {}): Folder => ({
+  kind: "project",
+  path: `${PROJECTS}/${name}`,
+  missing: false,
+  ...more,
+});
+
+/** A session as the list has it: a Home session without a question. */
+export const entryOf = (session: number, more: Partial<SessionView> = {}): SessionView => ({
+  session,
+  title: "",
+  folder: { kind: "home", path: "/home/user", missing: false },
+  doing: "nothing",
+  ...more,
+});
 
 export const question = (id: number, text: string): Message => ({
   id,
@@ -67,7 +90,11 @@ export class Backend {
     take_asks: () => [],
     chat_open: () => viewOf(),
     chat_stop: () => true,
+    session_list: () => [],
+    project_list: () => ({ path: PROJECTS, real: PROJECTS, names: [], left_out: 0 }),
   };
+  /** The commands about sessions and folders but the two that only look. */
+  changes: { command: string; args: Record<string, unknown> }[] = [];
 
   constructor(view: Partial<ChatView> = {}) {
     this.seq = view.seq ?? 0;
@@ -76,6 +103,7 @@ export class Backend {
       (command, args) => {
         const given = (args ?? {}) as Record<string, unknown>;
         if (command.startsWith("chat_")) this.calls.push({ command, args: given });
+        if (["session_new", "session_relink"].includes(command)) this.changes.push({ command, args: given });
         return this.replies[command]?.(given);
       },
       { shouldMockEvents: true },

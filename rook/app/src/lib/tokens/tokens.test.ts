@@ -247,6 +247,8 @@ test("the drawings are the handoff's", () => {
   const files: Record<keyof typeof icons, string> = {
     chat: "icon15.svg",
     folder: "icon13.svg",
+    home: "icon3.svg",
+    plus: "icon14.svg",
     apps: "icon16.svg",
     models: "icon17.svg",
     security: "icon18.svg",

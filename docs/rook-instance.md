@@ -17,6 +17,11 @@ must never get a prompt the owner has not seen. So the box grows to show the tex
 up to a limit after which it scrolls, and Enter doesn't send until you press Send
 or empty the box. Send itself does nothing for the first second after the text
 came. If that Send fails, the text stays and Enter may send it: you have read it.
+Characters nobody would see, such as direction marks and tags that can spell out a
+hidden text, are written out in the box, like `\u{202e}`. They go out that way too.
+An emoji made of joined parts is written out as its parts for the same reason, and
+so are the joiners inside Persian and Indic words. One mark stays as it is, U+FE0F:
+ordinary emoji are written with it.
 
 | Exit code | Meaning |
 |---|---|

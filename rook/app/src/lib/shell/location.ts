@@ -1,5 +1,6 @@
 // Where the shell is and what its breadcrumb and folder notice say, kept out of
 // the components so they can be tested on their own.
+import { visible } from "../chat/text";
 import type { Section } from "./navigation";
 
 /** Where the shell is: the open session (chat), or one of the sections. */
@@ -42,7 +43,7 @@ export function breadcrumb(
 export function folderNoticeParts(folder: SessionFolder | null): { path: string; rest: string } {
   if (folder === null) return { path: "", rest: "No session folder" };
   if (folder.kind === "home") return { path: "~/", rest: " · Home · Broad access" };
-  return { path: folder.path, rest: " · Project folder" };
+  return { path: visible(folder.path), rest: " · Project folder" };
 }
 
 /** The persistent folder notice: what the session can reach, in words. */
@@ -71,7 +72,8 @@ export function problems(list: readonly Section[]): string[] {
   return found;
 }
 
-function folderName(path: string): string {
+/** The last name in a path, to show. */
+export function folderName(path: string): string {
   const parts = path.split("/").filter((part) => part !== "");
-  return parts[parts.length - 1] ?? path;
+  return visible(parts[parts.length - 1] ?? path);
 }

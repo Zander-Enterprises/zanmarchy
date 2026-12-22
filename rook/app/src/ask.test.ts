@@ -23,6 +23,18 @@ test("takes the text waiting at start and the text that arrives later", async ()
   await vi.waitFor(() => expect(put).toHaveBeenCalledWith(["second\nline"]));
 });
 
+test("writes out what the owner would not see in the text", async () => {
+  const waiting = [["a\u202eb\u{e0041}\u200b\r\n\tc"]];
+  mockIPC((command) => (command === "take_asks" ? (waiting.shift() ?? []) : undefined), {
+    shouldMockEvents: true,
+  });
+  const put = vi.fn();
+  receiveAsks(put);
+  await vi.waitFor(() =>
+    expect(put).toHaveBeenCalledExactlyOnceWith(["a\\u{202e}b\\u{e0041}\\u{200b}\n\tc"]),
+  );
+});
+
 test("reports it when the window may not listen", async () => {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   mockIPC(() => Promise.reject("not allowed"));

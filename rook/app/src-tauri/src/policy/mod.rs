@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use call::{Action, Call, Field, Tool};
-pub(crate) use paths::plain;
+pub(crate) use paths::{plain, vet};
 pub use secrets::SignIn;
 pub(crate) use view::{Look, View, is_in};
 

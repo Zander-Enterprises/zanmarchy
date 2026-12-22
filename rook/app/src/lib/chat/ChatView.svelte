@@ -31,6 +31,7 @@
   let isFollowing = $state(true);
   let lastTop = 0;
   let seenAsks = untrack(() => conversation.asks);
+  let seenSession = untrack(() => conversation.session);
 
   const shown = $derived(conversation.messages.slice(from));
 
@@ -79,10 +80,12 @@
   $effect(() => {
     // Every event counts `seq` up, and a new view may bring messages without.
     void [conversation.seq, conversation.messages.length];
-    const { asks } = conversation;
+    const { asks, session } = conversation;
     untrack(() => {
-      if (asks === seenAsks) return keepUp();
+      // Another session begins at its end, wherever the reader was in the last.
+      if (asks === seenAsks && session === seenSession) return keepUp();
       seenAsks = asks;
+      seenSession = session;
       jumpToEnd();
     });
   });

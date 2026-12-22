@@ -62,9 +62,9 @@ export function partsOf(text: string): Part[] {
 }
 
 // The control characters but tab and line feed, and then the same as INVISIBLE in
-// src-tauri/src/policy/paths.rs; a test compares them.
+// src-tauri/src/policy/paths.rs, which says what they are; a test compares them.
 const INVISIBLE =
-  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0e\ufeff\uffa0\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
 
 /**
  * Text with the characters nobody would see, or that turn the order of others
@@ -72,7 +72,7 @@ const INVISIBLE =
  * is read must be what is there.
  */
 export function visible(text: string): string {
-  return text.replace(INVISIBLE, (hidden) => `\\u{${hidden.charCodeAt(0).toString(16)}}`);
+  return text.replace(INVISIBLE, (hidden) => `\\u{${hidden.codePointAt(0)?.toString(16)}}`);
 }
 
 /**

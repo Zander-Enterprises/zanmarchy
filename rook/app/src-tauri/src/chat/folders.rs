@@ -1,0 +1,374 @@
+//! The sessions with their folders: the list, a new session, and the relink of
+//! one whose folder has gone. A session works in Home or in a project: a folder
+//! directly in `~/Documents/Projects`. The window only names a choice, and
+//! everything about it is checked here. Nothing here changes a folder.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::view::{ChatError, ErrorKind, FolderView, Private};
+use super::{Chats, Inner};
+use crate::policy;
+use crate::store::{Folder, SessionId};
+
+/// Where the projects are, in the home folder.
+const PROJECTS: &str = "Documents/Projects";
+/// The longest title, in characters.
+const MAX_TITLE: usize = 80;
+/// How much of the first question is read for a title. More than the title, as
+/// line breaks and rows of spaces are taken out.
+const TITLE_SOURCE: u32 = 400;
+
+/// What the owner picked for a new session. Home has to be said, so that a
+/// request with a mistake in it can't get broad access.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FolderPick {
+    Home,
+    /// The name of a folder directly in `~/Documents/Projects`.
+    Project {
+        name: String,
+    },
+}
+
+/// What a session does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
+    Nothing,
+    /// An answer is being written.
+    Answering,
+    /// Its answer waits for a permission.
+    Asking,
+}
+
+/// One session in the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SessionView {
+    pub session: i64,
+    /// The start of the first question, on one line; empty before there is one.
+    pub title: Private<String>,
+    pub folder: FolderView,
+    pub doing: Doing,
+}
+
+/// The folders a session can be bound to, besides Home.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Projects {
+    /// `~/Documents/Projects`, written out. A session's folder is stored like this.
+    pub path: String,
+    /// Where that is really: another path if it is a link.
+    pub real: String,
+    pub names: Vec<String>,
+    /// How many links, folders that can't be read and folders with a name that
+    /// can't be shown there are. Hidden folders and files don't count.
+    pub left_out: usize,
+}
+
+impl Chats {
+    /// Every session, the one used last first.
+    pub fn sessions(&self) -> Result<Vec<SessionView>, ChatError> {
+        let inner = &self.inner;
+        let mut now = inner.lock();
+        let listed = now
+            .store(&inner.desk)?
+            .sessions_with_questions(TITLE_SOURCE)?;
+        let doing: Vec<_> = listed
+            .iter()
+            .map(|(session, _)| {
+                let live = now.live.get(&session.id);
+                match live.and_then(|live| live.writing.as_ref()) {
+                    None => Doing::Nothing,
+                    Some(writing) if writing.card.is_some() => Doing::Asking,
+                    Some(_) => Doing::Answering,
+                }
+            })
+            .collect();
+        // Looking at the folders may be slow, so without the lock, and at each
+        // folder once.
+        drop(now);
+        let mut folders: HashMap<Folder, FolderView> = HashMap::new();
+        let mut views = Vec::with_capacity(listed.len());
+        for ((session, question), doing) in listed.into_iter().zip(doing) {
+            let folder = folders
+                .entry(session.folder)
+                .or_insert_with_key(|folder| inner.folder_view(folder));
+            views.push(SessionView {
+                session: session.id.0,
+                title: Private(title(&session.title, question.as_deref())),
+                folder: folder.clone(),
+                doing,
+            });
+        }
+        Ok(views)
+    }
+
+    /// The real folders directly in `~/Documents/Projects`.
+    pub fn projects(&self) -> Result<Projects, ChatError> {
+        let (path, real) = self.inner.projects_folder()?;
+        let unreadable = |error: io::Error| {
+            let message = format!("{} can't be read: {error}", path.display());
+            ChatError::new(ErrorKind::Refused, message)
+        };
+        let mut names = Vec::new();
+        let mut left_out = 0;
+        for entry in fs::read_dir(&path).map_err(unreadable)? {
+            let Ok(entry) = entry else {
+                left_out += 1;
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            if is_file || name.starts_with('.') {
+                continue;
+            }
+            // A name that isn't UTF-8 has U+FFFD in it here, which is refused.
+            if check_name(&name).is_ok() && is_real_folder(&entry.path()) {
+                names.push(name);
+            } else {
+                left_out += 1;
+            }
+        }
+        names.sort_by_key(|name| (name.to_lowercase(), name.clone()));
+        Ok(Projects {
+            path: path.display().to_string(),
+            real: real.display().to_string(),
+            names,
+            left_out,
+        })
+    }
+
+    /// Starts a session in exactly the picked folder and returns its ID. One there
+    /// that nothing was done with is taken again, so that unused ones don't pile
+    /// up, but not one of `with_draft`: those hold unsent text in the window.
+    pub fn create(&self, pick: &FolderPick, with_draft: &[i64]) -> Result<i64, ChatError> {
+        let folder = match pick {
+            FolderPick::Home => self.inner.home()?,
+            FolderPick::Project { name } => self.inner.project(name)?,
+        };
+        let except: Vec<_> = with_draft.iter().copied().map(SessionId).collect();
+        let mut now = self.inner.lock();
+        if now.closing {
+            return Err(ChatError::new(ErrorKind::Closing, "Rook is closing"));
+        }
+        let store = now.store(&self.inner.desk)?;
+        let id = match store.take_unused(&folder, &except)? {
+            Some(unused) => unused,
+            None => store.create_session(&folder, "")?,
+        };
+        Ok(id.0)
+    }
+
+    /// Binds a project session whose folder can't be used any more to the project
+    /// `name`. `from` is the old path as the owner saw it. The history stays.
+    pub fn relink(&self, id: i64, from: &str, name: &str) -> Result<(), ChatError> {
+        let refused = |why: &str| Err(ChatError::new(ErrorKind::Refused, why));
+        let (inner, id) = (&self.inner, SessionId(id));
+        let session = inner.lock().may_ask(&inner.desk, id)?;
+        let Folder::Project(old) = &session.folder else {
+            return refused("a Home session always works in your home folder");
+        };
+        let changed = "this conversation has another folder now, so nothing was changed";
+        if old.display().to_string() != from {
+            return refused(changed);
+        }
+        // Only for a folder that has gone: a relink is no way to take a
+        // conversation from one project to another.
+        if !inner.folder_view(&session.folder).missing {
+            return refused("this conversation's folder is there, so it keeps it");
+        }
+        let new = inner.project(name)?;
+
+        let mut now = inner.lock();
+        // An answer may have begun since, or another relink been quicker.
+        now.may_ask(&inner.desk, id)?;
+        let store = now.store(&inner.desk)?;
+        if !store.relink(id, old, new.path())? {
+            return refused(changed);
+        }
+        // The engine's own memory is of the old folder. A new conversation gets
+        // the history from the store. Ending the old one may take a while.
+        let kept = now.kept.take_if(|kept| kept.session == id);
+        drop(now);
+        drop(kept);
+        Ok(())
+    }
+}
+
+impl Inner {
+    /// A session's folder as it is now.
+    pub(super) fn folder_view(&self, folder: &Folder) -> FolderView {
+        let problem = match (folder, folder.path().canonicalize()) {
+            (_, Ok(real)) if real.is_dir() => self.check_place(folder, &real).err(),
+            // An old home folder that is gone: putting it back would not help.
+            (Folder::Home(old), _) => self.check_home(old, old).err(),
+            _ => None,
+        };
+        FolderView::of(folder, problem.map(|problem| problem.message))
+    }
+
+    /// Refuses a folder that isn't the one the session is bound to: `real`, its
+    /// real path, must be today's home folder, or the project of that very name in
+    /// the projects folder. One that was replaced by a link is neither, also if
+    /// the link leads to another project.
+    pub(super) fn check_place(&self, folder: &Folder, real: &Path) -> Result<(), ChatError> {
+        let path = match folder {
+            Folder::Home(old) => return self.check_home(old, real),
+            Folder::Project(path) => path,
+        };
+        let (_, projects) = self.projects_folder()?;
+        let expected = projects.join(path.file_name().unwrap_or_default());
+        if real == expected {
+            return Ok(());
+        }
+        let message = format!(
+            "this project's folder leads to {} and not to {}, so it is not used",
+            real.display(),
+            expected.display()
+        );
+        Err(ChatError::new(ErrorKind::Refused, message))
+    }
+
+    /// Refuses a Home session from when the home folder was another one.
+    fn check_home(&self, old: &Path, real: &Path) -> Result<(), ChatError> {
+        let home = self.home()?.path().to_path_buf();
+        if home == old || home.canonicalize().is_ok_and(|home| home == real) {
+            return Ok(());
+        }
+        let message = format!(
+            "this conversation works in {}, but your home folder is {} now, so it is not used",
+            old.display(),
+            home.display()
+        );
+        Err(ChatError::new(ErrorKind::Refused, message))
+    }
+
+    /// `~/Documents/Projects` as named, and its real path. It may be a link, but
+    /// not to the home folder or above: then a project could hold all of Home.
+    fn projects_folder(&self) -> Result<(PathBuf, PathBuf), ChatError> {
+        let home = self.home()?.path().to_path_buf();
+        let named = home.join(PROJECTS);
+        let opened = |path: &Path| {
+            let real = path.canonicalize();
+            real.map_err(|error| {
+                let message = format!("{} can't be opened: {error}", path.display());
+                ChatError::new(ErrorKind::FolderMissing, message)
+            })
+        };
+        let (real, home) = (opened(&named)?, opened(&home)?);
+        if home.starts_with(&real) {
+            let message = format!(
+                "{} leads to your home folder or one above it, so its folders are not used as \
+                 projects",
+                named.display()
+            );
+            return Err(ChatError::new(ErrorKind::Refused, message));
+        }
+        Ok((named, real))
+    }
+
+    /// The project folder of this name, if a session can work there.
+    fn project(&self, name: &str) -> Result<Folder, ChatError> {
+        check_name(name).map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
+        let (projects, _) = self.projects_folder()?;
+        let path = projects.join(name);
+        if !is_real_folder(&path) {
+            let message = format!(
+                "{} is not a folder Rook can open, or not any more",
+                path.display()
+            );
+            return Err(ChatError::new(ErrorKind::FolderMissing, message));
+        }
+        let folder = Folder::Project(path);
+        self.usable(&folder)?;
+        Ok(folder)
+    }
+}
+
+/// Refuses anything but the plain, visible name of one folder.
+fn check_name(name: &str) -> Result<(), String> {
+    policy::vet(name).map_err(|why| why.to_string())?;
+    // This takes out `.` and `..` too.
+    if name.starts_with('.') || name.contains('/') {
+        return Err(format!("{name:?} is not the name of a project folder"));
+    }
+    Ok(())
+}
+
+/// Whether `path` itself is a folder that can be read, and no link to one.
+fn is_real_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) && fs::read_dir(path).is_ok()
+}
+
+/// A session's title: its own, or else its first question, on one line and cut
+/// short. It can hold anything the owner pasted, so the window shows it as text.
+fn title(own: &str, question: Option<&str>) -> String {
+    let source = if own.is_empty() {
+        question.unwrap_or_default()
+    } else {
+        own
+    };
+    let line = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_TITLE) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_is_the_first_question_on_one_short_line() {
+        assert_eq!(title("", None), "");
+        assert_eq!(title("", Some(" fix\n\n\tthe\u{2028}bar ")), "fix the bar");
+        assert_eq!(title("Own", Some("question")), "Own");
+        let exact = "ü".repeat(MAX_TITLE);
+        assert_eq!(title("", Some(&exact)), exact);
+        assert_eq!(title("", Some(&format!("{exact}ü"))), format!("{exact}…"));
+    }
+
+    #[test]
+    fn only_the_plain_name_of_one_folder_is_a_name() {
+        for name in ["app", "My App", "grüße", "a.b", "-x"] {
+            assert_eq!(check_name(name), Ok(()), "{name:?}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            ".git",
+            "a/b",
+            "/etc",
+            "../x",
+            "app/",
+            " app",
+            "a\nb",
+            "a\u{202e}b",
+            "a\u{e0041}",
+            "a\u{fffd}",
+            "~",
+        ] {
+            assert!(check_name(name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn home_has_to_be_said() {
+        let pick = |text: &str| serde_json::from_str::<FolderPick>(text);
+        assert_eq!(pick(r#"{"kind":"home"}"#).unwrap(), FolderPick::Home);
+        let name = "app".to_string();
+        assert_eq!(
+            pick(r#"{"kind":"project","name":"app"}"#).unwrap(),
+            FolderPick::Project { name }
+        );
+        for wrong in ["{}", "null", r#"{"kind":"project"}"#, r#"{"name":"app"}"#] {
+            assert!(pick(wrong).is_err(), "{wrong}");
+        }
+    }
+}

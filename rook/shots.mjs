@@ -64,8 +64,20 @@ const views = {
   "?missing-ask": missing,
   "?long": { ...view, messages: Array.from({ length: 240 }, (_, at) => ({ ...view.messages[at % 2], id: at + 1 })) },
 };
+const projects = "/home/user/Documents/Projects";
+const listed = (session, title, folder, doing = "nothing") => ({ session, title, folder, doing });
+const sessions = [
+  listed(1, "How do I list files?", view.folder),
+  listed(2, "Why does the build of the settings window fail?", { ...view.folder, kind: "project", path: `${projects}/app` }, "answering"),
+  listed(3, "", view.folder),
+  listed(4, "Rename the module", missing.folder),
+];
 const bridge = `const views = ${JSON.stringify(views)};
 window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command) => {
+  if (command === "session_list" && views[location.search]) {
+    return ${JSON.stringify(sessions)}.map((entry) => entry.session === 1 ? { ...entry, folder: views[location.search].folder } : entry);
+  }
+  if (command === "project_list") return ${JSON.stringify({ path: projects, real: projects, names: ["app", "site"], left_out: 1 })};
   if (command === "chat_open" && views[location.search]) return views[location.search];
   if (command === "plugin:event|listen") return 1;
   if (command === "take_asks") return location.search.endsWith("ask") ? ["A line of a long text.\\n".repeat(60)] : [];
@@ -155,11 +167,12 @@ await call("Log.enable");
 await call("Runtime.enable");
 
 /**
- * Opens a page at a window size, presses Tab `tabs` times, types `typed` with an
- * Enter after it, if there is any, scrolls the content to `top`, if it is given,
- * and saves a picture.
+ * Opens a page at a window size, clicks the button named `click` and chooses the
+ * folder `choose`, if they are given, presses Tab `tabs` times, types `typed` in the
+ * text box with an Enter after it, if there is any, scrolls the content to `top`, if
+ * it is given, and saves a picture.
  */
-async function shot(name, path, width, height, { tabs = 0, typed = "", top } = {}) {
+async function shot(name, path, width, height, { click = "", choose = "", tabs = 0, typed = "", top } = {}) {
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   // Through about:blank, so a change of #frame alone still loads the page.
@@ -167,12 +180,26 @@ async function shot(name, path, width, height, { tabs = 0, typed = "", top } = {
   await call("Page.navigate", { url: origin + path });
   await pause(800);
   await evaluate("document.fonts.ready.then(() => true)");
+  if (click) {
+    await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(click)}).click()`);
+    await pause(200);
+  }
+  if (choose) {
+    await evaluate(`{
+      const select = document.querySelector("select");
+      select.value = ${JSON.stringify(choose)};
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }`);
+    await pause(200);
+  }
   for (let pressed = 0; pressed < tabs; pressed++) {
     for (const type of ["keyDown", "keyUp"]) {
       await call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     }
   }
   if (typed) {
+    // Not with Tab: in a short window that scrolls, and one more button appears.
+    await evaluate(`document.querySelector("textarea").focus()`);
     await call("Input.insertText", { text: typed });
     for (const type of ["keyDown", "keyUp"]) {
       await call("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -199,9 +226,15 @@ try {
     await shot(`app-${width}`, "/", width, height);
     await shot(`design-${width}`, "/design/Rook.html#v1", width, height);
   }
-  await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 1 });
-  // Past Chat, the conversation and Ask again.
-  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 4 });
+  await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 2 });
+  // Past New session, the list, Chat, the conversation and Ask again.
+  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 6 });
+  await shot("app-1000-new-session", "/", 1000, 700, { click: "New session" });
+  await shot("app-1000-relink", "/?missing", 1000, 700, { click: "Relink…" });
+  await shot("app-600-relink", "/?missing", 600, 700, { click: "Relink…" });
+  await shot("app-1000-relink-chosen", "/?missing", 1000, 700, { click: "Relink…", choose: "app" });
+  await shot("app-600-relink-chosen", "/?missing", 600, 700, { click: "Relink…", choose: "app" });
+  await shot("app-1000-relink-short", "/?missing", 1000, 500, { click: "Relink…" });
   for (const state of ["streaming", "permission", "missing"]) await shot(`app-1000-${state}`, `/?${state}`, 1000, 700);
   await shot("app-1000-long-ask", "/?ask", 1000, 500);
   await shot("app-1000-missing-long-ask", "/?missing-ask", 1000, 500);
@@ -209,7 +242,7 @@ try {
   await shot("app-1000-long-middle", "/?long", 1000, 700, { top: 900 });
   await shot("app-600", "/", 600, 700);
   // The stand-in knows no chat_send, so this fails.
-  await shot("app-1000-failed-send", "/", 1000, 700, { tabs: 4, typed: "Is this kept?" });
+  await shot("app-1000-failed-send", "/", 1000, 700, { typed: "Is this kept?" });
   await shot("app-1440-backend-down", "/?down", 1440, 900);
   console.log(`pictures are in ${out}`);
 } finally {

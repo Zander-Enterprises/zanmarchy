@@ -31,8 +31,8 @@ pub use error::StoreError;
 pub use file::{private_files, side_files};
 
 /// The folder a session works in. The path is kept exactly as it was given,
-/// even after the folder disappears; relinking is #68's.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// even after the folder disappears. Only `Store::relink` changes it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Folder {
     /// The owner's home folder, with broad access.
     Home(PathBuf),
@@ -327,6 +327,36 @@ impl Store {
         Ok(SessionId(self.conn.last_insert_rowid()))
     }
 
+    /// The newest session bound to `folder` that nothing was done with: it has no
+    /// title, messages or pinned model, and isn't one of `except`. Marks it as
+    /// just used, as if it had been created now.
+    pub fn take_unused(
+        &mut self,
+        folder: &Folder,
+        except: &[SessionId],
+    ) -> Result<Option<SessionId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM sessions
+             WHERE folder_kind = ?1 AND folder_path = ?2 AND title = '' AND pinned_model IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
+             ORDER BY id DESC",
+        )?;
+        let path = folder.path().as_os_str().as_bytes();
+        let ids = statement
+            .query_map(params![folder.kind(), path], |row| {
+                row.get(0).map(SessionId)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(id) = ids.into_iter().find(|id| !except.contains(id)) else {
+            return Ok(None);
+        };
+        self.conn.execute(
+            "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
+            params![id.0, now_ms()],
+        )?;
+        Ok(Some(id))
+    }
+
     /// One session, or none if it does not exist.
     pub fn session(&self, id: SessionId) -> Result<Option<Session>, StoreError> {
         let sql = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
@@ -344,6 +374,40 @@ impl Store {
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement.query_map([], Session::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every session as `sessions` has them, each with the start of the owner's
+    /// first message: at most `limit` characters, or none if there is none.
+    pub fn sessions_with_questions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(Session, Option<String>)>, StoreError> {
+        let sql = format!(
+            "SELECT {SESSION_COLUMNS},
+                 (SELECT substr(messages.content, 1, ?1) FROM messages
+                  WHERE messages.session_id = sessions.id AND messages.role = 'user'
+                  ORDER BY messages.id LIMIT 1) AS question
+             FROM sessions ORDER BY updated_ms DESC, id DESC"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement.query_map([limit], |row| {
+            Ok((Session::from_row(row)?, row.get("question")?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Binds a project session to the project folder `to`, if it is still bound
+    /// to `from`. Returns false and changes nothing if it isn't, if it is a Home
+    /// session, or if there is no such session. It never changes the kind, so no
+    /// relink can turn a project session into a Home session.
+    pub fn relink(&mut self, id: SessionId, from: &Path, to: &Path) -> Result<bool, StoreError> {
+        Folder::Project(to.to_path_buf()).check()?;
+        let changed = self.conn.execute(
+            "UPDATE sessions SET folder_path = ?3
+             WHERE id = ?1 AND folder_kind = 'project' AND folder_path = ?2",
+            params![id.0, from.as_os_str().as_bytes(), to.as_os_str().as_bytes()],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Deletes a session and all its messages. Returns false if there was

@@ -2,6 +2,7 @@
 // screen and a screen reader are told the same.
 import type { Conversation } from "./conversation.svelte";
 import type { Message, State } from "./protocol";
+import { visible } from "./text";
 
 /** How far an answer is. */
 const STATES: Record<State, string> = {
@@ -19,6 +20,15 @@ export const ASKED =
   "Another program added text here. Read all of it, scrolling if it is long, then press Send: Enter doesn't send it.";
 
 export const ended = (state: State) => `Rook's answer has ended. ${STATES[state]}`;
+
+/** After the owner went to another session, whose title is `title`. */
+export function opened(title: string, conversation: Conversation): string {
+  const { folder, running, card } = conversation;
+  const place = folder?.kind === "home" ? "Home, with broad access" : `project folder ${visible(folder?.path ?? "")}`;
+  const missing = folder?.problem ? ` It can't be used: ${visible(folder.problem)}.` : " The folder is missing.";
+  const doing = running ? ` ${card ? ASKING : ANSWERING}` : "";
+  return `Opened ${title}, in ${place}.${folder?.missing ? missing : ""}${doing}`;
+}
 
 /** The line under an answer; empty under one that is complete. */
 export function stateOf(answer: Message): string {
@@ -41,6 +51,7 @@ export function modelOf(answer: Message): string {
 function whyNot(conversation: Conversation): string {
   if (conversation.openProblem !== "") return "Nothing can be sent until the conversation opens.";
   if (conversation.card) return ASKING;
+  if (conversation.folder?.problem) return "Nothing can be sent while the folder can't be used.";
   if (conversation.folder?.missing) return "Nothing can be sent while the folder is missing.";
   if (conversation.running) return "Rook is answering. You can type now and send when it has ended.";
   if (conversation.asking) return "Sending…";

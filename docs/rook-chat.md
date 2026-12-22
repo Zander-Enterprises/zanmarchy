@@ -12,7 +12,8 @@ pinned model, or `qwen3.5:4b-q4_K_M` (#8).
 
 ## For the window
 
-Four commands. Each may take a while and none blocks the window.
+Four commands, and four more about [sessions and folders](#sessions-and-folders).
+Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
 |---|---|---|
@@ -54,7 +55,12 @@ type ChatEvent = { session: number; seq: number } & (
 interface ChatView {
   session: number;
   seq: number;
-  folder: { kind: "home" | "project"; path: string; missing: boolean };
+  folder: {
+    kind: "home" | "project";
+    path: string;
+    missing: boolean;       // not there, or no project folder any more: nothing can be sent
+    problem?: string;       // why a folder that is there can't be used
+  };
   messages: Message[];      // the oldest first
   card: Card | null;        // of the running answer
   refused: Refused[];       // of the running answer
@@ -107,6 +113,67 @@ from a model.** Show it as text, never as live HTML.
 - **Attribution.** `model` is only what the engine reports. OpenCode's adapter
   checks it before it passes on the first text, so a stopped or failed answer with
   text has one too.
+
+## Sessions and folders
+
+A session works in Home or in one project (#68). The code is in `chat/folders.rs`
+and `rook/app/src/lib/sidebar/`.
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `session_list` | none | a `SessionView[]`, the one used last first |
+| `project_list` | none | a `Projects` |
+| `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
+| `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
+
+```ts
+interface SessionView {
+  session: number;
+  title: string;            // the start of the first question; empty before there is one
+  folder: ChatView["folder"];
+  doing: "nothing" | "answering" | "asking"; // asking: it waits for a permission
+}
+interface Projects {
+  path: string;             // ~/Documents/Projects, written out
+  real: string;             // where that is really: another path if it is a link
+  names: string[];
+  left_out: number;         // entries that aren't offered
+}
+type FolderPick = { kind: "home" } | { kind: "project"; name: string };
+```
+
+- **What is offered:** real folders directly in `~/Documents/Projects` that can be
+  read. Links, also to another project, and names with characters nobody would see
+  are left out and counted. Hidden folders and files are left out silently. There is
+  no free choice of a folder. The choice is checked again when the session starts.
+- **`~/Documents/Projects` may itself be a link**, for example to another disk, but
+  not to Home or a folder above it.
+- **Home must be asked for by name.** A project that can't be used is an error, never
+  a Home session.
+- **A new session** is the newest one of that folder without messages and pinned
+  model, if there is one and it holds no unsent text. So unused ones don't pile up.
+- **The real folder must be exactly the bound one:** the real Projects folder and the
+  session's own name in it. A project that was replaced by a link can't be used, also
+  if the link leads to another project or to a hidden folder. The reason says where it
+  leads.
+- **Another real folder put at the same path is accepted.** Rook knows a project only
+  by its path and can't tell the two apart.
+- **A folder that is missing or can't be used** leaves the history readable and turns
+  sending off. Once it is back, the session works again.
+- **A Home session belongs to the home folder it began in.** If that is another one
+  now, the session can only be read.
+- **Relinking** changes the path of a project session whose folder can't be used, to
+  another folder from the same list. It is refused for a Home session, while the old
+  folder works, and while an answer is written. It moves no files. Rook can't tell
+  whether the new folder is the same project, so the owner sees both paths, and how
+  many other sessions use the new one.
+- **What the engine remembers after a relink:** nothing. Its conversation is dropped,
+  and the next question starts a new one in the new folder, with the earlier messages
+  from Rook's store. Those can still name files by their old paths.
+- **A title** is the start of the first question. No model makes it.
+
+Not covered: a folder in Projects onto which another one is mounted looks like a real
+folder. Sessions can't be searched or deleted yet.
 
 ## What is saved
 
@@ -191,22 +258,64 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
 - **Text only.** Paragraphs and fenced code blocks are shown as text. Markdown
   isn't drawn, and links and images stay as they were written. In code, tool names,
   paths and a card's input, invisible, direction and control characters are written
-  out, such as `\u{202e}`.
-- **The typed text** leaves the box only once `chat_send` has worked. A window that
-  reloads loses it: it is kept nowhere else.
-- **Text from `rook --ask`** isn't sent by Enter until you press Send or empty the
-  box. See [rook-instance.md](rook-instance.md).
+  out, such as `\u{202e}`. All but U+FE0F, which ordinary emoji are written with.
+- **The typed text** leaves the box only once `chat_send` has worked. It belongs to
+  its session (`drafts.svelte.ts`): in another session the box holds that one's text,
+  and the list says "Unsent text". A window that reloads loses it: it is kept nowhere
+  else.
+- **The list** has the sessions under their folders. Home is first, then the project
+  used last, and in each the session used last. Each folder that can be used has a
+  button that starts a session in it at once; "New session" offers all of them. A
+  closed folder opens when one of its sessions comes on the screen. Which ones are
+  closed is forgotten with the window.
+- **Going to another session** stops nothing. The list shows where an answer is
+  written or waits, and Stop is for the session on the screen. A message that fails
+  after the switch is reported as one of another session. Until the other one is
+  open, what is typed belongs to the one still on the screen.
+- **For one second after a switch nothing is sent**, if the box then holds text or
+  the owner was just typing: that press was meant for what was there before. If they
+  type on, the second begins anew with every key.
+- **Stop** looks again after two seconds if the end of the answer hasn't come, and
+  can then be pressed again.
+- **Text from `rook --ask`** goes into the box of the session on the screen and stays
+  with it. It isn't sent by Enter until you press Send or empty the box. See [rook-instance.md](rook-instance.md).
 - **Following.** The view stays at the end of a growing answer until the reader
   scrolls up. It draws 100 messages at first, and more on request.
-- **What the view of a session lacks:** a title, so the breadcrumb says
-  "Conversation"; why an answer waits; and that a folder went missing or came back,
-  which shows only when a message is sent or the session is opened again.
+- **The folders are looked at again** when the window gets the focus, when an answer
+  begins, waits or ends, and when a session is opened. Nothing watches them in
+  between.
+- **What the view of a session lacks:** why an answer waits.
 
 The tests use Tauri's `mockIPC` and a browser stand-in that lays nothing out. The
 layout was looked at in the pictures of `rook/shots.mjs`, from Chromium with made-up
 conversations, from 1440x900 down to 1000x500 and 600x700. In a window too short for
 a notice and a long text at once, the part with the text box scrolls, and the status
 line with the folder stays in view.
+
+For sessions and folders (#68), each of these was taken out on purpose to see a test
+fail: the check for exactly the bound folder and for today's home, what keeps a used
+session or one with unsent text from being taken again, the pause after a switch, the
+session a text or a failed message belongs to, the new list when a folder is missing,
+the focus after a failed relink, the second look after Stop, the writing out of
+invisible characters, the groups and their order, the opening of a closed one, and the
+folder of a group's button. The pictures show the groups, a missing folder and the
+relink, also in a narrow window.
+**Not tested for #68:**
+
+- a real window: focus after a session starts or a relink fails, the folder choice as
+  WebKit draws it, the arrow keys in the list, and how a long list scrolls;
+- a screen reader with the groups, the descriptions tied to the buttons and the
+  announcement after a switch;
+- a real engine: that it works in the new folder after a relink, and what a model
+  makes of earlier messages that name old paths;
+- a folder that vanishes while an answer is written, seen in the window;
+- a folder on a disk that is unplugged, hangs or is slow, and one mounted over a
+  project;
+- a Projects folder with thousands of entries, and a list with thousands of sessions;
+- a folder that can't be read, if the tests run as root, who can read all of them;
+- a home folder that really moved, instead of a made-up one;
+- whether one second is the right pause for a real owner;
+- a store with sessions from before #68 on a real PC.
 
 **Not tested:** a real window, with real scrolling, growing of the box and focus in
 WebKit; Enter and Space on the real buttons; a real input method; a screen reader; a

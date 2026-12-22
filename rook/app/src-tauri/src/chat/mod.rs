@@ -8,6 +8,7 @@
 //! no listener is ever called with it held.
 
 pub mod app;
+pub mod folders;
 mod prompt;
 #[cfg(test)]
 mod tests;
@@ -27,7 +28,7 @@ use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, EngineError, Step, Stopper};
 use crate::policy::{Mode, Policy, Refusal};
 use crate::store::{Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError};
-use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, FolderView, Message, State, What};
+use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
 use view::{Private, Refused};
 
 /// The longest answer. A longer one is ended there.
@@ -302,7 +303,7 @@ impl Inner {
         Ok(ChatView {
             session: id.0,
             seq,
-            folder: FolderView::of(&session.folder),
+            folder: self.folder_view(&session.folder),
             messages,
             card,
             refused,
@@ -401,11 +402,7 @@ impl Inner {
         let real = Policy::new(&self.desk.var)
             .and_then(|policy| policy.session_folder(path))
             .map_err(|why| ChatError::new(ErrorKind::Refused, why.to_string()))?;
-        let home = self.home()?.path().canonicalize();
-        if matches!(folder, Folder::Project(_)) && home.is_ok_and(|home| home == real) {
-            let message = "this project's folder leads to your home folder, so it is not used";
-            return Err(ChatError::new(ErrorKind::Refused, message));
-        }
+        self.check_place(folder, &real)?;
         Ok(real)
     }
 
@@ -421,9 +418,9 @@ impl Inner {
         self.lock().writing(id, answer)?;
         let why = match folder.canonicalize() {
             Ok(now) if now == real_folder && now.is_dir() => return Ok(()),
-            Ok(_) => "this conversation's folder leads somewhere else now, so nothing was sent; \
-                      retry to go on there"
-                .into(),
+            Ok(_) => {
+                "this conversation's folder leads somewhere else now, so nothing was sent".into()
+            }
             Err(_) => missing(folder),
         };
         Err(EngineError::Refused(Refusal::new(why)))

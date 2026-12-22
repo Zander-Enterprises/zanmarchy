@@ -13,15 +13,30 @@
     disabled?: boolean;
     /** Names a button whose content has no words. */
     label?: string;
+    /** The ID of what to read before pressing it. */
+    describedBy?: string;
     square?: boolean;
     children: Snippet;
   }
 
-  let { onclick, form = "secondary", disabled = false, label, square = false, children }: Props = $props();
+  let {
+    onclick,
+    form = "secondary",
+    disabled = false,
+    label,
+    describedBy,
+    square = false,
+    children,
+  }: Props = $props();
 </script>
 
-<button type="button" class={[form, { square }]} {disabled} aria-label={label} {onclick}
-  >{@render children()}</button
+<button
+  type="button"
+  class={[form, { square }]}
+  {disabled}
+  aria-label={label}
+  aria-describedby={describedBy}
+  {onclick}>{@render children()}</button
 >
 
 <style>

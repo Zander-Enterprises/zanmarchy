@@ -2,6 +2,7 @@
 //! folder and never reads the real HOME or XDG variables.
 
 use super::*;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -218,6 +219,87 @@ fn a_missing_folder_keeps_its_binding() {
     assert!(!gone.path().exists());
     drop(store);
     assert_eq!(scratch.open().session(id).unwrap().unwrap().folder, gone);
+}
+
+#[test]
+fn each_listed_session_has_the_start_of_its_first_question() {
+    let scratch = Scratch::new("questions");
+    let mut store = scratch.open();
+    let asked = store.create_session(&project("a"), "").unwrap();
+    let new = store.create_session(&project("b"), "").unwrap();
+    store.begin_answer(asked, Some("grüße an alle")).unwrap();
+    store.begin_answer(asked, Some("the second")).unwrap();
+    let listed: HashMap<_, _> = store
+        .sessions_with_questions(5)
+        .unwrap()
+        .into_iter()
+        .map(|(session, question)| (session.id, question))
+        .collect();
+    // Characters are counted, not bytes.
+    assert_eq!(listed[&asked].as_deref(), Some("grüße"));
+    assert_eq!(listed[&new], None);
+}
+
+#[test]
+fn only_a_session_nothing_was_done_with_is_taken_again() {
+    let scratch = Scratch::new("unused");
+    let mut store = scratch.open();
+    let folder = project("app");
+    let first = store.create_session(&folder, "").unwrap();
+    let second = store.create_session(&folder, "").unwrap();
+    // None of these: a title, a message, a model, another folder or kind.
+    store.create_session(&folder, "named").unwrap();
+    let asked = store.create_session(&folder, "").unwrap();
+    store.add_message(asked, Role::User, "q", None).unwrap();
+    let pinned = store.create_session(&folder, "").unwrap();
+    store.pin_model(pinned, Some("m")).unwrap();
+    store.create_session(&project("other"), "").unwrap();
+    let home = Folder::Home(folder.path().to_path_buf());
+    store.create_session(&home, "").unwrap();
+
+    let aged = store.conn.execute("UPDATE sessions SET updated_ms = 1", []);
+    aged.unwrap();
+    assert_eq!(store.take_unused(&folder, &[]).unwrap(), Some(second));
+    // It counts as just used.
+    assert_eq!(store.sessions().unwrap()[0].id, second);
+    assert_eq!(store.take_unused(&folder, &[second]).unwrap(), Some(first));
+    assert_eq!(store.take_unused(&folder, &[first, second]).unwrap(), None);
+    assert_eq!(store.take_unused(&project("none"), &[]).unwrap(), None);
+}
+
+#[test]
+fn a_relink_changes_only_the_path_of_a_project_session() {
+    let scratch = Scratch::new("relink");
+    let mut store = scratch.open();
+    let home = Folder::Home(PathBuf::from("/home/user"));
+    let (old, new) = (project("old"), project("new"));
+    let moved = store.create_session(&old, "t").unwrap();
+    let neighbour = store.create_session(&old, "").unwrap();
+    let at_home = store.create_session(&home, "").unwrap();
+    store.add_message(moved, Role::User, "kept", None).unwrap();
+    let before = store.session(moved).unwrap().unwrap();
+
+    // Not what it is bound to, a Home session, and none at all.
+    assert!(!store.relink(moved, new.path(), new.path()).unwrap());
+    assert!(!store.relink(at_home, home.path(), new.path()).unwrap());
+    assert!(!store.relink(SessionId(99), old.path(), new.path()).unwrap());
+    assert!(matches!(
+        store.relink(moved, old.path(), Path::new("/a/../b")),
+        Err(StoreError::BadFolder(_))
+    ));
+    assert_eq!(store.session(moved).unwrap().unwrap(), before);
+
+    assert!(store.relink(moved, old.path(), new.path()).unwrap());
+    drop(store);
+    let store = scratch.open();
+    let after = Session {
+        folder: new,
+        ..before
+    };
+    assert_eq!(store.session(moved).unwrap().unwrap(), after);
+    assert_eq!(store.messages(moved).unwrap()[0].content, "kept");
+    assert_eq!(store.session(neighbour).unwrap().unwrap().folder, old);
+    assert_eq!(store.session(at_home).unwrap().unwrap().folder, home);
 }
 
 #[test]

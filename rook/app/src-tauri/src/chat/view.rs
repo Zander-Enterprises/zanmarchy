@@ -179,19 +179,25 @@ pub struct FolderView {
     /// "home" or "project".
     pub kind: &'static str,
     pub path: String,
-    /// The folder isn't there, so nothing can be sent.
+    /// The folder isn't there, or is no project folder any more, so nothing can
+    /// be sent.
     pub missing: bool,
+    /// Why a folder that is there can't be used. Left out for any other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 impl FolderView {
-    pub(super) fn of(folder: &Folder) -> FolderView {
+    /// `problem` is why a folder that is there can't be used.
+    pub(super) fn of(folder: &Folder, problem: Option<String>) -> FolderView {
         FolderView {
             kind: match folder {
                 Folder::Home(_) => "home",
                 Folder::Project(_) => "project",
             },
             path: folder.path().display().to_string(),
-            missing: !folder.path().is_dir(),
+            missing: problem.is_some() || !folder.path().is_dir(),
+            problem,
         }
     }
 }

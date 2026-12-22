@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
+use super::folders::{FolderPick, Projects, SessionView};
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
 use crate::engines::chosen;
@@ -101,6 +102,39 @@ pub async fn chat_stop(
     off_main(chats, move |chats| Ok(chats.stop(session, answer))).await
 }
 
+/// `Chats::sessions`.
+#[tauri::command]
+pub async fn session_list(chats: State<'_, Arc<Chats>>) -> Result<Vec<SessionView>, ChatError> {
+    off_main(chats, Chats::sessions).await
+}
+
+/// `Chats::projects`.
+#[tauri::command]
+pub async fn project_list(chats: State<'_, Arc<Chats>>) -> Result<Projects, ChatError> {
+    off_main(chats, Chats::projects).await
+}
+
+/// `Chats::create`.
+#[tauri::command]
+pub async fn session_new(
+    chats: State<'_, Arc<Chats>>,
+    folder: FolderPick,
+    drafts: Vec<i64>,
+) -> Result<i64, ChatError> {
+    off_main(chats, move |chats| chats.create(&folder, &drafts)).await
+}
+
+/// `Chats::relink`.
+#[tauri::command]
+pub async fn session_relink(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    from: String,
+    name: String,
+) -> Result<(), ChatError> {
+    off_main(chats, move |chats| chats.relink(session, &from, &name)).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -149,6 +183,53 @@ mod tests {
         // The session used last.
         let last = call(&window, "chat_open", json!({})).unwrap();
         assert_eq!(last["session"], id);
+    }
+
+    /// The commands for sessions and their folders, with the window's names for
+    /// everything, as docs/rook-chat.md has them.
+    #[test]
+    fn the_window_can_list_start_and_relink_sessions() {
+        let room = Room::new("sessioncommands");
+        let gone = room.home().join("Documents/Projects/gone");
+        let moved = room.session_in(gone.clone());
+        let desk = room.desk();
+        let app = mock_builder()
+            .plugin(plugin_with(move |_| desk))
+            .invoke_handler(tauri::generate_handler![
+                crate::chat::app::session_list,
+                crate::chat::app::project_list,
+                crate::chat::app::session_new,
+                crate::chat::app::session_relink,
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        let projects = room.home().join("Documents/Projects");
+        assert_eq!(
+            call(&window, "project_list", json!({})),
+            Ok(json!({ "path": projects, "real": projects, "names": ["app"], "left_out": 0 }))
+        );
+        let relink = json!({ "session": moved, "from": gone, "name": "app" });
+        assert_eq!(call(&window, "session_relink", relink), Ok(Value::Null));
+        // A new one is listed first, also in the same millisecond.
+        let home = json!({ "folder": { "kind": "home" }, "drafts": [moved] });
+        let new = call(&window, "session_new", home).unwrap();
+        let view = |id: &Value, kind: &str, path: std::path::PathBuf| {
+            json!({
+                "session": id, "title": "", "doing": "nothing",
+                "folder": { "kind": kind, "path": path, "missing": false },
+            })
+        };
+        assert_eq!(
+            call(&window, "session_list", json!({})),
+            Ok(json!([
+                view(&new, "home", room.home()),
+                view(&json!(moved), "project", projects.join("app")),
+            ]))
+        );
+        // Without a folder there is no session, least of all in Home.
+        let error = call(&window, "session_new", json!({ "drafts": [] })).unwrap_err();
+        assert!(error.to_string().contains("invalid args"), "{error}");
     }
 
     /// Runs an app until its window closes in the middle of an answer.

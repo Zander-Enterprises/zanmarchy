@@ -3,6 +3,7 @@
 // while a section is open. How it catches up is in docs/rook-chat.md.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { SvelteMap } from "svelte/reactivity";
 import {
   CHAT_EVENT,
   type Card,
@@ -13,16 +14,31 @@ import {
   type Message,
   reasonOf,
   type Refused,
+  type SessionView,
 } from "./protocol";
 import { ANSWERING, ASKING, ended } from "./words";
 
 /** Something the owner asked for that didn't happen. */
 export interface Problem {
-  what: string;
+  /** The session it was asked for in. */
+  session: number;
+  /** What to say while that one is on the screen. */
+  here: string;
+  /** What to say while another one is. */
+  elsewhere: string;
   why: string;
 }
 
+/** How long the end of a stopped answer may take to come, in milliseconds. */
+const STOP_PATIENCE = 2000;
+
 export class Conversation {
+  /**
+   * The sessions with a send or a retry whose answer isn't on the screen yet, and
+   * that answer once the backend has replied.
+   */
+  #asked = new SvelteMap<number, number | null>();
+
   /** Null until a view has come. */
   session = $state<number | null>(null);
   /** The last event that is in what is shown. */
@@ -39,8 +55,12 @@ export class Conversation {
   /** Why the conversation could not be opened; empty if it could. */
   openProblem = $state("");
   problem = $state<Problem | null>(null);
+  /** The problem in words that fit what is on the screen. */
+  problemTitle = $derived(
+    this.problem?.session === this.session ? this.problem?.here : this.problem?.elsewhere,
+  );
   /** From a send or a retry until its answer is on the screen. */
-  asking = $state(false);
+  asking = $derived(this.session !== null && this.#asked.has(this.session));
   /** Counts the sends and retries, so the view can go to the newest message. */
   asks = $state(0);
   /** What a screen reader is told, in place of the streaming text. */
@@ -70,14 +90,34 @@ export class Conversation {
   #turn = 0;
   /** What arrived while a view was on its way. */
   #kept: ChatEvent[] = [];
-  /** The answer a send or retry began, until it is on the screen. */
-  #begun: number | null = null;
+  /** The session that was asked for last; null for the one used last. */
+  #wanted = $state<number | null>(null);
+  /**
+   * The session the text box belongs to: the one on the screen, or the one that
+   * didn't open. Null while it isn't known which one that will be.
+   */
+  place = $derived(this.session ?? this.#wanted);
   /** The answer a stop was sent for. */
   #stopping: number | null = null;
+  /** Looks whether a stopped answer has ended here too. */
+  #lookAgain: ReturnType<typeof setTimeout> | undefined;
+  /** Called when a message found its folder missing. */
+  #onmissing: () => void;
 
-  /** Loads a session: by default this one, or the one used last. */
-  async open(session: number | null = this.session): Promise<void> {
+  constructor(onmissing: () => void = () => {}) {
+    this.#onmissing = onmissing;
+  }
+
+  /**
+   * Loads a session: by default the one that was asked for last, or the one used
+   * last. Another session stays on the screen until the view has come.
+   */
+  async open(session: number | null = this.#wanted): Promise<void> {
     const turn = ++this.#turn;
+    // A problem counts as seen once the owner leaves its session, which is now. It
+    // isn't cleared when the other view has come: one that arises in between is new.
+    if (session !== this.session) this.#forget(this.session);
+    this.#wanted = session;
     this.opening = true;
     this.openProblem = "";
     // The view that comes now holds everything that arrived before this.
@@ -90,14 +130,24 @@ export class Conversation {
     } catch (error) {
       if (turn !== this.#turn) return;
       this.#kept = [];
+      // The session before isn't kept up to date any more, and it must not look
+      // like the one that didn't open.
+      if (session !== this.session) this.#clear();
       this.openProblem = reasonOf(error);
       this.opening = false;
     }
   }
 
+  /** Takes over from a newer list how the open session's folder is. */
+  see(list: readonly SessionView[]): void {
+    const own = list.find((entry) => entry.session === this.session);
+    if (own && !this.opening) this.folder = own.folder;
+  }
+
   /** Stops listening, when the window's app goes away. */
   close(): void {
     this.#turn++;
+    clearTimeout(this.#lookAgain);
     const report = (error: unknown) => console.error("the chat can't stop listening:", error);
     this.#listening?.then((stop) => stop()).catch(report);
     this.#listening = undefined;
@@ -105,28 +155,65 @@ export class Conversation {
 
   /** Sends a message. True once the backend has it. */
   send(text: string): Promise<boolean> {
-    return this.#ask("chat_send", { text }, "Your message was not sent. It is still in the box.");
+    return this.#ask(
+      "chat_send",
+      { text },
+      "Your message was not sent. It is still in the box.",
+      "A message in another session was not sent. It is still in the box there.",
+    );
   }
 
   /** Asks the last question again. True once the backend has begun. */
   retry(): Promise<boolean> {
-    return this.#ask("chat_retry", {}, "The question was not asked again.");
+    return this.#ask(
+      "chat_retry",
+      {},
+      "The question was not asked again.",
+      "The question in another session was not asked again.",
+    );
   }
 
   /** Ends the running answer. A second call for the same one does nothing. */
   async stop(): Promise<void> {
+    const { session } = this;
     const answer = this.running?.id;
-    if (answer === undefined || this.#stopping === answer) return;
+    if (session === null || answer === undefined || this.#stopping === answer) return;
     this.#stopping = answer;
-    this.problem = null;
+    this.#forget(session);
     try {
-      const hasStopped = await invoke<boolean>("chat_stop", { session: this.session, answer });
-      // It had ended before, but its end never came here: look again.
-      if (!hasStopped && this.running?.id === answer) await this.open();
+      const hasStopped = await invoke<boolean>("chat_stop", { session, answer });
+      // Its end is on the way, or never came here. Then look again, after which
+      // Stop can be pressed again too.
+      const look = async () => {
+        if (this.#stopping === answer) this.#stopping = null;
+        if (this.running?.id === answer && this.#wanted === session) await this.open();
+      };
+      if (!hasStopped) return await look();
+      clearTimeout(this.#lookAgain);
+      this.#lookAgain = setTimeout(() => void look(), STOP_PATIENCE);
     } catch (error) {
-      this.#stopping = null;
-      this.problem = { what: "The answer was not stopped.", why: reasonOf(error) };
+      if (this.#stopping === answer) this.#stopping = null;
+      this.problem = {
+        session,
+        here: "The answer was not stopped.",
+        elsewhere: "The answer in another session was not stopped.",
+        why: reasonOf(error),
+      };
     }
+  }
+
+  /** Takes away the problem if it is one of `session`. */
+  #forget(session: number | null): void {
+    if (this.problem?.session === session) this.problem = null;
+  }
+
+  /** Shows no session. */
+  #clear(): void {
+    this.session = null;
+    this.seq = 0;
+    this.folder = null;
+    this.messages = [];
+    this.card = null;
   }
 
   #listen(): Promise<UnlistenFn> {
@@ -141,38 +228,52 @@ export class Conversation {
     return this.#listening;
   }
 
-  async #ask(command: string, args: { text?: string }, failed: string): Promise<boolean> {
+  /** `here` and `elsewhere` say what didn't happen, if it fails. */
+  async #ask(command: string, args: { text?: string }, here: string, elsewhere: string): Promise<boolean> {
+    const { session } = this;
     // Set before anything is awaited: a second click or Enter stops here.
-    if (!this.isReady) return false;
-    this.asking = true;
-    this.problem = null;
+    if (session === null || !this.isReady) return false;
+    this.#asked.set(session, null);
+    this.#forget(session);
     this.asks++;
     try {
-      this.#begun = await invoke<number>(command, { session: this.session, ...args });
+      const answer = await invoke<number>(command, { session, ...args });
+      this.#asked.set(session, answer);
     } catch (error) {
-      this.asking = false;
-      // The folder's own notice says it, and stays until the folder is back.
-      if (kindOf(error) === "folder_missing" && this.folder) this.folder.missing = true;
-      else this.problem = { what: failed, why: reasonOf(error) };
+      this.#asked.delete(session);
+      const kind = kindOf(error);
+      // On the screen, and not being left.
+      const isHere = () => this.session === session && this.#wanted === session;
+      // The folder may lead somewhere else now, which its own notice says then.
+      if (kind === "refused" && isHere()) await this.open();
+      if (kind === "folder_missing") {
+        if (isHere() && this.folder) this.folder.missing = true;
+        this.#onmissing();
+      }
+      // That notice stays until the folder is back or the session is relinked.
+      if (!isHere() || !this.folder?.missing) this.problem = { session, here, elsewhere, why: reasonOf(error) };
       return false;
     }
+    // Another session is on the screen: a view of this one will have the answer.
+    if (this.session !== session) this.#asked.delete(session);
     this.#settle();
     return true;
   }
 
   /** The reply to a send and the event about it come in either order. */
   #settle(): void {
-    if (this.#begun === null || !this.messages.some((message) => message.id === this.#begun)) return;
-    this.#begun = null;
-    this.asking = false;
+    if (this.session === null) return;
+    const begun = this.#asked.get(this.session);
+    if (this.messages.some((message) => message.id === begun)) this.#asked.delete(this.session);
   }
 
   #show(view: ChatView): void {
     const before = this.running?.id;
     if (view.session !== this.session) {
-      this.refused = {};
-      this.problem = null;
+      // The events about these answers come while another session is shown.
+      for (const [session, answer] of this.#asked) if (answer !== null) this.#asked.delete(session);
     }
+    this.#wanted = view.session;
     this.session = view.session;
     this.seq = view.seq;
     this.folder = view.folder;

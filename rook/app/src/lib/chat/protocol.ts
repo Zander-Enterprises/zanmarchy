@@ -48,8 +48,34 @@ export type ChatEvent = { session: number; seq: number } & (
 export interface Folder {
   kind: "home" | "project";
   path: string;
+  /** It isn't there, or is no project folder any more: nothing can be sent. */
   missing: boolean;
+  /** Why a folder that is there can't be used. */
+  problem?: string;
 }
+
+/** One session in the list. */
+export interface SessionView {
+  session: number;
+  /** The start of its first question; empty before there is one. Any text. */
+  title: string;
+  folder: Folder;
+  doing: "nothing" | "answering" | "asking";
+}
+
+/** The folders a session can be bound to, besides Home. */
+export interface Projects {
+  /** The folder they are in, as a session's path begins. */
+  path: string;
+  /** Where that folder really is: another path if it is a link. */
+  real: string;
+  names: string[];
+  /** How many links and unusable folders are there besides. */
+  left_out: number;
+}
+
+/** What `session_new` takes. */
+export type FolderPick ={ kind: "home" } | { kind: "project"; name: string };
 
 export interface ChatView {
   session: number;

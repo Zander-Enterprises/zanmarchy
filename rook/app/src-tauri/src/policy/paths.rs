@@ -23,14 +23,26 @@ const LINK_LIMIT: usize = 40;
 const SMALL: u64 = 1 << 20;
 
 /// Characters that change how a path looks on a card without being seen:
-/// direction marks, zero-width ones and the soft hyphen.
-const INVISIBLE: [(char, char); 6] = [
+/// direction marks, zero-width ones, joiners and the soft hyphen, the Hangul
+/// fillers, the format marks of Mongolian, shorthand and music, and the tags and
+/// variation selectors, which can carry a whole hidden text. One selector is left
+/// out, U+FE0F: ordinary emoji are written with it.
+const INVISIBLE: [(char, char); 15] = [
     ('\u{ad}', '\u{ad}'),
+    ('\u{34f}', '\u{34f}'),
     ('\u{61c}', '\u{61c}'),
+    ('\u{115f}', '\u{1160}'),
+    ('\u{180b}', '\u{180f}'),
     ('\u{200b}', '\u{200f}'),
     ('\u{2028}', '\u{202e}'),
     ('\u{2060}', '\u{206f}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{fe00}', '\u{fe0e}'),
     ('\u{feff}', '\u{feff}'),
+    ('\u{ffa0}', '\u{ffa0}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0000}', '\u{e0fff}'),
 ];
 
 /// A file's identity, the same under every name it has.

@@ -38,6 +38,10 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::chat_send,
             chat::app::chat_retry,
             chat::app::chat_stop,
+            chat::app::session_list,
+            chat::app::project_list,
+            chat::app::session_new,
+            chat::app::session_relink,
             //
         ])
 }
@@ -115,7 +119,15 @@ mod tests {
             .build(mock_context(noop_assets()))
             .unwrap();
         let window = main_window(&app);
-        for command in ["chat_open", "chat_send", "chat_retry"] {
+        // Not session_list and project_list: they take none, and would read the
+        // owner's own.
+        for command in [
+            "chat_open",
+            "chat_send",
+            "chat_retry",
+            "session_new",
+            "session_relink",
+        ] {
             let error = call(&window, command, json!({ "session": "x" })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");
         }

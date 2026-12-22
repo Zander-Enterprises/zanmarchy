@@ -1,0 +1,129 @@
+// The list of sessions, as the backend has it. It is read again when an answer
+// begins, waits or ends in any session, so it also shows what goes on in one that
+// isn't on the screen.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import {
+  CHAT_EVENT,
+  type ChatEvent,
+  type FolderPick,
+  type Projects,
+  reasonOf,
+  type SessionView,
+} from "../chat/protocol";
+import { visible } from "../chat/text";
+import { folderName } from "../shell/location";
+
+const report = (error: unknown) => console.error("the list of sessions can't follow the chat:", error);
+
+export class Sessions {
+  /** The one used last first. */
+  list = $state.raw<readonly SessionView[]>([]);
+  /** Why the list could not be read; empty if it could. */
+  problem = $state("");
+
+  /** Goes up with each `refresh`, so a late reply to an older one is dropped. */
+  #turn = 0;
+  #onlist: (list: readonly SessionView[]) => void;
+  #drafts: () => number[];
+
+  /** `onlist` gets every new list. `drafts` gives the sessions with unsent text. */
+  constructor(onlist: (list: readonly SessionView[]) => void, drafts: () => number[]) {
+    this.#onlist = onlist;
+    this.#drafts = drafts;
+  }
+
+  /** Reads the list again. */
+  async refresh(): Promise<void> {
+    const turn = ++this.#turn;
+    try {
+      const list = [...(await invoke<SessionView[]>("session_list"))];
+      if (turn !== this.#turn) return;
+      this.list = list;
+      this.problem = "";
+      this.#onlist(list);
+    } catch (error) {
+      if (turn === this.#turn) this.problem = reasonOf(error);
+    }
+  }
+
+  /** Follows the chat's events. Returns a function that ends it. */
+  follow(): () => void {
+    const listening = listen<ChatEvent>(CHAT_EVENT, ({ payload }) => {
+      if (payload.type !== "text" && payload.type !== "refused") void this.refresh();
+    });
+    listening.catch(report);
+    return () => {
+      this.#turn++;
+      listening.then((stop) => stop()).catch(report);
+    };
+  }
+
+  find(session: number | null): SessionView | undefined {
+    return this.list.find((entry) => entry.session === session);
+  }
+
+  /** The folders a session can be bound to, besides Home. */
+  projects(): Promise<Projects> {
+    return invoke<Projects>("project_list");
+  }
+
+  /**
+   * Starts a session in exactly this folder and returns its ID. It can be one that
+   * nothing was done with yet, so the backend is told which ones hold unsent text.
+   */
+  start(folder: FolderPick): Promise<number> {
+    return invoke<number>("session_new", { folder, drafts: this.#drafts() });
+  }
+
+  /** Binds a session whose folder has gone from there to the project `name`. */
+  relink(session: number, from: string, name: string): Promise<void> {
+    return invoke<void>("session_relink", { session, from, name });
+  }
+}
+
+/** A session's name. It is what the owner typed or pasted, so only ever text. */
+export const titleOf = (entry: SessionView): string => (entry.title === "" ? "New session" : visible(entry.title));
+
+/** The sessions of one folder. */
+export interface Group {
+  /** The project's path, or "home". */
+  key: string;
+  name: string;
+  /** What starts a session there. */
+  pick: FolderPick;
+  /** Whether no session can start there now. */
+  missing: boolean;
+  entries: SessionView[];
+}
+
+/** The sessions by folder: Home, then the projects. Otherwise the list's order: last use. */
+export function groupsOf(list: readonly SessionView[]): Group[] {
+  const groups = new Map<string, Group>();
+  for (const entry of list) {
+    const { kind, path, missing } = entry.folder;
+    const key = kind === "home" ? kind : path;
+    let group = groups.get(key);
+    if (!group) {
+      const pick: FolderPick = kind === "home" ? { kind } : { kind, name: path.slice(path.lastIndexOf("/") + 1) };
+      const name = kind === "home" ? "Home" : folderName(path);
+      // A new Home session is in today's home folder, also if an old one's is gone.
+      group = { key, name, pick, missing: kind === "project" && missing, entries: [] };
+      groups.set(key, group);
+    }
+    group.entries.push(entry);
+  }
+  const all = [...groups.values()];
+  const isHome = (group: Group) => group.pick.kind === "home";
+  return [...all.filter(isHome), ...all.filter((group) => !isHome(group))];
+}
+
+/** What else to know about a session; empty if nothing. */
+export function noteOf(entry: SessionView, hasDraft: boolean): string {
+  const notes: string[] = [];
+  if (entry.folder.missing) notes.push(entry.folder.problem ? "Folder can't be used" : "Folder missing");
+  if (entry.doing === "answering") notes.push("Answering");
+  if (entry.doing === "asking") notes.push("Waits for permission");
+  if (hasDraft) notes.push("Unsent text");
+  return notes.join(" · ");
+}

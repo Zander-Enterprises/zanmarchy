@@ -59,13 +59,18 @@ test("the characters Rook's rules call invisible, and control characters, are wr
     parseInt(to, 16),
   ]);
   expect(pairs.length).toBeGreaterThan(0);
-  // Every character of the basic plane, so neither list can have more.
-  for (let at = 0; at < 0x10000; at++) {
+  // A tag, which could spell out a hidden text.
+  expect(visible("a\u{e0041}b")).toBe("a\\u{e0041}b");
+  // Ordinary Hangul, also in single letters, Mongolian, and an emoji.
+  for (const word of ["한글", "\u1112\u1161\u11ab", "ᠮᠣᠩᠭᠣᠯ", "\u2764\ufe0f"]) expect(visible(word)).toBe(word);
+  // Every character of every plane, so neither list can have more.
+  for (let at = 0; at < 0x110000; at++) {
     const isControl = at < 0x20 || (at >= 0x7f && at < 0xa0);
     const isLayout = at === 0x09 || at === 0x0a;
     const isHidden = (isControl && !isLayout) || pairs.some(([from = 0, to = 0]) => from <= at && at <= to);
-    const shown = isHidden ? `a\\u{${at.toString(16)}}b` : `a${String.fromCharCode(at)}b`;
-    if (visible(`a${String.fromCharCode(at)}b`) !== shown) throw new Error(`U+${at.toString(16)} differs`);
+    const plain = `a${String.fromCodePoint(at)}b`;
+    const shown = isHidden ? `a\\u{${at.toString(16)}}b` : plain;
+    if (visible(plain) !== shown) throw new Error(`U+${at.toString(16)} differs`);
   }
 });
 

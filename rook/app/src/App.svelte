@@ -1,84 +1,131 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { onMount } from "svelte";
-  import { addToDraft, receiveAsks } from "./ask";
+  import { onMount, untrack } from "svelte";
+  import { receiveAsks } from "./ask";
   import ChatView from "./lib/chat/ChatView.svelte";
   import { Conversation } from "./lib/chat/conversation.svelte";
+  import { Drafts } from "./lib/chat/drafts.svelte";
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
-  import { withoutSent } from "./lib/chat/text";
-  import { ASKED, hintFor } from "./lib/chat/words";
+  import { ASKED, hintFor, opened } from "./lib/chat/words";
   import type { Location } from "./lib/shell/location";
   import Shell from "./lib/shell/Shell.svelte";
+  import NewSession from "./lib/sidebar/NewSession.svelte";
+  import SessionList from "./lib/sidebar/SessionList.svelte";
+  import { Sessions, titleOf } from "./lib/sidebar/sessions.svelte";
 
   const version = invoke<string>("app_version");
-  const conversation = new Conversation();
-  let draft = $state("");
+  const conversation = new Conversation(() => void all.refresh());
+  const drafts = new Drafts(() => conversation.place);
+  const all: Sessions = new Sessions(
+    (list) => conversation.see(list),
+    () => drafts.sessions(),
+  );
   let location = $state<Location>({ kind: "session" });
   let shell = $state<ReturnType<typeof Shell>>();
 
-  const toTextBox = () => shell?.focusComposer();
+  const entry = $derived(all.find(conversation.session));
+  const title = $derived.by(() => {
+    if (entry && entry.title !== "") return titleOf(entry);
+    return conversation.messages.length > 0 ? "Conversation" : "New session";
+  });
 
-  /**
-   * Text from `rook --ask` came into the box, and the owner has not pressed Send
-   * or emptied the box since. Any program can put text there, also right before
-   * an Enter, so until then Enter doesn't send.
-   */
-  let hasAsked = $state(false);
-  let askedAt = 0;
-  /** How long Send does nothing after such text, in milliseconds: a press that was already on its way would send it unread. */
-  const PAUSE = 1000;
+  const toTextBox = () => shell?.focusComposer();
 
   onMount(() =>
     receiveAsks((texts) => {
-      draft = addToDraft(draft, texts);
-      hasAsked = true;
-      askedAt = performance.now();
+      drafts.add(texts);
       conversation.news = ASKED;
     }),
   );
-  $effect(() => {
-    if (draft === "") hasAsked = false;
-  });
 
   onMount(() => {
     void conversation.open();
     return () => conversation.close();
   });
 
+  onMount(() => all.follow());
+  $effect.pre(() => {
+    void conversation.place;
+    untrack(() => drafts.arrive());
+  });
+  // Also for the session that the first start makes, which no event tells of.
+  $effect.pre(() => {
+    void conversation.session;
+    untrack(() => void all.refresh());
+  });
+
   function pressEnter() {
-    if (!hasAsked) void send();
+    if (!drafts.hasAsked) void send();
   }
 
   /** Only the owner's Enter or Send comes here. The box keeps what isn't sent. */
   async function send() {
-    const text = draft;
-    if (text.trim() === "" || !conversation.isReady) return;
-    if (hasAsked && performance.now() - askedAt < PAUSE) return;
-    hasAsked = false;
+    const { session } = conversation;
+    const { text } = drafts;
+    if (session === null || text.trim() === "" || !conversation.isReady) return;
+    if (drafts.isHeld()) return;
+    drafts.see();
     location = { kind: "session" };
-    if (await conversation.send(text)) draft = withoutSent(draft, text);
+    if (await conversation.send(text)) drafts.sent(session, text);
+  }
+
+  /** Shows a session. The unsent text of the one before stays with that one. */
+  async function openSession(session: number) {
+    location = { kind: "session" };
+    if (session === conversation.session && !conversation.opening && conversation.openProblem === "") return;
+    await conversation.open(session);
+    if (conversation.session === session) conversation.news = opened(title, conversation);
+  }
+
+  async function startSession(session: number) {
+    const before = document.activeElement;
+    // An unused one that was taken again is in the list already, further down.
+    void all.refresh();
+    await openSession(session);
+    // Not before: until then the box belongs to the session before. The owner may
+    // have moved the focus since; the button that had it may be gone.
+    const now = document.activeElement;
+    if (now === before || now === document.body) toTextBox();
+  }
+
+  function relinked(session: number) {
+    void all.refresh();
+    if (conversation.session === session) void conversation.open();
   }
 </script>
 
+<!-- Folders are moved in other programs, so look again when the owner is back. -->
+<svelte:window onfocus={() => all.refresh()} />
+
 <Shell
   bind:this={shell}
-  bind:draft
+  bind:draft={() => drafts.text, (text) => (drafts.text = text)}
   bind:location
   folder={conversation.folder}
-  sessionTitle={conversation.messages.length > 0 ? "Conversation" : "New session"}
-  composerHint={hintFor(conversation, hasAsked)}
-  showsWholeDraft={hasAsked}
+  sessionTitle={title}
+  composerHint={hintFor(conversation, drafts.hasAsked)}
+  showsWholeDraft={drafts.hasAsked}
   onsend={pressEnter}
 >
+  {#snippet sessions()}
+    <NewSession sessions={all} onstart={startSession} />
+    <SessionList
+      sessions={all}
+      open={conversation.session}
+      hasDraft={(id) => drafts.has(id)}
+      onopen={openSession}
+      onstart={startSession}
+    />
+  {/snippet}
   {#snippet chat()}
     <ChatView {conversation} {toTextBox} />
   {/snippet}
   {#snippet composerNotice()}
-    <SendNotice {conversation} {toTextBox} />
+    <SendNotice {conversation} sessions={all} onrelink={relinked} {toTextBox} />
   {/snippet}
   {#snippet composerActions()}
-    <SendControls {conversation} {draft} {send} {toTextBox} />
+    <SendControls {conversation} draft={drafts.text} {send} {toTextBox} />
   {/snippet}
   {#snippet status()}
     {#await version then number}

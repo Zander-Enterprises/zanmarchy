@@ -3,7 +3,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, expect, test, vi } from "vitest";
 import { Conversation } from "./conversation.svelte";
-import { answer, Backend, endOf, later, question, SESSION, viewOf } from "./fixtures/backend";
+import { answer, Backend, endOf, entryOf, later, project, question, SESSION, viewOf } from "./fixtures/backend";
 import type { ChatView } from "./protocol";
 
 let conversation: Conversation;
@@ -205,7 +205,8 @@ test("a refused retry says why and can be tried again", async () => {
   const backend = await opened({ messages: [question(1, "hi"), answer(2, { state: "failed" })] });
   backend.replies.chat_retry = () => Promise.reject({ kind: "refused", message: "not this folder" });
   expect(await conversation.retry()).toBe(false);
-  expect(conversation.problem).toEqual({ what: "The question was not asked again.", why: "not this folder" });
+  expect(conversation.problemTitle).toBe("The question was not asked again.");
+  expect(conversation.problem?.why).toBe("not this folder");
   expect(conversation.isReady).toBe(true);
   expect(conversation.messages.length).toBe(2);
 });
@@ -224,4 +225,190 @@ test("refused calls stay after the answer has ended, a card doesn't", async () =
   await backend.tell(endOf(2, { state: "stopped" }));
   expect(conversation.card).toBeNull();
   expect(conversation.refused[2]?.map((call) => call.tool)).toEqual(["a", "b"]);
+});
+
+const OTHER = SESSION + 1;
+
+/** Makes `chat_open` answer for both sessions, each with its own messages. */
+function bothOpen(backend: Backend, views: Record<number, Partial<ChatView>> = {}) {
+  backend.replies.chat_open = ({ session }) => {
+    const id = typeof session === "number" ? session : SESSION;
+    return viewOf({ session: id, ...views[id] });
+  };
+}
+
+test("a send whose reply came doesn't keep another session, or a return to this one, waiting", async () => {
+  const backend = await opened();
+  bothOpen(backend);
+  backend.replies.chat_send = () => 2;
+  expect(await conversation.send("hi")).toBe(true);
+  // Its event never comes here: the session is left first.
+  await conversation.open(OTHER);
+  expect(conversation.isReady).toBe(true);
+  await conversation.open(SESSION);
+  expect(conversation.isReady).toBe(true);
+});
+
+test("a send without a reply yet holds back its own session only", async () => {
+  const backend = await opened();
+  bothOpen(backend);
+  const reply = later<number>();
+  backend.replies.chat_send = () => reply.promise;
+  const sent = conversation.send("hi");
+  await conversation.open(OTHER);
+  expect(conversation.asking).toBe(false);
+  await conversation.open(SESSION);
+  expect(conversation.asking).toBe(true);
+  expect(await conversation.send("hi")).toBe(false);
+  await conversation.open(OTHER);
+  reply.resolve(2);
+  expect(await sent).toBe(true);
+  await conversation.open(SESSION);
+  expect(conversation.asking).toBe(false);
+  expect(backend.count("chat_send")).toBe(1);
+});
+
+test("a send that fails after a switch is said to be in another session", async () => {
+  const backend = await opened();
+  bothOpen(backend);
+  const reply = later<number>();
+  backend.replies.chat_send = () => reply.promise;
+  const sent = conversation.send("hi");
+  await conversation.open(OTHER);
+  reply.reject({ kind: "folder_missing", message: "gone" });
+  expect(await sent).toBe(false);
+  expect(conversation.problemTitle).toContain("in another session was not sent");
+  expect(conversation.folder?.missing).toBe(false);
+  // Going on to read it doesn't wipe it, and then it is about this one.
+  await conversation.open(SESSION);
+  expect(conversation.problem?.why).toBe("gone");
+  expect(conversation.problemTitle).toBe("Your message was not sent. It is still in the box.");
+  // Once seen, it goes when its session is left.
+  await conversation.open(OTHER);
+  expect(conversation.problem).toBeNull();
+});
+
+test("a send that fails on the way back changes nothing of the session still on the screen", async () => {
+  const backend = await opened();
+  bothOpen(backend);
+  const reply = later<number>();
+  backend.replies.chat_send = () => reply.promise;
+  const sent = conversation.send("hi");
+  await conversation.open(OTHER);
+  const view = later<ChatView>();
+  backend.replies.chat_open = () => view.promise;
+  const back = conversation.open(SESSION);
+  reply.reject({ kind: "folder_missing", message: "gone" });
+  expect(await sent).toBe(false);
+  expect(conversation.session).toBe(OTHER);
+  expect(conversation.folder?.missing).toBe(false);
+  expect(conversation.problemTitle).toContain("in another session was not sent");
+  view.resolve(viewOf());
+  await back;
+  expect(conversation.problemTitle).toBe("Your message was not sent. It is still in the box.");
+});
+
+test("a send that fails while its session is being left is still said", async () => {
+  const backend = await opened();
+  const reply = later<number>();
+  backend.replies.chat_send = () => reply.promise;
+  const sent = conversation.send("hi");
+  const view = later<ChatView>();
+  backend.replies.chat_open = () => view.promise;
+  const away = conversation.open(OTHER);
+  reply.reject({ kind: "store", message: "the disk is full" });
+  await sent;
+  view.resolve(viewOf({ session: OTHER }));
+  await away;
+  expect(conversation.problemTitle).toContain("in another session was not sent");
+});
+
+test("a running answer goes on after a switch away and back", async () => {
+  const backend = await opened({ seq: 3, messages: [question(1, "hi"), answer(2, { text: "ab" })] });
+  bothOpen(backend, { [SESSION]: { seq: 5, messages: [question(1, "hi"), answer(2, { text: "abcd" })] } });
+  await conversation.open(OTHER);
+  expect(conversation.running).toBeUndefined();
+  await backend.send({ session: SESSION, seq: 4, type: "text", answer: 2, text: "c" });
+  await backend.send({ session: SESSION, seq: 5, type: "text", answer: 2, text: "d" });
+  expect(texts()).toEqual([]);
+  await conversation.open(SESSION);
+  expect(texts()).toEqual(["hi", "abcd"]);
+  await backend.send({ session: SESSION, seq: 6, type: "text", answer: 2, text: "e" });
+  expect(texts()).toEqual(["hi", "abcde"]);
+  await conversation.stop();
+  expect(backend.calls.filter((call) => call.command === "chat_stop")).toEqual([
+    { command: "chat_stop", args: { session: SESSION, answer: 2 } },
+  ]);
+});
+
+test("a stopped answer whose end never comes is looked at again, and can be stopped again", async () => {
+  const messages = [question(1, "hi"), answer(2)];
+  const backend = await opened({ messages });
+  vi.useFakeTimers();
+  try {
+    await conversation.stop();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(backend.count("chat_open")).toBe(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(backend.count("chat_open")).toBe(2);
+    // The backend still has it running.
+    await conversation.stop();
+    expect(backend.count("chat_stop")).toBe(2);
+    backend.replies.chat_open = () => viewOf({ messages: [question(1, "hi"), answer(2, { state: "stopped" })] });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(conversation.last?.state).toBe("stopped");
+    // Nothing is left to look at.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(backend.count("chat_open")).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("stop reaches the session on the screen, and events of the one before change nothing", async () => {
+  const messages = [question(1, "hi"), answer(2, { text: "a" })];
+  const backend = await opened({ messages });
+  bothOpen(backend, { [OTHER]: { messages: [question(5, "yo"), answer(6, { text: "b" })] } });
+  await conversation.open(OTHER);
+  await backend.send({ session: SESSION, seq: 1, type: "text", answer: 2, text: "x" });
+  expect(texts()).toEqual(["yo", "b"]);
+  await conversation.stop();
+  expect(backend.calls.filter((call) => call.command === "chat_stop")).toEqual([
+    { command: "chat_stop", args: { session: OTHER, answer: 6 } },
+  ]);
+});
+
+test("a session that doesn't open isn't shown as the one before, and is what Try again opens", async () => {
+  const backend = await opened({ messages: [question(1, "hi")] });
+  backend.replies.chat_open = () => Promise.reject({ kind: "store", message: "the disk is full" });
+  await conversation.open(OTHER);
+  expect(conversation.openProblem).toBe("the disk is full");
+  expect(conversation.session).toBeNull();
+  // The text box is that session's already.
+  expect(conversation.place).toBe(OTHER);
+  expect(conversation.folder).toBeNull();
+  expect(texts()).toEqual([]);
+  bothOpen(backend);
+  await conversation.open();
+  expect(conversation.session).toBe(OTHER);
+});
+
+test("a folder that is refused when a message goes out is looked at again", async () => {
+  const backend = await opened();
+  const folder = project("app", { missing: true, problem: "it leads to /home/user" });
+  backend.replies.chat_open = () => viewOf({ folder });
+  backend.replies.chat_send = () => Promise.reject({ kind: "refused", message: "no" });
+  expect(await conversation.send("hi")).toBe(false);
+  expect(conversation.folder?.problem).toBe("it leads to /home/user");
+  // The folder's own notice says it.
+  expect(conversation.problem).toBeNull();
+  expect(conversation.isReady).toBe(false);
+});
+
+test("a newer list says how the open session's folder is", async () => {
+  await opened({ folder: project("app") });
+  conversation.see([entryOf(OTHER, { folder: project("b", { missing: true }) })]);
+  expect(conversation.isReady).toBe(true);
+  conversation.see([entryOf(SESSION, { folder: project("app", { missing: true }) })]);
+  expect(conversation.isReady).toBe(false);
 });

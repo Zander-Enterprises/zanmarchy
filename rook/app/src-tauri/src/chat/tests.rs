@@ -2,6 +2,7 @@
 //! Nothing here starts a process.
 
 pub mod engine;
+mod folders;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -9,6 +10,8 @@ use std::sync::Barrier;
 
 use serde_json::json;
 
+use super::folders::Doing;
+use super::view::FolderView;
 use super::*;
 use crate::policy::testing::Scratch;
 use crate::store;
@@ -37,6 +40,10 @@ impl Room {
         let private = fs::Permissions::from_mode(0o700);
         fs::set_permissions(room.scratch.data(), private).unwrap();
         room
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.scratch.home()
     }
 
     fn db(&self) -> PathBuf {
@@ -68,7 +75,8 @@ impl Room {
         self.session_in(self.scratch.project())
     }
 
-    fn session_in(&self, project: PathBuf) -> i64 {
+    /// A new session bound to `project`, whatever is there.
+    pub fn session_in(&self, project: PathBuf) -> i64 {
         let folder = Folder::Project(project);
         let mut store = Store::open(&self.db()).unwrap();
         store.create_session(&folder, "").unwrap().0
@@ -340,11 +348,11 @@ fn a_folder_that_changes_while_the_engine_waits_gets_no_question() {
     let room = Room::new("folderwaits");
     let chats = room.chats();
     let projects = room.scratch.home().join("Documents/Projects");
-    let (link, other) = (projects.join("link"), projects.join("other"));
+    let (folder, other) = (projects.join("moves"), projects.join("other"));
     room.scratch.dir(&other);
     for (is_retry, is_gone) in [(false, true), (false, false), (true, true), (true, false)] {
-        room.scratch.link(&room.scratch.project(), &link);
-        let id = room.session_in(link.clone());
+        room.scratch.dir(&folder);
+        let id = room.session_in(folder.clone());
         if is_retry {
             room.stage.plays([Does::Crash]);
             room.end_of(chats.send(id, "go".into()).unwrap());
@@ -356,9 +364,9 @@ fn a_folder_that_changes_while_the_engine_waits_gets_no_question() {
             false => chats.send(id, "go".into()).unwrap(),
         };
         room.engine_did(|log| log.waits == before.waits + 1);
-        fs::remove_file(&link).unwrap();
+        fs::remove_dir(&folder).unwrap();
         if !is_gone {
-            room.scratch.link(&other, &link);
+            room.scratch.link(&other, &folder);
         }
         room.stage.go();
         let (state, _, problem) = room.end_of(answer);
@@ -368,7 +376,9 @@ fn a_folder_that_changes_while_the_engine_waits_gets_no_question() {
         assert_eq!(room.stage.log().prompts.len(), before.prompts.len());
         room.stage.sends_slowly(false);
         if !is_gone {
-            fs::remove_file(&link).unwrap();
+            // Another project is no folder of this conversation: no retry there.
+            assert_eq!(kind(chats.retry(id)), ErrorKind::Refused);
+            fs::remove_file(&folder).unwrap();
         }
     }
 }
@@ -377,17 +387,18 @@ fn a_folder_that_changes_while_the_engine_waits_gets_no_question() {
 fn a_project_that_leads_to_home_is_refused() {
     let room = Room::new("folderhome");
     let chats = room.chats();
-    let link = room.scratch.home().join("Documents/Projects/link");
-    room.scratch.link(&room.scratch.project(), &link);
-    let id = room.session_in(link.clone());
+    let folder = room.scratch.home().join("Documents/Projects/swapped");
+    room.scratch.dir(&folder);
+    let id = room.session_in(folder.clone());
     room.stage.plays([Does::Crash]);
     room.end_of(chats.send(id, "go".into()).unwrap());
-    fs::remove_file(&link).unwrap();
-    room.scratch.link(&room.scratch.home(), &link);
+    fs::remove_dir(&folder).unwrap();
+    room.scratch.link(&room.scratch.home(), &folder);
+    let why = format!("leads to {} and", room.scratch.home().display());
     for result in [chats.send(id, "go".into()), chats.retry(id)] {
         let error = result.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Refused);
-        assert!(error.message.contains("leads to your home"), "{error}");
+        assert!(error.message.contains(&why), "{error}");
     }
     assert_eq!(room.saved(id).len(), 2);
     assert_eq!(room.stage.log().prompts.len(), 1);
@@ -397,11 +408,17 @@ fn a_project_that_leads_to_home_is_refused() {
 fn another_model_or_folder_gets_a_conversation_of_its_own() {
     let room = Room::new("changed");
     let chats = room.chats();
+    // The Projects folder is a link here, which may lead to another disk later. A
+    // project that is a link itself isn't used.
     let projects = room.scratch.home().join("Documents/Projects");
-    let (link, other) = (projects.join("link"), projects.join("other"));
-    room.scratch.dir(&other);
-    room.scratch.link(&room.scratch.project(), &link);
-    let id = room.session_in(link.clone());
+    let disks = ["disk1", "disk2"].map(|name| room.scratch.root.join(name));
+    for disk in &disks {
+        room.scratch.dir(&disk.join("app"));
+    }
+    fs::remove_dir(room.scratch.project()).unwrap();
+    fs::remove_dir(&projects).unwrap();
+    room.scratch.link(&disks[0], &projects);
+    let id = room.session_in(projects.join("app"));
     let ask = |text: &str| {
         room.stage.plays(complete("yes"));
         let answer = chats.send(id, text.into()).unwrap();
@@ -415,12 +432,12 @@ fn another_model_or_folder_gets_a_conversation_of_its_own() {
     assert_eq!((start, model.as_str()), (2, "other-model"));
     assert!(text.contains("\"one\""), "{text}");
 
-    fs::remove_file(&link).unwrap();
-    room.scratch.link(&other, &link);
+    fs::remove_file(&projects).unwrap();
+    room.scratch.link(&disks[1], &projects);
     let (start, _, text) = ask("three");
     assert_eq!(start, 3);
     assert!(text.contains("\"two\""), "{text}");
-    assert_eq!(room.stage.log().starts[2], other);
+    assert_eq!(room.stage.log().starts[2], disks[1].join("app"));
 }
 
 #[test]
@@ -704,6 +721,12 @@ fn an_answer_cut_off_by_a_crash_of_rook_is_not_taken_for_a_whole_one() {
     assert_eq!(
         (last.text.0.as_str(), last.state),
         ("half", State::Interrupted)
+    );
+    let list = later.sessions().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].title.0.as_str(), list[0].doing),
+        ("go", Doing::Nothing)
     );
     room.stage.plays(complete("whole"));
     let again = later.retry(id).unwrap();
@@ -1103,6 +1126,7 @@ fn the_json_is_as_documented() {
             kind: "home",
             path: "/h".into(),
             missing: false,
+            problem: None,
         },
         messages: vec![message],
         card: Some(card),

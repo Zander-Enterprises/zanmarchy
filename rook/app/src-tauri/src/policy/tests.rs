@@ -395,6 +395,8 @@ fn a_token_stays_closed_however_it_is_spelled() {
         format!("{home}/.config/forg\u{200b}ejo/token"),
         format!("{home}/.config/forg\u{61c}ejo/token"),
         format!("{home}/.config/forg\u{ad}ejo/token"),
+        format!("{home}/.config/forg\u{3164}ejo/token"),
+        format!("{home}/.config/forg\u{fe00}ejo/token"),
         // How a name that isn't UTF-8 arrives in JSON.
         format!("{home}/\u{fffd}/token"),
         String::new(),
@@ -404,6 +406,15 @@ fn a_token_stays_closed_however_it_is_spelled() {
     assert!(token.exists());
     assert!(!refused(&policy, &project, "read", "notes.txt"));
     assert!(!refused(&policy, &project, "write", "new/file.txt"));
+    // Ordinary Hangul, also in single letters, Mongolian, and an emoji.
+    for name in [
+        "한글",
+        "\u{1112}\u{1161}\u{11ab}",
+        "ᠮᠣᠩᠭᠣᠯ",
+        "\u{2764}\u{fe0f}",
+    ] {
+        assert!(!refused(&policy, &project, "write", name), "{name:?}");
+    }
     // A folder is not a file to write.
     assert!(refused(&policy, &project, "write", "."));
 }

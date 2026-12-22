@@ -38,6 +38,12 @@ test("the breadcrumb of a session starts with its folder", () => {
   expect(breadcrumb(undefined, null, "New session")).toEqual(["New session"]);
 });
 
+test("a path with characters nobody would see has them written out", () => {
+  const folder = { kind: "project", path: "/home/user/Documents/Projects/a\u202eb" } as const;
+  expect(folderNotice(folder)).toContain("Projects/a\\u{202e}b");
+  expect(breadcrumb(undefined, folder, "t")).toEqual(["a\\u{202e}b", "t"]);
+});
+
 test("the folder notice says a Home session has broad access", () => {
   expect(folderNotice({ kind: "home" })).toBe("~/ · Home · Broad access");
   expect(folderNotice({ kind: "project", path: "~/Documents/Projects/Moonseed" })).toBe(

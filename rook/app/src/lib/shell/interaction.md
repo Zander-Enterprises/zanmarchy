@@ -7,11 +7,13 @@ screens; it gives each component one line of keys in `rook/design/Rook.html`
 
 ## Focus order
 
-Tab goes through the sidebar (Sessions if there is one, then Chat and each
-section), the content, Approvals if there are any, the composer's text box, the
+Tab goes through the sidebar (New session, the list of sessions as one stop, Show
+more sessions if there are more, then Chat and each section), the content, Approvals if there are any, the composer's text box, the
 composer's tools and the status line. Shift+Tab goes back. This is document
-order. The logo and the breadcrumb are not controls. Only the conversation sets
-`tabindex` (to 0), so that the arrow keys, Page Up and Page Down can scroll it.
+order. The logo and the breadcrumb are not controls. The conversation sets
+`tabindex` to 0, so that the arrow keys, Page Up and Page Down can scroll it. In
+the list only one button has 0: the one with the focus, or else the open session, or
+the first folder if that session is hidden.
 The composer's row ends with Stop, while an answer is written, and Send.
 
 ## Keys
@@ -19,8 +21,9 @@ The composer's row ends with Stop, while an answer is written, and Send.
 | Surface | Keys |
 |---|---|
 | Sidebar item, button | Enter or Space activates |
-| Composer | Enter sends, Shift+Enter makes a new line. Enter that ends an input method's word doesn't send, and Enter held down sends once. While nothing can be sent, Enter does nothing and the text stays; the hint under the box, read out with it, says why. After text from `rook --ask` came, Enter doesn't send until you press Send or empty the box, and Send does nothing for the first second. |
-| Escape | Does nothing: the shell has no menu, picker, dialog or drawer to close |
+| Composer | Enter sends, Shift+Enter makes a new line. Enter that ends an input method's word doesn't send, and Enter held down sends once. While nothing can be sent, Enter does nothing and the text stays; the hint under the box, read out with it, says why. After text from `rook --ask` came, Enter doesn't send until you press Send or empty the box, and Send does nothing for the first second. Both do nothing for a second after another session came on the screen, if the box holds text or you were typing; if you type on, until you pause for a second. |
+| List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions |
+| Escape | In the folder choice of a new session or a relink: closes it and changes nothing. Elsewhere it does nothing |
 
 ## Where focus goes
 
@@ -31,13 +34,23 @@ The composer's row ends with Stop, while an answer is written, and Send.
 - **Send, Stop, Ask again, Try again and the buttons of a notice in the chat:**
   focus moves to the text box, because the button goes away or is turned off. The
   same if the answer ends while Stop has the focus.
+- **Opening a session from the list:** focus stays on it.
+- **New session:** to the folder choice. Cancel and Escape lead back to the button,
+  and Start session to the text box once the session is open.
+- **New session in a folder of the list:** to the text box once the session is open.
+  If none was started, focus stays.
+- **Relink…:** to the folder choice of the form that takes the notice's place, and back to it if the relink fails. Relinking,
+  Cancel and Escape lead to the text box, and so does a folder that comes back while
+  its notice has the focus.
+- **Show more sessions:** to the first one that was added.
 - **Go to the newest message, and Show earlier messages once all are shown:**
   focus moves to the conversation.
 
 ## What a screen reader is told
 
 That an answer begins, waits for a permission or has ended, and how, and that
-`rook --ask` added text. An answer's text isn't read out while it is written; it
+`rook --ask` added text. After a session is opened: its title, its folder or Home
+with broad access, and whether it is answering. An answer's text isn't read out while it is written; it
 is in the conversation to be read.
 
 ## Motion
@@ -49,5 +62,5 @@ is in the conversation to be read.
 
 ## Not specified yet
 
-Focus and Escape for menus, pickers, dialogs, drawers, approval cards and quick
+Focus and Escape for menus, other pickers, dialogs, drawers, approval cards and quick
 ask are written with the views that build them.
