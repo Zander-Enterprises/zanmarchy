@@ -106,13 +106,36 @@ const ENTRY_FIELDS: usize = 7;
 /// commits after the first `skip`.
 pub fn page(reader: &Reader<'_>, start: &str, skip: usize, count: usize) -> Result<Page, GitError> {
     let count = count.clamp(1, PAGE_LIMIT);
-    let args = log(ENTRY)
+    let args = entries(skip, count).name(commit_id(start)?);
+    read_page(reader, args, count)
+}
+
+/// At most `count` commits that the commit `from` has and `without` does not.
+pub fn between(
+    reader: &Reader<'_>,
+    from: &str,
+    without: &str,
+    count: usize,
+) -> Result<Page, GitError> {
+    let count = count.clamp(1, PAGE_LIMIT);
+    let args = entries(0, count)
+        .name(commit_id(from)?)
+        .name(format!("^{}", commit_id(without)?));
+    read_page(reader, args, count)
+}
+
+/// Asks for one more than `count`, to learn whether there are more.
+fn entries(skip: usize, count: usize) -> Args {
+    log(ENTRY)
         .opt("-z")
         .opt_value("--max-count", (count + 1).to_string())
         .opt_value("--skip", skip.to_string())
-        .name(commit_id(start)?)
-        .opt("--");
-    let raw = reader.stored().read_part(&args, Some(PAGE_BYTES))?;
+}
+
+fn read_page(reader: &Reader<'_>, args: Args, count: usize) -> Result<Page, GitError> {
+    let raw = reader
+        .stored()
+        .read_part(&args.opt("--"), Some(PAGE_BYTES))?;
     parse_page(&raw, raw.len() as u64 >= PAGE_BYTES, count)
 }
 

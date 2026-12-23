@@ -42,7 +42,22 @@ export const pushLabel = (number: number, host: Host) => `Push ${commits(number)
 
 const them = (number: number) => (number === 1 ? "it" : "them");
 
-export function nextOf(look: SyncLook, host: Host): Next {
+/** Git calls it a merge too, but the way out of it differs. */
+export const SEVERAL_BRANCHES = "merge of several branches";
+
+/**
+ * That `operation`, named as the backend names it, is half finished, what Rook
+ * doesn't do meanwhile, and the way out. Only a merge of one branch is finished
+ * in Rook.
+ */
+export function unfinishedWords(operation: string, meanwhile: string): string {
+  const way =
+    operation === "merge" ? "Finish or abort it below." : "Finish or stop it in a terminal first: “git status” says how.";
+  return `A ${operation} is not finished in this repository, so ${meanwhile}. ${way}`;
+}
+
+/** `hasSeveral`: the merge under way is one of several branches. */
+export function nextOf(look: SyncLook, host: Host, hasSeveral = false): Next {
   const { step } = look;
   const on = HOSTS[host];
   // Named, because the History view compares with all branches there.
@@ -53,11 +68,10 @@ export function nextOf(look: SyncLook, host: Host): Next {
       return { about: visible(step.reason), button: null };
     case "no_commits":
       return { about: "This branch has no commits yet. Make the first one, and it can be pushed.", button: null };
-    case "unfinished":
-      return {
-        about: `A ${step.operation} is not finished in this repository, so Rook doesn't pull or push now. Finish or stop it in a terminal first: “git status” says how.`,
-        button: null,
-      };
+    case "unfinished": {
+      const operation = hasSeveral ? SEVERAL_BRANCHES : step.operation;
+      return { about: unfinishedWords(operation, "Rook doesn't pull, push or merge now"), button: null };
+    }
     case "no_branch":
       return {
         about: "You are on no branch, so there is nothing to pull or push. Open the branch menu to switch to one.",

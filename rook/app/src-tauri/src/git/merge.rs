@@ -7,9 +7,10 @@ use std::os::unix::fs::PermissionsExt;
 
 use serde::Serialize;
 
-use super::branch::{Place, commit_at, is_servers_copy, may_be_default};
-use super::commit::identity;
+use super::branch::{Place, commit_at, may_be_default};
+use super::commit::{ToCommit, identity};
 use super::confirm::{Action, Confirmations, Dangerous, Question, State};
+use super::log::{self, Page};
 use super::read::{Name, Reader, Record as Changed, failed, hex, text};
 use super::run::{Args, Cancel, Deadline, GitError, Held, KNOWS_ATTR_SOURCE, Options};
 use super::status::{CHANGE_LIMIT, Operation, Status};
@@ -29,6 +30,9 @@ pub(super) mod record;
 pub mod settle;
 
 pub use error::{MergeError, Partly};
+
+/// How many of the commits that come in are listed before a merge.
+const INCOMING_SHOWN: usize = 20;
 
 /// What a merge would do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -62,10 +66,39 @@ pub struct ToMerge {
     pub outcome: Outcome,
     /// `into` is the default branch, or may be it: `ask_to_merge` first.
     pub is_default: bool,
-    /// `from` is what a server has of `into`, so a pull request makes no sense.
-    pub is_servers_copy: bool,
+    /// What `from` is, for the words about a pull request.
+    #[serde(skip)]
+    source: Source,
     /// The commit or tree that the files will be as.
     result: String,
+}
+
+/// What comes in, as far as it decides what is usual instead of merging it
+/// into the default branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// What `into` follows on a server, so a pull request makes no sense.
+    ServersCopy,
+    /// A branch here, which has to be pushed first.
+    Here,
+    /// A branch that a server has.
+    There,
+    /// A branch that a server has, while `into` follows none. It may be the
+    /// server's copy of `into`, and Rook can't tell.
+    MaybeCopy,
+    /// No branch is at its commit.
+    NoBranch,
+}
+
+impl Source {
+    /// Of a branch on a server, by whether `into` follows any.
+    fn on_server(has_upstream: bool) -> Source {
+        if has_upstream {
+            Source::There
+        } else {
+            Source::MaybeCopy
+        }
+    }
 }
 
 impl ToMerge {
@@ -140,6 +173,11 @@ pub fn look(reader: &Reader<'_>, from: &Place) -> Result<ToMerge, MergeError> {
     Ok(seen.to_merge)
 }
 
+/// The newest of the commits that the merge of `seen` brings in.
+pub fn incoming(reader: &Reader<'_>, seen: &ToMerge) -> Result<Page, GitError> {
+    log::between(reader, &seen.from_commit, &seen.into_commit, INCOMING_SHOWN)
+}
+
 /// The question before a merge into the default branch. None when no question
 /// is needed.
 pub fn ask_to_merge(
@@ -152,18 +190,140 @@ pub fn ask_to_merge(
     }
     let into = seen.into.shown();
     let from = &seen.from_shown;
-    let why = if seen.is_servers_copy {
-        "This brings in the server's new commits."
-    } else {
-        "Others build on that one. The usual way is a pull request: push your branch and open one, so that the change can be looked at and checked first."
-    };
+    let why = why_ask(seen.source, into.as_str(), from, "");
     let description = format!(
         "Merge {from} into {into}? {into} is the default branch, or may be it. {why} This merge stays on this PC until you push."
     );
-    let question = confirmations
-        .ask(reader.path, seen.action(), seen.state(), description)
-        .map_err(|e| failed(format!("Rook could not make a confirmation: {e}")))?;
+    let question = ask(
+        reader,
+        confirmations,
+        seen.action(),
+        seen.state(),
+        description,
+    )?;
     Ok(Some(question))
+}
+
+/// The same question before the commit that finishes a merge into the default
+/// branch which Rook did not begin, so nobody has been asked yet.
+pub fn ask_to_finish(
+    reader: &Reader<'_>,
+    confirmations: &Confirmations,
+    seen: &ToCommit,
+) -> Result<Option<Question>, MergeError> {
+    let Some(unasked) = unasked(reader, seen)? else {
+        return Ok(None);
+    };
+    let into = unasked.into;
+    let from = unasked.from;
+    let why = why_ask(unasked.source, &into, &from, "abort this merge, ");
+    let description = format!(
+        "Finish the merge of {from} into {into}? {into} is the default branch, or may be it, and Rook did not begin this merge. {why} The merge stays on this PC until you push."
+    );
+    let question = ask(
+        reader,
+        confirmations,
+        unasked.action,
+        seen.state(),
+        description,
+    )?;
+    Ok(Some(question))
+}
+
+/// Refuses the finish of such a merge without a yes to `ask_to_finish`.
+pub fn check_finish(
+    reader: &Reader<'_>,
+    confirmations: &Confirmations,
+    token: Option<&str>,
+    seen: &ToCommit,
+) -> Result<(), MergeError> {
+    let Some(unasked) = unasked(reader, seen)? else {
+        return Ok(());
+    };
+    confirmations
+        .check(token, reader.path, &unasked.action, &seen.state())
+        .map_err(GitError::Refused)?;
+    Ok(())
+}
+
+/// A merge that needs a yes before it is finished.
+struct Unasked {
+    action: Action,
+    into: String,
+    from: String,
+    source: Source,
+}
+
+/// None when the finish needs no yes: Rook began the merge, or the branch it
+/// goes on is surely not the default one.
+fn unasked(reader: &Reader<'_>, seen: &ToCommit) -> Result<Option<Unasked>, MergeError> {
+    let going = now::going(reader)?;
+    let Some(into) = seen.branch().filter(|_| going.record.is_none()) else {
+        return Ok(None);
+    };
+    if !may_be_default(reader, into)? {
+        return Ok(None);
+    }
+    Ok(Some(Unasked {
+        action: Action {
+            kind: Dangerous::MergeIntoDefault,
+            target: format!("{} finish", hex(into.bytes())),
+        },
+        into: into.shown(),
+        from: going.theirs.shown(),
+        source: source_of_going(reader, &going)?,
+    }))
+}
+
+/// What comes in by a merge that was begun elsewhere. Only its commit is sure,
+/// and the branch is one that is there now.
+fn source_of_going(reader: &Reader<'_>, going: &now::Going) -> Result<Source, GitError> {
+    let upstream = going.status.upstream.as_ref();
+    let followed = match upstream {
+        Some(upstream) => commit_at(reader, &Place::Remote(upstream.name.clone()).whole())?,
+        None => None,
+    };
+    if followed.as_ref() == Some(&going.theirs.commit) {
+        return Ok(Source::ServersCopy);
+    }
+    let Some(name) = going.theirs.branch.clone() else {
+        return Ok(Source::NoBranch);
+    };
+    Ok(match commit_at(reader, &Place::Local(name).whole())? {
+        Some(_) => Source::Here,
+        None => Source::on_server(upstream.is_some()),
+    })
+}
+
+/// Why a merge into the default branch asks, and what is usual instead.
+/// `first` is what has to be done before that.
+fn why_ask(source: Source, into: &str, from: &str, first: &str) -> String {
+    let open = match source {
+        Source::ServersCopy => return "This brings in the server's new commits.".into(),
+        Source::Here => format!("push {from} and open one"),
+        Source::There | Source::MaybeCopy => format!("open one for {from}"),
+        Source::NoBranch => "put what comes in on a branch, push it and open one".into(),
+    };
+    let usual = format!(
+        "a pull request: {first}{open}, so that the change can be looked at and checked first."
+    );
+    if source == Source::MaybeCopy {
+        return format!(
+            "{into} follows no branch on a server, so Rook can't tell whether {from} is its copy there. If it is, this brings in the server's new commits. If it is other work, the usual way is {usual}"
+        );
+    }
+    format!("Others build on that one. The usual way is {usual}")
+}
+
+fn ask(
+    reader: &Reader<'_>,
+    confirmations: &Confirmations,
+    action: Action,
+    state: State,
+    description: String,
+) -> Result<Question, MergeError> {
+    let asked = confirmations.ask(reader.path, action, state, description);
+    Ok(asked.map_err(|e| failed(format!("Rook could not make a confirmation: {e}")))?)
 }
 
 /// Merges what `seen` stands for, or refuses. At a conflict it stops, and
@@ -290,8 +450,15 @@ fn prepare(
     } else {
         check_changes(reader, &result, &before)?
     };
+    // Only the branch's own upstream: another remote's `main` is someone
+    // else's work.
+    let source = match (from, &before.upstream) {
+        (Place::Remote(copy), Some(upstream)) if *copy == upstream.name => Source::ServersCopy,
+        (Place::Remote(_), upstream) => Source::on_server(upstream.is_some()),
+        _ => Source::Here,
+    };
     let to_merge = ToMerge {
-        is_servers_copy: is_servers_copy(reader, from, &into)?,
+        source,
         into,
         into_commit,
         from: from.clone(),

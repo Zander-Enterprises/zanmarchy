@@ -144,9 +144,9 @@ test("a pull that replaces files offers no Stop, and says why", async () => {
   expect(page()).toContain("Forgejo has nothing new for this branch.");
 });
 
-test("when both sides have new commits it shows the command that merges them", async () => {
-  await open(syncOf(BOTH, { merge: "git merge 'origin/topic'" }));
-  expect(textIn($("code"))).toBe("git merge 'origin/topic'");
+test("when both sides have new commits it offers to merge the server's branch", async () => {
+  await open(syncOf(BOTH, { theirs: named("origin/topic") }));
+  expect(buttons()).toContain("Merge origin/topic into your branch…");
   expect(page()).toContain("Only if it does, Rook offers to replace the branch on Forgejo with yours");
   expect(page()).toContain("never for the default branch");
 });

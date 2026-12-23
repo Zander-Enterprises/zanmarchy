@@ -3,7 +3,6 @@
 //! works on exactly that. The rules are in docs/rook-git.md.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::TauriPlugin;
@@ -19,13 +18,10 @@ use super::screen::{Desk, Problem, Tools, off_main};
 use super::stage::{self, StageError};
 use super::status::{Area, Change, Status};
 use super::watch::Watch;
+use super::works::{Work, stop_and_wait, take_off};
 
 /// The event that tells the page to look again.
 pub const CHANGES_EVENT: &str = "rook://git-changes";
-
-/// How long closing Rook waits for a stopped commit. Hooks get ten seconds to
-/// clean up, and Git then removes its locks.
-const CLOSE_LIMIT: Duration = Duration::from_secs(15);
 
 /// Something may have changed in this repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -45,7 +41,7 @@ struct Now {
     /// The last number given out. No number is given twice.
     count: u64,
     open: Option<Open>,
-    works: Vec<Work>,
+    works: Vec<Work<Action>>,
     is_closing: bool,
 }
 
@@ -59,7 +55,7 @@ struct Open {
 }
 
 /// What the page was shown, under a number the page sends back.
-struct Kept<T> {
+pub(super) struct Kept<T> {
     number: u64,
     shown: T,
 }
@@ -78,12 +74,11 @@ struct File {
     staged: Option<FileDiff>,
 }
 
-/// An action that changes the repository.
-struct Work {
-    number: u64,
-    repository: String,
-    is_commit: bool,
-    cancel: Cancel,
+/// An action that changes the repository. Only a commit can be asked to stop.
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Stage,
+    Commit,
 }
 
 /// Takes its `Work` off the list when it goes, also after a panic.
@@ -149,7 +144,7 @@ impl From<CommitError> for Problem {
     }
 }
 
-fn stale() -> Problem {
+pub(super) fn stale() -> Problem {
     Problem::other(
         "What you see is out of date, so nothing was done. Rook has looked again: check it, and try again.",
     )
@@ -162,14 +157,14 @@ fn opened<'a>(open: &'a mut Option<Open>, repository: &str) -> Result<&'a mut Op
 }
 
 /// What the page was shown under this number, if that is still the newest.
-fn shown_as<T>(kept: Option<&Kept<T>>, number: u64) -> Result<&T, Problem> {
+pub(super) fn shown_as<T>(kept: Option<&Kept<T>>, number: u64) -> Result<&T, Problem> {
     let kept = kept.filter(|kept| kept.number == number);
     Ok(&kept.ok_or_else(stale)?.shown)
 }
 
 /// Keeps `shown` under a new number. The same thing again keeps its old one, so
 /// the page can tell whether anything changed.
-fn keep<T: PartialEq>(count: &mut u64, place: &mut Option<Kept<T>>, shown: T) -> u64 {
+pub(super) fn keep<T: PartialEq>(count: &mut u64, place: &mut Option<Kept<T>>, shown: T) -> u64 {
     if let Some(kept) = place
         && kept.shown == shown
     {
@@ -316,7 +311,7 @@ impl Changes {
             Picked::Hunk { hunk } => Pick::Hunk(*hunk),
             Picked::Lines { lines } => Pick::Lines(lines),
         };
-        let working = self.begin(repository, false);
+        let working = self.begin(repository, Action::Stage);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(stage::carry_over(&reader, &seen, pick)?)
     }
@@ -339,7 +334,7 @@ impl Changes {
             .flat_map(|file| [file.unstaged, file.staged])
             .flatten()
             .collect();
-        let working = self.begin(repository, false);
+        let working = self.begin(repository, Action::Stage);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(stage::stage_all(&reader, &seen, &open)?)
     }
@@ -354,7 +349,7 @@ impl Changes {
     ) -> Result<Committed, Problem> {
         let path = tools.repository(repository)?;
         let to_commit = self.shown_look(repository, look)?.to_commit?;
-        let working = self.begin(repository, true);
+        let working = self.begin(repository, Action::Commit);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(commit::commit(&reader, &to_commit, message, None)?)
     }
@@ -375,15 +370,16 @@ impl Changes {
     /// none.
     fn stop(&self, repository: &str) -> bool {
         let now = self.now();
-        let is_meant = |work: &&Work| work.is_commit && work.repository == repository;
+        let is_meant =
+            |work: &&Work<Action>| work.task == Action::Commit && work.repository == repository;
         let commit = now.works.iter().find(is_meant);
-        if let Some(work) = commit {
-            work.cancel.cancel();
+        if let Some(cancel) = commit.and_then(|work| work.cancel.as_ref()) {
+            cancel.cancel();
         }
         commit.is_some()
     }
 
-    fn begin(self: &Arc<Self>, repository: &str, is_commit: bool) -> Working {
+    fn begin(self: &Arc<Self>, repository: &str, action: Action) -> Working {
         let mut now = self.now();
         now.count += 1;
         let (number, cancel) = (now.count, Cancel::new());
@@ -393,8 +389,8 @@ impl Changes {
         now.works.push(Work {
             number,
             repository: repository.into(),
-            is_commit,
-            cancel: cancel.clone(),
+            task: action,
+            cancel: Some(cancel.clone()),
         });
         Working {
             changes: Arc::clone(self),
@@ -409,19 +405,14 @@ impl Changes {
         let mut now = self.now();
         now.is_closing = true;
         now.open = None;
-        for work in &now.works {
-            work.cancel.cancel();
-        }
-        let are_there = |now: &mut Now| !now.works.is_empty();
-        drop(self.ended.wait_timeout_while(now, CLOSE_LIMIT, are_there));
+        stop_and_wait(now, &self.ended, |now| &now.works);
     }
 }
 
 impl Drop for Working {
     fn drop(&mut self) {
         let mut now = self.changes.now();
-        now.works.retain(|work| work.number != self.number);
-        self.changes.ended.notify_all();
+        take_off(&mut now.works, &self.changes.ended, self.number);
     }
 }
 
@@ -459,6 +450,13 @@ fn is_on_default_branch(reader: &Reader<'_>, status: &Status) -> Result<bool, Gi
     Ok(defaults
         .iter()
         .any(|name| is_protected(&branch, Some(name))))
+}
+
+/// `Changes::refresh`, for a module that changed the repository by itself.
+pub(super) fn refresh_view<R: tauri::Runtime>(app: &AppHandle<R>, repository: &str) {
+    if let Some(changes) = app.try_state::<Arc<Changes>>() {
+        changes.refresh(repository);
+    }
 }
 
 /// Holds `Changes` in Tauri's state, and ends its work when Rook closes.

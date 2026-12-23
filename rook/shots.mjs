@@ -326,7 +326,7 @@ src/tides.ts:12: a line is longer than 100 characters
 for (const state of [...otherSteps, "?git-unchecked"]) looks[state] = looks["?git"];
 const fetched = 1767000000;
 const syncLook = (step, more = {}) => ({
-  ...{ branch: named("main"), commit: "c0ffee", step, merge: null },
+  ...{ branch: named("main"), commit: "c0ffee", step, theirs: null },
   ...{ asks_first: false, last_fetch: fetched, force: null, running: null },
   promote: {
     branch: named("main"),
@@ -339,7 +339,7 @@ const syncLook = (step, more = {}) => ({
   ...more,
 });
 const bothSides = { kind: "both_sides", here: 1, there: 2, no_push: null };
-const onTides = { branch: named("tides"), merge: "git merge 'origin/tides'", promote: null };
+const onTides = { branch: named("tides"), theirs: named("origin/tides"), promote: null };
 const unfinished = syncLook({ kind: "unfinished", operation: "merge" });
 const syncs = {
   "?git": syncLook({ kind: "push", commits: 2 }),
@@ -393,6 +393,69 @@ const pullQuestion = {
   token: "1",
   lost: 0,
 };
+// The merge view (G18): "/?git-unfinished" has a merge under way, and in "/?git-merge"
+// main and the server's main both have new commits.
+git["?git-merge"] = git["?git"];
+looks["?git-merge"] = looks["?git"];
+syncs["?git-merge"] = syncLook(bothSides, { theirs: named("origin/main"), promote: null });
+const sideOf = (name, commit) => ({ branch: named(name), commit });
+const mergeQuestion = (description) => ({ description, token: "1", lost: 0 });
+const inConflict = (path, conflict, in_theirs) => ({ path: named(path), conflict, in_ours: true, in_theirs, submodule: false });
+const unfinishedMerge = {
+  ...{ ours: sideOf("main", "c0ffee1234567890"), theirs: sideOf("tides", "7ab5eed012345678"), by_rook: false, more: false },
+  files: [inConflict("src/orbit.ts", "both_modified", true), inConflict("notes/craters.md", "deleted_by_them", false)],
+  message: "Merge branch 'tides'",
+};
+const merges = {
+  git_merge_state: { now: "nothing", finish: null, refused: null },
+  git_merge_look: {
+    ...{ number: 1, into: named("main"), from_shown: "origin/main", commits: 2, is_default: true },
+    outcome: { conflicts: [named("src/orbit.ts")] },
+    incoming: {
+      commits: [
+        { id: "a1", title: "Counts the tide twice a day", author: { name: "Robin Example", email: "robin@example.com" } },
+        { id: "b2", title: "Names the craters", author: { name: "Robin Example", email: "robin@example.com" } },
+      ],
+      more: false,
+    },
+  },
+  git_merge_ask: mergeQuestion(
+    "Merge origin/main into main? main is the default branch, or may be it. This brings in the server's new commits. This merge stays on this PC until you push.",
+  ),
+  git_merge_ask_finish: mergeQuestion(
+    "Finish the merge of tides into main? main is the default branch, or may be it, and Rook did not begin this merge. Others build on that one. The usual way is a pull request: abort this merge, push tides and open one, so that the change can be looked at and checked first. The merge stays on this PC until you push.",
+  ),
+  git_merge_ask_keep: {
+    goes: false,
+    question: mergeQuestion(
+      "Keep only the version of tides for src/orbit.ts? The file becomes exactly as on tides. What main did to it, and anything you edited in it since, is left out of the merge. The file as it is now goes to the Trash first.",
+    ),
+  },
+  git_merge_ask_abort: mergeQuestion(
+    "Abort the merge of tides into main? Rook can't tell which changes are yours. Every file that the merge changed or that is staged goes back to the last commit. These go to the Trash first, as they are now:\nsrc/orbit.ts",
+  ),
+};
+// More states of the merge view: ready to finish, a half-finished rebase, and a long branch name.
+const longName = "tides/count_every_harbour_of_the_north_coast_twice_a_day_for_a_year";
+const mergeStates = {
+  "?git-unfinished": { now: { merging: unfinishedMerge }, finish: null, refused: null },
+  "?git-finish": { now: { merging: { ...unfinishedMerge, files: [] } }, finish: 1, refused: null },
+  "?git-rebase": { now: { other: "rebase" }, finish: null, refused: null },
+  "?git-long-unfinished": {
+    now: { merging: { ...unfinishedMerge, theirs: sideOf(longName, "7ab5eed012345678") } },
+    finish: null,
+    refused: null,
+  },
+};
+for (const state of ["?git-finish", "?git-rebase", "?git-long", "?git-long-unfinished"]) {
+  git[state] = git["?git"];
+  looks[state] = looks["?git"];
+  syncs[state] = unfinished;
+}
+syncs["?git-rebase"] = syncLook({ kind: "unfinished", operation: "rebase" });
+syncs["?git-long"] = syncLook(bothSides, { theirs: named(`origin/${longName}`), promote: null });
+const longLook = { ...merges.git_merge_look, into: named(longName), from_shown: `origin/${longName}` };
+const longBranches = { ...branches, branches: [...branches.branches, branch(`origin/${longName}`, { is_remote: true })] };
 const bridge = `const views = ${JSON.stringify(views)};
 const git = ${JSON.stringify(git)};
 const sync = ${JSON.stringify(syncs)}[location.search] ?? ${JSON.stringify(syncs["?git"])};
@@ -416,7 +479,11 @@ window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(c
   }
   const isUnchecked = location.search === "?git-unchecked";
   if (command === "git_sync_look") return args.host === "github" && !isUnchecked ? ${JSON.stringify(gitHubSync)} : sync;
-  if (command === "git_branches") return ${JSON.stringify(branches)};
+  if (command === "git_branches") return location.search === "?git-long" ? ${JSON.stringify(longBranches)} : ${JSON.stringify(branches)};
+  const mergeState = ${JSON.stringify(mergeStates)}[location.search];
+  if (command === "git_merge_state" && mergeState) return mergeState;
+  if (command === "git_merge_look" && location.search === "?git-long") return ${JSON.stringify(longLook)};
+  if (command.startsWith("git_merge_")) return ${JSON.stringify(merges)}[command];
   if (command === "git_sync_ask_force") return ${JSON.stringify(forceQuestion)};
   if (command === "git_sync_ask_pull") return ${JSON.stringify(pullQuestion)};
   if (command === "git_sync_pull") throw isUnchecked ? { kind: "ask_again", message: "" } : ${JSON.stringify(notPulled)};
@@ -691,6 +758,23 @@ try {
     click: ["Git", "History", "Show older commits"],
     top: 600,
   });
+  const fromDiverged = ["Git", "Merge origin/main into your branch…"];
+  await shot("app-1000-git-merge-offered", "/?git-merge", 1000, 900, { click: "Git" });
+  await shot("app-1000-git-merge-dialog", "/?git-merge", 1000, 900, { click: fromDiverged });
+  await shot("app-1000-git-merge-default", "/?git-merge", 1000, 900, { click: [...fromDiverged, "Merge into main"] });
+  await shot("app-600-git-merge-dialog", "/?git-merge", 600, 900, { click: fromDiverged });
+  await shot("app-1000-git-merge-conflicts", "/?git-unfinished", 1000, 900, { click: "Git" });
+  await shot("app-600-git-merge-conflicts", "/?git-unfinished", 600, 900, { click: "Git" });
+  await shot("app-1000-git-merge-keep", "/?git-unfinished", 1000, 900, { click: ["Git", "Keep tides's version…"] });
+  await shot("app-1000-git-merge-abort", "/?git-unfinished", 1000, 900, { click: ["Git", "Abort the merge…"] });
+  await shot("app-1000-git-merge-finish", "/?git-finish", 1000, 900, { click: "Git" });
+  await shot("app-600-git-merge-finish", "/?git-finish", 600, 900, { click: "Git", top: 500 });
+  await shot("app-1000-git-merge-finish-question", "/?git-finish", 1000, 900, { click: ["Git", "Finish the merge"] });
+  await shot("app-600-git-merge-rebase", "/?git-rebase", 600, 700, { click: "Git" });
+  const longButton = "Merge origin/tides/count_every_harbour_of_the_north_coast_twice_a_day_for_a_year into your branch…";
+  await shot("app-600-git-merge-long-offered", "/?git-long", 600, 900, { click: "Git" });
+  await shot("app-600-git-merge-long-dialog", "/?git-long", 600, 900, { click: ["Git", longButton] });
+  await shot("app-600-git-merge-long-conflicts", "/?git-long-unfinished", 600, 900, { click: "Git" });
   await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
   // The stand-in knows no chat_send, so this fails.

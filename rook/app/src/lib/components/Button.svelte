@@ -50,6 +50,9 @@
     justify-content: center;
     gap: var(--b);
     width: fit-content;
+    /* A long name, such as a branch's, wraps and stays in the button. */
+    max-width: 100%;
+    overflow-wrap: anywhere;
     min-height: var(--hit);
     padding: var(--a) var(--button-inset);
     border: var(--outline);

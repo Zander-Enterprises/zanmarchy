@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
@@ -11,6 +11,7 @@ use tauri::{App, Listener, WebviewWindow};
 
 use super::super::screen::{self, id_of};
 use super::super::test_repo::{TestRepo, script, wait_for};
+use super::super::works::CLOSE_LIMIT;
 use super::*;
 use crate::tests::{call, main_window};
 

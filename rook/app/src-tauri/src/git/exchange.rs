@@ -11,8 +11,8 @@ use serde::Serialize;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
-use super::branch::{self, BranchError, Branches, Deleted, Place, quoted};
-use super::changes::Changes;
+use super::branch::{self, BranchError, Branches, Deleted, Place};
+use super::changes;
 use super::closing::{self, Closing};
 use super::confirm::{Confirmations, Question};
 use super::read::{Name, Reader};
@@ -27,16 +27,13 @@ use super::sync::{
     Between, Progress, Pulled, Pushed, Rejected, Server, Shown, Source, SyncError, between_hosts,
     progress_of,
 };
+use super::works::{Work, stop_and_wait, take_off};
 
 /// The event with the progress of a fetch, pull or push, and its end.
 pub const SYNC_EVENT: &str = "rook://git-sync";
 
 /// How long one look may take, without the reads that hang.
 const LOOK_LIMIT: Duration = Duration::from_secs(30);
-
-/// How long closing Rook waits for what it stopped. Hooks get ten seconds to
-/// clean up, and Git then removes its locks.
-const CLOSE_LIMIT: Duration = Duration::from_secs(15);
 
 /// Where `promote` is on the server that Forgejo runs on.
 const PROMOTE: &str = "~/apps/promote/promote";
@@ -107,7 +104,7 @@ fn spot(repository: &str, side: Side) -> Spot {
 #[derive(Default)]
 struct Now {
     count: u64,
-    works: Vec<Work>,
+    works: Vec<Work<Task>>,
     /// Fetched since Rook started, with nothing after it that the counts could
     /// miss, such as a push that was cut off.
     fresh: HashMap<Spot, Source>,
@@ -137,14 +134,6 @@ struct Refusal {
     /// The server that refused it.
     source: Source,
     never_forced: Option<String>,
-}
-
-struct Work {
-    number: u64,
-    repository: String,
-    task: Task,
-    /// None when a stop could leave the files half changed.
-    cancel: Option<Cancel>,
 }
 
 /// Takes its `Work` off the list when it goes, also after a panic.
@@ -199,9 +188,8 @@ pub struct LookView {
     /// The page sends it and the branch back with a pull or push.
     pub commit: Option<String>,
     pub step: Step,
-    /// With `BothSides`: the command that merges the server's branch, to run in
-    /// a terminal. None when its name can't be typed.
-    pub merge: Option<String>,
+    /// With `BothSides`: the server's branch, for the merge view to merge.
+    pub theirs: Option<Name>,
     /// The push starts with the one-time "GitHub only" question.
     pub asks_first: bool,
     /// In seconds since 1970.
@@ -258,7 +246,7 @@ pub struct QuestionView {
 }
 
 impl QuestionView {
-    fn new(question: Question, lost: u64) -> QuestionView {
+    pub(super) fn new(question: Question, lost: u64) -> QuestionView {
         QuestionView {
             description: shown(question.description),
             token: question.token,
@@ -372,7 +360,7 @@ fn side_of(look: Look, side: Side) -> Outlook {
 }
 
 /// The name whose exact bytes in hex are `id`.
-fn name_of(id: &str) -> Result<Name, Problem> {
+pub(super) fn name_of(id: &str) -> Result<Name, Problem> {
     let (pairs, rest) = id.as_bytes().as_chunks::<2>();
     let digit = |byte: u8| char::from(byte).to_digit(16);
     let bytes: Option<Vec<u8>> = pairs
@@ -460,7 +448,7 @@ impl Exchange {
             branch: status.branch.clone(),
             commit: status.commit.clone(),
             step: Step::NoCommits,
-            merge: None,
+            theirs: None,
             asks_first,
             last_fetch: None,
             force: None,
@@ -490,8 +478,7 @@ impl Exchange {
             distance,
         });
         if let (Step::BothSides { no_push, .. }, Some(branch)) = (&view.step, &status.branch) {
-            let theirs = quoted(&server.theirs(branch).short());
-            view.merge = theirs.map(|theirs| format!("git merge {theirs}"));
+            view.theirs = Some(server.theirs(branch).short());
             if no_push.is_none() {
                 view.force = self.force_view(&spot(repository, side), &server, &status);
             }
@@ -517,7 +504,7 @@ impl Exchange {
 
     /// Whether a push runs, in any repository.
     pub(super) fn is_pushing(&self) -> bool {
-        let is_push = |work: &Work| matches!(work.task, Task::Exchange(_, Doing::Push));
+        let is_push = |work: &Work<Task>| matches!(work.task, Task::Exchange(_, Doing::Push));
         self.now().works.iter().any(is_push)
     }
 
@@ -910,7 +897,7 @@ impl Exchange {
         if now.is_closing {
             return Err(Problem::other("Rook is closing, so nothing was done."));
         }
-        let is_alike = |work: &Work| {
+        let is_alike = |work: &Work<Task>| {
             work.repository == repository && work.task.is_exchange() == task.is_exchange()
         };
         if now.works.iter().any(is_alike) {
@@ -940,11 +927,7 @@ impl Exchange {
     fn shut(&self) {
         let mut now = self.now();
         now.is_closing = true;
-        for cancel in now.works.iter().filter_map(|work| work.cancel.as_ref()) {
-            cancel.cancel();
-        }
-        let are_there = |now: &mut Now| !now.works.is_empty();
-        drop(self.ended.wait_timeout_while(now, CLOSE_LIMIT, are_there));
+        stop_and_wait(now, &self.ended, |now| &now.works);
     }
 }
 
@@ -990,9 +973,8 @@ impl Working {
 impl Drop for Working {
     fn drop(&mut self) {
         let mut now = self.all.now();
-        now.works.retain(|work| work.number != self.number);
+        take_off(&mut now.works, &self.all.ended, self.number);
         drop(now);
-        self.all.ended.notify_all();
         // For a view that was opened while it ran.
         self.tell(false, false, None);
         // Its watch sees only what `git status` says, and a fetch can change
@@ -1013,11 +995,8 @@ fn plugin_with<R: tauri::Runtime>(closing: Closing) -> TauriPlugin<R> {
             // Fails only while the window closes, when nobody looks.
             let tell = move |event: Moving| drop(app_for_events.emit(SYNC_EVENT, event));
             let app_for_views = app.clone();
-            let refresh_view = move |repository: &str| {
-                if let Some(changes) = app_for_views.try_state::<Arc<Changes>>() {
-                    changes.refresh(repository);
-                }
-            };
+            let refresh_view =
+                move |repository: &str| changes::refresh_view(&app_for_views, repository);
             app.manage(Arc::new(Exchange::new(tell, refresh_view, closing)));
             Ok(())
         })

@@ -6,10 +6,11 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::super::index::PrivateIndex;
+use super::super::lines::content;
 use super::super::read::{Name, Reader, SUBMODULE, failed, hex, index_entries, odd, text};
 use super::super::replace::{After, Planned, Ready};
 use super::super::run::{Args, GitError};
@@ -23,7 +24,7 @@ use super::now::{Going, Side, Stage, going, stage};
 const MARKER_SIZE: usize = 7;
 
 /// Which version of a file to keep.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Keep {
     /// The one of the current branch.
@@ -315,7 +316,9 @@ pub fn settle(
 
     let why = match &found {
         Found::Nothing => stages.iter().any(|s| s.number > 1).then_some(Why::Gone),
-        Found::File { .. } if has_markers(reader, path)? => Some(Why::Markers),
+        Found::File { .. } if has_markers(reader, path, &entry(&index, path)?)? => {
+            Some(Why::Markers)
+        }
         _ => same_as(&entry(&index, path)?, &stages),
     };
     let doubt = why.map(|why| Doubt {
@@ -326,10 +329,12 @@ pub fn settle(
         versions: in_words(&stages),
         mark: found.mark(),
     });
-    if let Some(doubt) = doubt
-        && accepted != Some(&doubt)
-    {
-        return Err(MergeError::Doubtful(Box::new(doubt)));
+    // A yes counts only for what was asked, so also not once the reason is gone.
+    if accepted != doubt.as_ref() {
+        return Err(match doubt {
+            Some(doubt) => MergeError::Doubtful(Box::new(doubt)),
+            None => MergeError::Stale,
+        });
     }
     // Git read the file by itself, and nothing locks it. Only when it is the
     // same before and after was it the one that was looked at.
@@ -353,17 +358,25 @@ fn same_as((mode, id): &(String, String), stages: &[Stage]) -> Option<Why> {
     }
 }
 
-fn has_markers(reader: &Reader<'_>, path: &Name) -> Result<bool, MergeError> {
+/// Looks in the file on the disk and in the version Git is about to record.
+/// With `working-tree-encoding`, only the latter can be read line by line.
+fn has_markers(
+    reader: &Reader<'_>,
+    path: &Name,
+    (mode, id): &(String, String),
+) -> Result<bool, MergeError> {
     let size = marker_size(reader, path)?;
     let file = open_plain(&reader.path.join(path)).map_err(|e| not_read(path, &e))?;
     let mut bytes = Vec::new();
     file.ok_or_else(|| MergeError::NotAFile(path.clone()))?
         .read_to_end(&mut bytes)
         .map_err(|e| not_read(path, &e))?;
-    Ok(bytes
-        .split(|&b| b == b'\n')
-        // The attribute can have changed since Git wrote them.
-        .any(|line| is_marker(line, size) || is_marker(line, MARKER_SIZE)))
+    Ok([bytes, content(reader, mode, id)?].iter().any(|bytes| {
+        bytes
+            .split(|&b| b == b'\n')
+            // The attribute can have changed since Git wrote them.
+            .any(|line| is_marker(line, size) || is_marker(line, MARKER_SIZE))
+    }))
 }
 
 /// `<<<<<<< name`, `||||||| name`, `=======` or `>>>>>>> name`. A heading that

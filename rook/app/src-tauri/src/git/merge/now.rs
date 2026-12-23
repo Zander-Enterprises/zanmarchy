@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use super::super::read::{Name, Reader, odd, text};
 use super::super::run::{Args, GitError};
@@ -18,8 +18,13 @@ pub enum Now {
     Merging(Box<Merging>),
     /// A merge of several branches at once. Rook only shows it.
     SeveralBranches,
-    /// A rebase, a cherry-pick or the like. Rook only shows it.
-    Other(Operation),
+    /// A rebase, a cherry-pick or the like. Rook only shows it, by this name.
+    Other(#[serde(serialize_with = "by_name")] Operation),
+}
+
+/// The words the rest of the page uses for an operation.
+fn by_name<S: Serializer>(operation: &Operation, to: S) -> Result<S::Ok, S::Error> {
+    to.collect_str(operation)
 }
 
 /// A merge of one branch that has no commit yet.

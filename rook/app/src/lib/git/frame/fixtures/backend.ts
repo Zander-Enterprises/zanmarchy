@@ -73,6 +73,7 @@ export class GitBackend {
     this.replies.git_changes_look = () => new Promise(() => {});
     this.replies.git_history_look = () => new Promise(() => {});
     this.replies.git_sync_look = () => new Promise(() => {});
+    this.replies.git_merge_state = () => new Promise(() => {});
     mockIPC(
       (command, args) => {
         const given = (args ?? {}) as Record<string, unknown>;

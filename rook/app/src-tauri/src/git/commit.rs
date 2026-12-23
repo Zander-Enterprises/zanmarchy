@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::confirm::State;
 use super::index::PrivateIndex;
 use super::merge::record::{self, heads};
 use super::read::{Name, Reader, config_pairs, hex, odd, records, text};
@@ -39,6 +40,22 @@ pub struct ToCommit {
     staged: String,
     /// The commits that this one merges. Only `look_at_merge` gives any.
     merges: Vec<String>,
+}
+
+impl ToCommit {
+    /// The branch it goes on. None when the repository is not on any.
+    pub(super) fn branch(&self) -> Option<&Name> {
+        self.branch.as_ref()
+    }
+
+    /// What a confirmation of this commit is tied to.
+    pub(super) fn state(&self) -> State {
+        State::new(&[
+            ("after", self.commit.as_deref().unwrap_or_default()),
+            ("staged", &self.staged),
+            ("merges", &self.merges.join(" ")),
+        ])
+    }
 }
 
 /// What the owner typed. It is only borrowed, so a failed commit loses nothing.

@@ -163,7 +163,9 @@ mod tests {
                 })
                 .collect();
             go.send(()).unwrap();
-            assert_eq!(first.join().unwrap(), Ok(1));
+            // Its own run or a later one: the next can end before it looks again.
+            let first = first.join().unwrap();
+            assert!(matches!(first, Ok(1 | 2)), "{first:?}");
             for one in later {
                 assert_eq!(one.join().unwrap(), Ok(2));
             }

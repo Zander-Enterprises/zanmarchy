@@ -6,6 +6,7 @@
 <script lang="ts">
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
+  import { atCtrlEnter } from "../focus";
   import type { Changes } from "./changes.svelte";
   import type { CommitBox } from "./commit.svelte";
   import type { Look } from "./protocol";
@@ -56,13 +57,7 @@
     title.focus();
   }
 
-  function pressed(event: KeyboardEvent) {
-    if (event.key !== "Enter" || !event.ctrlKey) return;
-    // This Enter picks an input method's word; see Composer.svelte.
-    if (event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    if (!event.repeat) commit();
-  }
+  const pressed = (event: KeyboardEvent) => atCtrlEnter(event, commit);
 </script>
 
 <section aria-label="Commit">

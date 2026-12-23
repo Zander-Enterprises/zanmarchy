@@ -1255,12 +1255,28 @@ Straight before it starts Git, it looks once more for files in the way. An ignor
 that appears after even that look, before Git writes, can still be lost: Git gets
 `--no-overwrite-ignore`, but a real merge does not always heed it.
 
+**The owner's rules for what a merge records:**
+
+- **A branch with nothing new of its own is only moved forward** (a fast-forward), with no
+  merge commit. This keeps the history simpler. Always recording a merge was rejected.
+- **A merge without conflicts gets Git's usual message**, which can't be edited first, so the
+  merge dialog has no message box. After a conflict the owner can write their own.
+
 **The default branch.** Merging into it needs `ask_to_merge` and its token. The question
 suggests a pull request. When no server says which branch is the default, `main` and
 `master` count as it. The plan (`docs/plans/zanmarchy.md`, "What always asks the owner") and
 #110 ask for the question at every merge into the default branch, so it also comes when the server's own new commits
 are merged into the local copy. A pull request makes no sense there, so the question then
-only says that this brings in the server's new commits.
+only says that this brings in the server's new commits. That is so only for what the current
+branch follows on a server (its upstream). Another remote's `main`, such as a contributor's,
+is someone else's work, and the question suggests a pull request. It names the branch: one
+here is to be pushed, and for one that a server has, a request can be opened as it is. A
+branch that follows nothing can't be told from its copy on a server, and the question says
+so.
+
+**A merge begun in a terminal** has asked nobody. So the commit that finishes it on the
+default branch needs `ask_to_finish` and its token too, because #115 asks before any merge
+into that branch. Rook's own merge asked at its start and does not ask again.
 
 **After a pull.** When both sides have new commits, a pull changes nothing, and merging is a
 step of its own, even without a conflict. #101 decided that ("say so and change nothing;
@@ -1306,7 +1322,11 @@ and only the owner can read it. That is how an abort is exact after a restart.
   file still has conflict markers, is gone, or is exactly one side's version. Git leaves
   binary files, and those that one side deleted, as one side has them, so such a file may
   not have been looked at. A yes to the doubt counts only while the file, its versions in the
-  index and both commits are the same. Markers count in the length that the
+  index and both commits are the same. Once the reason for the doubt is gone, the yes does not
+  count either: nothing is recorded, and Rook says that something changed. Markers are looked
+  for in the file on the disk and in the version Git is about to record, because with a
+  `working-tree-encoding` such as UTF-16 only the latter can be read line by line. Markers
+  count in the length that the
   `conflict-marker-size` attribute gives and in the usual one of 7, because the attribute can
   have changed since.
 - A renamed file is in conflict under each of its names, and each is settled for itself.
@@ -1345,28 +1365,7 @@ neither is the kind of the file, as `xdg-open` would do. Only a plain file in co
 opened, by its whole path. The editor starts in the home folder, because some run settings
 they find in the folder they start in. What an editor does with the file itself is up to it.
 
-### Decisions of the owner
-
-- **A branch with nothing new of its own is only moved forward** (a fast-forward), with no
-  merge commit. This keeps the history simpler; always recording a merge was the alternative.
-- **A merge without conflicts gets Git's usual message**, which can't be edited first, so the
-  merge screen needs no message box for it. After a conflict the owner can write their own.
-
-### For the merge screen (#115)
-
-- Call `look`, show the outcome, and ask when `ask_to_merge` returns a question. Then call
-  `merge` with the same `ToMerge`. `look` may ask the server for its default branch, so it
-  can take up to 20 seconds.
-- Keep `ToMerge`, `ToCommit` and `Doubt` in the backend, and give the page only an id: they
-  hold what must still be true.
-- After `SyncError::BothSides`, offer a merge of `theirs`.
-- Call `now` whenever the repository is opened or changes. Name the sides by
-  `ours` and `theirs` in it, never "ours" and "theirs" alone, and explain that the markers
-  say `HEAD` and a commit's id.
-- `Now::Other` and `Now::SeveralBranches` are only shown, with the advice to use a terminal.
-- Before an abort, always call `ask_to_abort`. It returns no question when nothing can be
-  lost.
-- After `edit::open`, wait for the owner to say that the file is settled.
+The page that offers all of this is the merge view (G18, at the end).
 
 For amend and undo (#111): `parents` in `git/merge.rs` reads a commit's parents as they are
 stored, whatever `refs/replace` says. More than one means a merge, which #111 refuses to undo.
@@ -1637,8 +1636,9 @@ numbers don't seem to contradict each other.
 - **Not finished:** a merge, rebase or the like that is half done comes before every other
   step. Only a fetch is offered then.
 - **Not allowed:** where the push button would be, the push rule's reason stands.
-- **Both sides have new commits:** `Diverged.svelte` explains it and shows the `git merge`
-  command, until #115 adds merging. If the push rule says no, its reason stands there too.
+- **Both sides have new commits:** `Diverged.svelte` explains it and offers to merge the
+  server's branch into yours, which opens the merge dialog (G18) with that branch chosen.
+  The look names the branch in `theirs`. If the push rule says no, its reason stands there too.
   If it says yes, a normal push is a second button, with the words that the server will
   most likely refuse it. That is the way to a force-push after a pushed commit was amended.
 - **GitHub's copy of a Forgejo-first repository** is only compared: nothing is pulled from
@@ -1660,8 +1660,10 @@ refuses there if it still doesn't. The question starts on Cancel. If anything ch
 backend refuses the token and the page asks again with the new facts.
 
 A changed remote is not asked about again. A yes counts only while the remote has the name it
-had when the server refused the push, and fetches from the same address; a user name or
-password in that address is not compared. The backend checks this when the yes comes. Before
+had when the server refused the push, and fetches from the same address. In an address of the
+form `scheme://user@server/path`, the user name and the password are not compared, and neither
+is anything after a `?`, because Rook keeps the address only with these masked. In the short
+form `user@server:path` the user name is compared. The backend checks this when the yes comes. Before
 it asks the server for its default branch, it reads the remote again and refuses if anything
 in it has changed since. Git starts only if the push rule then reads the same push addresses,
 and Git is told to use exactly those. If one of these checks fails, nothing is replaced, and
@@ -1915,3 +1917,70 @@ branches of the old server can remain. `git fetch --prune` in a terminal removes
 **Not tested:** the page in a real window, in WebKitGTK or with a screen reader, and so
 also the clipboard and how smoothly thousands of rows scroll; a shallow or partial clone
 through these commands; more than 10,000 commits that are not pushed.
+
+## The merge view (G18)
+
+Below the sync control (G14), the Git page offers "Merge a branch…", or shows the merge
+that is half finished. `Diverged.svelte` opens the same dialog with the server's branch
+chosen. The page is in `rook/app/src/lib/git/merge/`, its commands in
+`src-tauri/src/git/merging.rs`; the merging itself is G9. Why: a wrong choice in a merge
+can lose work, so everything is shown before it starts, and each choice that throws
+something away asks first.
+
+| Command | Does |
+|---|---|
+| `git_merge_state` | what is half finished, and, once nothing is in conflict, the number of the commit that finishes it |
+| `git_merge_look` | what merging a branch would do, and the newest 20 commits that come in |
+| `git_merge_ask`, `git_merge_start` | the question before a merge into the default branch, and the merge that was looked at |
+| `git_merge_ask_keep`, `git_merge_keep` | the question, and keeping one side of a file |
+| `git_merge_open` | opens a file in conflict in the owner's editor |
+| `git_merge_settle` | marks a file as settled, or answers with the doubt that needs a yes |
+| `git_merge_ask_abort`, `git_merge_abort` | the question, if anything could be lost, and the abort |
+| `git_merge_ask_finish`, `git_merge_finish` | the question before finishing a merge into the default branch that Rook did not begin, and the commit |
+
+The look at a merge and its start can contact a server, which may be asked for the default
+branch. So can the two finish commands, for a merge that Rook did not begin.
+
+**Only what was shown.** The page never says what is to be merged or committed. A look, a
+doubt and the commit that finishes a merge stay in the backend, and the page gets a number
+that is good only for that repository and only while it is the newest. Every step on an
+unfinished merge also carries the two commits of the merge on screen (`Sides`), so a step
+meant for one merge is never done to the next, for example after the first was ended in a
+terminal. The questions are G9's, with their one-use tokens. In every other case the step
+is refused, the page says that something changed, and it looks again.
+
+A start that is refused because it needs a new yes is never tried again with the same look,
+whose facts are old. The dialog opens again on the same branch, says that nothing was merged
+and why, and looks again. Any other refusal is only shown. A refused finish asks again only
+while the merge is still between the same two commits, so that a message never goes on
+another merge.
+
+**The questions.** They start on Cancel. In the merge view's questions Enter never says
+yes, also with the focus on the yes button: Space or a click does. That covers the default
+branch, at the start and at the finish of a merge begun elsewhere, keeping one side, a
+doubt about a settled file, and every abort that asks. An abort of a merge that Rook began
+and nobody has touched needs no question (G9).
+
+**Choosing the branch.** Stepping through the list with the keyboard looks at none of the
+branches on the way, because a look can ask a server. Enter or leaving the list does.
+
+**By hand.** The page says how: at every place with marker lines, edit and delete them,
+then save and mark as settled. It names each side's lines by their position between the
+markers, because the names Git writes there differ with how the merge was begun.
+
+**Half finished.** The line of the sync control says what is half finished, that Rook
+doesn't pull, push or merge meanwhile, and the way out. The merge view repeats none of it,
+and has its own line only where the sync control gives another reason.
+
+**One at a time.** In a repository one step of a merge runs at a time. Closing Rook stops
+a merge and its commit, lets a file that is being swapped finish, and waits up to 15
+seconds. The merge stays under way and is shown when the repository is next opened.
+
+**The message.** It starts as Git's. What the owner changes is kept while they look at
+something else, and lost when Rook closes.
+
+**Engines** have no way to these commands: they are called by Rook's own window only.
+
+**Not tested:** the page in a real window, in WebKitGTK or with a screen reader, where
+Enter and Space may act otherwise than in the tests; closing Rook while a merge step runs;
+a real server; a merge in a repository of the size of a real project.

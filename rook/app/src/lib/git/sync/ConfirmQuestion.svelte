@@ -11,13 +11,14 @@
     /** What a yes does, on its button. */
     yes: string;
     form?: ButtonForm;
+    byEnter?: boolean;
     onanswer: (isConfirmed: boolean) => void;
   }
 
-  let { title, question, yes, form = "danger", onanswer }: Props = $props();
+  let { title, question, yes, form = "danger", byEnter, onanswer }: Props = $props();
 </script>
 
-<Question {title} {yes} {form} {onanswer}>
+<Question {title} {yes} {form} {byEnter} {onanswer}>
   {#if question.isAgain}
     <p><span aria-hidden="true">{"! "}</span>Something has changed since you were asked, so nothing was done. This is so now:</p>
   {/if}

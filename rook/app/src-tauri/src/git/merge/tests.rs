@@ -960,6 +960,17 @@ fn an_edit_while_a_file_is_settled_stops_it() {
 }
 
 #[test]
+fn markers_are_found_in_what_git_records_whatever_the_file_is_encoded_in() {
+    let r = conflict("merge-utf16");
+    stop_at_conflict(&r);
+    let marked = read(&r, "f").unwrap();
+    r.write(".git/info/attributes", "f working-tree-encoding=UTF-16\n");
+    let units = std::iter::once(0xfeff).chain(marked.encode_utf16());
+    r.write("f", units.flat_map(u16::to_be_bytes).collect::<Vec<u8>>());
+    assert_eq!(doubt(&r, "f").why, Why::Markers);
+}
+
+#[test]
 fn markers_of_the_usual_length_count_next_to_those_of_the_attribute() {
     let r = conflict("merge-marker-size");
     stop_at_conflict(&r);
@@ -994,25 +1005,104 @@ fn a_file_with_two_new_names_can_be_settled_and_the_merge_finished() {
 }
 
 #[test]
-fn the_servers_copy_of_the_default_branch_asks_without_a_pull_request() {
+fn only_the_branchs_own_upstream_asks_without_a_pull_request() {
     let r = clean("merge-server");
+    // A contributor's branch, one commit further.
+    r.git(&["switch", "--quiet", "--create", "hers", "topic"]);
+    r.write("hers", "new\n");
+    r.commit_all();
     r.git(&["switch", "--quiet", "main"]);
     r.write("own", "ours\n");
     r.commit_all();
-    r.config("[remote \"origin\"]\n\turl = /nowhere\n");
+    r.config(
+        "[remote \"origin\"]\n\turl = /nowhere\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+    );
+    r.config("[remote \"alice\"]\n\turl = /nowhere\n[remote \"upstream\"]\n\turl = /nowhere\n");
     for name in ["refs/remotes/origin/main", "refs/remotes/origin/x/main"] {
         r.git(&["update-ref", name, "topic"]);
     }
-    let ask = |name| {
-        let seen = look(&r.reader(), &Place::Remote(named(name))).unwrap();
+    for name in ["refs/remotes/alice/main", "refs/remotes/upstream/main"] {
+        r.git(&["update-ref", name, "hers"]);
+    }
+    // So that the server's branches are only there.
+    r.git(&["branch", "--quiet", "--delete", "--force", "topic"]);
+    let ask_for = |from: Place| {
+        let seen = look(&r.reader(), &from).unwrap();
         let asked = ask_to_merge(&r.reader(), &Confirmations::new(), &seen);
         asked.unwrap().unwrap().description
     };
-    let copy = ask("origin/main");
-    assert!(copy.contains("server's new commits"), "{copy}");
-    assert!(!copy.contains("pull request"), "{copy}");
-    // Another branch, whose name only ends the same.
-    assert!(ask("origin/x/main").contains("pull request"));
+    let ask = |name| ask_for(Place::Remote(named(name)));
+    // The same question before the finish of a merge begun in a terminal.
+    let ask_at_finish = |name: &'static str| {
+        r.git(&["merge", "--quiet", "--no-ff", "--no-commit", name]);
+        let seen = commit::look_at_merge(&r.reader()).unwrap().1.unwrap();
+        let asked = ask_to_finish(&r.reader(), &Confirmations::new(), &seen);
+        r.git(&["merge", "--abort"]);
+        asked.unwrap().unwrap().description
+    };
+
+    // `main` follows nothing yet, so a server's branch may or may not be its
+    // copy there, and there is nothing to push.
+    for unsure in [ask("origin/main"), ask_at_finish("origin/main")] {
+        assert!(
+            unsure.contains("main follows no branch on a server"),
+            "{unsure}"
+        );
+        assert!(unsure.contains("pull request"), "{unsure}");
+        assert!(!unsure.contains("push "), "{unsure}");
+    }
+    // A branch here is named as the one to push.
+    let here = ask_for(Place::Local(named("hers")));
+    assert!(
+        here.contains("pull request: push hers and open one"),
+        "{here}"
+    );
+    let here = ask_at_finish("hers");
+    assert!(
+        here.contains("abort this merge, push hers and open one"),
+        "{here}"
+    );
+    r.git(&[
+        "branch",
+        "--quiet",
+        "--set-upstream-to",
+        "origin/main",
+        "main",
+    ]);
+
+    for copy in [ask("origin/main"), ask_at_finish("origin/main")] {
+        assert!(copy.contains("server's new commits"), "{copy}");
+        assert!(!copy.contains("pull request"), "{copy}");
+    }
+    // Branches whose names only end the same.
+    for name in ["origin/x/main", "alice/main", "upstream/main"] {
+        let asked = ask(name);
+        assert!(asked.contains("pull request"), "{name}: {asked}");
+    }
+    // One that the server has already needs no push.
+    let asked = ask("alice/main");
+    assert!(
+        asked.contains("pull request: open one for alice/main"),
+        "{asked}"
+    );
+
+    // With no branch here at that commit, a finish names the server's one.
+    r.git(&["tag", "mark", "hers"]);
+    r.git(&["branch", "--quiet", "--delete", "--force", "hers"]);
+    let asked = ask_at_finish("alice/main");
+    assert!(
+        asked.contains("abort this merge, open one for alice/main"),
+        "{asked}"
+    );
+    // And with no branch at all there, there is nothing to name.
+    for name in ["refs/remotes/alice/main", "refs/remotes/upstream/main"] {
+        r.git(&["update-ref", "-d", name]);
+    }
+    let asked = ask_at_finish("mark");
+    assert!(
+        asked.contains("abort this merge, put what comes in on a branch, push it and open one"),
+        "{asked}"
+    );
 }
 
 #[test]
@@ -1118,6 +1208,8 @@ fn one_side_is_kept_only_after_a_yes_and_with_a_copy() {
         for branch in ["work", "topic"] {
             assert!(asked.question.description.contains(branch));
         }
+        let says = "The file as it is now goes to the Trash first.";
+        assert!(asked.question.description.contains(says));
         fs::write(r.root.join("file"), "").unwrap();
         let no_trash = Trash::at(r.root.join("file/Trash"));
         let token = Some(asked.question.token.as_str());
@@ -1193,7 +1285,11 @@ fn a_file_with_markers_is_settled_only_after_a_warning() {
     let late = settle(&r.reader(), &named("f"), Some(&marked));
     assert!(matches!(late, Err(MergeError::Doubtful(_))), "{late:?}");
 
+    // Nor once the reason for the question is gone.
     r.write("f", "one\nboth\nthree\n");
+    let gone = settle(&r.reader(), &named("f"), Some(&marked));
+    assert_eq!(gone, Err(MergeError::Stale));
+    assert_eq!(merging(&r).files.len(), 1);
     settle(&r.reader(), &named("f"), None).unwrap();
     assert_eq!(read(&r, "f").as_deref(), Some("one\nboth\nthree\n"));
     finish(&r).unwrap();
@@ -1308,6 +1404,9 @@ fn a_rebase_a_cherry_pick_and_a_merge_of_many_are_shown_and_left_alone() {
     assert!(r.try_git(&["cherry-pick", "topic"]).is_err());
     let pick = Operation::CherryPick;
     left_alone(&r, Now::Other(pick), MergeError::Unfinished(pick));
+    // The page shows it by the name that the rest of it uses.
+    let sent = serde_json::to_value(Now::Other(pick)).unwrap();
+    assert_eq!(sent, serde_json::json!({ "other": "cherry-pick" }));
 
     let r = conflict("merge-many");
     stop_elsewhere(&r);

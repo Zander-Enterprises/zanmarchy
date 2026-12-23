@@ -10,7 +10,7 @@ export const syncOf = (step: Step, more: Partial<SyncLook> = {}): SyncLook => ({
   branch: named("topic"),
   commit: "c0ffee",
   step,
-  merge: null,
+  theirs: null,
   asks_first: false,
   last_fetch: 1_767_000_000,
   force: null,

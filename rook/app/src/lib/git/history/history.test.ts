@@ -588,6 +588,19 @@ test("with a changed history the focus in the list goes to the first row, and fo
   expect(document.activeElement).toBe(button("Show older commits"));
 });
 
+test("when the row with the focus leaves the list, the focus goes to the first row", async () => {
+  const commits = commitsFrom("commit", 0, 3);
+  await open(historyOf(commits, { more: true }));
+  row("id-commit 0").focus();
+  // The newest commit was amended in another program.
+  const amended = [commitOf("amended"), ...commits.slice(1)];
+  backend.replies.git_history_look = () => historyOf(amended, { number: 2, more: true });
+  await backend.tell(REPOSITORY);
+  await vi.waitFor(() => expect(row("id-amended")).not.toBeNull());
+  await vi.waitFor(() => expect(focused()).toBe("id-amended"));
+  expect(row("id-commit 0")).toBeNull();
+});
+
 test("the open commit says that it is not pushed, also when the list no longer has it", async () => {
   const commits = commitsFrom("commit", 0, 2).map((commit) => ({ ...commit, not_pushed: true }));
   const older = commitOf("older", { not_pushed: true });

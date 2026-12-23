@@ -697,23 +697,6 @@ fn remotes(reader: &Reader<'_>) -> Result<Vec<String>, GitError> {
     Ok(remotes.into_iter().collect())
 }
 
-/// Whether `place` is what a server has of the local branch `name`.
-pub(super) fn is_servers_copy(
-    reader: &Reader<'_>,
-    place: &Place,
-    name: &Name,
-) -> Result<bool, GitError> {
-    let Place::Remote(copy) = place else {
-        return Ok(false);
-    };
-    // Not by the ending alone: `origin/x/main` is another branch than `main`.
-    let is_copy = |remote: &String| {
-        let rest = copy.bytes().strip_prefix(remote.as_bytes());
-        rest.and_then(|rest| rest.strip_prefix(b"/")) == Some(name.bytes())
-    };
-    Ok(remotes(reader)?.iter().any(is_copy))
-}
-
 /// Commits that go with the branch: no other local branch, no tag and no
 /// remote branch has them. The stash, notes and HEADs on no branch don't count
 /// as having one.

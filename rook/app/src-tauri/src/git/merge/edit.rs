@@ -36,7 +36,7 @@ impl Editor {
     }
 
     #[cfg(test)]
-    fn at(program: PathBuf, home: PathBuf) -> Editor {
+    pub(in crate::git) fn at(program: PathBuf, home: PathBuf) -> Editor {
         Editor { program, home }
     }
 }

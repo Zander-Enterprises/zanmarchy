@@ -12,6 +12,8 @@
   import type { PlaceProps } from "../frame/places";
   import type { Repository } from "../frame/protocol";
   import { HOSTS } from "../frame/words";
+  import { Merge } from "../merge/merge.svelte";
+  import MergeControl from "../merge/MergeControl.svelte";
   import BranchMenu from "./BranchMenu.svelte";
   import ConfirmQuestion from "./ConfirmQuestion.svelte";
   import Diverged from "./Diverged.svelte";
@@ -24,6 +26,7 @@
 
   // Neither changes in a view's life.
   const sync = untrack(() => new Sync(id, host));
+  const merge = new Merge(sync);
   const on = untrack(() => HOSTS[host]);
   const aboutId = $props.id();
   let control = $state<HTMLElement>();
@@ -31,7 +34,7 @@
   const look = $derived(sync.look);
   const step = $derived(look?.step);
   const progress = $derived(sync.moving?.progress);
-  const next = $derived(look && nextOf(look, host));
+  const next = $derived(look && nextOf(look, host, merge.state?.now === "several_branches"));
   const button = $derived(next?.button);
   const force = $derived(step?.kind === "both_sides" ? look?.force : null);
   /** With new commits on both sides: a push that the server will most likely refuse. */
@@ -70,7 +73,7 @@
   // A button that was pressed is replaced by Stop or by the next step. The focus
   // then goes to the control, and never to a button that does something else.
   $effect.pre(() => {
-    void [sync.moving, sync.look, sync.question, asked];
+    void [sync.moving, sync.look, sync.question, asked, merge.state];
     if (!control?.contains(document.activeElement)) return;
     void tick().then(() => {
       if (!hasNoFocus() || !control) return;
@@ -98,7 +101,7 @@
       <p id={aboutId} class="about lines" role="status">{next.about}</p>
     </BranchMenu>
     {#if step.kind === "both_sides"}
-      <Diverged {host} merge={look.merge} />
+      <Diverged {host} theirs={look.theirs} onmerge={(theirs) => merge.choose(theirs)} />
       {#if step.no_push}<p class="lines">Even after a merge, Rook does not push this to {on}. {visible(step.no_push)}</p>{/if}
     {/if}
 
@@ -156,6 +159,8 @@
   {:else if !sync.problem}
     <Spinner>Reading the branch…</Spinner>
   {/if}
+
+  <MergeControl {merge} {host} />
 
   {#if asked}
     <GitHubOnlyQuestion {frame} repository={asked} onanswer={answerGitHubOnly} />

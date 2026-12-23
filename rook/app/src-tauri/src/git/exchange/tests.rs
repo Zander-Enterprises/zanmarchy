@@ -13,6 +13,7 @@ use tauri::{App, Listener, WebviewWindow};
 use super::super::read::hex;
 use super::super::screen::{self, id_of};
 use super::super::test_repo::{TestRepo, script, wait_for};
+use super::super::works::CLOSE_LIMIT;
 use super::*;
 use crate::tests::{call, main_window};
 
@@ -573,7 +574,7 @@ fn the_step_follows_what_happens_on_both_sides() {
     let look = room.look();
     let both = json!({ "kind": "both_sides", "here": 1, "there": 1, "no_push": null });
     assert_eq!(look["step"], both);
-    assert_eq!(look["merge"], "git merge 'origin/topic'");
+    assert_eq!(look["theirs"]["shown"], "origin/topic");
     // No normal push was refused, so there is no force-push either.
     assert_eq!(look["force"], Value::Null);
     let refused = room.call("git_sync_ask_force", json!({})).unwrap_err();

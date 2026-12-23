@@ -34,6 +34,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(git::changes::plugin())
         .plugin(git::exchange::plugin())
         .plugin(git::history::plugin())
+        .plugin(git::merging::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
@@ -80,6 +81,18 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::history::git_history_page,
             git::history::git_history_commit,
             git::history::git_history_diff,
+            git::merging::git_merge_state,
+            git::merging::git_merge_look,
+            git::merging::git_merge_ask,
+            git::merging::git_merge_start,
+            git::merging::git_merge_ask_keep,
+            git::merging::git_merge_keep,
+            git::merging::git_merge_open,
+            git::merging::git_merge_settle,
+            git::merging::git_merge_ask_abort,
+            git::merging::git_merge_abort,
+            git::merging::git_merge_ask_finish,
+            git::merging::git_merge_finish,
             //
         ])
 }
@@ -211,6 +224,18 @@ mod tests {
             "git_history_page",
             "git_history_commit",
             "git_history_diff",
+            "git_merge_state",
+            "git_merge_look",
+            "git_merge_ask",
+            "git_merge_start",
+            "git_merge_ask_keep",
+            "git_merge_keep",
+            "git_merge_open",
+            "git_merge_settle",
+            "git_merge_ask_abort",
+            "git_merge_abort",
+            "git_merge_ask_finish",
+            "git_merge_finish",
         ] {
             let error = call(&window, command, json!({ "repository": 1 })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");

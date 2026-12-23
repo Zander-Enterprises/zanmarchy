@@ -10,11 +10,13 @@
 
   interface Props {
     title: string;
-    /** What a yes does, on its button. */
-    yes: string;
+    /** What a yes does, on its button. Null while there is nothing to say yes to. */
+    yes: string | null;
     /** The safe choice. */
     no?: string;
     form?: ButtonForm;
+    /** False where a wrong yes loses work: Enter then never gives it. */
+    byEnter?: boolean;
     /** Has to be done before a yes counts. False keeps the question open. */
     prepare?: () => Promise<boolean>;
     /** Shown meanwhile. */
@@ -26,7 +28,8 @@
     problem?: Snippet;
   }
 
-  let { title, yes, no = "Cancel", form, prepare, waiting = "", onanswer, children, problem }: Props = $props();
+  let { title, yes, no = "Cancel", form, byEnter = true, prepare, waiting = "", onanswer, children, problem }: Props =
+    $props();
 
   const id = $props.id();
   let dialog: HTMLDialogElement;
@@ -59,6 +62,11 @@
     if (isReady) answer(true);
   }
 
+  /** Enter on the yes button clicks nothing where `byEnter` is off. */
+  function pressedYes(event: KeyboardEvent) {
+    if (!byEnter && event.key === "Enter") event.preventDefault();
+  }
+
   /** Stops here, so that it closes nothing behind the question. */
   function pressed(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
@@ -81,12 +89,16 @@
 >
   <div class="parts">
     <h2 id="{id}-title">{title}</h2>
-    <div class="parts" id="{id}-facts">{@render children()}</div>
+    <div class="parts" id="{id}-facts">
+      {@render children()}
+      {#if !byEnter}<p>Enter does not confirm this: press Space on the button, or click it.</p>{/if}
+    </div>
     {#if isBusy}<Spinner>{waiting}</Spinner>{/if}
     {@render problem?.()}
     <div class="row">
       <div bind:this={safePlace}><Button onclick={cancel}>{no}</Button></div>
-      <Button {form} onclick={confirm}>{yes}</Button>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      {#if yes}<div onkeydown={pressedYes}><Button {form} onclick={confirm}>{yes}</Button></div>{/if}
     </div>
   </div>
 </dialog>

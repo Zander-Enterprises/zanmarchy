@@ -61,8 +61,8 @@ export interface SyncLook {
   branch: Name | null;
   commit: string | null;
   step: Step;
-  /** With "both_sides": the command that merges the server's branch. */
-  merge: string | null;
+  /** With "both_sides": the server's branch. */
+  theirs: Name | null;
   /** The push starts with the GitHub-only question. */
   asks_first: boolean;
   last_fetch: number | null;

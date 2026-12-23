@@ -27,6 +27,7 @@ The composer's row ends with Stop, while an answer is written, and Send.
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |
 | Fetch, pull and push | Buttons. In this control and the branch menu, Enter held down and the second click of a double click do nothing |
 | Questions about Git: before a force-push, a deletion, a pull that Forgejo can't be asked about, the first push to GitHub, and closing Rook during a push | Tab moves between the safe choice and the action. Enter on a new question means the safe choice: Cancel, or Keep Rook open |
+| Merge view | Buttons, and a native select for the branch in the merge dialog. Stepping through that select with the arrow keys or letters looks at no branch: Enter does, or leaving the select. Ctrl+Enter in the title or description of the merge commit finishes the merge, if the button is on. In the merge view's questions Enter never says yes, also on the yes button: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Right to the file's Stage or Unstage button and Left back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
@@ -66,6 +67,11 @@ The composer's row ends with Stop, while an answer is written, and Send.
 - **The questions about Git:** to the safe choice, and back to what had the focus.
 - **Fetch, pull, push and their Stop:** to the whole control, because the button goes
   away, and never to a button that does something else.
+- **The merge dialog:** to the branch select if no branch is chosen yet, else to Cancel.
+- **A step of a merge:** to the whole control if its button goes away, never to a button
+  that does something else, with two exceptions. A settled file leaves the list, and
+  focus goes to the first button of the file now in its place, or to the count of files
+  when none is left. A merge that has just stopped takes it to the count.
 - **Branch menu:** to the search. A switch, a new branch and Escape lead back to the
   button. If the switch to a new branch is refused, focus stays in the menu.
 - **Opening a changed file:** stays in the list.
@@ -95,7 +101,10 @@ is in the conversation to be read.
 
 On the Git page: the chosen repository and host after each change, how many
 repositories or branches a search leaves, what is wrong with a host, the next step, what
-runs and what came of it, but not each percent. In its Changes view: what
+runs and what came of it, but not each percent. In the merge view: what a merge would do
+before it starts, how many files are left to settle, the next step once none is, and that a
+refused merge did nothing. Finish the merge is read out with the reason why it is off. In
+its Changes view: what
 was staged, that a file is open, changed or has no changes any more, why something was
 refused, that something else changed what is staged, that a commit runs or stops, and
 what became of it. Title, description and Commit are read out with the reason why Commit
