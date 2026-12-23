@@ -25,6 +25,7 @@ The composer's row ends with Stop, while an answer is written, and Send.
 | List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions |
 | Git page | Host: the keys of a native select. Repository: Enter or Space opens the list, typing in its search narrows it, Tab goes to the repositories, Enter or Space chooses one |
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |
+| Clone dialog | It opens from the repository list or the page with no repository. Host: the keys of a native select. Typing in the search narrows the list, Tab goes to the repositories, Enter or Space chooses one. Enter held down and the second click of a double click do nothing |
 | Fetch, pull and push | Buttons. In this control and the branch menu, Enter held down and the second click of a double click do nothing |
 | Questions about Git: before a force-push, a deletion, a pull that Forgejo can't be asked about, the first push to GitHub, and closing Rook during a push | Tab moves between the safe choice and the action. Enter on a new question means the safe choice: Cancel, or Keep Rook open |
 | Merge view | Buttons, and a native select for the branch in the merge dialog. Stepping through that select with the arrow keys or letters looks at no branch: Enter does, or leaving the select. Ctrl+Enter in the title or description of the merge commit finishes the merge, if the button is on. In the merge view's questions Enter never says yes, also on the yes button: Space or a click does. Enter held down and the second click of a double click do nothing |
@@ -34,7 +35,7 @@ The composer's row ends with Stop, while an answer is written, and Send.
 | Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
-| Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu and the questions about Git: closes it and changes nothing. In a diff it takes away the marks. Elsewhere it does nothing |
+| Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu and the questions about Git: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. Elsewhere it does nothing |
 
 ## Where focus goes
 
@@ -65,6 +66,11 @@ The composer's row ends with Stop, while an answer is written, and Send.
 - **Try again on the Git page:** stays, or moves to the host switcher if the button
   goes away.
 - **The questions about Git:** to the safe choice, and back to what had the focus.
+- **The clone dialog:** to the search. A chosen repository takes it to its name, Back to
+  the list to the search, a running clone to the line that says what is cloned, and a
+  clone with submodules to Close. Try again goes to the search once its button has gone.
+  Closing leads back to what opened the dialog, or to the repository button if that has
+  gone.
 - **Fetch, pull, push and their Stop:** to the whole control, because the button goes
   away, and never to a button that does something else.
 - **The merge dialog:** to the branch select if no branch is chosen yet, else to Cancel.
@@ -101,7 +107,11 @@ is in the conversation to be read.
 
 On the Git page: the chosen repository and host after each change, how many
 repositories or branches a search leaves, what is wrong with a host, the next step, what
-runs and what came of it, but not each percent. In the merge view: what a merge would do
+runs and what came of it, but not each percent. In the clone dialog: how many repositories
+a search leaves, that a chosen one is being checked, with a chosen one's name what each
+host offers, such as that it is already on this PC or why it can't be cloned, what is wrong
+with a host, which part of the clone runs but not each percent, why it failed, and that a
+finished one is there when the dialog stays. In the merge view: what a merge would do
 before it starts, how many files are left to settle, the next step once none is, and that a
 refused merge did nothing. Finish the merge is read out with the reason why it is off. In
 its Changes view: what

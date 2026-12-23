@@ -101,6 +101,9 @@ ALLOW = [
     ("rook/app/src-tauri/src/runtime/opencode/cleanup.rs", "indirect-delete", "a161010d6282",
      "the owner allowed it on 2026-12-22: deletes only inside a launch folder Rook made, marked and "
      "locked, from opened folders, following no link"),
+    ("rook/app/src-tauri/src/git/clone.rs", "indirect-delete", "43cca698560f",
+     "the owner allowed it on 2026-12-23: deletes only the unfinished folder that one stopped or failed "
+     "clone made itself, after checking by device and file number that its name still leads to it"),
     ("rook/security/bin/install-zempire", "session", "5fa02338d055",
      "the uninstaller turns off its own audit timer"),
     ("rook/security/bin/install-zempire", "wide-delete", "c7272bc51cfb",

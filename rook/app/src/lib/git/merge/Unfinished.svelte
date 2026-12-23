@@ -79,7 +79,9 @@
     <p>{markerWords(ours, theirs)}</p>
   {/if}
   <p role="status" tabindex="-1" bind:this={counted}>
-    {#if left === 0}
+    {#if left === 0 && merging.more}
+      There are too many changed files to show here. Use a terminal to go on with this merge.
+    {:else if left === 0}
       Nothing is in conflict any more.{canFinish ? " Check the message below and press Finish the merge." : ""}
     {:else}
       {count(left, "file")} left to settle{merging.more ? ", and more than are listed" : ""}.

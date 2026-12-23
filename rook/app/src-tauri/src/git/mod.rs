@@ -4,6 +4,7 @@
 // Parallel branches add lines here: one module per line, new ones at the end.
 pub mod branch;
 pub mod changes;
+pub mod clone;
 pub mod closing;
 pub mod commit;
 pub mod confirm;

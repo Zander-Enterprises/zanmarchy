@@ -587,7 +587,7 @@ impl Rule {
         Ok(kind)
     }
 
-    fn forgejo_hosts(&self) -> BTreeSet<String> {
+    pub(super) fn forgejo_hosts(&self) -> BTreeSet<String> {
         self.store.now().forgejo_hosts
     }
 

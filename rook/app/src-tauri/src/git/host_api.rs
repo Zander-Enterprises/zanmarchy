@@ -55,6 +55,16 @@ pub(super) fn get(
         .map_err(|e| NoAnswer::new(side, &e))
 }
 
+/// How `gh` is set up to clone on this PC: over SSH, or else over HTTPS, its
+/// default. It reads `gh`'s own setting and asks GitHub nothing.
+pub(super) fn github_clones_over_ssh(git: &Git, within: &Deadline) -> Result<bool, NoAnswer> {
+    let args = ["config", "get", "git_protocol", "--host", "github.com"].map(OsStr::new);
+    let options = within.options(LIMIT);
+    let out = git.helper(program(Side::GitHub), &args, Path::new("/"), options);
+    out.map(|out| out.stdout.trim_ascii() == b"ssh")
+        .map_err(|e| NoAnswer::new(Side::GitHub, &e))
+}
+
 pub(super) fn host_name(side: Side) -> &'static str {
     match side {
         Side::Forgejo => "Forgejo",

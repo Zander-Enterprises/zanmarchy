@@ -1060,7 +1060,7 @@ fn without_an_answer(code: Option<i32>, message: String) -> SyncError {
 
 /// Puts the common failures of a connection into plain words, with Git's own
 /// below them.
-fn explain(error: GitError) -> SyncError {
+pub(super) fn explain(error: GitError) -> SyncError {
     let GitError::Failed { message, .. } = error else {
         return error.into();
     };

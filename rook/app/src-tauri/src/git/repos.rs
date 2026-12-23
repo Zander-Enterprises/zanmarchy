@@ -15,13 +15,18 @@ pub(super) const ASK_LIMIT: Duration = Duration::from_secs(20);
 /// How many remotes are asked at the same time.
 const ASK_AT_ONCE: usize = 8;
 
+/// The folder whose repositories Rook works in.
+pub(super) fn projects(home: &Path) -> PathBuf {
+    home.join("Documents/Projects")
+}
+
 /// The repositories directly under `~/Documents/Projects`, by their real
 /// paths, sorted. A link that leads outside that folder is skipped, and so is
 /// anything that reaches `~/dotfiles`: the desktop is linked to it, and
 /// switching a branch there could break login.
 pub fn list(home: &Path) -> io::Result<Vec<PathBuf>> {
     let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
-    let projects = real(home.join("Documents/Projects"));
+    let projects = real(projects(home));
     let dotfiles = real(home.join("dotfiles"));
     let entries = match fs::read_dir(&projects) {
         Ok(entries) => entries,

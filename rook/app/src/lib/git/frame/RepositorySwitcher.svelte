@@ -10,7 +10,11 @@
   import type { Kind } from "./protocol";
   import { HOSTS, KINDS } from "./words";
 
-  let { frame }: { frame: Frame } = $props();
+  let { frame, onclone }: { frame: Frame; onclone: () => void } = $props();
+
+  export function focus() {
+    opener.querySelector("button")?.focus();
+  }
 
   const listId = $props.id();
   let isOpen = $state(false);
@@ -42,7 +46,13 @@
 
   function close() {
     isOpen = false;
-    opener.querySelector("button")?.focus();
+    focus();
+  }
+
+  /** Closed first, so the dialog gives the focus back to the switcher. */
+  function clone() {
+    close();
+    onclone();
   }
 
   function choose(id: string) {
@@ -88,6 +98,7 @@
           </ul>
         </div>
       {/each}
+      <Button onclick={clone}>Clone a repository…</Button>
     </div>
   {/if}
 </div>

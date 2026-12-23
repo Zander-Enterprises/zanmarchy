@@ -212,14 +212,14 @@ impl fmt::Display for RepoName {
     }
 }
 
-fn is_plain(name: &str) -> bool {
+pub(super) fn is_plain(name: &str) -> bool {
     let is_allowed = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
     !matches!(name, "" | "." | "..") && name.chars().all(is_allowed)
 }
 
 /// Whether a repository's address can be on `side`. For Forgejo the caller
 /// knows its host names (`Rule`); here, GitHub is never Forgejo.
-fn is_on(side: Side, host: &Host) -> bool {
+pub(super) fn is_on(side: Side, host: &Host) -> bool {
     let Host::Named(host) = host else {
         return false;
     };

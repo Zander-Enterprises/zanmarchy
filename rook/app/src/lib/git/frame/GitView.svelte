@@ -10,6 +10,8 @@
   import EmptyState from "../../components/EmptyState.svelte";
   import ErrorPanel from "../../components/ErrorPanel.svelte";
   import Spinner from "../../components/Spinner.svelte";
+  import CloneDialog from "../clone/CloneDialog.svelte";
+  import { hasNoFocus } from "../focus";
   import SyncControl from "../sync/SyncControl.svelte";
   import { Frame } from "./frame.svelte";
   import HostProblem from "./HostProblem.svelte";
@@ -24,6 +26,8 @@
   const frame = new Frame();
   let placeId = $state("changes");
   let hostSwitcher = $state<ReturnType<typeof HostSwitcher>>();
+  let repositorySwitcher = $state<ReturnType<typeof RepositorySwitcher>>();
+  let isCloning = $state(false);
 
   const place = $derived(places.find((one) => one.id === placeId) ?? places[0]);
   const View = $derived(place?.view);
@@ -38,6 +42,13 @@
     void frame.look();
     return () => frame.close();
   });
+
+  async function closedClone() {
+    isCloning = false;
+    await tick();
+    // The button that opened it can be gone, as on the empty page.
+    if (hasNoFocus()) repositorySwitcher?.focus();
+  }
 
   /** `retry`, and then the focus back on the page if its button has gone. */
   async function andKeepFocus(retry: () => Promise<void>) {
@@ -67,8 +78,8 @@
 {:else}
   <div class="page">
     <div class="switchers">
-      <HostSwitcher bind:this={hostSwitcher} {frame} />
-      <RepositorySwitcher {frame} />
+      <HostSwitcher bind:this={hostSwitcher} value={frame.host} onchange={(host) => frame.chooseHost(host)} />
+      <RepositorySwitcher bind:this={repositorySwitcher} {frame} onclone={() => (isCloning = true)} />
     </div>
     <p role="status">{where}</p>
 
@@ -128,6 +139,7 @@
     {:else if frame.view.repositories.length === 0}
       <EmptyState title="No repositories">
         Rook lists the Git repositories directly in ~/Documents/Projects, and there are none.
+        <Button onclick={() => (isCloning = true)}>Clone a repository…</Button>
       </EmptyState>
     {:else}
       <EmptyState title="Choose a repository">
@@ -140,6 +152,11 @@
       </EmptyState>
     {/if}
   </div>
+{/if}
+
+<!-- Outside the page above, so that a clone goes on whatever that shows. -->
+{#if isCloning}
+  <CloneDialog {frame} onclose={closedClone} />
 {/if}
 
 <style>

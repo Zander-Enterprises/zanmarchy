@@ -360,6 +360,15 @@ test("after a file is settled the focus goes to the next one, and then to the co
   expect(page()).not.toContain("marker lines");
 });
 
+test("a merge with too many changed files to show says so, not that none is in conflict", async () => {
+  await open(stateOf(mergingOf([], { more: true })));
+  expect(textIn(status())).toBe(
+    "There are too many changed files to show here. Use a terminal to go on with this merge.",
+  );
+  expect(page()).not.toContain("Nothing is in conflict");
+  expect(button("Abort the merge…").disabled).toBe(false);
+});
+
 test("a merge that has just stopped gets the focus, and one found on opening does not take it", async () => {
   await open();
   backend.replies.git_merge_look = () => lookOf({ outcome: { conflicts: [named("f")] } });

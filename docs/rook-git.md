@@ -1811,10 +1811,9 @@ escapes. So a branch in a `Text` is for showing. It must not become an argument.
 
 ### For the next issues
 
-- **#104 (clone):** `Repository::ssh` and `https` are only there if they lead to that very
-  repository on that side of the switcher. For Forgejo, "that side" only means "not GitHub".
-  `RepoName::name` is the name without the owner. Rook does not know yet whether the owner's
-  `gh` clones over SSH or HTTPS; #104 has to find that out itself.
+- **Cloning (G7, below):** `Repository::ssh` and `https` are only there if they lead to that
+  very repository on that side of the switcher. For Forgejo, "that side" only means "not
+  GitHub". `RepoName::name` is the name without the owner.
 - **#106 (open and merge):** merge only with `Pull::head`, after reading `pull` and `checks`
   for it again. `Pull::from_fork` tells a fork's branch from one of the same name here.
   Which merge methods a repository allows is not read yet.
@@ -1943,11 +1942,12 @@ branch. So can the two finish commands, for a merge that Rook did not begin.
 
 **Only what was shown.** The page never says what is to be merged or committed. A look, a
 doubt and the commit that finishes a merge stay in the backend, and the page gets a number
-that is good only for that repository and only while it is the newest. Every step on an
-unfinished merge also carries the two commits of the merge on screen (`Sides`), so a step
-meant for one merge is never done to the next, for example after the first was ended in a
-terminal. The questions are G9's, with their one-use tokens. In every other case the step
-is refused, the page says that something changed, and it looks again.
+that is good only for that repository and only while it is the newest. Every step on a
+file, and an abort, also carries the two commits of the merge on screen (`Sides`), and
+finishing carries the number of the commit that was looked at, so a step meant for one
+merge is never done to the next, for example after the first was ended in a terminal. The
+questions are G9's, with their one-use tokens. If any of this no longer holds, the step is
+refused, the page says that something changed, and it looks again.
 
 A start that is refused because it needs a new yes is never tried again with the same look,
 whose facts are old. The dialog opens again on the same branch, says that nothing was merged
@@ -1984,3 +1984,92 @@ something else, and lost when Rook closes.
 **Not tested:** the page in a real window, in WebKitGTK or with a screen reader, where
 Enter and Space may act otherwise than in the tests; closing Rook while a merge step runs;
 a real server; a merge in a repository of the size of a real project.
+
+## The clone dialog (G7)
+
+Without it, a repository reaches `~/Documents/Projects` only through a terminal. The
+dialog opens from the repository switcher and from the page that has no repository. The
+page is `rook/app/src/lib/git/clone/`, the cloning is `src-tauri/src/git/clone.rs` and its
+commands are in `clone/commands.rs`.
+
+### Commands
+
+The page never names a path or an address. It names a repository by the number of what it
+was shown, and that number is good only while it is the newest.
+
+| Command | What it does |
+|---|---|
+| `git_clone_list(host)` | The host's repositories (G10), each with `here`: the ID of the repository on this PC that is this one. Or `problem`, for that host alone. |
+| `git_clone_choose(host, list, index)` | What can be done with one: up to two offers, Forgejo's first. It is refused if another choice was asked for before it was answered, so a late answer leaves the newer offer good. |
+| `git_clone_start(number, host, attempt)` | Clones the offer of `host`, and returns the new repository's ID and whether it has submodules. |
+| `git_clone_stop(attempt)` | Stops that clone, also one whose start has not arrived yet. |
+
+The event `rook://git-clone` carries the progress, as `rook://git-sync` does.
+
+- **The address** is the host's own, from the list (G10): SSH for Forgejo, and for GitHub
+  what `gh config get git_protocol` says, HTTPS unless it says `ssh`. It must be SSH or
+  HTTPS to that host, in printable ASCII, with no sign-in in an HTTPS address and no part
+  that starts with `-`.
+- **The folder** is the repository's name without the owner: letters, digits, `-`, `_`
+  and `.`, not starting with `-`, and not `.`, `..` or `.git`. Nor is it `.cargo`,
+  `.claude`, `.hg`, `.mise`, `.mvn`, `.venv` or `node_modules`, in any case of letters:
+  Cargo, Claude Code, Mercurial, mise, Maven, uv and Node look for these in the folders above
+  the one they work in, so such a repository would act on every project beside it. Other
+  names with a dot, such as `.github`, are fine.
+- **Already on this PC** means that a remote of a listed repository (G12) leads to this one
+  on this host. A folder that only has the same name does not count.
+- **Forgejo first.** For a GitHub repository, Rook asks Forgejo for its list too. One of the
+  same name, whoever owns it, is offered first, as the push rule matches them (G2). If
+  Forgejo can't be asked, or has more than Rook read, the dialog says that it can't tell.
+  Choosing is not writing: what may be written to stays G2's rule alone.
+- A clone gets one remote, `origin`, on the host it came from.
+
+### Nothing existing is touched
+
+A name that anything has is refused, also a file, an empty folder and a link that leads
+nowhere. Rook then clones into a folder of its own, `~/Documents/Projects/.rook-clone-…`,
+with 128 random bits in its name, and moves the finished clone to its name with a rename
+that replaces nothing (`RENAME_NOREPLACE`), so something that appeared meanwhile stays as
+it is.
+
+After a failure or a stop, Rook removes its own folder only. It holds that folder open from
+the moment it made it, and removes what is at the name only if that is still the very same
+folder (device and file number) and no link, and it follows no link in it. Otherwise it
+leaves it and says so, as it does when removing fails. If nothing has the name any more,
+Rook says that it can't find its unfinished folder. A program of the owner's that swaps the
+folder between that check and the removal is not guarded against. The owner allowed this
+recursive delete; `tests/no-wide-kills` lists it.
+
+If Rook or the PC dies during a clone, nothing removes the folder: a
+`.rook-clone-` folder, with 32 hex digits after the dash, stays in `~/Documents/Projects`.
+It is hidden, and it holds only that unfinished clone, so it can be deleted by hand once no
+clone is running. Rook does not list it as a repository, because it has no `.git` of its
+own, and a later clone leaves it alone.
+
+### Nothing cloned runs
+
+- Git runs the clone with `core.hooksPath=/dev/null` and with hooks from the config turned
+  off for the events a clone has. Without that, a relative `core.hooksPath` of the owner's
+  would run scripts from the files just cloned.
+- Submodules are not fetched (`--no-recurse-submodules`). The dialog says that they exist.
+- No password question can hang it (G1).
+- Filters that the owner's own settings name, such as Git LFS, run on the checkout, as in a
+  terminal. A repository's `.gitattributes` can only pick among those. Its `.lfsconfig` can
+  make Git LFS download from another server.
+- What is cloned can still hold code that does harm when the owner or an engine runs it.
+
+### Stopping
+
+Closing the dialog stops the clone, and so do Escape, “Stop the clone”, leaving the Git
+page, a reload and closing Rook. There is no clone in the background. After Escape or the
+button the dialog stays, to say how it ended. One clone runs at a time, for at most an
+hour.
+
+A page that loads again, after a reload or a crash, has forgotten the clone, so Rook stops
+it when the load starts, and drops what that page was offered: a start that was still on
+its way is refused as out of date. A page that crashed and never loads again is not noticed:
+that clone runs until it ends, its hour is up or Rook closes.
+
+**Not tested:** a real Forgejo or GitHub, a real `gh`, a clone over HTTPS and its
+credential helper, Git LFS, a full disk, a repository of the size of a real project, and
+the dialog in a real window, in WebKitGTK, in a narrow one or with a screen reader.

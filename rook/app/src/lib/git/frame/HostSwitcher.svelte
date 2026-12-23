@@ -1,10 +1,9 @@
-<!-- Chooses the server the Git page works with. It never picks a repository. -->
+<!-- Chooses a server, for the Git page or the clone dialog. It never picks a repository. -->
 <script lang="ts">
-  import type { Frame } from "./frame.svelte";
   import type { Host } from "./protocol";
   import { HOSTS } from "./words";
 
-  let { frame }: { frame: Frame } = $props();
+  let { value, onchange }: { value: Host; onchange: (host: Host) => void } = $props();
 
   let select: HTMLSelectElement;
 
@@ -15,7 +14,7 @@
 
 <label>
   <span>Host</span>
-  <select bind:this={select} value={frame.host} onchange={() => frame.chooseHost(select.value as Host)}>
+  <select bind:this={select} {value} onchange={() => onchange(select.value as Host)}>
     {#each Object.entries(HOSTS) as [host, name] (host)}
       <option value={host}>{name}</option>
     {/each}

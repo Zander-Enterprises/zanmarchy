@@ -26,7 +26,7 @@ use crate::store::file::data_home;
 const LOOK_LIMIT: Duration = Duration::from_secs(30);
 
 /// How many repositories are looked at side by side.
-const LOOK_AT_ONCE: usize = 8;
+pub(super) const LOOK_AT_ONCE: usize = 8;
 
 /// How long Forgejo may take to list its repositories.
 const ASK_LIMIT: Duration = Duration::from_secs(60);
@@ -228,23 +228,35 @@ impl Tools {
         Ok(Tools::new(Arc::new(Git::find()?), rule, home))
     }
 
-    /// The repository with this ID, if the screen may still work in it. Gives
-    /// up on a projects folder that never answers.
+    pub(super) fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The repository with this ID, if the screen may still work in it.
     pub fn repository(&self, id: &str) -> Result<PathBuf, Problem> {
+        let found = self
+            .repositories()?
+            .into_iter()
+            .find(|repo| id_of(repo) == id);
+        found.ok_or_else(|| {
+            let message = "This repository is not in ~/Documents/Projects any more";
+            Problem::new(ProblemKind::NoRepository, message)
+        })
+    }
+
+    /// Every repository the screen lists. Gives up on a projects folder that
+    /// never answers.
+    pub(super) fn repositories(&self) -> Result<Vec<PathBuf>, Problem> {
         let home = self.home.clone();
-        let listed = self.lists.run(move || list(&home)).map_err(|no| {
+        let listed = self.lists.run(move || list(&home));
+        listed.map_err(|no| {
             Problem::other(match no {
                 NoResult::StillRunning => {
                     "The folder ~/Documents/Projects is not answering, so nothing was done. Try again in a while."
                 }
                 NoResult::Panicked => MISTAKE,
             })
-        })?;
-        let found = listed?.into_iter().find(|repo| id_of(repo) == id);
-        found.ok_or_else(|| {
-            let message = "This repository is not in ~/Documents/Projects any more";
-            Problem::new(ProblemKind::NoRepository, message)
-        })
+        })?
     }
 
     /// Every repository, by what is known now. It contacts no server.

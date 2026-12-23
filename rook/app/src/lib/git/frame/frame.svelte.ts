@@ -96,6 +96,13 @@ export class Frame {
     this.#save();
   }
 
+  /** Looks again, and shows a repository that may be new on this PC, on `host`. */
+  async showRepository(host: Host, id: string): Promise<void> {
+    await this.look();
+    this.chooseHost(host);
+    this.chooseRepository(id);
+  }
+
   /**
    * The owner's answer to the one-time question: Forgejo has no copy of the
    * repository with the addresses it was `asked` about. The backend asks

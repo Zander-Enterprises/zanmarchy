@@ -480,6 +480,28 @@ impl Args {
         args
     }
 
+    /// Clones `url` into the new folder `name` below the folder it runs in,
+    /// with `origin` as its only remote. Nothing of what is cloned runs.
+    pub(super) fn clone_into(url: &str, name: &str) -> Args {
+        let mut args = Args::new("clone")
+            // A relative `core.hooksPath` of the owner's would find its hooks
+            // among the files just cloned. The others are for hooks that the
+            // config itself holds.
+            .setting("core.hooksPath=/dev/null")
+            .setting("hook.post-checkout.enabled=false")
+            .setting("hook.post-index-change.enabled=false")
+            .setting("hook.reference-transaction.enabled=false")
+            .opt("--no-recurse-submodules")
+            // `clone.defaultRemoteName` could give it another name.
+            .opt("--origin=origin")
+            .opt("--progress");
+        if !url_is_allowed(OsStr::new(url)) {
+            args.refuse(OsStr::new(url));
+        }
+        // Both after `--`, so neither can act as an option.
+        args.path(url).path(name)
+    }
+
     /// Moves the current branch, which is `branch`, forward to `commit`, or
     /// fails: it never makes a commit of its own.
     pub(super) fn fast_forward(branch: impl AsRef<OsStr>, commit: &str) -> Args {

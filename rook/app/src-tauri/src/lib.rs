@@ -35,6 +35,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(git::exchange::plugin())
         .plugin(git::history::plugin())
         .plugin(git::merging::plugin())
+        .plugin(git::clone::commands::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
@@ -93,6 +94,10 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::merging::git_merge_abort,
             git::merging::git_merge_ask_finish,
             git::merging::git_merge_finish,
+            git::clone::commands::git_clone_list,
+            git::clone::commands::git_clone_choose,
+            git::clone::commands::git_clone_start,
+            git::clone::commands::git_clone_stop,
             //
         ])
 }
@@ -236,6 +241,9 @@ mod tests {
             "git_merge_abort",
             "git_merge_ask_finish",
             "git_merge_finish",
+            "git_clone_list",
+            "git_clone_choose",
+            "git_clone_start",
         ] {
             let error = call(&window, command, json!({ "repository": 1 })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");
@@ -244,6 +252,8 @@ mod tests {
         assert_eq!(nothing, Ok(json!(false)));
         let is_pushing = call(&window, "git_is_pushing", json!({}));
         assert_eq!(is_pushing, Ok(json!(false)));
+        let stopped = call(&window, "git_clone_stop", json!({ "attempt": 1 }));
+        assert_eq!(stopped, Ok(json!(null)));
         assert_eq!(call(&window, "git_close_rook", json!({})), Ok(json!(null)));
     }
 

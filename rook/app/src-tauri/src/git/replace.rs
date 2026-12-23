@@ -337,7 +337,7 @@ fn write_new(path: &Path, bytes: &[u8], planned: &Planned) -> io::Result<()> {
 
 /// A rename that never replaces anything: it swaps the two, or fails when the
 /// new name is taken.
-fn rename(from: &Path, to: &Path, how: libc::c_uint) -> io::Result<()> {
+pub(super) fn rename(from: &Path, to: &Path, how: libc::c_uint) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both names end in a NUL and outlive the call.
