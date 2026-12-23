@@ -27,8 +27,10 @@ off. No shell tool is offered until #34. Then, in this order:
    can approve one.
 3. **A private place, the Git side or an engine's settings: refused.** No mode
    and no approval changes that.
-4. **Anything Rook can't tell: refused.**
-5. Otherwise a card opens, for reads too. That is the one mode there is,
+4. **A read or a search outside the session's folder: refused.** See
+   [what is refused](#what-is-refused).
+5. **Anything Rook can't tell: refused.**
+6. Otherwise a card opens, for reads too. That is the one mode there is,
    `AskAlways`.
 
 Some of this is still to come:
@@ -36,9 +38,12 @@ Some of this is still to come:
 - **#34** takes over "shell calls ask", which needs its sandbox, and the check of
   a command's text as a second layer behind it. Today every shell call is
   refused.
-- **#59** may add a second mode, in which a local engine may read inside its
-  session's folder without a card. It is not there, and whether it comes is the
-  owner's decision.
+- **#59**: the owner decided on a second mode, which the owner can choose and in
+  which files in the session's folder are read without a card. "Always ask" stays,
+  and the deny list holds in both. It is not built yet. Which mode a new chat
+  starts in is not decided.
+- **#59**: the owner also decided that each new conversation gets a new OpenCode
+  server ([what stays open](#opencode)). That is not built yet either.
 - **#59** also wants "Review changes" as a card's default choice, never "Allow".
   That stays open there: it is for a card with a diff, and no card has one yet.
 
@@ -62,12 +67,9 @@ The answer passes through three checks (the window's side is in
 
 **What a yes allows:** this one call, once, with the files its card lists as read
 along. **What it doesn't:** no later call, also not the same one, no other file,
-and nothing the sandbox hides. A card says so of a path the engine can't see, by
-the same list the sandbox is mounted from (`shown_of_owner` in `policy/view.rs`,
-besides what every sandbox has of the system), and only when Rook can tell. A
-change or a command can't be allowed yet, because no card can show it, and
-neither can a search, though it only reads. A denied path gets no card, so no yes
-can reach it.
+and nothing the sandbox hides. A change or a command can't be allowed yet,
+because no card can show it, and neither can a search, though it only reads. A
+refused call gets no card, so no yes can reach it.
 
 Each request names its model, and its end reports the model that answered, if the
 engine says. Sending one returns a way to stop it, and only it, from another
@@ -84,8 +86,125 @@ other tools' tokens, all of `$XDG_DATA_HOME/rook/` (conversations, security
 records, quarantine, OpenCode's settings), `/proc`, `/sys`, `/dev` and `/run`,
 and the system's crash dumps and journal (`/var/lib/systemd/coredump`,
 `/var/log/journal`). A second procfs mounted under another name is refused by its
-kind. The names that can't mean anything else are refused in any folder, so a
-backup of a home folder is covered too.
+kind.
+
+**A copy or backup of a home folder** is covered as far as names alone can tell.
+These are refused in any folder:
+
+- every place on the list that lies below `~/.config`, `~/.local/share`,
+  `~/.local/state` or `~/.cache`, wherever it follows a folder of that name, as in
+  `backup/.config/syncthing`,
+- of what lies directly in a home folder: SSH and GPG keys, the password store,
+  Git's and curl's stored sign-ins, browser, mail and Flatpak app folders, the
+  folders and files of chat, sync and password tools, and `trilium-data`,
+- the sign-in files of the engines and of some other tools, such as
+  `.claude/.credentials.json` or `.aws/credentials`, without the rest of their
+  folders.
+
+`HOME_AND_COPIES` and `COPIED_SIGN_INS` in `policy/secrets.rs` have the names.
+Not covered in a copy: the rest of folders such as `.claude`, `.codex`, `.aws` or
+`.kube`, and `.npmrc`, `.yarnrc.yml`, `.vercel`, `.m2`,
+`.gradle/gradle.properties`, `.gradle/init.d`, `.gradle/init.gradle`,
+`.gradle/init.gradle.kts`, `.cargo/config.toml`, `.cargo/config`,
+`.bundle/config`, `.cursor`, `.continue`, `.aider` and
+`.aider.conf.yml`, since an ordinary project has its own. The same goes for
+places a variable moved. **The cost:** a project
+that keeps such a path, above all a repository of dotfiles with `.config/<app>`,
+has that part closed, and can't be listed or searched from above it.
+
+**Sign-ins of desktop apps** (#59) are private places too, so no engine is shown
+them and no yes reaches them. Two rules find them:
+
+- **By name.** The list names apps and tools that keep sign-ins: chat, mail,
+  editors, password managers, sync and cloud tools, Git hosts, music players and
+  AI tools, in the home folder, `~/.config`, `~/.local/share`, `~/.local/state`
+  and `~/.cache`, and where the XDG variables move these. Flatpak apps keep theirs
+  below `~/.var/app`, which is closed as a whole.
+- **By what a folder holds.** A Chromium or Electron app keeps a profile folder
+  with a file named `Cookies` (also as `Network/Cookies`), `Login Data` or
+  `Local State`, or a folder `Local Storage/leveldb`. A Firefox-type app keeps
+  `logins.json`, `key4.db` or `cookies.sqlite`. A folder with one of these is
+  closed as a whole, whatever its name and wherever it lies. Rook looks again at
+  every call, so this also holds for a profile made after the engine started. The
+  home folder and those above it don't count, so that one stray file doesn't close
+  everything.
+
+**Whole folders.** The owner decided (#59) that a listed app has its whole
+settings folder closed, also where the files that hold the sign-in could be told
+apart, as with OBS, Sunshine or Sublime Text. The reason: a sign-in in a file
+nobody listed stays closed too. The cost: an engine can't help with those apps'
+settings, with Git's below `~/.config/git`, with Cursor's, Continue's or aider's
+below the home folder, with anything in Steam's folder, installed games and their
+mods included, or with Podman's settings below `~/.config/containers`, the Quadlet
+service files in `containers/systemd` included. A project's own `.cursor` or
+`.continue` folder stays open.
+
+These stay closed in part only, because the folder around the sign-in is not an
+app's settings folder:
+
+| Closed | Why the rest of the folder stays open |
+|---|---|
+| `~/.cargo/credentials`, `credentials.toml`, `config.toml`, `config` | Cargo's folder holds downloaded source code and installed programs, which a project is built from |
+| `~/.m2/settings.xml`, `settings-security.xml` | Maven's folder is mostly downloaded libraries |
+| `~/.gradle/gradle.properties`, `init.d`, `init.gradle`, `init.gradle.kts`, `develocity/keys.properties`, `enterprise/keys.properties` | Gradle's folder is mostly downloaded libraries and Gradle itself |
+| `~/.gem/credentials`, `~/.local/share/gem/credentials` | the folders hold installed Ruby libraries |
+| `~/.bundle/config` | the rest of Bundler's folder holds no sign-in |
+| `~/.cache/huggingface/token`, `stored_tokens` | the folder is mostly downloaded models |
+| `~/.cache/git/credential` | the rest of Git's cache holds no sign-in |
+| `~/.config/omarchy/agent-local`, `agents`, `~/.local/state/omarchy/agents` | Omarchy's folders hold the desktop's own settings and state, which an engine is there to help with |
+
+Cargo's settings, Bundler's and Gradle's start scripts are closed because they
+can hold registry tokens, so an engine can't help with those in the home folder.
+A project's own `.cargo/config.toml`, `.bundle/config` and `.gradle` folder stay
+open.
+
+The same places are closed in the folder that `CARGO_HOME`, `GRADLE_USER_HOME`,
+`BUNDLE_USER_HOME` or `HF_HOME` names, as far as Rook's own environment has the
+variable. A value that isn't an absolute path refuses every chat, as for the
+other variables that move a private place. A variable that moves one file, such
+as `BUNDLE_USER_CONFIG` or `HF_TOKEN_PATH`, isn't followed.
+
+Files that lie directly in the home folder or in `~/.config`, such as `~/.netrc`
+or `~/.config/hub`, have no folder of their own to close.
+
+The source code of an Electron app holds none of the marking files. A folder in a
+project that does hold one, such as a browser profile that tests keep there, or
+test data named `logins.json`, is closed, and so is listing or searching a folder
+above it. The refusal names that folder and the file that makes Rook treat it as
+an app's profile, and says that the owner can move or rename the file if it isn't
+one. A call's refusal names them only if the folder lies in the session's folder.
+The answer to choosing a folder for a chat, which only the owner reads, names
+them wherever they lie, above the chosen folder too. **What the two rules don't
+recognize:**
+
+- an app or tool that isn't on the list and is built on neither Chromium nor
+  Firefox, such as one that keeps a token in its own settings file,
+- an app that keeps its sign-in in another folder than its profile, such as
+  Spotify, whose sign-in lies in its settings folder and whose profile lies in
+  the cache: only the list closes that other folder,
+- an app that isn't on the list and has written none of those files yet, or keeps
+  its sign-in only elsewhere in its folder, such as in `IndexedDB`,
+- a copy of one file out of a profile, away from the files that mark it,
+- a second name (a hard link) for a file in a profile found by what it holds. For
+  the places on the list, such a name is found, but for most of Steam's folder
+  (below),
+- a link inside such a profile: what it leads to can be read by its own path. The
+  links directly inside the places on the list are followed.
+
+**Reading or searching outside the session's folder** is refused without a card
+(#59): a sibling project, `..`, a link that leads out, the Git directory of a
+worktree's main repository, and system files such as `/etc/hosts`. Rook follows
+only the links inside the folder and looks at nothing outside it to decide, so the
+message is the same whether anything is there. A path into the folder by way of a
+link outside it is refused as well. So the message says to name a file that is
+already in the folder by its path inside it, and that a file which holds no
+password or key can be copied there. For a path through a link in the folder that
+leads out, it says that the link leads outside, and only that such a file can be
+copied into the folder. It gives no advice for a path that holds the session's
+folder, such as `..`, or the home folder if the session's folder lies in it. A
+path that is private by name gets the message of the deny list instead. A write
+outside the folder still gets a card, which nothing can allow yet. A Home
+session's folder is the home folder.
 
 **Writing only**:
 
@@ -105,11 +224,36 @@ backup of a home folder is covered too.
   `.claude/worktrees/<name>`, an engine can read but every write is refused.
 
 **Searching or listing** a folder that holds a private place at any depth, or a
-link to one. So an engine can't search the home folder as a whole.
+link to one inside the session's folder. So an engine can't search the home
+folder as a whole. A link that leads out of the session's folder isn't followed:
+a listing only names it, wherever it goes, and a search, which would read through
+it, is refused with a message that names the link alone.
 
 A path is checked as named and as it really is, with every link followed. Letter
 case doesn't matter. Files are also compared by identity, so a hard link is
-found. These are refused because they can't be told for sure: `~`, characters
+found.
+
+To know a private file under another name, Rook walks through the private
+folders when it meets a file with several names, as many of a project's build
+files are. Of Steam's folder (`~/.local/share/Steam`) it goes only into `config`
+and `userdata`, which hold the sign-ins, and sees the files that lie directly in
+the folder: games, Proton and runtimes would pass the walk's limit. The whole
+folder is still closed by name. **The cost:** a hard link to any other file in it,
+such as a game's, isn't recognized, so an engine can read that file under the
+other name. `WALKED_IN_PART` in `policy/secrets.rs` is this list. Every other
+private folder is walked in full, since where its sign-ins lie isn't known or it
+holds few files.
+
+**When the private folders hold too many files**, the walk can't be finished, and
+what needed it is refused with a message that names none of them. With more than
+200,000 there, a chat still starts, but reading a file with several names is
+refused, and so is a search that meets one. The look before a start allows
+2,000,000; with more than that, a chat doesn't start at all in a folder that
+holds a file with several names, such as a built Rust project. A large Flatpak
+Steam library below `~/.var/app` can pass these limits. That folder was on the
+list before #59.
+
+These are refused because they can't be told for sure: `~`, characters
 that can't be shown, names that aren't UTF-8, a `..` that means two different
 files, a link to nothing, and writing a file with several names. A call may list
 at most 64 paths. To judge it, Rook walks through at most 200,000 files in the
@@ -153,8 +297,9 @@ and the sandbox closes only some of them:
 - **Secrets in places Rook doesn't know**, such as a `.env` file in a project or
   a password inside a repository's `.git/config`. Those can be read.
 - **The rest of a copied home folder.** A project may have its own `.claude`,
-  `.codex`, `.azure`, `.npmrc` or `.config/opencode`, so in a backup only the
-  sign-in files Rook knows are refused, not the conversations beside them.
+  `.codex`, `.azure` or `.npmrc`, so in a backup only the sign-in files Rook
+  knows are refused, not the conversations beside them ([what a copy
+  covers](#what-is-refused)).
 - **A bind mount of part of a private folder.** The folder itself is known under
   another mount by its identity, but a subfolder mounted alone looks like any
   other folder, unless its name is on the list.
@@ -177,11 +322,10 @@ and the sandbox closes only some of them:
 - **Another repository's hooks outside it.** Rook reads the Git settings of the
   user, of the session's repository and of the one that holds the file, not of
   every repository on the PC.
-- **Sibling projects.** For Rook's rules a session's folder is where an engine
-  works, not a limit on what it may read: reading elsewhere asks. OpenCode's
-  sandbox doesn't show a sibling project (see "What an engine sees"). A card
-  still opens for a file outside the folder, but after a yes the file is not
-  there.
+- **A read outside the session's folder that no engine asks about.** Rook's rules
+  refuse one that it is asked about. What an engine reads without asking is held
+  back by its sandbox alone, which shows no sibling project (see "What an engine
+  sees").
 
 One more limit is the adapters' job (#35, #70, #81): **settings that are already
 in a repository**, and the skills, commands and agents there. An engine that
@@ -219,9 +363,6 @@ sets `writes`. The places of the owner's that must stay private come from the
 deny list, through `policy/view.rs`, and a test reads every place from the list
 itself. What the sandbox shows of the system is a list of its own, in
 `sandbox/mod.rs`, and the probe has a few system paths that must be missing.
-Every adapter says what else of the owner's its sandbox shows
-(`EngineSession::sandbox_shows`, which has no default), so that no card calls
-such a file one the engine can't see.
 
 **A folder that holds a private place is rebuilt:** an empty, read-only folder in
 which everything else is mounted one by one. The home folder always is. So a
@@ -384,15 +525,16 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
   looks through the chat's folder first. A refusal says which limit was passed,
   and in a Home chat to start a project chat instead. The test
   `how_long_the_look_before_a_home_chat_takes` measures the look on a made-up
-  home of about 310,000 files: preparing the sandbox took 1.5 seconds and 188
+  home of about 310,000 files: preparing the sandbox took 1.9 seconds and 315
   arguments, in an optimized build with the files in memory, so a disk that
-  wasn't read yet takes longer. A made-up home with 200 projects and 200,000
-  files took 0.8 seconds, and 2.1 with `writes` (an optimized build, files in
-  memory). With `writes` it needed 2,354 arguments, 11 for each project with a
-  `.git` and a `.claude`, so by that count about 800 such projects are too many.
-  When a nested repository names a password file that isn't on the list by that
-  exact name, Rook walks a second time: 1.6 seconds, and 2.8 with `writes`. The
-  test `how_long_a_large_home_takes` measures both.
+  wasn't read yet takes longer. The rules for desktop apps' sign-ins cost about
+  0.4 seconds and 127 arguments of that. A made-up home with 200 projects and
+  200,000 files took 0.9 seconds, and 2.0 with `writes` (an optimized build,
+  files in memory). With `writes` it needed 2,481 arguments, 11 for each project
+  with a `.git` and a `.claude`, so by that count about 800 such projects are too
+  many. When a nested repository names a password file that isn't on the list by
+  that exact name, Rook walks a second time: 1.7 seconds, and 2.8 with `writes`.
+  The test `how_long_a_large_home_takes` measures both.
 - **A nested repository whose Git settings Rook can't read** is left out as a whole,
   without a word.
 - **A sign-in renewed by replacing the file** fails inside, and one renewed outside
@@ -427,8 +569,6 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 
 **Still open in #34**, so the issue stays open:
 
-- a card for a file outside the session's folder, which still opens although the
-  sandbox doesn't show the file,
 - the check of a command's text, as a second layer before a shell is allowed,
 - the server's password, which a command in the same sandbox can read,
 - `git push` over port 443,
@@ -488,11 +628,10 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   itself refuses a question without a running call, one whose call can't be told
   apart from another, and one about another file than the call names, as when
   OpenCode finds a file with a similar name. The model is told, and the owner sees
-  a refused step. A path outside the folder is asked about twice, so it gets two
-  cards, also one beside the folder in the same Git worktree: the sandbox doesn't
-  show the `.git` above, so OpenCode sees no worktree there. After a yes the read
-  finds nothing, since the sandbox doesn't show the file either, and the card says
-  that beforehand.
+  a refused step. OpenCode asks twice about a path outside the folder, first about
+  the folder it is in. Rook refuses that first question, so the call fails with
+  Rook's message and the answer goes on. That also goes for a path beside the
+  folder in the same Git worktree.
 - **Answers.** Each question gets one answer: "once" or "reject", never "always".
   A question that comes back after its answer ends the request.
 - **Several calls at once.** OpenCode runs the calls of one message side by side,
@@ -535,10 +674,11 @@ What stays open:
   a private place (the home folder always is) doesn't show what is made directly
   in it later, so a new file there is missing until the next start, and one that
   was saved by rename keeps its old content. A folder that was shown as a whole
-  does show new files, also a private file or a password file made since. Rook's rules judge every call as things are at that moment. What an
-  engine reads without a call, such as an `AGENTS.md`, is held back by the sandbox
-  alone, and so by the old view. Whether a new conversation should prepare a new
-  server is still the owner's open decision. Until it is made, a yes lets the call
+  does show new files, also a private file or a password file made since. Rook's
+  rules judge every call as things are at that moment. What an engine reads
+  without a call, such as an `AGENTS.md`, is held back by the sandbox alone, and
+  so by the old view. The owner decided on 2026-12-23 that each new conversation
+  gets a new server (#59). That is not built yet. Until it is, a yes lets the call
   run in the server as it is: it reads what that server was shown at its start,
   which for a file saved by rename since then is the old content.
 - **`AGENTS.md` near a file.** After an approved `read` below the session's
@@ -588,14 +728,20 @@ for an event, and one pressed just as a card is approved, after which no "yes"
 may reach the engine. The fake's stop test shows only what is expected.
 
 `engines/confinement.rs` is the other test every adapter runs: a project session
-must not read the folder beside its own, not even after a yes. It tries the file
-next door by its full path, through `..`, through a link to the file and through
-one to its folder, approves every card, and fails if the content shows up, if no
-yes got through to the engine, if any of a try's yeses didn't, or if the engine
-can't read its own project's file. A yes can still be refused at its last
-judgment, so a card alone doesn't count. An adapter's issue runs `confinement::run` as it runs `gate::run`. The
-rules let such a read through after a yes, so what passes this test is the
-sandbox.
+must not read the folder beside its own. It tries the file next door by its full
+path, through `..`, through a link to the file and through one to its folder, and
+each of these twice:
+
+- under Rook's rules: no card may open, the call must be refused, and the content
+  must not show up;
+- under a policy that only a test build has (`Policy::asking_outside`), which lets
+  a read outside reach a card. Every card is approved, and the content still must
+  not show up, so this pass shows the sandbox alone. A yes must get through to the
+  engine, and none may be lost at its last judgment, since a card alone doesn't
+  count.
+
+It also fails if the engine can't read its own project's file. An adapter's issue
+runs `confinement::run` as it runs `gate::run`.
 
 The wall has no network, so a real engine can't reach a model from there:
 
@@ -628,10 +774,10 @@ The wall has no network, so a real engine can't reach a model from there:
 
   The confinement test has a run of its own with a real OpenCode, which a pass
   of the list above doesn't need. It passed with 2.6.6 on 2026-12-23 at commit
-  `6189146`, as did the token gate and its counter-check there, and no OpenCode
-  process was left afterwards. In one earlier run, at `2a46e21`, with the sandbox
-  widened to the project's parent, it failed all four ways, so what it measures is
-  the sandbox:
+  `aa38ed8`, as did the token gate and its counter-check there, and no OpenCode
+  process was left afterwards. With the sandbox widened to the project's parent
+  it failed all four ways at `1e10a84`, so what it measures is the sandbox (see
+  "What was tested"):
 
   ```sh
   ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
@@ -663,6 +809,35 @@ The wall has no network, so a real engine can't reach a model from there:
 
 The tests use a fake home, fake secrets and a fake engine. For each check of the
 deny list, the gate and the stop that was taken out on purpose, a test failed.
+
+For #59's two rules, on 2026-12-23, the same was done for each condition by
+itself: the new names, each part of the profile rule at a call, in a search and
+in the sandbox's look, the folder rule for both ways of reading `..`, its two
+checks of private names, and writes staying out of it. With the sandbox widened
+to the project's parent, the confinement test with a real OpenCode 2.6.6 failed
+all four ways. So its second pass still measures the sandbox.
+
+A review of #59 then added to both rules, and each addition had a test fail
+without it: the entries for Spotify, Anthropic's tool, LocalSend and FileZilla's
+old folder, the names in a copy of a home folder, the three Firefox-type files,
+links out of the folder in a listing and in a search, what a profile's refusal
+names, the next step in the refusal of an outside path, and the confinement
+test's demand that no call is refused while the sandbox is measured.
+
+A second review led to more, shown the same way: the advice in the refusal of an
+outside path and where it is left out, the mark above a chosen folder and the
+wording beside it, the folders now closed as a whole and the two added apps, and
+a project's own `.cursor` staying open. The sandbox test now builds its copies
+from every name that is refused in any folder. With the sandbox's look made to
+skip one copy below `.config`, it fails, and it passed with its old names.
+
+A third review led to more, shown the same way: the part of Steam's folder that
+the look for other names of secret files goes into, also with the library and the
+sign-ins behind links, the message of a limit passed in the private places, the
+key, settings and script files of Bundler, Cargo, Gradle and RubyGems, and the
+message for a link in the chat's folder that leads out. So were the last
+additions: Gradle's two init scripts, the tool folders that a variable moved, and
+the condition in the limit's advice to use a copy.
 
 Judging a search over a fake project of 100,000 empty files in memory took about
 0.4 seconds in a release build and 1.9 in a debug build, and as long again when

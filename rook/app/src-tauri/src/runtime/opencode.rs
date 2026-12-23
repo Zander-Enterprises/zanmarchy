@@ -154,15 +154,9 @@ impl OpenCode<'_> {
 pub struct Launch {
     setup: Setup,
     client: Client,
-    /// What its sandbox shows because OpenCode was asked for it: its program.
-    reads: Vec<PathBuf>,
 }
 
 impl Launch {
-    pub fn reads(&self) -> &[PathBuf] {
-        &self.reads
-    }
-
     /// Whether both are the same start. The password is new for each one.
     fn is(&self, other: &Launch) -> bool {
         self.client.authorization == other.client.authorization
@@ -755,7 +749,6 @@ impl Runtime {
             launch: Launch {
                 setup,
                 client: Client::new(program.addr, &password),
-                reads: sandbox.reads().to_vec(),
             },
             sandbox,
             folder,

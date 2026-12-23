@@ -140,14 +140,21 @@ impl Scratch {
 }
 
 impl Policy {
+    /// The policy without the rule that a read stays in the session's folder.
+    /// For a test of another rule, or of what the sandbox holds back alone.
+    pub fn asking_outside(mut self) -> Policy {
+        self.asks_outside = true;
+        self
+    }
+
     /// The whole deny list below the home folder, read from the list itself:
-    /// each place by its full name, and in a backup in `folder` each name that
-    /// is refused anywhere. A place added to the list is tested without
-    /// another edit.
+    /// each place by its full name, and in a backup in `folder` each run of
+    /// names that is refused anywhere. A place added to the list is tested
+    /// without another edit.
     pub fn every_denied_place(&self, folder: &Path) -> Vec<PathBuf> {
         let mut all = self.places.denied().unwrap();
         let backup = folder.join("backup");
-        all.extend(super::secrets::ANYWHERE.map(|name| backup.join(name)));
+        all.extend(super::secrets::refused_anywhere().map(|name| backup.join(name)));
         all
     }
 }

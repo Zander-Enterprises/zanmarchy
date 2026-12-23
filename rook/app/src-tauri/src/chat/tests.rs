@@ -771,7 +771,6 @@ fn a_question_of_the_engine_waits_and_a_stop_is_a_no() {
     let file = CardFile {
         path: note.display().to_string(),
         kind: "file",
-        unseen: false,
     };
     assert!(card.files.0 == [file]);
     // A view that opens later finds it too.
@@ -1040,7 +1039,6 @@ fn a_debug_print_holds_no_words_of_the_conversation() {
     let file = CardFile {
         path: "secret".into(),
         kind: "file",
-        unseen: false,
     };
     let card = Card {
         number: 1,
@@ -1102,7 +1100,6 @@ fn the_json_is_as_documented() {
     let file = CardFile {
         path: "/a".into(),
         kind: "file",
-        unseen: true,
     };
     let card = Card {
         number: 3,
@@ -1114,7 +1111,7 @@ fn the_json_is_as_documented() {
     };
     let card_json = json!({
         "number": 3, "tool": "read", "action": "read", "input": { "path": "a" },
-        "files": [{ "path": "/a", "kind": "file", "unseen": true }],
+        "files": [{ "path": "/a", "kind": "file" }],
         "also": ["/b/AGENTS.md"],
     });
     let call = Refused {

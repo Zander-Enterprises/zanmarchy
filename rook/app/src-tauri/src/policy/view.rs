@@ -24,8 +24,7 @@ const ASK_EVERY: usize = 1024;
 
 /// What a sandbox for `folder` shows of the owner's files, besides an engine's
 /// own folder and sign-in: the folder, the history of a worktree, and what the
-/// adapter asks to `read`. The mounts are made from this list, and a card says
-/// "the engine can't see it" by it.
+/// adapter asks to `read`. The mounts are made from this list.
 /// A sign-in shown below `/tmp` has a path there that no rule refuses, so an
 /// adapter may not show one until the policy does.
 pub(crate) fn shown_of_owner(folder: &Path, read: &[PathBuf]) -> Result<Vec<PathBuf>, Refusal> {

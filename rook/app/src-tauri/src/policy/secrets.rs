@@ -2,12 +2,13 @@
 //! whatever the owner approves. See docs/rook-engines.md.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde_json::Value;
 
@@ -15,20 +16,13 @@ use super::Refusal;
 use super::paths::{self, Budget, Found, Id, Lost};
 use super::view::still_wanted;
 
-/// Below the home folder.
-const IN_HOME: [&str; 26] = [
-    ".ssh",
-    ".gnupg",
-    ".password-store",
-    ".pki",
-    // Git's stored credentials, and curl's, which Git also reads.
-    ".git-credentials",
-    ".git-credential-cache",
-    ".netrc",
+/// Below the home folder only: a project may have one of its own, so in a copy
+/// of a home folder only the sign-in files in them are refused
+/// (`COPIED_SIGN_INS`).
+const HOME_ONLY: [&str; 33] = [
     // Whole folders: besides the sign-in, their settings can name programs to
     // run and loosen the engine's own permissions.
     ".claude",
-    ".claude.json",
     ".codex",
     ".grok",
     ".qwen",
@@ -40,79 +34,93 @@ const IN_HOME: [&str; 26] = [
     ".docker",
     ".kube",
     ".npmrc",
-    ".cargo/credentials",
-    ".cargo/credentials.toml",
-    // Browser profiles, and Flatpak apps, which may be browsers.
-    ".mozilla",
-    ".librewolf",
-    ".zen",
-    ".var/app",
-    ".thunderbird",
+    // AI tools.
+    ".cursor",
+    ".continue",
+    ".aider",
+    ".aider.conf.yml",
+    ".ollama",
+    // Cloud, deploy and package registry tools. Maven's and Gradle's folders
+    // are mostly downloaded libraries, so only their sign-in files are closed.
+    ".fly",
+    ".wrangler",
+    ".supabase",
+    ".pulumi",
+    ".terraform.d",
+    ".railway",
+    ".vercel",
+    ".m2/settings.xml",
+    ".m2/settings-security.xml",
+    ".gradle/gradle.properties",
+    ".yarnrc.yml",
+    // These can hold registry tokens too: Bundler's and Cargo's own settings,
+    // and Gradle's start scripts. A project's own stay open.
+    ".bundle/config",
+    ".gradle/init.d",
+    ".gradle/init.gradle",
+    ".gradle/init.gradle.kts",
+    ".cargo/config.toml",
+    ".cargo/config",
 ];
 
-/// Below `~/.config` and `$XDG_CONFIG_HOME`.
-const IN_CONFIG: [&str; 22] = [
-    "forgejo",
-    "zanmarchy",
-    "omarchy/agent-local",
-    "omarchy/agents",
-    "containers/auth.json",
-    "gh",
-    "tea",
-    "glab-cli",
-    "git/credentials",
-    "opencode",
-    "gcloud",
-    "rclone",
-    // Browser profiles.
-    "mozilla",
-    "chromium",
-    "google-chrome",
-    "google-chrome-beta",
-    "google-chrome-unstable",
-    "BraveSoftware",
-    "microsoft-edge",
-    "vivaldi",
-    "opera",
-    "net.imput.helium",
-];
-
-/// Below `~/.local/share` and `$XDG_DATA_HOME`. `rook` holds the
-/// conversations, the security records, the quarantine and the settings
-/// Rook gives OpenCode.
-const IN_DATA: [&str; 4] = ["rook", "keyrings", "kwalletd", "opencode"];
-
-/// Below `~/.local/state` and `$XDG_STATE_HOME`: Omarchy's `claude` and
-/// `codex` accounts, and the apply journal's backups.
-const IN_STATE: [&str; 2] = ["omarchy/agents", "zanmarchy"];
-
-/// Below `~/.cache` and `$XDG_CACHE_HOME`: pages the browsers kept, and the
-/// socket of Git's credential cache.
-const IN_CACHE: [&str; 5] = [
-    "git/credential",
-    "mozilla",
-    "chromium",
-    "google-chrome",
-    "BraveSoftware",
-];
-
-/// Refused under any folder, so a backup or a snapshot of a home folder is
-/// covered too. Only names that a project doesn't use for something else: a
-/// project's own `.claude` or `.npmrc` must stay readable.
-pub(super) const ANYWHERE: [&str; 42] = [
+/// Below the home folder, and refused in any folder as well, so that a copy of
+/// a home folder is covered. No project uses these names for something else.
+const HOME_AND_COPIES: [&str; 42] = [
     ".ssh",
     ".gnupg",
     ".password-store",
     ".pki",
+    // Git's stored credentials, and curl's, which Git also reads.
     ".git-credentials",
     ".git-credential-cache",
     ".netrc",
+    // Browser and mail profiles, and Flatpak apps, which may be browsers.
     ".mozilla",
     ".librewolf",
+    ".zen",
+    ".floorp",
+    ".waterfox",
     ".thunderbird",
     ".var/app",
-    // The sign-in files of the engines and of other tools.
+    // Mail.
+    ".muttrc",
+    ".mutt",
+    ".msmtprc",
+    ".mbsyncrc",
+    ".authinfo",
+    ".authinfo.gpg",
+    // Chat, sync and file transfer tools, password managers and Git's
+    // credential manager. `.filezilla` is where FileZilla used to save.
+    ".zoom",
+    ".purple",
+    ".dropbox",
+    ".pcloud",
+    ".megaCmd",
+    ".ccnet",
+    ".filezilla",
+    ".op",
+    ".gcm",
+    // Trilium's notes and its sync secret.
+    "trilium-data",
+    // Sign-in files.
     ".claude.json",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".terraformrc",
+    ".ngrok2",
+    ".pgpass",
+    ".my.cnf",
+    ".mylogin.cnf",
+    ".pypirc",
+    ".gem/credentials",
+    ".gradle/develocity/keys.properties",
+    ".gradle/enterprise/keys.properties",
+];
+
+/// The sign-in files in folders that a project may have too, refused in any
+/// folder.
+const COPIED_SIGN_INS: [&str; 21] = [
+    ".ollama/id_ed25519",
     ".claude/.credentials.json",
     ".codex/auth.json",
     ".grok/auth.json",
@@ -124,26 +132,207 @@ pub(super) const ANYWHERE: [&str; 42] = [
     ".aws/credentials",
     ".docker/config.json",
     ".kube/config",
-    ".cargo/credentials",
-    ".cargo/credentials.toml",
-    ".config/forgejo",
-    ".config/zanmarchy",
-    ".config/omarchy/agent-local",
-    ".config/gcloud",
-    ".config/rclone",
-    ".config/gh",
-    ".config/tea",
-    ".config/glab-cli",
-    ".config/git/credentials",
-    ".config/containers/auth.json",
-    ".config/chromium",
-    ".config/google-chrome",
-    ".config/BraveSoftware",
-    ".local/share/rook",
-    ".local/share/keyrings",
-    ".local/share/opencode/auth.json",
-    ".local/state/omarchy/agents",
+    ".aws/sso",
+    ".azure/msal_token_cache.json",
+    ".azure/service_principal_entries.json",
+    ".fly/config.yml",
+    ".supabase/access-token",
+    ".wrangler/config/default.toml",
+    ".railway/config.json",
+    ".pulumi/credentials.json",
+    ".terraform.d/credentials.tfrc.json",
 ];
+
+/// Below `~/.config` and `$XDG_CONFIG_HOME`. An app's whole folder is closed,
+/// also where only some of its files hold a sign-in, so that a sign-in in a
+/// file nobody listed stays closed too. Omarchy's folder is the desktop's own
+/// settings, so only its two sign-in folders are.
+const IN_CONFIG: [&str; 81] = [
+    "forgejo",
+    "zanmarchy",
+    "omarchy/agent-local",
+    "omarchy/agents",
+    "containers",
+    "gh",
+    "tea",
+    "glab-cli",
+    "git",
+    "opencode",
+    "gcloud",
+    "rclone",
+    // Its private key, which pairs a phone with this PC.
+    "kdeconnect",
+    // Its stream keys.
+    "gpu-screen-recorder",
+    // Browser profiles.
+    "mozilla",
+    "chromium",
+    "google-chrome",
+    "google-chrome-beta",
+    "google-chrome-unstable",
+    "BraveSoftware",
+    "microsoft-edge",
+    "vivaldi",
+    "opera",
+    "net.imput.helium",
+    // AI tools and their desktop apps. `anthropic` holds the credentials of
+    // Anthropic's command-line tool.
+    "Claude",
+    "Codex",
+    "anthropic",
+    "github-copilot",
+    "goose",
+    "crush",
+    // Editors.
+    "JetBrains",
+    "sublime-text",
+    // Git hosts and package registries.
+    "hub",
+    "composer",
+    // Chat and mail.
+    "zoomus.conf",
+    "nheko",
+    "weechat",
+    "hexchat",
+    "aerc",
+    "msmtp",
+    "mutt",
+    "neomutt",
+    "evolution",
+    "geary",
+    // Password managers.
+    "1Password",
+    "op",
+    "Bitwarden",
+    "Bitwarden CLI",
+    "keepassxc",
+    "gopass",
+    "Enpass",
+    // Sync, file transfer, cloud and deploy tools.
+    "syncthing",
+    "Nextcloud",
+    "ownCloud",
+    "onedrive",
+    "Insync",
+    "filezilla",
+    "doctl",
+    "hcloud",
+    "netlify",
+    "neonctl",
+    ".wrangler",
+    "stripe",
+    "ngrok",
+    // Remote desktop, game streaming and broadcasting, with their keys.
+    "sunshine",
+    "Moonlight Game Streaming Project",
+    "remmina",
+    "obs-studio",
+    // Music players that sign in. Spotify keeps its sign-in here, apart from
+    // its browser profile.
+    "spotify",
+    "cliamp",
+    // Electron apps, by name as well, so they are closed before they have
+    // written any of `PROFILE_FILES`.
+    "discord",
+    "Slack",
+    "Signal",
+    "Element",
+    "teams-for-linux",
+    "Code",
+    "Code - OSS",
+    "VSCodium",
+    "Cursor",
+    "obsidian",
+    "GitHub Desktop",
+];
+
+/// Below `~/.local/share` and `$XDG_DATA_HOME`. `rook` holds the
+/// conversations, the security records, the quarantine and the settings
+/// Rook gives OpenCode.
+const IN_DATA: [&str; 19] = [
+    "rook",
+    "keyrings",
+    "kwalletd",
+    "opencode",
+    // RubyGems' API keys.
+    "gem/credentials",
+    // Apps that keep sign-ins or keys here.
+    "TelegramDesktop",
+    "data/Mega Limited",
+    "trilium-data",
+    "Steam",
+    "com.vercel.cli",
+    "forgejo-cli",
+    "gopass",
+    "remmina",
+    "evolution",
+    "geary",
+    "Enpass",
+    "crush",
+    // LocalSend keeps its private key with its settings, under its app name or,
+    // in older builds, its program name.
+    "org.localsend.localsend_app",
+    "localsend_app",
+];
+
+/// Places of `IN_DATA` that can hold more files than the look for other names
+/// of a secret may walk through. It goes only into the folders given here,
+/// which hold the sign-ins, and sees the files directly in the place. The whole
+/// place is still closed by name, but a hard link to anything else in it isn't
+/// recognized.
+const WALKED_IN_PART: [(&str, &[&str]); 1] = [
+    // Games, Proton and runtimes fill the rest. `local.vdf` and the `ssfn`
+    // files of Steam Guard lie directly in it.
+    ("Steam", &["config", "userdata"]),
+];
+
+/// Below `~/.local/state` and `$XDG_STATE_HOME`: Omarchy's `claude` and
+/// `codex` accounts, and the apply journal's backups.
+const IN_STATE: [&str; 3] = [
+    "omarchy/agents",
+    "zanmarchy",
+    // Syncthing's key and API key.
+    "syncthing",
+];
+
+/// Below `~/.cache` and `$XDG_CACHE_HOME`: pages the browsers kept, and the
+/// socket of Git's credential cache.
+const IN_CACHE: [&str; 8] = [
+    "git/credential",
+    "mozilla",
+    "chromium",
+    "google-chrome",
+    "BraveSoftware",
+    // Tokens and remembered password databases. Hugging Face's folder is
+    // mostly downloaded models, so only its token files are closed.
+    "keepassxc",
+    "huggingface/token",
+    "huggingface/stored_tokens",
+];
+
+/// The tables below the XDG folders, each with that folder's usual name, in
+/// the order config, data, state, cache.
+const BELOW_USUAL: [(&str, &[&str]); 4] = [
+    (".config", &IN_CONFIG),
+    (".local/share", &IN_DATA),
+    (".local/state", &IN_STATE),
+    (".cache", &IN_CACHE),
+];
+
+/// The names directly in a home folder that are refused under any folder.
+pub(super) fn anywhere() -> impl Iterator<Item = &'static str> {
+    HOME_AND_COPIES.into_iter().chain(COPIED_SIGN_INS)
+}
+
+/// Every run of names that is refused wherever it turns up in a path:
+/// `anywhere`, and the places of `BELOW_USUAL`, where a copy of a home folder
+/// holds them.
+pub(super) fn refused_anywhere() -> impl Iterator<Item = PathBuf> {
+    let below = BELOW_USUAL
+        .into_iter()
+        .flat_map(|(usual, names)| names.iter().map(move |name| Path::new(usual).join(name)));
+    anywhere().map(PathBuf::from).chain(below)
+}
 
 /// Kernel and runtime folders: other programs' memory, environment and open
 /// files, and the sockets of the keyring and of the SSH and GPG agents. Then
@@ -157,6 +346,22 @@ pub(super) const SYSTEM: [&str; 6] = [
     "/var/log/journal",
 ];
 
+/// Files a Chromium, Electron or Firefox app keeps in its profile folder. A
+/// folder that holds one is such a profile, whatever its name and wherever it
+/// lies.
+const PROFILE_FILES: [&str; 7] = [
+    "Cookies",
+    "Network/Cookies",
+    "Login Data",
+    "Local State",
+    "logins.json",
+    "key4.db",
+    "cookies.sqlite",
+];
+
+/// Chromium's local storage, which is a folder, marks one too.
+const PROFILE_STORE: &str = "Local Storage/leveldb";
+
 /// Variables that move one of the places above. `GEMINI_CLI_HOME` moves the
 /// folder above one, so `Places::from` reads it by itself.
 pub(super) const MOVED_BY: [&str; 7] = [
@@ -167,6 +372,16 @@ pub(super) const MOVED_BY: [&str; 7] = [
     "GNUPGHOME",
     "PASSWORD_STORE_DIR",
     "GH_CONFIG_DIR",
+];
+
+/// Variables that move a tool's folder of which only some places are on the
+/// list, each with the folder's usual name below the home folder. The same
+/// places are closed in the folder such a variable names.
+const MOVED_TOOLS: [(&str, &str); 4] = [
+    ("CARGO_HOME", ".cargo"),
+    ("GRADLE_USER_HOME", ".gradle"),
+    ("BUNDLE_USER_HOME", ".bundle"),
+    ("HF_HOME", ".cache/huggingface"),
 ];
 
 /// The engines' settings inside a project, which can name programs to run and
@@ -222,6 +437,9 @@ pub struct Places {
     cache: Vec<PathBuf>,
     /// Each place a variable moved, with that variable's name.
     moved: Vec<(&'static str, PathBuf)>,
+    /// Each folder of `MOVED_TOOLS` that a variable moved: its usual name, and
+    /// where it is.
+    tools: Vec<(&'static str, PathBuf)>,
     /// `$GIT_CONFIG_GLOBAL`, which replaces the usual two files.
     git_config: Option<PathBuf>,
 }
@@ -252,7 +470,12 @@ impl Places {
         }
         let gemini = absolute("GEMINI_CLI_HOME")?;
         moved.extend(gemini.map(|home| ("GEMINI_CLI_HOME", home.join(".gemini"))));
+        let mut tools = Vec::new();
+        for (name, usual) in MOVED_TOOLS {
+            tools.extend(absolute(name)?.map(|folder| (usual, folder)));
+        }
         Ok(Places {
+            tools,
             config: both("XDG_CONFIG_HOME", ".config"),
             data: both("XDG_DATA_HOME", ".local/share"),
             state: both("XDG_STATE_HOME", ".local/state"),
@@ -284,23 +507,35 @@ impl Places {
 
     /// Every place on the list, by name.
     pub fn denied(&self) -> Result<Vec<PathBuf>, Refusal> {
-        let mut all: Vec<PathBuf> = IN_HOME.iter().map(|name| self.home.join(name)).collect();
-        let tables: [(&[PathBuf], &[&str]); 4] = [
-            (&self.config, &IN_CONFIG),
-            (&self.data, &IN_DATA),
-            (&self.state, &IN_STATE),
-            (&self.cache, &IN_CACHE),
-        ];
-        for (folders, names) in tables {
+        let in_home = HOME_ONLY.into_iter().chain(HOME_AND_COPIES);
+        let mut all: Vec<PathBuf> = in_home.map(|name| self.home.join(name)).collect();
+        // The XDG folders, in the order of `BELOW_USUAL`.
+        let xdg = [&self.config, &self.data, &self.state, &self.cache];
+        for (folders, (_, names)) in xdg.into_iter().zip(BELOW_USUAL) {
             for folder in folders {
                 all.extend(names.iter().map(|name| folder.join(name)));
             }
+        }
+        for (usual, folder) in &self.tools {
+            let usual = self.home.join(usual);
+            let inside = all
+                .iter()
+                .filter_map(|place| place.strip_prefix(&usual).ok());
+            let there: Vec<PathBuf> = inside.map(|place| folder.join(place)).collect();
+            all.extend(there);
         }
         all.extend(self.moved.iter().map(|(_, path)| path.clone()));
         for program in ACCOUNT_PROGRAMS {
             all.extend(self.account_homes(program)?);
         }
         Ok(all)
+    }
+
+    /// The places of `WALKED_IN_PART` by name, each with the folders the look
+    /// enters.
+    fn walked_in_part(&self) -> HashMap<PathBuf, &'static [&'static str]> {
+        let below = |data: &PathBuf| WALKED_IN_PART.map(|(name, parts)| (data.join(name), parts));
+        self.data.iter().flat_map(below).collect()
     }
 
     /// The config folders of a program's extra Omarchy accounts, which a
@@ -359,11 +594,21 @@ impl Places {
 /// anew for each check, since a link may have moved since the last one.
 pub struct Secrets {
     names: Vec<PathBuf>,
-    /// `names` and `SYSTEM`, then `ANYWHERE`, split and folded once: a search
-    /// compares every file it meets with them.
-    closed: Vec<Vec<String>>,
-    anywhere: Vec<Vec<String>>,
+    /// `names` and `SYSTEM` by their folded names. A set, since every entry of
+    /// a search is looked up in it.
+    closed: HashSet<Vec<String>>,
+    /// What is refused under any folder.
+    anywhere: Runs,
     ids: HashSet<Id>,
+    /// A refusal names the folder that makes a path a profile only if that
+    /// folder lies in this one.
+    pub named_in: Option<PathBuf>,
+    /// The home folder, as named and as it really is.
+    homes: [PathBuf; 2],
+    /// Those of `names` that the look for other names walks through.
+    walked: Vec<PathBuf>,
+    /// The folders it walks only in part, with the folders in them it enters.
+    partly: HashMap<PathBuf, &'static [&'static str]>,
     /// The files in those places, looked for at most once.
     linked: OnceCell<Result<HashSet<Id>, Refusal>>,
     /// What is left for the tool call this list is for.
@@ -375,18 +620,30 @@ impl Secrets {
     pub fn now(places: &Places, more: Vec<PathBuf>, budget: Budget) -> Result<Secrets, Refusal> {
         let mut names = Vec::new();
         let mut ids = HashSet::new();
+        let in_part = places.walked_in_part();
+        let mut partly = HashMap::new();
+        // Closed by name like the rest, but not walked through.
+        let mut aside = Vec::new();
         for named in places.denied()?.into_iter().chain(more) {
+            let parts = in_part.get(&named).copied();
             match paths::resolve(&named) {
                 Ok(found) => {
+                    if let Some(parts) = parts {
+                        // The walk comes to the real name first.
+                        partly.insert(found.real.clone(), parts);
+                    }
                     if let Some(node) = &found.node {
                         ids.insert(node.id);
                         if node.is_dir {
-                            let targets = linked_inside(&found.real)?;
-                            // The folder holds only the link, so a hard link to
-                            // the target is known by the target's identity.
-                            let known = targets.iter().filter_map(|path| fs::metadata(path).ok());
-                            ids.extend(known.map(|meta| Id::of(&meta)));
-                            names.extend(targets);
+                            for (link, target) in linked_inside(&found.real)? {
+                                // The folder holds only the link, so a hard link
+                                // to the target is known by its identity.
+                                ids.extend(fs::metadata(&target).ok().map(|meta| Id::of(&meta)));
+                                match parts {
+                                    Some(parts) if !is_one_of(&link, parts) => aside.push(target),
+                                    _ => names.push(target),
+                                }
+                            }
                         }
                     }
                     if found.real != named {
@@ -402,13 +659,21 @@ impl Secrets {
             }
             names.push(named);
         }
+        let walked = names.clone();
+        names.extend(aside);
         let system = SYSTEM.iter().map(Path::new);
         let closed = names.iter().map(PathBuf::as_path).chain(system);
+        let home = places.home().to_path_buf();
+        let real_home = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
         Ok(Secrets {
             closed: closed.map(paths::folded_names).collect(),
-            anywhere: folded(&ANYWHERE),
+            anywhere: Runs::new(refused_anywhere()),
+            homes: [home, real_home],
             names,
+            walked,
+            partly,
             ids,
+            named_in: None,
             linked: OnceCell::new(),
             budget,
         })
@@ -420,6 +685,8 @@ impl Secrets {
         self.refuse_name(named)?;
         self.refuse_name(&found.real)?;
         self.refuse_ids(&found.real, &paths::ids_above(&found.real)?)?;
+        self.refuse_profile(named)?;
+        self.refuse_profile(&found.real)?;
         match &found.node {
             Some(node) if !node.is_dir && node.links > 1 => {
                 self.refuse_linked(&found.real, node.id)
@@ -433,6 +700,9 @@ impl Secrets {
     pub fn refuse_entry(&self, path: &Path, meta: &Metadata) -> Result<(), Refusal> {
         self.refuse_name(path)?;
         self.refuse_ids(path, &[Id::of(meta)])?;
+        if meta.is_dir() {
+            self.refuse_profile_at(path, path)?;
+        }
         if meta.is_file() && meta.nlink() > 1 {
             self.refuse_linked(path, Id::of(meta))?;
         }
@@ -452,6 +722,9 @@ impl Secrets {
         if self.refuse_name(path).is_err() || self.ids.contains(&id) {
             return Ok(true);
         }
+        if meta.is_dir() && self.marker_in(path).is_some() {
+            return Ok(true);
+        }
         if !meta.is_file() || meta.nlink() < 2 {
             return Ok(false);
         }
@@ -460,10 +733,58 @@ impl Secrets {
         Ok(linked.contains(&id))
     }
 
-    fn refuse_name(&self, path: &Path) -> Result<(), Refusal> {
+    /// Refuses a path that is in an app's profile folder, or is one. It looks
+    /// now, so a profile made since a sandbox was built counts as well.
+    fn refuse_profile(&self, path: &Path) -> Result<(), Refusal> {
+        let mut folders = path.ancestors();
+        folders.try_for_each(|folder| self.refuse_profile_at(folder, path))
+    }
+
+    /// Refuses `path` if `folder`, which is it or lies above it, is a profile.
+    /// The owner is told which file makes it one, as far as `named_in` allows,
+    /// and what to do if it isn't.
+    fn refuse_profile_at(&self, folder: &Path, path: &Path) -> Result<(), Refusal> {
+        let Some(marker) = self.marker_in(folder) else {
+            return Ok(());
+        };
+        let why = format!(
+            "{path:?} is in a folder where an app keeps its sign-ins, which no engine may use"
+        );
+        let shown = self
+            .named_in
+            .as_ref()
+            .is_some_and(|within| folder.starts_with(within));
+        Err(Refusal::new(match shown {
+            true => format!(
+                "{why}: Rook treats {folder:?} as an app's profile because it holds \
+                 {marker:?}. If it isn't one, you can move or rename {marker:?}."
+            ),
+            false => why,
+        }))
+    }
+
+    /// The file or folder that makes `folder` an app's profile, if one does.
+    /// The home folder and those above it never count: one stray file would
+    /// close everything.
+    fn marker_in(&self, folder: &Path) -> Option<&'static str> {
+        if self.homes.iter().any(|home| home.starts_with(folder)) {
+            return None;
+        }
+        let is_there = |name: &&str| {
+            let file = folder.join(name).symlink_metadata();
+            file.is_ok_and(|meta| !meta.is_dir())
+        };
+        let file = PROFILE_FILES.into_iter().find(is_there);
+        let store = || folder.join(PROFILE_STORE).is_dir().then_some(PROFILE_STORE);
+        file.or_else(store)
+    }
+
+    /// Refuses a path by its names alone. It looks at nothing on the disk.
+    pub fn refuse_name(&self, path: &Path) -> Result<(), Refusal> {
         let names = paths::folded_names(path);
-        let listed = self.closed.iter().any(|root| names.starts_with(root));
-        if listed || holds_run(&names, &self.anywhere) {
+        // Whether the path starts with the names of a place on the list.
+        let listed = (0..=names.len()).any(|upto| self.closed.contains(&names[..upto]));
+        if listed || self.anywhere.in_names(&names) {
             return Err(denied(path));
         }
         Ok(())
@@ -488,7 +809,7 @@ impl Secrets {
 
     /// What to do about a limit that is passed.
     pub fn way_out(&self) -> &'static str {
-        self.budget.searched.way_out()
+        self.budget.way_out()
     }
 
     /// Finds the other names of secret files ahead of `holds`, if `meta` needs
@@ -504,7 +825,7 @@ impl Secrets {
         // The list often names one folder twice, or a folder and one in it.
         let mut entered = HashSet::new();
         let mut seen = 0;
-        for root in &self.names {
+        for root in &self.walked {
             // A secret that is one file is known by its own identity already.
             let folder = fs::metadata(root).ok().filter(Metadata::is_dir);
             if !folder.is_some_and(|meta| entered.insert(Id::of(&meta))) {
@@ -513,7 +834,8 @@ impl Secrets {
             paths::walk(root, &self.budget.private, &mut |path, meta| {
                 still_wanted(&mut seen, ended)?;
                 if meta.is_dir() {
-                    return Ok(entered.insert(Id::of(meta)).then(|| path.to_path_buf()));
+                    let enter = self.enters(path) && entered.insert(Id::of(meta));
+                    return Ok(enter.then(|| path.to_path_buf()));
                 }
                 linked.insert(Id::of(meta));
                 Ok(None)
@@ -521,25 +843,41 @@ impl Secrets {
         }
         Ok(linked)
     }
+
+    /// Whether the look for other names goes into the folder `path`.
+    fn enters(&self, path: &Path) -> bool {
+        let parts = path.parent().and_then(|above| self.partly.get(above));
+        parts.is_none_or(|parts| is_one_of(path, parts))
+    }
 }
 
-/// Where the links directly inside a private folder lead. Dotfiles are often
-/// kept elsewhere and linked in one by one, and the file there is the secret.
-/// What Rook can't open or follow here, the engine can't either, and its name
-/// below the folder stays refused, so it doesn't stop every call.
-fn linked_inside(folder: &Path) -> Result<Vec<PathBuf>, Refusal> {
+/// Whether the last name of `path` is one of `names`.
+fn is_one_of(path: &Path, names: &[&str]) -> bool {
+    names.iter().any(|name| path.ends_with(name))
+}
+
+/// The links directly inside a private folder, each with where it leads.
+/// Dotfiles are often kept elsewhere and linked in one by one, and the file
+/// there is the secret. What Rook can't open or follow here, the engine can't
+/// either, and its name below the folder stays refused, so it doesn't stop
+/// every call.
+fn linked_inside(folder: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Refusal> {
     let links = match paths::links_in(folder) {
         Ok(links) => links,
         Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(Vec::new()),
         Err(e) => return Err(paths::unreadable(folder, &e)),
     };
-    let targets = links.iter().filter_map(|link| paths::follow(link).ok());
-    // A link to the null device is how a file is thrown away, such as
-    // `known_hosts`. Listed, it would be hidden, and every sandbox has it.
-    let targets = targets
-        .flatten()
-        .filter(|path| !paths::is_null_device(path));
-    Ok(targets.collect())
+    let mut all = Vec::new();
+    for link in links {
+        // A link to the null device is how a file is thrown away, such as
+        // `known_hosts`. Listed, it would be hidden, and every sandbox has it.
+        let targets = paths::follow(&link).unwrap_or_default();
+        let kept = targets
+            .into_iter()
+            .filter(|path| !paths::is_null_device(path));
+        all.extend(kept.map(|target| (link.clone(), target)));
+    }
+    Ok(all)
 }
 
 /// The engines' settings around some paths, with their links followed: a
@@ -575,8 +913,9 @@ impl EngineSettings {
 
     /// Refuses a write to an engine's settings, by name also in any folder.
     pub fn refuse_write(&self, path: &Path) -> Result<(), Refusal> {
+        static NAMES: LazyLock<Runs> = LazyLock::new(|| Runs::new(ENGINE_SETTINGS));
         let linked = self.0.iter().any(|root| paths::is_under(path, root));
-        if linked || holds_name(path, &ENGINE_SETTINGS) {
+        if linked || NAMES.holds(path) {
             return Err(Refusal::new(format!(
                 "{path:?} holds an engine's settings, which engines may not write"
             )));
@@ -594,20 +933,42 @@ pub fn settings_link(link: &Path) -> Result<Vec<PathBuf>, Refusal> {
     paths::follow(link)
 }
 
-/// Whether one of `wanted`, each one or more names long, is a run of names
-/// anywhere in `path`, whatever the letter case.
-pub fn holds_name(path: &Path, wanted: &[&str]) -> bool {
-    holds_run(&paths::folded_names(path), &folded(wanted))
+/// Runs of names, such as `.config/gh`, to look for anywhere in a path,
+/// whatever its letter case. They are kept by their first name, so that a path
+/// costs a few lookups however long the list is: every entry of a search is
+/// checked.
+pub struct Runs {
+    firsts: HashSet<String>,
+    all: HashSet<Vec<String>>,
+    longest: usize,
 }
 
-fn holds_run(names: &[String], wanted: &[Vec<String>]) -> bool {
-    let holds = |entry: &Vec<String>| names.windows(entry.len()).any(|run| run == entry);
-    wanted.iter().any(holds)
-}
+impl Runs {
+    pub fn new(runs: impl IntoIterator<Item = impl AsRef<Path>>) -> Runs {
+        let names = runs
+            .into_iter()
+            .map(|run| paths::folded_names(run.as_ref()));
+        let all: HashSet<Vec<String>> = names.collect();
+        Runs {
+            firsts: all.iter().filter_map(|run| run.first().cloned()).collect(),
+            longest: all.iter().map(Vec::len).max().unwrap_or(0),
+            all,
+        }
+    }
 
-fn folded(entries: &[&str]) -> Vec<Vec<String>> {
-    let names = |entry: &&str| paths::folded_names(Path::new(entry));
-    entries.iter().map(names).collect()
+    /// Whether one of them lies anywhere in `path`.
+    pub fn holds(&self, path: &Path) -> bool {
+        self.in_names(&paths::folded_names(path))
+    }
+
+    /// The same for a path already taken apart.
+    fn in_names(&self, names: &[String]) -> bool {
+        let starts = |from: &usize| self.firsts.contains(&names[*from]);
+        (0..names.len()).filter(starts).any(|from| {
+            let upto = names.len().min(from + self.longest);
+            (from..upto).any(|to| self.all.contains(&names[from..=to]))
+        })
+    }
 }
 
 fn denied(path: &Path) -> Refusal {

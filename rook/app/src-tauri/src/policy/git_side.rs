@@ -9,26 +9,29 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use super::Refusal;
 use super::paths::{self, Lost, fold, is_under};
-use super::secrets::{Places, holds_name};
+use super::secrets::{Places, Runs};
 
 /// Names that belong to Git wherever they are. `.husky` and `.githooks` are
 /// the usual hooks folders inside a project; husky's scripts lie beside the
 /// folder its `core.hooksPath` names. The last three are Mercurial's, whose
 /// settings can start a program as well.
-const GIT_NAMES: [&str; 9] = [
-    ".git",
-    ".gitconfig",
-    ".gitmodules",
-    ".config/git",
-    ".husky",
-    ".githooks",
-    ".hg",
-    ".hgrc",
-    ".config/hg",
-];
+static GIT_NAMES: LazyLock<Runs> = LazyLock::new(|| {
+    Runs::new([
+        ".git",
+        ".gitconfig",
+        ".gitmodules",
+        ".config/git",
+        ".husky",
+        ".githooks",
+        ".hg",
+        ".hgrc",
+        ".config/hg",
+    ])
+});
 
 /// The most settings files Rook reads for one tool call.
 const CONFIG_LIMIT: usize = 64;
@@ -100,7 +103,7 @@ impl GitSide {
     fn lists(&self, path: &Path) -> bool {
         // `HEAD` is what turns a folder into a Git directory, so without it an
         // engine can't build one file by file.
-        holds_name(path, &GIT_NAMES)
+        GIT_NAMES.holds(path)
             || path.file_name().is_some_and(|name| fold(name) == "head")
             || self.hooks.iter().any(|dir| is_under(path, dir))
             || self.configs.iter().any(|file| is_under(path, file))

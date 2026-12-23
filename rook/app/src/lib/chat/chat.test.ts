@@ -104,7 +104,7 @@ test("nothing a model writes becomes live", async () => {
   await show({
     messages,
     refused: [{ tool: hostile, why: hostile }],
-    card: cardOf({ tool: hostile, input: { [hostile]: hostile }, files: [{ path: hostile, kind: "file", unseen: false }] }),
+    card: cardOf({ tool: hostile, input: { [hostile]: hostile }, files: [{ path: hostile, kind: "file" }] }),
   });
   expect($("main")?.querySelectorAll("img, script, a, iframe, video").length).toBe(0);
   expect(articles()[1]?.querySelector(".code code")?.textContent).toBe(hostile);
@@ -122,7 +122,7 @@ test("hidden characters are written out where they could mislead, not in prose",
   await show({
     messages: half({ text: `${hidden}\n\`\`\`${hidden}\n${hidden}` }),
     refused: [{ tool: hidden, why: "no" }],
-    card: cardOf({ tool: hidden, input: { command: hidden }, files: [{ path: hidden, kind: "file", unseen: false }] }),
+    card: cardOf({ tool: hidden, input: { command: hidden }, files: [{ path: hidden, kind: "file" }] }),
   });
   expect(articles()[1]?.querySelector(".text")?.textContent).toBe(hidden);
   expect($(".code .note")?.textContent).toBe(`Code · ${shown}`);

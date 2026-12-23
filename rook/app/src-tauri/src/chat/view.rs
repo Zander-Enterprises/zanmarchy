@@ -111,8 +111,6 @@ pub struct CardFile {
     pub path: String,
     /// "file", "folder", or "missing" if nothing is there.
     pub kind: &'static str,
-    /// Outside what the engine is shown, so a yes doesn't let it see this.
-    pub unseen: bool,
 }
 
 impl CardFile {
@@ -126,7 +124,6 @@ impl CardFile {
         Some(CardFile {
             path: shown(&target.path)?,
             kind,
-            unseen: target.unseen,
         })
     }
 }

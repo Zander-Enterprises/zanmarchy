@@ -268,10 +268,6 @@ impl EngineSession for Acting {
         }))
     }
 
-    fn sandbox_shows(&self) -> &[PathBuf] {
-        &[]
-    }
-
     fn next_event(&mut self) -> Result<Event, EngineError> {
         let request = self.request;
         loop {

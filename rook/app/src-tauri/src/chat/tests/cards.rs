@@ -93,7 +93,6 @@ fn a_yes_reaches_the_engine_once_and_only_for_the_card_that_was_shown() {
     let note = CardFile {
         path: at.note().display().to_string(),
         kind: "file",
-        unseen: false,
     };
     assert_eq!(at.card.action, Action::Read);
     assert!(at.card.files.0 == [note]);
@@ -355,30 +354,30 @@ fn a_brought_file_whose_name_is_no_text_gets_no_card() {
     assert!(room.stage.log().answers.is_empty());
 }
 
-/// The sandbox shows the session's folder and the system, not the folder beside.
 #[test]
-fn a_card_says_whether_the_engine_can_see_each_path() {
-    for (name, path, unseen) in [
-        ("seesown", "note.txt", false),
-        ("seesgone", "gone.txt", false),
-        ("seessystem", "/etc/hosts", false),
-        ("seesnotbeside", "../beside.txt", true),
-        // The folder above is there in the sandbox, to hold the session's.
-        ("seesabove", "..", false),
-        // Where a link leads inside the sandbox can't be told from the card.
-        ("seeslink", "to-beside", false),
-        // The session's folder is a worktree, whose history is shown with it.
-        ("seesconfig", "../main/.git/config", false),
-        ("seeshead", "../main/.git/HEAD", false),
-        ("seesnotmain", "../main/src/lib.rs", true),
+fn a_read_outside_the_chats_folder_gets_no_card_and_is_shown_as_refused() {
+    for (name, path) in [
+        ("outsystem", "/etc/hosts"),
+        ("outbeside", "../beside.txt"),
+        ("outgone", "../gone.txt"),
+        ("outabove", ".."),
+        ("outlink", "to-beside"),
+        // The session's folder is a worktree: its repository lies beside it.
+        ("outconfig", "../main/.git/config"),
+        ("outhead", "../main/.git/HEAD"),
+        ("outmain", "../main/src/lib.rs"),
     ] {
         let room = worktree(name);
         let read = Does::Read(path.into());
         room.stage.plays([read, Does::Done(None)]);
         let chats = room.chats();
-        chats.send(room.session(), "go".into()).unwrap();
-        let card = cards(&room.events(|events| !cards(events).is_empty())).remove(0);
-        assert_eq!(card.files.0[0].unseen, unseen, "{path}");
+        let answer = chats.send(room.session(), "go".into()).unwrap();
+        assert_eq!(room.end_of(answer).0, State::Complete, "{path}");
+        let events = room.events(|_| true);
+        assert!(cards(&events).is_empty(), "{path}");
+        let why = refusals(&events);
+        assert!(why[0].contains("outside this chat's folder"), "{why:?}");
+        assert_eq!(room.stage.log().answers, [false], "{path}");
     }
 }
 

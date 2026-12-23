@@ -103,9 +103,6 @@
           {#each card.files as file, index (index)}
             <li>
               {@render path(file.path)} <span class="note">{WHAT[file.kind]}</span>
-              {#if file.unseen}
-                <span class="note">Outside the session's folder: the engine can't see it, even after a yes.</span>
-              {/if}
             </li>
           {/each}
         </ul>

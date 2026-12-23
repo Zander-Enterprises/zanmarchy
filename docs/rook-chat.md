@@ -46,9 +46,8 @@ interface Card {
   tool: string;
   action: "read" | "write" | "search" | "shell"; // what the tool does with the files
   input: unknown;           // the whole input, as the engine sent it
-  files: { path: string; kind: "file" | "folder" | "missing"; unseen: boolean }[];
-                            // real paths, links followed; unseen: Rook can tell that
-                            // the engine can't see it
+  files: { path: string; kind: "file" | "folder" | "missing" }[];
+                            // real paths, links followed
   also: string[];           // files the engine reads with the call, which it doesn't name
 }
 interface Refused { tool: string; why: string }
@@ -135,16 +134,12 @@ The card is where the owner decides, so what a yes reaches is narrow.
   folder. The engine's next call asks again, also for the same file. Nothing
   remembers a yes: there is no "always allow".
 - **A yes does not** widen what the engine can see or do. The deny list and the
-  sandbox hold as before, so a yes for a file the sandbox doesn't show finds
-  nothing there ([rook-engines.md](rook-engines.md)), and the card says that the
-  engine can't see it. It says so only when Rook can tell. It doesn't for anything
-  the sandbox shows from outside the session's folder: a few folders of the system,
-  such as `/usr`, the repository's Git directory when the folder is a Git worktree,
-  and the engine's own program. Nor for a folder that holds one of those or the
-  session's folder, or for a path with a link on its way, since where a link leads
-  inside the sandbox can't be told from outside. The card shows the path, not the
-  content. What the engine then reads is what its sandbox shows, which for a file
-  saved by rename since the engine started can still be the old content
+  sandbox hold as before. A read of anything outside the session's folder gets no
+  card at all, and neither does a private place: Rook refuses it, and the answer
+  lists it with its refused calls
+  ([what is refused](rook-engines.md#what-is-refused)). The card shows the path,
+  not the content. What the engine then reads is what its sandbox shows, which for
+  a file saved by rename since the engine started can still be the old content
   ([what stays open](rook-engines.md#opencode)).
 - **Said beside the buttons.** When a yes also covers files read along, the
   sentence by the buttons says so and how many, since the list itself may be
@@ -162,9 +157,11 @@ The card is where the owner decides, so what a yes reaches is narrow.
   changes and runs nothing, but its card can't show yet which files it would go
   through, so it gets no yes either. `write` comes with #34.
 - **Everything else is a "no":** Refuse, Stop, closing Rook, a window that loads
-  its page again, and an engine that crashed or was replaced. A refusal lets the
-  answer go on; the others end it. A stop that comes after the yes, while the
-  engine still waits for its turn, keeps the yes from being sent.
+  its page again while the card is open, and an engine that crashed or was
+  replaced. A refusal lets the answer go on; the others end it. A stop that comes
+  after the yes, while the engine still waits for its turn, keeps the yes from
+  being sent. A page that loads again after the owner pressed Allow does not take
+  the yes back.
 
 ## Sessions and folders
 
@@ -312,16 +309,14 @@ read can be allowed, that an answer names the open card, that a crashed engine
 ends the answer, and in the window the checks before an answer is sent, the first
 second without Allow, the dropping of a repeated press, new buttons for each card,
 where the focus goes, and a title that claims no more than the action. After its
-second review the same was done for: what the card counts as shown to the engine
-(a worktree's history, the folder above the session's, a linked path, the
-engine's program, and what can't be told), the list of files read along being
+second review the same was done for: the list of files read along being
 taken last, its stopping at the session's folder, a lost second yes in the
 confinement test, and the number of files in the sentence by the buttons. After
 its first review the same was done for: the order of the two buttons, the judgment
 coming after the engine is ready, the engine's turn taken before it, the list of
-files read along (on the card, and again at the yes), the files the engine can't
-see, right-to-left names, the confinement test's count of yeses that reached the
-engine, and the word a search card and a refusal give.
+files read along (on the card, and again at the yes), right-to-left names, the
+confinement test's count of yeses that reached the engine, and the word a search
+card and a refusal give.
 
 **Not tested:** a chat with a real engine or a real model, offline on the laptop
 or anywhere else; a real window as the listener; a full disk while an answer is
@@ -378,8 +373,8 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
 The tests use Tauri's `mockIPC` and a browser stand-in that lays nothing out. The
 layout was looked at in the pictures of `rook/shots.mjs`, from Chromium with made-up
 conversations, from 1440x900 down to 1000x500 and 600x700. They show the card for an
-ordinary read, a long path, hidden characters, a file beside the project, and
-right-to-left folders with files read along. No test lays a window out, so the
+ordinary read, a long path, hidden characters, and right-to-left folders with files
+read along, and the line for a read outside the project. No test lays a window out, so the
 script also says of each picture whether the text box or Stop is out of sight: in
 none of the card's is it, also 500 high. In a window too short for a notice and a
 long text at once, the part with the text box scrolls, and the status line with the

@@ -237,11 +237,6 @@ pub trait EngineSession: Send {
     /// what others wait for, such as the GPU's turn, until the answer.
     fn asks_the_owner(&mut self) {}
 
-    /// What its sandbox shows of the owner's files besides the folder's own,
-    /// such as its program. A card doesn't call those unseen. There is no
-    /// default: a wrong "nothing" would mislead the owner.
-    fn sandbox_shows(&self) -> &[PathBuf];
-
     /// The files the engine reads with the call that waits, besides those the
     /// call names. The card names them, and they are asked for again at a yes.
     /// A refusal means "no".
@@ -343,16 +338,11 @@ impl Conversation {
         if works_in != folder {
             return Err(EngineError::WrongFolder(works_in));
         }
-        let reads = running.sandbox_shows().to_vec();
         Ok(Conversation {
             engine: running,
             tools: engine.tools(),
             policy,
-            session: Session {
-                folder,
-                mode,
-                reads,
-            },
+            session: Session { folder, mode },
             waiting: None,
             model: None,
         })

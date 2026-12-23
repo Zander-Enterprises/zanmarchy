@@ -69,8 +69,8 @@ const view = {
 const running = [...view.messages.slice(0, 3), { ...answer, id: 4, state: "running", model: null, text: "Add" }];
 const missing = { ...view, folder: { kind: "project", path: "/home/user/Documents/Projects/gone", missing: true } };
 /** A running answer that waits at a card to read one file. */
-function asking(named, path, { unseen = false, also = [] } = {}) {
-  const files = [{ path, kind: "file", unseen }];
+function asking(named, path, also = []) {
+  const files = [{ path, kind: "file" }];
   const card = { number: 1, tool: "read", action: "read", input: { path: named }, files, also };
   return { ...view, messages: running, card };
 }
@@ -82,15 +82,18 @@ const views = {
   "?permission-long": asking(`${"a-long-folder-name/".repeat(12)}notes.txt`, `/home/user/${"a-long-folder-name/".repeat(12)}notes.txt`),
   // A line break and two direction marks, in the path and in the input.
   "?permission-hidden": asking("in\n\u202egnp.txt", "/home/user/in\n\u202egnp\u202c.txt"),
-  // A project's session, and a file beside the project.
-  "?permission-outside": {
-    ...asking("../site/notes.txt", "/home/user/Documents/Projects/site/notes.txt", { unseen: true }),
+  // A project's session, and a read outside it, which was refused without a card.
+  "?refused-outside": {
+    ...view,
+    messages: running,
     folder: { kind: "project", path: "/home/user/Documents/Projects/app", missing: false },
+    refused: [{ tool: "read", why: `"../site/notes.txt" is outside this chat's folder, so Rook refuses it without asking. Only files in that folder can be read. If it is already in that folder, name it by its path inside it. If it holds no password or key, you can put a copy of it there.` }],
   },
   // Folders named in right-to-left letters, and files the read brings with it.
-  "?permission-brought": asking("מסמכים/פרטי/notes.txt", "/home/user/מסמכים/פרטי/notes.txt", {
-    also: ["/home/user/מסמכים/AGENTS.md", "/home/user/מסמכים/פרטי/AGENTS.md"],
-  }),
+  "?permission-brought": asking("מסמכים/פרטי/notes.txt", "/home/user/מסמכים/פרטי/notes.txt", [
+    "/home/user/מסמכים/AGENTS.md",
+    "/home/user/מסמכים/פרטי/AGENTS.md",
+  ]),
   "?ask": view,
   "?missing": missing,
   "?missing-ask": missing,
@@ -694,7 +697,9 @@ try {
   await shot("app-1000-relink-short", "/?missing", 1000, 500, { click: "Relink…" });
   for (const state of ["streaming", "permission", "missing"]) await shot(`app-1000-${state}`, `/?${state}`, 1000, 700);
   // Waited for, so that "Allow this once" is on. The cards in a short and in a narrow window too.
-  for (const card of ["permission", "permission-long", "permission-hidden", "permission-outside", "permission-brought"]) {
+  await shot("app-1000-refused-outside", "/?refused-outside", 1000, 700);
+  await shot("app-600-refused-outside", "/?refused-outside", 600, 700);
+  for (const card of ["permission", "permission-long", "permission-hidden", "permission-brought"]) {
     await shot(`card-1000-${card}`, `/?${card}`, 1000, 700, { wait: 600 });
     await shot(`card-1000x500-${card}`, `/?${card}`, 1000, 500, { wait: 600 });
     await shot(`card-600-${card}`, `/?${card}`, 600, 700, { wait: 600 });

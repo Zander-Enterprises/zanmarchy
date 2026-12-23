@@ -35,8 +35,6 @@ export interface CardFile {
   /** Where the named path leads, with every link followed. */
   path: string;
   kind: "file" | "folder" | "missing";
-  /** Outside what the engine is shown, so a yes doesn't let it see this. */
-  unseen: boolean;
 }
 
 export type Decision = "approve" | "deny";

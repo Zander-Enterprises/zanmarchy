@@ -144,6 +144,50 @@ pub fn plain(path: &Path) -> PathBuf {
     out
 }
 
+/// Where following the absolute `path` leaves `folder`, a real path, or `None`
+/// if it never does. It gives the path as it would go on from there. Only the
+/// links that lie in the folder are read, and nothing outside is looked at, so
+/// the answer says nothing about what is out there.
+pub fn leaves(folder: &Path, path: &Path) -> Option<PathBuf> {
+    let parts = |path: &Path| {
+        let all = path.components().filter(|part| *part != Component::CurDir);
+        all.map(|part| part.as_os_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // The next part to follow is the last one.
+    let mut rest = parts(path);
+    rest.reverse();
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        // The root, pushed, starts over.
+        at.push(&part);
+        // On the way to the folder, whose real path holds no link.
+        if folder.starts_with(&at) {
+            continue;
+        }
+        if !at.starts_with(folder) {
+            at.extend(rest.into_iter().rev());
+            return Some(plain(&at));
+        }
+        let Ok(target) = fs::read_link(&at) else {
+            continue;
+        };
+        // A loop that stays inside: `resolve` refuses it.
+        links += 1;
+        if links > LINK_LIMIT {
+            return None;
+        }
+        at.pop();
+        rest.extend(parts(&target).into_iter().rev());
+    }
+    (!at.starts_with(folder)).then_some(at)
+}
+
 /// Follows an absolute path to the real one. The missing end of a path that
 /// doesn't exist yet is kept as named.
 pub fn resolve(path: &Path) -> Result<Found, Lost> {
@@ -264,9 +308,10 @@ pub struct Budget {
     pub private: Entries,
 }
 
-/// What the owner can do about a limit that is passed. The first is for a look
-/// that judges one call. The others are for the look before a session starts,
-/// and a Home chat has no smaller folder to start in.
+/// What the owner can do about a limit that is passed in the folders a call
+/// names. The first is for a look that judges one call. The others are for the
+/// look before a session starts, and a Home chat has no smaller folder to start
+/// in.
 pub const CHOOSE_SMALLER: &str = "Choose a smaller folder";
 pub const SMALLER_FOLDER: &str = "Start the session in a smaller folder";
 pub const PROJECT_CHAT: &str = "Start a project chat instead";
@@ -274,9 +319,13 @@ pub const PROJECT_CHAT: &str = "Start a project chat instead";
 impl Budget {
     /// The same, with another way out of a passed limit.
     pub fn advising(mut self, way_out: &'static str) -> Budget {
-        self.searched.way_out = way_out;
-        self.private.way_out = way_out;
+        self.searched.way_out = Some(way_out);
         self
+    }
+
+    /// What `advising` set, or else to choose a smaller folder.
+    pub fn way_out(&self) -> &'static str {
+        self.searched.way_out.unwrap_or(CHOOSE_SMALLER)
     }
 
     pub fn full() -> Budget {
@@ -285,8 +334,8 @@ impl Budget {
 
     pub fn of(searched: usize, private: usize) -> Budget {
         Budget {
-            searched: Entries::new(searched),
-            private: Entries::new(private),
+            searched: Entries::new(searched, Some(CHOOSE_SMALLER)),
+            private: Entries::new(private, None),
         }
     }
 }
@@ -295,31 +344,42 @@ impl Budget {
 pub struct Entries {
     left: Cell<usize>,
     limit: usize,
-    way_out: &'static str,
+    /// What the owner can do about passing it. The look through the private
+    /// places has nothing to offer, since no folder they choose makes those
+    /// smaller, and it names no folder, which would show what is there.
+    way_out: Option<&'static str>,
 }
 
 impl Entries {
-    fn new(limit: usize) -> Entries {
+    fn new(limit: usize, way_out: Option<&'static str>) -> Entries {
         Entries {
             left: Cell::new(limit),
             limit,
-            way_out: CHOOSE_SMALLER,
+            way_out,
         }
     }
 
-    pub fn way_out(&self) -> &'static str {
-        self.way_out
+    fn spend(&self, folder: &Path) -> Result<(), Refusal> {
+        let left = self.left.get().checked_sub(1);
+        self.left.set(left.ok_or_else(|| self.passed(folder))?);
+        Ok(())
     }
 
-    fn spend(&self, folder: &Path) -> Result<(), Refusal> {
-        let left = self.left.get().checked_sub(1).ok_or_else(|| {
-            Refusal::new(format!(
-                "there are more than {} files to check, and Rook stopped in {folder:?}. {}",
-                self.limit, self.way_out
-            ))
-        })?;
-        self.left.set(left);
-        Ok(())
+    /// The refusal of a walk that reached its limit in `folder`.
+    fn passed(&self, folder: &Path) -> Refusal {
+        let limit = self.limit;
+        Refusal::new(match self.way_out {
+            Some(way_out) => format!(
+                "there are more than {limit} files to check, and Rook stopped in {folder:?}. \
+                 {way_out}"
+            ),
+            None => format!(
+                "Rook can't tell whether a file with more than one name (a hard link) is a \
+                 private one: its private places hold more than {limit} files, too many to \
+                 look through. If it holds no password or key, a copy with one name only \
+                 needs no such look."
+            ),
+        })
     }
 }
 

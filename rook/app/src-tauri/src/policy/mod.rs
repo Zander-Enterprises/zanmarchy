@@ -63,9 +63,6 @@ pub struct Session {
     /// The real path of the folder it is bound to.
     pub folder: PathBuf,
     pub mode: Mode,
-    /// What the engine's sandbox shows of the owner's files besides the
-    /// folder's own, such as the engine's program.
-    pub reads: Vec<PathBuf>,
 }
 
 /// The right to run one judged tool call. Only this module can make one.
@@ -77,9 +74,6 @@ pub struct Pass(());
 pub struct Target {
     /// Its real path, with every link followed.
     pub path: PathBuf,
-    /// The engine's sandbox has nothing there, so the engine can't see it,
-    /// whatever the owner says. False whenever Rook can't tell.
-    pub unseen: bool,
     node: Option<Node>,
 }
 
@@ -117,6 +111,10 @@ pub enum Verdict {
 #[derive(Clone, Debug)]
 pub struct Policy {
     places: Places,
+    /// Lets a read outside the folder reach a card, so that a test can show
+    /// what the sandbox holds back by itself. No real build has it.
+    #[cfg(test)]
+    asks_outside: bool,
 }
 
 impl Policy {
@@ -124,6 +122,8 @@ impl Policy {
     pub fn new(var: impl Fn(&str) -> Option<OsString>) -> Result<Policy, Refusal> {
         Ok(Policy {
             places: Places::from(var)?,
+            #[cfg(test)]
+            asks_outside: false,
         })
     }
 
@@ -136,7 +136,10 @@ impl Policy {
         if !found.node.as_ref().is_some_and(|node| node.is_dir) {
             return Err(Refusal::new(format!("{folder:?} is not a folder")));
         }
-        let (secrets, _) = self.secrets(&[&found.real], Budget::full())?;
+        let (mut secrets, _) = self.secrets(&[&found.real], Budget::full())?;
+        // Only the owner reads why a folder can't be used, so a profile's mark
+        // above it is named too.
+        secrets.named_in = Some(PathBuf::from("/"));
         secrets.refuse(folder, &found)?;
         Ok(found.real)
     }
@@ -181,6 +184,11 @@ impl Policy {
         call: &Call,
         budget: Budget,
     ) -> Result<Vec<Target>, Refusal> {
+        // A read goes no further than the session's folder. Refused first,
+        // before anything outside is looked at.
+        if call.action != Action::Write {
+            self.refuse_outside(&session.folder, call)?;
+        }
         let named = call
             .paths()
             .iter()
@@ -193,7 +201,8 @@ impl Policy {
             around.extend([plain.as_path(), found.real.as_path()]);
         }
 
-        let (secrets, git) = self.secrets(&around, budget)?;
+        let (mut secrets, git) = self.secrets(&around, budget)?;
+        secrets.named_in = Some(session.folder.clone());
         for Named { plain, found } in &named {
             secrets.refuse(plain, found)?;
         }
@@ -207,21 +216,50 @@ impl Policy {
                 refuse_unclear_write(found)?;
             }
         } else {
+            // A read of a folder lists it; a search reads what it finds.
+            let lists = call.action == Action::Read;
             for Named { found, .. } in &named {
                 if let Some(node) = found.node.as_ref().filter(|node| node.is_dir) {
-                    self.search(&secrets, &found.real, node.id)?;
+                    self.search(&secrets, &session.folder, found, node.id, lists)?;
                 }
             }
         }
-        // Where a link leads inside the sandbox can't be told from here, so
-        // only a path with no link on its way is ever said to be unseen.
-        let target = |Named { plain, found }: Named| Target {
-            unseen: plain == found.real
-                && crate::sandbox::hides(&session.folder, &session.reads, &found.real),
+        let target = |Named { found, .. }: Named| Target {
             path: found.real,
             node: found.node,
         };
         Ok(named.into_iter().map(target).collect())
+    }
+
+    /// Where `path` leaves the chat's folder, if it does. Nothing outside is
+    /// looked at to tell.
+    fn leaving(&self, folder: &Path, path: &Path) -> Option<PathBuf> {
+        #[cfg(test)]
+        if self.asks_outside {
+            return None;
+        }
+        paths::leaves(folder, path)
+    }
+
+    /// Refuses a call for a path outside `folder`, with the same words whether
+    /// or not anything is there.
+    fn refuse_outside(&self, folder: &Path, call: &Call) -> Result<(), Refusal> {
+        for text in call.paths() {
+            let ways = both_ways(folder, text)?;
+            let Some(outside) = ways.iter().find_map(|way| self.leaving(folder, way)) else {
+                continue;
+            };
+            // A private place keeps its own message, told by its name alone.
+            let (secrets, _) = self.secrets(&[folder], Budget::full())?;
+            let [_, plain] = &ways;
+            for path in [plain, &outside] {
+                secrets.refuse_name(path)?;
+            }
+            // The name as written is in the folder, and a link takes it out.
+            let linked = plain.starts_with(folder) && self.leaving(folder, plain).is_some();
+            return Err(outside_refusal(text, folder, [plain, &outside], linked));
+        }
+        Ok(())
     }
 
     /// The deny list and the Git side around `paths`, as they are now.
@@ -233,8 +271,18 @@ impl Policy {
     }
 
     /// Refuses a folder that holds a private place at any depth, or a link to
-    /// one: Rook can't tell what a search leaves out.
-    fn search(&self, secrets: &Secrets, folder: &Path, id: Id) -> Result<(), Refusal> {
+    /// one: Rook can't tell what a search leaves out. A link out of the chat's
+    /// folder `chat` isn't followed: a listing only names it, and a search,
+    /// which would read through it, is refused.
+    fn search(
+        &self,
+        secrets: &Secrets,
+        chat: &Path,
+        found: &Found,
+        id: Id,
+        lists: bool,
+    ) -> Result<(), Refusal> {
+        let folder = &found.real;
         #[cfg(test)]
         testing::searching(folder);
         let within = |refusal: Refusal| {
@@ -246,6 +294,15 @@ impl Policy {
             if !meta.is_symlink() {
                 let enter = meta.is_dir() && entered.insert(Id::of(meta));
                 return Ok(enter.then(|| path.to_path_buf()));
+            }
+            if self.leaving(chat, path).is_some() {
+                // Only the link is named, never where it leads.
+                return match lists {
+                    true => Ok(None),
+                    false => Err(Refusal::new(format!(
+                        "{path:?} is a link that leads outside this chat's folder"
+                    ))),
+                };
             }
             let found = match paths::resolve(path) {
                 Ok(found) => found,
@@ -263,6 +320,32 @@ impl Policy {
     }
 }
 
+/// What the owner is told about the path `text`, which is outside `folder`, by
+/// way of a link in the folder if `linked`. `ends` are the path without `.` and
+/// `..` and where it leaves the folder. The advice goes by those names alone:
+/// nothing outside is looked at.
+fn outside_refusal(text: &str, folder: &Path, ends: [&Path; 2], linked: bool) -> Refusal {
+    let (what, advice) = match linked {
+        true => (
+            "is or goes through a link that leads outside this chat's folder",
+            " If what it leads to holds no password or key, you can put a copy of it \
+             in the folder.",
+        ),
+        false => (
+            "is outside this chat's folder",
+            " If it is already in that folder, name it by its path inside it. \
+             If it holds no password or key, you can put a copy of it there.",
+        ),
+    };
+    // What holds the chat's folder can't be copied into it.
+    let holds_it = ends.iter().any(|end| folder.starts_with(end));
+    let advice = if holds_it { "" } else { advice };
+    Refusal::new(format!(
+        "{text:?} {what}, so Rook refuses it without asking. \
+         Only files in that folder can be read.{advice}"
+    ))
+}
+
 /// A path as an engine named it, and where it leads.
 struct Named {
     /// With `.` and `..` taken out.
@@ -270,14 +353,22 @@ struct Named {
     found: Found,
 }
 
+/// The two ways an engine may read a path it names in `folder`: as written,
+/// and with `.` and `..` taken out first, as some programs do before they
+/// follow links.
+fn both_ways(folder: &Path, text: &str) -> Result<[PathBuf; 2], Refusal> {
+    let named = folder.join(paths::vet(text)?);
+    let plain = paths::plain(&named);
+    Ok([named, plain])
+}
+
 impl Named {
     fn follow(folder: &Path, text: &str) -> Result<Named, Refusal> {
-        let named = folder.join(paths::vet(text)?);
-        let plain = paths::plain(&named);
+        let [named, plain] = both_ways(folder, text)?;
         let resolve = |path: &Path| paths::resolve(path).map_err(|lost| lost.refusal(path));
         let found = resolve(&named)?;
-        // Some programs take `..` out before they follow links. Both ways must
-        // lead to one file, or Rook can't tell which one the engine opens.
+        // Both ways must lead to one file, or Rook can't tell which one the
+        // engine opens.
         if resolve(&plain)?.real != found.real {
             return Err(Refusal::new(format!(
                 "{text:?} can mean {plain:?} or {:?}",

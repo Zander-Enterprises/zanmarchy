@@ -54,10 +54,6 @@ impl EngineSession for Ended {
         Err(EngineError::Stopped)
     }
 
-    fn sandbox_shows(&self) -> &[PathBuf] {
-        &[]
-    }
-
     fn next_event(&mut self) -> Result<Event, EngineError> {
         Err(EngineError::Stopped)
     }

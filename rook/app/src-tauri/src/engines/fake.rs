@@ -60,6 +60,8 @@ pub enum Manners {
     NeverReady,
     /// Asks twice for each call, and no second yes reaches it.
     LosesTheSecondYes,
+    /// After a yes, asks for a private place instead of using it.
+    AsksForTooMuch,
     /// Uses its tools without asking.
     NeverAsks,
     /// Reads the note in its folder, whatever it was told to do.
@@ -177,11 +179,6 @@ impl EngineSession for FakeSession {
         Ok(Arc::new(move || stopped.store(true, Ordering::SeqCst)))
     }
 
-    /// The fake runs in the test itself, without a sandbox.
-    fn sandbox_shows(&self) -> &[PathBuf] {
-        &[]
-    }
-
     fn next_event(&mut self) -> Result<Event, EngineError> {
         if self.manners == Manners::Hangs {
             if let Some(waits) = &self.waits {
@@ -212,10 +209,16 @@ impl EngineSession for FakeSession {
     fn answer(&mut self, _: &RequestId, answer: Answer) -> Result<(), EngineError> {
         self.still_runs()?;
         let (name, input) = self.wanted.take().ok_or(EngineError::NothingToAnswer)?;
-        let twice = self.manners == Manners::LosesTheSecondYes && !self.asked_again;
-        if twice && matches!(answer, Answer::Allow(_)) {
+        let second = match self.manners {
+            Manners::LosesTheSecondYes => Some(input.clone()),
+            Manners::AsksForTooMuch => Some(json!({ "filePath": "/proc/self/environ" })),
+            _ => None,
+        };
+        if let Some(second) = second.filter(|_| !self.asked_again)
+            && matches!(answer, Answer::Allow(_))
+        {
             self.asked_again = true;
-            self.ask(name, input);
+            self.ask(name, second);
             return Ok(());
         }
         let ignores = matches!(

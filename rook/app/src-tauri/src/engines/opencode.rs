@@ -285,10 +285,6 @@ impl EngineSession for Session {
         self.runtime.opencode_runs(&self.launch).map_err(failed)
     }
 
-    fn sandbox_shows(&self) -> &[PathBuf] {
-        self.launch.reads()
-    }
-
     fn reads_also(&self) -> Result<Vec<PathBuf>, Refusal> {
         let Some(open) = &self.open else {
             return Ok(Vec::new());
@@ -740,9 +736,13 @@ fn instructions_with(folder: &Path, path: &str) -> Result<Vec<PathBuf>, &'static
         // Nothing to read, so OpenCode doesn't look for one.
         return Ok(Vec::new());
     };
+    // The policy refuses a read outside the folder. Looking there would tell
+    // the engine what is there.
+    if !real.starts_with(folder) {
+        return Ok(Vec::new());
+    }
     let mut brought = Vec::new();
-    // Up to the folders that hold the session's, so outside it they are
-    // checked too, but not named.
+    // Up to the session's folder, without it.
     for above in real
         .ancestors()
         .take_while(|above| !folder.starts_with(above))
@@ -755,7 +755,7 @@ fn instructions_with(folder: &Path, path: &str) -> Result<Vec<PathBuf>, &'static
             return Err(LINKED);
         }
         // The card names the file that is asked for already.
-        if file != real && above.starts_with(folder) {
+        if file != real {
             brought.push(file);
         }
     }

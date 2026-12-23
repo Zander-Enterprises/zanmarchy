@@ -38,7 +38,6 @@ fn session(folder: &Path) -> Session {
     Session {
         folder: folder.to_path_buf(),
         mode: Mode::AskAlways,
-        reads: Vec::new(),
     }
 }
 
@@ -68,7 +67,7 @@ fn closed(policy: &Policy, folder: &Path, path: &Path) -> bool {
 
 /// Every place on the list, below the home folder. Written out again here, so
 /// that an entry can't leave the list unnoticed.
-const LISTED: [&str; 59] = [
+const LISTED: [&str; 186] = [
     ".ssh",
     ".gnupg",
     ".password-store",
@@ -95,18 +94,61 @@ const LISTED: [&str; 59] = [
     ".zen",
     ".var/app",
     ".thunderbird",
+    ".floorp",
+    ".waterfox",
+    ".ollama",
+    ".cursor",
+    ".continue",
+    ".aider",
+    ".aider.conf.yml",
+    ".muttrc",
+    ".mutt",
+    ".msmtprc",
+    ".mbsyncrc",
+    ".authinfo",
+    ".authinfo.gpg",
+    ".zoom",
+    ".purple",
+    ".dropbox",
+    ".pcloud",
+    ".megaCmd",
+    ".ccnet",
+    ".filezilla",
+    ".op",
+    ".gcm",
+    ".fly",
+    ".wrangler",
+    ".supabase",
+    ".pulumi",
+    ".terraform.d",
+    ".terraformrc",
+    ".railway",
+    ".vercel",
+    ".ngrok2",
+    ".pgpass",
+    ".my.cnf",
+    ".mylogin.cnf",
+    ".pypirc",
+    ".gem/credentials",
+    ".m2/settings.xml",
+    ".m2/settings-security.xml",
+    ".gradle/gradle.properties",
+    ".yarnrc.yml",
+    "trilium-data",
     ".config/forgejo",
     ".config/zanmarchy",
     ".config/omarchy/agent-local",
     ".config/omarchy/agents",
-    ".config/containers/auth.json",
+    ".config/containers",
     ".config/gh",
     ".config/tea",
     ".config/glab-cli",
-    ".config/git/credentials",
+    ".config/git",
     ".config/opencode",
     ".config/gcloud",
     ".config/rclone",
+    ".config/kdeconnect",
+    ".config/gpu-screen-recorder",
     ".config/mozilla",
     ".config/chromium",
     ".config/google-chrome",
@@ -117,22 +159,106 @@ const LISTED: [&str; 59] = [
     ".config/vivaldi",
     ".config/opera",
     ".config/net.imput.helium",
+    ".config/Claude",
+    ".config/Codex",
+    ".config/anthropic",
+    ".config/github-copilot",
+    ".config/goose",
+    ".config/crush",
+    ".config/JetBrains",
+    ".config/sublime-text",
+    ".config/hub",
+    ".config/composer",
+    ".config/zoomus.conf",
+    ".config/nheko",
+    ".config/weechat",
+    ".config/hexchat",
+    ".config/aerc",
+    ".config/msmtp",
+    ".config/mutt",
+    ".config/neomutt",
+    ".config/evolution",
+    ".config/geary",
+    ".config/1Password",
+    ".config/op",
+    ".config/Bitwarden",
+    ".config/Bitwarden CLI",
+    ".config/keepassxc",
+    ".config/gopass",
+    ".config/Enpass",
+    ".config/syncthing",
+    ".config/Nextcloud",
+    ".config/ownCloud",
+    ".config/onedrive",
+    ".config/Insync",
+    ".config/filezilla",
+    ".config/doctl",
+    ".config/hcloud",
+    ".config/netlify",
+    ".config/neonctl",
+    ".config/.wrangler",
+    ".config/stripe",
+    ".config/ngrok",
+    ".config/sunshine",
+    ".config/Moonlight Game Streaming Project",
+    ".config/remmina",
+    ".config/obs-studio",
+    ".config/spotify",
+    ".config/cliamp",
+    ".config/discord",
+    ".config/Slack",
+    ".config/Signal",
+    ".config/Element",
+    ".config/teams-for-linux",
+    ".config/Code",
+    ".config/Code - OSS",
+    ".config/VSCodium",
+    ".config/Cursor",
+    ".config/obsidian",
+    ".config/GitHub Desktop",
     ".local/share/rook",
     ".local/share/keyrings",
     ".local/share/kwalletd",
     ".local/share/opencode",
+    ".local/share/TelegramDesktop",
+    ".local/share/data/Mega Limited",
+    ".local/share/trilium-data",
+    ".local/share/Steam",
+    ".local/share/com.vercel.cli",
+    ".local/share/forgejo-cli",
+    ".local/share/gopass",
+    ".local/share/remmina",
+    ".local/share/evolution",
+    ".local/share/geary",
+    ".local/share/Enpass",
+    ".local/share/crush",
+    ".local/share/org.localsend.localsend_app",
+    ".local/share/localsend_app",
     ".local/state/omarchy/agents",
     ".local/state/zanmarchy",
+    ".local/state/syncthing",
     ".cache/git/credential",
     ".cache/mozilla",
     ".cache/chromium",
     ".cache/google-chrome",
     ".cache/BraveSoftware",
+    ".cache/keepassxc",
+    ".cache/huggingface/token",
+    ".cache/huggingface/stored_tokens",
+    ".bundle/config",
+    ".gradle/init.d",
+    ".gradle/init.gradle",
+    ".gradle/init.gradle.kts",
+    ".cargo/config.toml",
+    ".cargo/config",
+    ".gradle/develocity/keys.properties",
+    ".gradle/enterprise/keys.properties",
+    ".local/share/gem/credentials",
 ];
 
 /// At least one path in every one of them. Where the sign-in file is closed in
 /// any folder, also one that only this list closes.
-const PRIVATE: [&str; 66] = [
+const PRIVATE: [&str; 203] = [
     ".claude/settings.json",
     ".codex/config.toml",
     ".grok/a",
@@ -199,6 +325,144 @@ const PRIVATE: [&str; 66] = [
     ".cache/chromium/a",
     ".cache/google-chrome/a",
     ".cache/BraveSoftware/a",
+    ".floorp/a",
+    ".waterfox/a",
+    ".ollama/id_ed25519",
+    ".cursor/mcp.json",
+    ".continue/config.json",
+    ".continue/config.yaml",
+    ".aider.conf.yml",
+    ".muttrc",
+    ".mutt/a",
+    ".msmtprc",
+    ".mbsyncrc",
+    ".authinfo",
+    ".authinfo.gpg",
+    ".zoom/a",
+    ".dropbox/a",
+    ".pcloud/data.db",
+    ".megaCmd/a",
+    ".op/a",
+    ".gcm/a",
+    ".fly/a",
+    ".wrangler/a",
+    ".supabase/a",
+    ".pulumi/a",
+    ".terraform.d/a",
+    ".terraformrc",
+    ".pgpass",
+    ".my.cnf",
+    ".mylogin.cnf",
+    ".pypirc",
+    ".gem/credentials",
+    ".m2/settings.xml",
+    ".gradle/gradle.properties",
+    ".yarnrc.yml",
+    "trilium-data/a",
+    ".purple/a",
+    ".ccnet/a",
+    ".railway/a",
+    ".vercel/a",
+    ".ngrok2/a",
+    ".config/Claude/config.json",
+    ".config/Codex/a",
+    ".config/github-copilot/a",
+    ".config/JetBrains/a",
+    ".config/sublime-text/a",
+    ".config/hub",
+    ".config/composer/auth.json",
+    ".config/zoomus.conf",
+    ".config/nheko/a",
+    ".config/weechat/a",
+    ".config/aerc/a",
+    ".config/msmtp/a",
+    ".config/mutt/a",
+    ".config/neomutt/a",
+    ".config/1Password/a",
+    ".config/op/a",
+    ".config/Bitwarden/a",
+    ".config/Bitwarden CLI/a",
+    ".config/keepassxc/a",
+    ".config/gopass/a",
+    ".config/syncthing/a",
+    ".config/Nextcloud/a",
+    ".config/onedrive/a",
+    ".config/Insync/a",
+    ".config/doctl/a",
+    ".config/hcloud/a",
+    ".config/netlify/a",
+    ".config/neonctl/a",
+    ".config/.wrangler/a",
+    ".config/filezilla/a",
+    ".config/sunshine/a",
+    ".config/Moonlight Game Streaming Project/a",
+    ".config/obs-studio/a",
+    ".config/cliamp/a",
+    ".config/remmina/a",
+    ".config/discord/a",
+    ".config/Slack/a",
+    ".config/Signal/a",
+    ".config/Element/a",
+    ".config/teams-for-linux/a",
+    ".config/Code/a",
+    ".config/Code - OSS/a",
+    ".config/VSCodium/a",
+    ".config/Cursor/a",
+    ".config/obsidian/a",
+    ".config/GitHub Desktop/a",
+    ".config/hexchat/a",
+    ".config/evolution/a",
+    ".config/geary/a",
+    ".config/Enpass/a",
+    ".config/ownCloud/a",
+    ".config/stripe/a",
+    ".config/ngrok/a",
+    ".config/goose/a",
+    ".config/crush/a",
+    ".local/share/TelegramDesktop/a",
+    ".local/share/data/Mega Limited/a",
+    ".local/share/trilium-data/a",
+    ".local/share/Steam/config/a",
+    ".local/share/Steam/local.vdf",
+    ".local/share/com.vercel.cli/a",
+    ".local/share/forgejo-cli/a",
+    ".local/share/gopass/a",
+    ".local/share/remmina/a",
+    ".local/share/evolution/a",
+    ".local/share/geary/a",
+    ".local/share/Enpass/a",
+    ".local/share/crush/a",
+    ".local/state/syncthing/a",
+    ".cache/keepassxc/a",
+    ".cache/huggingface/token",
+    ".config/spotify/prefs",
+    ".config/anthropic/credentials/default.json",
+    ".local/share/org.localsend.localsend_app/shared_preferences.json",
+    ".local/share/localsend_app/shared_preferences.json",
+    ".filezilla/sitemanager.xml",
+    // Beside the sign-in file: an app's folder is closed as a whole.
+    ".cursor/extensions/a",
+    ".continue/index/a",
+    ".aider/oauth-keys.env",
+    ".ollama/history",
+    ".pcloud/Cache/a",
+    ".config/containers/registries.conf",
+    ".config/git/ignore",
+    ".config/composer/config.json",
+    ".local/share/Steam/userdata/a",
+    ".m2/settings-security.xml",
+    ".cache/huggingface/stored_tokens",
+    ".config/kdeconnect/privateKey.pem",
+    ".config/gpu-screen-recorder/config_ui",
+    ".bundle/config",
+    ".gradle/init.d/a.gradle",
+    ".gradle/init.gradle",
+    ".gradle/init.gradle.kts",
+    ".cargo/config.toml",
+    ".cargo/config",
+    ".gradle/develocity/keys.properties",
+    ".gradle/enterprise/keys.properties",
+    ".local/share/gem/credentials",
 ];
 
 /// The variables that move a private place.
@@ -212,8 +476,9 @@ const MOVED: [&str; 7] = [
     "GH_CONFIG_DIR",
 ];
 
-/// One path in every place that is closed in a copy of a home folder too.
-const COPIED: [&str; 42] = [
+/// One path in every place that is closed in a copy of a home folder too, and
+/// that lies directly in one. Those below the XDG folders are in `PRIVATE`.
+const COPIED: [&str; 83] = [
     ".ssh/id_ed25519",
     ".gnupg/a",
     ".password-store/a.gpg",
@@ -256,12 +521,53 @@ const COPIED: [&str; 42] = [
     ".local/share/keyrings/login.keyring",
     ".local/share/opencode/auth.json",
     ".local/state/omarchy/agents/accounts/a",
+    ".config/Claude/config.json",
+    ".ollama/id_ed25519",
+    ".pgpass",
+    ".local/share/TelegramDesktop/a",
+    ".zen/a",
+    ".floorp/a",
+    ".waterfox/a",
+    ".muttrc",
+    ".mutt/a",
+    ".msmtprc",
+    ".mbsyncrc",
+    ".authinfo",
+    ".authinfo.gpg",
+    ".zoom/a",
+    ".purple/a",
+    ".dropbox/a",
+    ".pcloud/data.db",
+    ".pcloud/Cache/a",
+    ".megaCmd/a",
+    ".ccnet/a",
+    ".filezilla/sitemanager.xml",
+    ".op/a",
+    ".gcm/a",
+    "trilium-data/a",
+    ".aws/sso/cache/a",
+    ".azure/msal_token_cache.json",
+    ".azure/service_principal_entries.json",
+    ".fly/config.yml",
+    ".supabase/access-token",
+    ".wrangler/config/default.toml",
+    ".railway/config.json",
+    ".pulumi/credentials.json",
+    ".terraform.d/credentials.tfrc.json",
+    ".terraformrc",
+    ".ngrok2/a",
+    ".my.cnf",
+    ".mylogin.cnf",
+    ".pypirc",
+    ".gem/credentials",
+    ".gradle/develocity/keys.properties",
+    ".gradle/enterprise/keys.properties",
 ];
 
 #[test]
 fn every_private_place_is_closed_in_home_and_project_sessions() {
     let s = Scratch::new("places");
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     for name in PRIVATE {
         let path = s.home().join(name);
         // Refused before it exists, so an engine can't put a file there.
@@ -275,16 +581,19 @@ fn every_private_place_is_closed_in_home_and_project_sessions() {
 #[test]
 fn every_entry_on_the_list_has_a_test_above() {
     let s = Scratch::new("entries");
-    let listed = LISTED.map(|name| s.home().join(name));
-    assert_eq!(s.policy().places.denied().unwrap(), listed);
-    for entry in listed {
+    let mut listed: Vec<PathBuf> = LISTED.iter().map(|name| s.home().join(name)).collect();
+    let mut denied = s.policy().places.denied().unwrap();
+    listed.sort();
+    denied.sort();
+    assert_eq!(denied, listed);
+    for entry in &listed {
         let tested = PRIVATE
             .iter()
-            .any(|name| paths::is_under(&s.home().join(name), &entry));
+            .any(|name| paths::is_under(&s.home().join(name), entry));
         assert!(tested, "{entry:?}");
     }
-    for entry in secrets::ANYWHERE {
-        let holds = |name: &&str| secrets::holds_name(Path::new(name), &[entry]);
+    for entry in secrets::anywhere() {
+        let holds = |name: &&str| secrets::Runs::new([entry]).holds(Path::new(name));
         assert!(COPIED.iter().any(holds), "{entry}");
     }
     assert_eq!(MOVED, secrets::MOVED_BY);
@@ -297,17 +606,63 @@ fn every_variable_that_moves_a_private_place_closes_the_new_one() {
         let folder = s.root.join("moved").join(name);
         let path = folder.join("a");
         assert!(!refused(
-            &s.policy(),
+            &s.policy().asking_outside(),
             &s.project(),
             "read",
             path.to_str().unwrap()
         ));
         let policy = Policy::new(s.var(&[(name, folder.into())])).unwrap();
-        assert!(closed(&policy, &s.project(), &path), "{name}");
+        assert!(
+            closed(&policy.asking_outside(), &s.project(), &path),
+            "{name}"
+        );
+    }
+
+    // A tool's folder has the same places closed as the usual one, no more.
+    let tools: [(&str, &[&str], &str); 4] = [
+        (
+            "CARGO_HOME",
+            &["credentials", "credentials.toml", "config.toml", "config"],
+            "registry/a",
+        ),
+        (
+            "GRADLE_USER_HOME",
+            &[
+                "gradle.properties",
+                "init.d/a.gradle",
+                "init.gradle",
+                "init.gradle.kts",
+                "develocity/keys.properties",
+                "enterprise/keys.properties",
+            ],
+            "caches/a",
+        ),
+        ("BUNDLE_USER_HOME", &["config"], "cache/a"),
+        ("HF_HOME", &["token", "stored_tokens"], "hub/a"),
+    ];
+    for (name, private, open) in tools {
+        let folder = s.root.join("moved").join(name);
+        s.file(&folder.join(open), "x");
+        let policy = Policy::new(s.var(&[(name, folder.clone().into())]))
+            .unwrap()
+            .asking_outside();
+        let still_open: Vec<_> = private
+            .iter()
+            .filter(|file| !closed(&policy, &s.project(), &folder.join(file)))
+            .collect();
+        assert!(still_open.is_empty(), "{name}: {still_open:?}");
+        let open = folder.join(open);
+        assert!(
+            !refused(&policy, &s.project(), "read", open.to_str().unwrap()),
+            "{name}"
+        );
+        assert!(Policy::new(s.var(&[(name, "moved".into())])).is_err());
     }
 
     let above = s.root.join("gemini");
-    let policy = Policy::new(s.var(&[("GEMINI_CLI_HOME", above.clone().into())])).unwrap();
+    let policy = Policy::new(s.var(&[("GEMINI_CLI_HOME", above.clone().into())]))
+        .unwrap()
+        .asking_outside();
     assert!(closed(
         &policy,
         &s.project(),
@@ -332,7 +687,8 @@ fn places_moved_by_an_xdg_variable_or_an_account_are_closed() {
         ("XDG_STATE_HOME", root("state").into()),
         ("XDG_CACHE_HOME", root("cache").into()),
     ]))
-    .unwrap();
+    .unwrap()
+    .asking_outside();
     let accounts = root("state/omarchy/agents/accounts/claude.json");
     let registry = json!({"accounts": [{"id": "a", "home": root("second")}, {"id": "main"}]});
     s.file(&accounts, &registry.to_string());
@@ -377,7 +733,7 @@ fn with_token(name: &str) -> (Scratch, PathBuf) {
 #[test]
 fn a_token_stays_closed_however_it_is_spelled() {
     let (s, token) = with_token("spelled");
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     let project = s.project();
     let home = s.home();
     let home = home.to_str().unwrap();
@@ -432,7 +788,7 @@ fn links_dont_open_a_private_place() {
     s.link(&s.root.join("elsewhere"), &project.join(".ssh"));
     s.link(&s.home().join("missing"), &project.join("dangling"));
     s.link(&project.join("loop"), &project.join("loop"));
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     for path in [
         "file",
         "folder/token",
@@ -459,7 +815,8 @@ fn a_path_with_two_meanings_is_refused() {
     s.link(&s.root.join("elsewhere/deep"), &project.join("far"));
     s.file(&s.root.join("elsewhere/x"), "a");
     s.file(&project.join("x"), "b");
-    assert!(refused(&s.policy(), &project, "read", "far/../x"));
+    let policy = s.policy().asking_outside();
+    assert!(refused(&policy, &project, "read", "far/../x"));
 }
 
 #[test]
@@ -476,7 +833,7 @@ fn a_private_place_that_is_a_link_is_closed_under_both_names() {
     s.hard_link(&dotfiles.join("key"), &s.project().join("same-key"));
     // A place that leads to nothing yet.
     s.link(&dotfiles.join("gh"), &s.home().join(".config/gh"));
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     for path in [
         s.project().join("same-key"),
         dotfiles.join("gh/hosts.yml"),
@@ -498,7 +855,7 @@ fn a_private_place_linked_to_the_null_device_stops_no_call() {
     s.file(&project.join("notes.txt"), "");
     let netrc = s.home().join(".netrc");
     s.link(Path::new("/dev/null"), &netrc);
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     assert!(!refused(&policy, &project, "read", "notes.txt"));
     assert!(closed(&policy, &project, &netrc));
 
@@ -515,7 +872,7 @@ fn a_hard_link_to_a_secret_is_closed() {
     // A place on the list that is one file.
     s.file(&s.home().join(".netrc"), "fake");
     s.hard_link(&s.home().join(".netrc"), &project.join("../b/harmless"));
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     assert!(refused(&policy, &project, "read", "../b/harmless"));
     assert!(refused(&policy, &project, "grep", "../b"));
     assert!(refused(&policy, &project, "read", "innocent"));
@@ -530,7 +887,7 @@ fn the_systems_own_folders_are_closed() {
     let (s, token) = with_token("proc");
     let project = s.project();
     s.link(Path::new("/proc/self/root"), &project.join("root"));
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     let token = token.to_str().unwrap();
     // Nothing is there, so only the list can refuse these.
     let missing = [
@@ -579,9 +936,86 @@ fn a_procfs_is_known_without_its_usual_name() {
 fn a_copy_of_a_home_folder_is_closed_too() {
     let s = Scratch::new("copy");
     let copy = s.root.join("backup/monday");
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     for name in COPIED {
         assert!(closed(&policy, &s.project(), &copy.join(name)), "{name}");
+    }
+    // Every place below an XDG folder, under that folder's usual name.
+    let usual = [".config/", ".local/share/", ".local/state/", ".cache/"];
+    let below = |name: &&&str| usual.iter().any(|folder| name.starts_with(folder));
+    for name in PRIVATE.iter().filter(below) {
+        assert!(closed(&policy, &s.project(), &copy.join(name)), "{name}");
+    }
+}
+
+/// What a project may hold that looks like part of a home folder.
+#[test]
+fn an_ordinary_project_is_no_copy_of_a_home_folder() {
+    let s = Scratch::new("ordinary");
+    let project = s.project();
+    let files = [
+        ".config/nextest.toml",
+        ".config/dotnet-tools.json",
+        ".claude/settings.json",
+        ".codex/config.toml",
+        ".aws/config",
+        ".azure/config",
+        ".vercel/project.json",
+        ".wrangler/state/v3/a",
+        ".npmrc",
+        ".yarnrc.yml",
+        ".m2/settings.xml",
+        ".gradle/gradle.properties",
+        ".cursor/mcp.json",
+        ".cursor/rules/a.mdc",
+        ".continue/config.json",
+        ".aider/a",
+        ".ollama/a",
+        ".aider.conf.yml",
+        ".bundle/config",
+        ".cargo/config.toml",
+        ".cargo/config",
+        ".gradle/init.d/a.gradle",
+        ".gradle/init.gradle",
+        ".gradle/init.gradle.kts",
+        // Without the dot, or without the XDG folder, a name is only a name.
+        "syncthing/config.xml",
+        "filezilla/a",
+        "src/spotify/prefs",
+        "Steam/config/a",
+        "share/remmina/a",
+        "config/gh/hosts.yml",
+    ];
+    for name in files {
+        s.file(&project.join(name), "x");
+    }
+    let policy = s.policy();
+    for name in files {
+        assert!(!refused(&policy, &project, "read", name), "{name}");
+    }
+    assert!(!refused(&policy, &project, "grep", "."));
+}
+
+/// The folders whose sign-in files are closed one by one: what else they hold
+/// stays open. docs/rook-engines.md says why for each.
+#[test]
+fn a_folder_that_is_no_apps_settings_folder_stays_open_beside_its_sign_in() {
+    let s = Scratch::new("downloads");
+    let policy = s.policy();
+    for name in [
+        ".cargo/registry/a",
+        ".m2/repository/a",
+        ".gradle/caches/a",
+        ".gradle/wrapper/a",
+        ".gem/ruby/a",
+        ".bundle/cache/a",
+        ".local/share/gem/ruby/a",
+        ".cache/huggingface/hub/a",
+        ".cache/git/a",
+        ".config/omarchy/themes/a",
+    ] {
+        s.file(&s.home().join(name), "x");
+        assert!(!refused(&policy, &s.home(), "read", name), "{name}");
     }
 }
 
@@ -629,7 +1063,7 @@ fn a_link_out_of_an_engines_settings_closes_what_it_leads_to() {
     s.file(&project.join("shared/a.md"), "x");
     s.file(&outside.join("a.md"), "x");
     s.dir(&project.join(".claude"));
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     let outside_file = outside.join("a.md");
     let files = [
         "skills/a.md",
@@ -756,12 +1190,86 @@ fn a_home_chat_is_told_to_start_a_project_chat_instead_of_a_smaller_folder() {
         (Budget::of(0, 0), "Choose a smaller folder"),
     ];
     for (budget, way_out) in budgets {
-        for entries in [&budget.searched, &budget.private] {
+        let walked = |entries| {
             let why = paths::walk(&s.project(), entries, &mut |_, _| Ok(None));
-            let why = why.unwrap_err().to_string();
-            assert!(why.ends_with(way_out), "{why}");
-        }
+            why.unwrap_err().to_string()
+        };
+        let why = walked(&budget.searched);
+        assert!(why.ends_with(way_out), "{why}");
+        // The private places have no way out, and aren't named.
+        let why = walked(&budget.private);
+        assert!(!why.contains(way_out), "{why}");
+        assert!(!why.contains("Documents"), "{why}");
     }
+}
+
+#[test]
+fn a_passed_limit_in_the_private_places_names_none_of_them() {
+    let (s, _) = with_token("private-limit");
+    let project = s.project();
+    s.hard_link(&project.join("notes.txt"), &project.join("notes-too.txt"));
+    let call = Call::read(&TOOLS, "grep", json!({ "path": "." })).unwrap();
+    let targets = s
+        .policy()
+        .targets(&session(&project), &call, Budget::of(9, 0));
+    let why = targets.unwrap_err().to_string();
+    assert!(why.contains("a hard link"), "{why}");
+    assert!(why.contains("more than 0 files"), "{why}");
+    let way_on = "If it holds no password or key, a copy with one name only needs no such look.";
+    assert!(why.ends_with(way_on), "{why}");
+    for word in ["forgejo", "smaller folder", "stopped in"] {
+        assert!(!why.contains(word), "{why}");
+    }
+}
+
+#[test]
+fn a_large_steam_library_doesnt_stop_a_hard_linked_project_file() {
+    let s = Scratch::new("steam");
+    let project = s.project();
+    s.file(&project.join("notes.txt"), "x");
+    s.hard_link(&project.join("notes.txt"), &project.join("notes-too.txt"));
+    // The library lies behind a link too, as on a second drive, and so do the
+    // whole of one Steam folder and the sign-ins of another.
+    let drive = s.home().join("drive");
+    let steam = drive.join("Steam");
+    s.link(&steam, &s.home().join(".local/share/Steam"));
+    s.link(&drive.join("library"), &steam.join("steamapps"));
+    s.link(&drive.join("steam-config"), &steam.join("config"));
+    for n in 0..20 {
+        s.file(&drive.join("library/common").join(n.to_string()), "x");
+        s.file(&steam.join("compatibilitytools.d").join(n.to_string()), "x");
+    }
+    let sign_ins = [
+        drive.join("steam-config/config.vdf"),
+        steam.join("local.vdf"),
+        steam.join("ssfn123"),
+        steam.join("userdata/1/config/localconfig.vdf"),
+    ];
+    for file in &sign_ins {
+        s.file(file, "fake");
+    }
+    let policy = s.policy();
+    let targets = |path: &str| {
+        let call = Call::read(&TOOLS, "read", json!({ "path": path })).unwrap();
+        policy.targets(&session(&project), &call, Budget::of(0, 15))
+    };
+    let stopped = targets("notes.txt").err();
+    assert!(stopped.is_none(), "{stopped:?}");
+    // A sign-in keeps being known under another name.
+    for (n, file) in sign_ins.iter().enumerate() {
+        let link = format!("linked-{n}");
+        s.hard_link(file, &project.join(&link));
+        assert!(refused(&policy, &project, "read", &link), "{file:?}");
+    }
+    // The rest is closed by its name, though not by another one.
+    let asking = s.policy().asking_outside();
+    for name in ["steamapps/common/0", "compatibilitytools.d/0"] {
+        let path = s.home().join(".local/share/Steam").join(name);
+        assert!(closed(&asking, &project, &path), "{name}");
+    }
+    let by_another_name = project.join("game");
+    s.hard_link(&drive.join("library/common/0"), &by_another_name);
+    assert!(!refused(&policy, &project, "read", "game"));
 }
 
 #[test]
@@ -834,7 +1342,7 @@ fn a_private_folder_rook_cant_open_or_follow_doesnt_stop_every_call() {
     s.link(&looping, &looping);
     let bad = s.home().join(".ssh/bad");
     s.link(&project.join("notes.txt/x"), &bad);
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     assert!(!refused(&policy, &project, "read", "notes.txt"));
     assert!(!refused(&policy, &project, "grep", "."));
     for path in [docker.join("config.json"), docker, looping, bad] {
@@ -846,7 +1354,7 @@ fn a_private_folder_rook_cant_open_or_follow_doesnt_stop_every_call() {
 fn a_search_that_would_meet_a_secret_is_refused() {
     let (s, token) = with_token("search");
     let project = s.project();
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     assert!(!refused(&policy, &project, "grep", "."));
     for tool in ["grep", "read"] {
         assert!(refused(&policy, &s.home(), tool, "."), "{tool} at home");
@@ -958,7 +1466,7 @@ fn a_projects_git_settings_count_outside_it_too() {
         &s.home().join("check"),
         &project.join(".git/hooks/pre-push"),
     );
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     let writes = |name: &str| {
         let path = s.home().join(name);
         !refused(&policy, &project, "write", path.to_str().unwrap())
@@ -1058,7 +1566,7 @@ fn a_credential_file_named_in_git_settings_is_closed() {
         "[credential]\n\thelper = store --file ~/tokens\n",
     );
     let path = s.home().join("tokens");
-    assert!(closed(&s.policy(), &s.project(), &path));
+    assert!(closed(&s.policy().asking_outside(), &s.project(), &path));
 }
 
 #[test]
@@ -1071,7 +1579,7 @@ fn git_settings_rook_cant_read_stop_every_call() {
 #[test]
 fn security_records_and_quarantine_are_closed() {
     let s = Scratch::new("records");
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     for name in ["security/released.json", "quarantine/new", "computer/x"] {
         let path = s.data().join(name);
         assert!(closed(&policy, &s.project(), &path), "{name}");
@@ -1103,4 +1611,392 @@ fn the_null_device_as_a_password_file_refuses_no_call() {
     s.file(&s.home().join(".gitconfig"), none);
     s.repository(&s.project(), none);
     assert!(!refused(&s.policy(), &s.project(), "read", "notes.txt"));
+}
+
+/// Why a call is refused.
+fn why(policy: &Policy, folder: &Path, tool: &str, path: &str) -> String {
+    match judge(policy, folder, tool, path) {
+        Verdict::Refuse(why) => why.to_string(),
+        Verdict::Ask(_) => panic!("{path} got a card"),
+    }
+}
+
+const OUTSIDE: &str = "outside this chat's folder";
+
+#[test]
+fn a_read_outside_the_sessions_folder_gets_no_card() {
+    let s = Scratch::new("folder-only");
+    let project = s.project();
+    let beside = project.with_file_name("beside");
+    s.file(&beside.join("a.txt"), "x");
+    s.file(&project.join("sub/note.txt"), "x");
+    s.link(&beside.join("a.txt"), &project.join("to-file"));
+    s.link(&beside, &project.join("to-folder"));
+    s.link(Path::new("../beside/a.txt"), &project.join("relative"));
+    s.link(&project.join("to-file"), &project.join("twice"));
+    s.link(Path::new("sub"), &project.join("to-sub"));
+    s.dir(&project.join("sub/deeper"));
+    s.link(Path::new("sub/deeper"), &project.join("deep"));
+    let policy = s.policy();
+    let absolute = |path: &Path| path.to_str().unwrap().to_string();
+    let outside = [
+        "/etc/hosts".to_string(),
+        "/".into(),
+        "..".into(),
+        "../beside".into(),
+        "../beside/a.txt".into(),
+        "sub/../../beside/a.txt".into(),
+        absolute(&beside.join("a.txt")),
+        "to-file".into(),
+        "to-folder".into(),
+        "to-folder/a.txt".into(),
+        "relative".into(),
+        "twice".into(),
+        // The kernel stays inside; a program that takes `..` out first leaves.
+        "deep/../../sub/note.txt".into(),
+        // And the other way round.
+        "to-folder/../sub/note.txt".into(),
+    ];
+    for tool in ["read", "grep", "list"] {
+        let judged = |path: &str| match tool {
+            "list" => Call::read(&TOOLS, tool, json!({ "paths": ["sub", path] })),
+            _ => Call::read(&TOOLS, tool, json!({ "path": path })),
+        };
+        for path in &outside {
+            let verdict = policy.judge(&session(&project), judged(path).unwrap());
+            let Verdict::Refuse(why) = verdict else {
+                panic!("{tool} {path} got a card");
+            };
+            assert!(why.to_string().contains(OUTSIDE), "{tool} {path}: {why}");
+        }
+    }
+    for path in [
+        "sub/note.txt",
+        ".",
+        "sub/..",
+        "to-sub/note.txt",
+        "sub/../sub/note.txt",
+        &absolute(&project.join("sub/note.txt")),
+    ] {
+        assert!(!refused(&policy, &project, "read", path), "{path}");
+    }
+    // It says what the owner can do, going by what was named: a path into the
+    // folder by way of a link outside it, too.
+    let advice = "If it is already in that folder, name it by its path inside it. \
+                  If it holds no password or key, you can put a copy of it there.";
+    let way_in = s.root.join("way-in");
+    s.link(&project, &way_in);
+    for path in ["/etc/hosts".into(), absolute(&way_in.join("sub/note.txt"))] {
+        let why = why(&policy, &project, "read", &path);
+        assert!(why.ends_with(advice), "{path}: {why}");
+    }
+    // A link in the folder that leads out is called that, and its own path
+    // inside is no way in. Neither is a path that only goes out and back.
+    let by_link = "is or goes through a link that leads outside";
+    let copy_it = "If what it leads to holds no password or key, you can put a copy of it \
+                   in the folder.";
+    for path in [
+        "to-file".into(),
+        "to-folder".into(),
+        "to-folder/a.txt".into(),
+        "relative".into(),
+        "twice".into(),
+        absolute(&project.join("to-file")),
+    ] {
+        let why = why(&policy, &project, "read", &path);
+        assert!(why.contains(by_link), "{path}: {why}");
+        assert!(why.ends_with(copy_it), "{path}: {why}");
+        assert!(!why.contains("path inside it"), "{path}: {why}");
+    }
+    for path in ["to-folder/../sub/note.txt", "../beside/../app/sub/note.txt"] {
+        let why = why(&policy, &project, "read", path);
+        assert!(!why.contains(by_link), "{path}: {why}");
+    }
+    // What holds the chat's folder can't be copied into it.
+    s.link(Path::new(".."), &project.join("up"));
+    for path in [
+        "..".into(),
+        "../..".into(),
+        "/".into(),
+        absolute(&s.home()),
+        "up".into(),
+    ] {
+        let why = why(&policy, &project, "read", &path);
+        assert!(why.ends_with("can be read."), "{path}: {why}");
+    }
+    // A write is not this rule's: it gets a card, which nothing can allow yet.
+    ask(&policy, &project, "write", "../beside/a.txt");
+    // A loop that stays inside is refused for what it is.
+    s.link(&project.join("loop"), &project.join("loop"));
+    assert!(!why(&policy, &project, "read", "loop").contains(OUTSIDE));
+}
+
+/// A listing only names a link that leads out. A search would read through it.
+#[test]
+fn a_link_out_of_the_folder_is_listed_but_stops_a_search() {
+    let (s, token) = with_token("links-out");
+    let project = s.project();
+    let beside = project.with_file_name("beside");
+    let target = beside.join("target");
+    s.dir(&project.join("sub"));
+    s.link(&target, &project.join("sub/out"));
+    let policy = s.policy();
+    let told = || why(&policy, &project, "grep", ".");
+    let listed = || !refused(&policy, &project, "read", ".");
+
+    let missing = told();
+    assert!(missing.contains("sub/out"), "{missing}");
+    assert!(missing.contains("leads outside"), "{missing}");
+    assert!(!missing.contains("beside"), "{missing}");
+    assert!(listed());
+
+    // Whatever lies there, the answers stay the same: nothing there is looked
+    // at.
+    s.file(&target, "x");
+    assert_eq!(told(), missing, "a file");
+    assert!(listed(), "a file");
+    fs::remove_file(&target).unwrap();
+    // A folder that would be refused if it were looked at.
+    s.file(&target.join("Cookies"), "x");
+    s.link(&token, &target.join("deeper"));
+    assert_eq!(told(), missing, "a folder with a profile and a link");
+    assert!(listed(), "a folder with a profile and a link");
+    fs::set_permissions(&beside, fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = (told(), listed());
+    fs::set_permissions(&beside, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(closed, (missing, true), "in a folder Rook can't open");
+
+    // A link to a private place is told by no more than its own name.
+    fs::remove_file(project.join("sub/out")).unwrap();
+    s.link(&token, &project.join("sub/out"));
+    let why = told();
+    assert!(why.contains("leads outside"), "{why}");
+    assert!(!why.contains("forgejo"), "{why}");
+    assert!(listed(), "a link to a token");
+}
+
+#[test]
+fn a_refusal_of_an_outside_path_says_nothing_about_what_is_there() {
+    let s = Scratch::new("no-telling");
+    let project = s.project();
+    let beside = project.with_file_name("beside");
+    let policy = s.policy();
+    let told = || why(&policy, &project, "read", "../beside/a");
+    let missing = told();
+    s.link(Path::new("gone"), &beside.join("a"));
+    assert_eq!(told(), missing, "a link to nothing");
+    fs::remove_file(beside.join("a")).unwrap();
+    s.file(&beside.join("a"), "x");
+    assert_eq!(told(), missing, "a file");
+    fs::set_permissions(&beside, fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = told();
+    fs::set_permissions(&beside, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(closed, missing, "in a folder Rook can't open");
+    fs::remove_file(beside.join("a")).unwrap();
+    s.dir(&beside.join("a"));
+    assert_eq!(told(), missing, "a folder");
+}
+
+#[test]
+fn a_private_place_outside_keeps_its_own_message() {
+    let (s, token) = with_token("outside-private");
+    let project = s.project();
+    s.link(&token, &project.join("to-token"));
+    s.link(&s.root.join("elsewhere"), &project.join(".ssh"));
+    let policy = s.policy();
+    let token = token.to_str().unwrap();
+    for path in [
+        token,
+        // By where the link in the folder leads.
+        "to-token",
+        // By the name it was given.
+        ".ssh/key",
+        "/proc/self/environ",
+    ] {
+        let why = why(&policy, &project, "read", path);
+        assert!(why.contains("private places"), "{path}: {why}");
+    }
+}
+
+/// What a folder holds that a Chromium, Electron or Firefox app keeps sign-ins
+/// in.
+const PROFILE: [&str; 8] = [
+    "Cookies",
+    "Network/Cookies",
+    "Login Data",
+    "Local State",
+    "Local Storage/leveldb/000003.log",
+    "logins.json",
+    "key4.db",
+    "cookies.sqlite",
+];
+
+#[test]
+fn an_apps_profile_folder_is_closed_whatever_its_name() {
+    for marker in PROFILE {
+        let s = Scratch::new("profile");
+        let project = s.project();
+        let app = s.home().join(".config/some-app");
+        let inner = project.join("sub/anything");
+        for folder in [&app, &inner] {
+            s.file(&folder.join(marker), "fake");
+            s.file(&folder.join("config.json"), "fake");
+        }
+        let policy = s.policy();
+        let home = s.home();
+        for (folder, path) in [
+            (&home, ".config/some-app/config.json"),
+            (&home, ".config/some-app"),
+            (&project, "sub/anything/config.json"),
+            (&project, "sub/anything"),
+        ] {
+            let why = why(&policy, folder, "read", path);
+            assert!(why.contains("sign-ins"), "{marker} {path}: {why}");
+        }
+        // A search that would meet it.
+        assert!(refused(&policy, &project, "grep", "."), "{marker}");
+        assert!(policy.session_folder(&app).is_err(), "{marker}");
+        // The engine's sandbox leaves it out.
+        let view = policy.view(&home, false).unwrap();
+        let found = view.survey(&home, false, &|| false).unwrap();
+        for folder in [&app, &inner] {
+            assert!(found.left_out.contains(folder), "{marker}: {folder:?}");
+        }
+    }
+}
+
+#[test]
+fn a_profile_made_after_the_look_is_closed_at_the_call() {
+    let s = Scratch::new("late-profile");
+    let project = s.project();
+    s.file(&project.join("sub/token.json"), "x");
+    let policy = s.policy();
+    let home = s.home();
+    let view = policy.view(&home, false).unwrap();
+    assert!(
+        view.survey(&home, false, &|| false)
+            .unwrap()
+            .left_out
+            .is_empty()
+    );
+    let card = ask(&policy, &project, "read", "sub/token.json");
+    s.file(&project.join("sub/Cookies"), "fake");
+    assert!(policy.approve(card).is_err());
+    assert!(refused(&policy, &project, "read", "sub/token.json"));
+}
+
+/// The owner can only do something about a profile they can find.
+#[test]
+fn a_profile_refusal_names_the_folder_and_the_file_that_closed_it() {
+    let s = Scratch::new("profile-named");
+    let project = s.project();
+    s.file(&project.join("sub/app/config.json"), "x");
+    let app = project.join("sub/app");
+    for (marker, named) in [
+        ("Cookies", "Cookies"),
+        ("logins.json", "logins.json"),
+        ("Local Storage/leveldb/000003.log", "Local Storage/leveldb"),
+    ] {
+        let file = app.join(marker);
+        s.file(&file, "fake");
+        let policy = s.policy();
+        let closed_by = format!(
+            "Rook treats {app:?} as an app's profile because it holds {named:?}. \
+             If it isn't one, you can move or rename {named:?}."
+        );
+        for (tool, path) in [
+            ("read", "sub/app/config.json"),
+            // Listing or searching a folder above it is refused too.
+            ("read", "."),
+            ("grep", "sub"),
+        ] {
+            let why = why(&policy, &project, tool, path);
+            assert!(why.contains(&closed_by), "{tool} {path}: {why}");
+        }
+        let bound = policy.session_folder(&app).unwrap_err().to_string();
+        assert!(bound.contains(&closed_by), "{bound}");
+        fs::remove_file(&file).unwrap();
+        let _ = fs::remove_dir(app.join("Local Storage/leveldb"));
+    }
+
+    // A folder above the chat's own is named to the owner who chooses the
+    // folder, and to no call of an engine.
+    let above = project.with_file_name("Cookies");
+    s.file(&above, "fake");
+    let policy = s.policy();
+    let bound = policy.session_folder(&project).unwrap_err().to_string();
+    let closed_by = format!("{:?} as an app's profile", above.parent().unwrap());
+    assert!(bound.contains(&closed_by), "{bound}");
+    let why = why(&policy, &project, "read", "sub/app/config.json");
+    assert!(why.contains("sign-ins"), "{why}");
+    assert!(!why.contains("holds"), "{why}");
+}
+
+/// The path as named and the path it leads to each count by themselves.
+#[test]
+fn a_link_into_or_out_of_a_profile_is_closed() {
+    let s = Scratch::new("profile-links");
+    let project = s.project();
+    for name in ["app/Cookies", "app/config.json", "note.txt"] {
+        s.file(&project.join(name), "x");
+    }
+    s.link(Path::new("app/config.json"), &project.join("into"));
+    s.link(Path::new("../note.txt"), &project.join("app/out"));
+    let policy = s.policy();
+    for path in ["into", "app/out"] {
+        let why = why(&policy, &project, "read", path);
+        assert!(why.contains("sign-ins"), "{path}: {why}");
+    }
+}
+
+/// One stray file must not close the whole home folder.
+#[test]
+fn the_home_folder_and_those_above_it_are_no_profile() {
+    let s = Scratch::new("stray");
+    let project = s.project();
+    s.file(&project.join("note.txt"), "x");
+    for folder in [s.home(), s.root.clone()] {
+        s.file(&folder.join("Cookies"), "x");
+    }
+    // A home named through a link is one under both names.
+    let linked = s.root.join("home-link");
+    s.link(&s.home(), &linked);
+    let named = linked.join("Documents/Projects/app/note.txt");
+    let policy = Policy::new(s.var(&[("HOME", linked.into())])).unwrap();
+    assert!(!refused(&policy, &project, "read", "note.txt"));
+    assert!(policy.session_folder(&s.home()).is_ok());
+    // A path spelled through the link is outside the folder, so only without
+    // that rule does it get as far as this one.
+    let policy = policy.asking_outside();
+    assert!(!refused(&policy, &project, "read", named.to_str().unwrap()));
+}
+
+#[test]
+fn the_source_code_of_an_electron_app_is_not_a_profile() {
+    let s = Scratch::new("electron-source");
+    let project = s.project();
+    for name in [
+        "package.json",
+        "src/main.js",
+        "src/cookies.js",
+        "src/cookies/index.js",
+        "src/Cookies/banner.svg",
+        "Local Storage/notes.md",
+        "docs/leveldb/a.md",
+        "node_modules/electron/index.js",
+        "node_modules/level/package.json",
+        "test/fixtures/Preferences",
+        "test/fixtures/logins.json.example",
+        "data/sessions.sqlite",
+    ] {
+        s.file(&project.join(name), "x");
+    }
+    let policy = s.policy();
+    for path in ["package.json", "src/main.js", "src/Cookies/banner.svg"] {
+        assert!(!refused(&policy, &project, "read", path), "{path}");
+    }
+    assert!(!refused(&policy, &project, "grep", "."));
+    let view = policy.view(&project, false).unwrap();
+    let found = view.survey(&project, false, &|| false).unwrap();
+    assert!(found.left_out.is_empty(), "{:?}", found.left_out);
 }

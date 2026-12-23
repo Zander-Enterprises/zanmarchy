@@ -235,8 +235,9 @@ doesn't change Ollama, so it must match the length Ollama itself uses
     start of OpenCode tries again. Nothing shows it in the window yet.
 - **Permissions.** Every tool is denied except the one the adapter lists, which
   asks. A path outside the session's folder and the Git worktree around it asks
-  as `external_directory` too. In the sandbox OpenCode sees no `.git` above the
-  folder, so there the folder alone counts as inside.
+  as `external_directory` too, which Rook refuses without a card. In the sandbox
+  OpenCode sees no `.git` above the folder, so there the folder alone counts as
+  inside.
   - The other built-in tools are also removed as plugins, which takes out one
     that changes a call's input after OpenCode recorded it. OpenCode's own tools
     (`opencode.tools`, which can remove a worktree) have a name of their own, so

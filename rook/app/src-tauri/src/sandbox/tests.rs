@@ -29,21 +29,6 @@ const SECRET: &str = "fake-secret";
 const NOTE: &str = "an ordinary note";
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// A card says that the engine can't see a path only if Rook can tell.
-#[test]
-fn nothing_is_said_to_be_hidden_unless_it_can_be_told() {
-    let s = Scratch::new("hides");
-    let project = s.project();
-    let beside = project.with_file_name("beside.txt");
-    s.file(&beside, "x");
-    assert!(hides(&project, &[], &beside));
-    assert!(!hides(&project, std::slice::from_ref(&beside), &beside));
-    // Something the adapter asks to read that can't be found.
-    assert!(!hides(&project, &[project.with_file_name("gone")], &beside));
-    // A `.git` file that names no Git directory.
-    s.file(&project.join(".git"), "nonsense");
-    assert!(!hides(&project, &[], &beside));
-}
 const TRIES: &str = "ROOK_SANDBOX_TRIES";
 
 /// One thing the stand-in engine tries, and what comes back: what it read or

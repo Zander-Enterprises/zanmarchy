@@ -70,7 +70,7 @@ export const cardOf = (more: Partial<Card> = {}): Card => ({
   tool: "read",
   action: "read",
   input: { path: "note.txt" },
-  files: [{ path: "/home/user/note.txt", kind: "file", unseen: false }],
+  files: [{ path: "/home/user/note.txt", kind: "file" }],
   also: [],
   ...more,
 });

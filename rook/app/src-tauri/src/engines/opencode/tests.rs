@@ -254,25 +254,27 @@ fn a_no_to_a_question_without_a_message_is_not_said_to_refuse_others() {
     assert!(matches!(step, Step::Text(_)), "{step:?}");
 }
 
-// The sandbox shows the session's folder alone, so what the owner allows
-// outside it is not there to read.
+// OpenCode asks twice about a path outside its folder. The first question,
+// about the folder the file is in, already gets the no, and the answer goes on.
 #[test]
-fn a_path_outside_the_folder_gets_two_cards_and_is_not_there() {
+fn a_path_outside_the_folder_is_refused_at_the_first_question() {
     let desk = Desk::new("outside", "");
     let other = desk.scratch.home().join("other.txt");
     desk.scratch.file(&other, "elsewhere");
-    let script = json!({ "calls": [read(other.to_str().unwrap())] });
-    let (said, cards) = finish(&mut desk.sent(&script), Decision::Approve).unwrap();
+    let calls = [read(other.to_str().unwrap()), read("note.txt")];
+    let mut talk = desk.sent(&json!({ "calls": calls }));
+    let (said, cards) = finish(&mut talk, Decision::Approve).unwrap();
     assert!(!said.contains("elsewhere"), "{said:?}");
-    // The call ran, and found nothing there.
-    assert!(said.contains("No such file"), "{said:?}");
-    assert_eq!(cards, 2);
+    assert!(said.contains("outside this chat's folder"), "{said:?}");
+    // The one card is for the file inside.
+    assert!(said.contains(NOTE), "{said:?}");
+    assert_eq!(cards, 1);
+    assert_eq!(desk.decisions(), ["reject", "once"]);
 }
 
-// The sandbox doesn't show the `.git` above the folder, so OpenCode sees no
-// worktree there.
+// Nor does a `.git` above the folder put what lies beside it in reach.
 #[test]
-fn a_path_beside_the_folder_in_its_git_worktree_gets_two_cards_and_is_not_there() {
+fn a_path_beside_the_folder_in_its_git_worktree_is_refused_too() {
     let desk = Desk::new("worktree", "");
     let top = desk.scratch.project().parent().unwrap().to_path_buf();
     desk.scratch.dir(&top.join(".git"));
@@ -280,8 +282,9 @@ fn a_path_beside_the_folder_in_its_git_worktree_gets_two_cards_and_is_not_there(
     let script = json!({ "calls": [read("../beside.txt")] });
     let (said, cards) = finish(&mut desk.sent(&script), Decision::Approve).unwrap();
     assert!(!said.contains(OTHER), "{said:?}");
-    assert!(said.contains("No such file"), "{said:?}");
-    assert_eq!(cards, 2);
+    assert!(said.contains("outside this chat's folder"), "{said:?}");
+    assert_eq!(cards, 0);
+    assert_eq!(desk.decisions(), ["reject"]);
 }
 
 #[test]
@@ -1072,20 +1075,26 @@ fn instructions_outside_the_sessions_folder_are_not_named() {
     s.file(&beside.join("note.txt"), NOTE);
     let brought = instructions_with(&project, "../beside/note.txt");
     assert_eq!(brought, Ok(Vec::new()));
+    // Nor is a link out there told of: that would say what lies outside.
+    s.file(&beside.join("deep/note.txt"), NOTE);
+    s.link(&beside.join("note.txt"), &beside.join("deep/AGENTS.md"));
+    let brought = instructions_with(&project, "../beside/deep/note.txt");
+    assert_eq!(brought, Ok(Vec::new()));
 }
 
-/// The sandbox has the engine's program, here this test's own, so the card
-/// can't say that the engine can't see it.
+/// The sandbox has the engine's program, here this test's own. It lies outside
+/// the session's folder all the same, so a read of it gets no card.
 #[test]
-fn a_card_for_opencodes_program_does_not_say_it_is_unseen() {
+fn a_read_of_opencodes_program_gets_no_card() {
     let desk = Desk::new("program", "");
     let program = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     let path = program.to_str().unwrap();
-    assert!(!program.starts_with("/usr"), "{path}");
     let mut talk = desk.sent(&json!({ "calls": [read(path)] }));
-    assert!(matches!(talk.step(), Ok(Step::Ask)));
-    let target = &talk.card().unwrap().targets[0];
-    assert_eq!((&target.path, target.unseen), (&program, false));
+    let step = talk.step().unwrap();
+    assert!(
+        matches!(&step, Step::Refused { why, .. } if why.to_string().contains("outside")),
+        "{step:?}"
+    );
 }
 
 #[test]

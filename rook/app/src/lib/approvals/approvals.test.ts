@@ -47,7 +47,7 @@ async function waitForAllow() {
 test("a card shows the full path and what is asked for, as text", async () => {
   const backend = await running();
   const path = "/home/user/a\n\u202eb.txt";
-  await ask(backend, cardOf({ input: { path: "note.txt", offset: 3 }, files: [{ path, kind: "file", unseen: false }] }));
+  await ask(backend, cardOf({ input: { path: "note.txt", offset: 3 }, files: [{ path, kind: "file" }] }));
   const card = cards().querySelector("[role=group]");
   expect(card?.querySelector("h2")?.textContent).toBe("Rook asks to read a file");
   // On one line, with nothing that turns the order around.
@@ -58,10 +58,10 @@ test("a card shows the full path and what is asked for, as text", async () => {
 
 test("a folder and a path with nothing there are named as such", async () => {
   const backend = await running();
-  await ask(backend, cardOf({ files: [{ path: "/p", kind: "folder", unseen: false }] }));
+  await ask(backend, cardOf({ files: [{ path: "/p", kind: "folder" }] }));
   expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to read a folder");
   expect(cards().textContent).toContain("its list of files is read");
-  await ask(backend, cardOf({ number: 2, files: [{ path: "/p/x", kind: "missing", unseen: false }] }));
+  await ask(backend, cardOf({ number: 2, files: [{ path: "/p/x", kind: "missing" }] }));
   expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to read a path where nothing is");
 });
 
@@ -102,19 +102,10 @@ test.each([
   expect(cards().querySelector(".asked")?.contains(effect)).toBe(false);
 });
 
-test("a card says that the engine can't see a path outside, only when the backend says so", async () => {
-  const backend = await running();
-  // The window doesn't judge by the text.
-  await ask(backend, cardOf({ files: [{ path: "/elsewhere/x", kind: "file", unseen: false }] }));
-  expect(cards().textContent).not.toContain("can't see it");
-  await ask(backend, cardOf({ number: 2, files: [{ path: "/home/user/x", kind: "file", unseen: true }] }));
-  expect(cards().textContent).toContain("Outside the session's folder: the engine can't see it, even after a yes.");
-});
-
 test("each part of a path is on its own, so right-to-left names can't swap places", async () => {
   const backend = await running();
   const path = "/home/\u05d0\u05d1/\u05d2\u05d3/x.txt";
-  await ask(backend, cardOf({ input: { path }, files: [{ path, kind: "file", unseen: false }], also: [path] }));
+  await ask(backend, cardOf({ input: { path }, files: [{ path, kind: "file" }], also: [path] }));
   const alone = (code: Element) => [...code.querySelectorAll("bdi")].map((part) => part.textContent);
   const parts = ["", "home", "\u05d0\u05d1", "\u05d2\u05d3", "x.txt"];
   const [named, brought] = cards().querySelectorAll("li code");
