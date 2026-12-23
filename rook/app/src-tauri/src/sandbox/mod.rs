@@ -51,6 +51,18 @@ const ETC: [&str; 11] = [
     "ca-certificates",
 ];
 
+/// What `bwrap` makes anew in every sandbox, with the option that asks for it.
+const MADE: [(&str, &str); 3] = [("--proc", "/proc"), ("--dev", "/dev"), ("--tmpfs", "/tmp")];
+
+/// The folders it makes in that `/dev`.
+const IN_DEV: [&str; 2] = ["/dev/shm", "/dev/pts"];
+
+/// What every sandbox mounts of the system, and whether it has to be there.
+fn system_mounts() -> impl Iterator<Item = (PathBuf, bool)> {
+    let etc = ETC.iter().map(|name| (Path::new("/etc").join(name), false));
+    std::iter::once((PathBuf::from("/usr"), true)).chain(etc)
+}
+
 /// What an engine may reach over the network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -277,7 +289,7 @@ struct Layout {
 }
 
 fn lay_out(policy: &Policy, folder: &Path, need: &Need) -> Result<Layout, Refusal> {
-    let view = policy.view(folder, need.writes)?;
+    let mut view = policy.view(folder, need.writes)?;
     let own_folder = match &need.own_folder {
         Some(named) => Some(OwnFolder {
             named: named.clone(),
@@ -291,14 +303,15 @@ fn lay_out(policy: &Policy, folder: &Path, need: &Need) -> Result<Layout, Refusa
         .chain(own_folder.iter().map(|own| &*own.real));
     check_program(&need.program, writable)?;
 
-    let mut plan = Plan::default();
-    plan.add(&view, &view.follow(folder)?, need.writes)?;
+    let mut wanted = vec![(view.follow(folder)?, need.writes)];
     if let Some(shared) = view.shared_git(folder)? {
-        plan.add(&view, &view.follow(&shared)?, false)?;
+        wanted.push((view.follow(&shared)?, false));
     }
     for path in &need.read {
-        plan.add(&view, &view.follow(path)?, false)?;
+        wanted.push((view.follow(path)?, false));
     }
+    let mut plan = Plan::default();
+    plan.add_all(&mut view, wanted)?;
 
     // The two exceptions from the deny list.
     let mut own = Vec::new();
@@ -416,6 +429,22 @@ fn outside(path: &Path, wanted: &str) -> Refusal {
     Refusal::new(format!("{path:?} is missing or not in {wanted}"))
 }
 
+/// Whether every sandbox has what is at `path`, so that it can't be hidden.
+fn shown_to_all(path: &Path) -> bool {
+    fs::canonicalize(path).is_ok_and(|real| in_every_sandbox(path, &real))
+}
+
+/// The same by the name and the real path: one of them lies in a mount of the
+/// system, or holds such a mount or a folder `bwrap` makes. What only lies in
+/// one of those, such as a file in `/tmp`, is the sandbox's own.
+fn in_every_sandbox(named: &Path, real: &Path) -> bool {
+    [named, real].into_iter().any(|at| {
+        let mut made = MADE.iter().map(|(_, path)| *path).chain(IN_DEV);
+        system_mounts().any(|(shown, _)| at.starts_with(&shown) || shown.starts_with(at))
+            || made.any(|made| Path::new(made).starts_with(at))
+    })
+}
+
 /// The arguments for `bwrap`. They are no secret: every user on the PC can read
 /// a command line. So nothing from the environment may go in here.
 #[derive(Default)]
@@ -446,7 +475,10 @@ impl Args {
         if *network == Network::Off {
             self.words(&["--unshare-net"]);
         }
-        self.words(&["--ro-bind", "/usr", "/usr"]);
+        for (path, needed) in system_mounts() {
+            let bind = if needed { "--ro-bind" } else { "--ro-bind-try" };
+            self.add([bind.as_ref(), &path, &path]);
+        }
         for (target, link) in [
             ("usr/bin", "/bin"),
             ("usr/bin", "/sbin"),
@@ -455,11 +487,9 @@ impl Args {
         ] {
             self.words(&["--symlink", target, link]);
         }
-        for name in ETC {
-            let path = format!("/etc/{name}");
-            self.words(&["--ro-bind-try", &path, &path]);
+        for (option, path) in MADE {
+            self.words(&[option, path]);
         }
-        self.words(&["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
     }
 
     fn files(&mut self, plan: &Plan) {

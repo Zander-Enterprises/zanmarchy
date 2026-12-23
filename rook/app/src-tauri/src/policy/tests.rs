@@ -1042,3 +1042,13 @@ fn a_session_cant_be_bound_to_a_private_folder() {
     assert_eq!(folder(&s.home().join("app")).unwrap(), s.project());
     assert_eq!(folder(&s.home()).unwrap(), s.home());
 }
+
+#[test]
+fn the_null_device_as_a_password_file_refuses_no_call() {
+    let s = Scratch::new("null-helper");
+    s.file(&s.project().join("notes.txt"), "x");
+    let none = "[credential]\n helper = store --file=/dev/null\n";
+    s.file(&s.home().join(".gitconfig"), none);
+    s.repository(&s.project(), none);
+    assert!(!refused(&s.policy(), &s.project(), "read", "notes.txt"));
+}

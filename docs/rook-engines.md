@@ -207,6 +207,27 @@ project read-only, and one that Rook can't follow stops the start. If a guarded
 place or a folder above it is gone at the start, the engine doesn't start, since
 it could make its own there.
 
+**Password files that Git settings name** (`credential.helper = store --file=…`)
+are private places too. Rook reads the settings of the user, of the session's
+repository, of each repository with a `.git` in a shown folder, and of the
+repositories above those. Such a file is hidden in every shown folder, by its
+name and by its identity, so a link or a second name doesn't show it. In any of
+these settings `/dev/null` is taken as no file, since it is how some have Git keep
+no password. It is told by identity, so a link to it counts too.
+
+All folders are looked at before any is mounted. If a repository further down
+names a file that isn't on the list by that exact name, Rook walks through every
+shown folder a second time. A file it names that can't be hidden stops the start:
+a device, or what every sandbox has, such as a file in `/usr`, `/etc` itself or
+`/tmp` itself. A file that only lies in `/tmp` doesn't. The message names the
+settings file to change.
+
+Some refusals name no settings file. For example, if `--file` names a folder, what
+a link in it leads to is private too, and so is a second name of a file in it. A
+start that asks for such a place is told only the place. A link there that leads
+into the system, such as to a program in `/usr`, can't be hidden: the check inside
+the sandbox (below) stops the start and names only what it found.
+
 **Sockets, pipes and devices** in a shown folder are covered with `/dev/null`, so
 the engine can go on working beside them. A folder of this user that this user
 can't open is left out, since the engine could open it again. One of another
@@ -241,6 +262,7 @@ installed in the home folder.
 | The kernel's keyrings | A seccomp filter refuses `keyctl`, `add_key` and `request_key`, ends a program that uses the 32-bit ABI and turns x32 off. `/proc/keys` still shows names and numbers of keys, not what is in them |
 | Input and screen devices | `/dev` has only `null`, `zero`, `random` and the like |
 | Git directories, hooks, Git settings, engine settings | Read-only, by the same rules as for a write call, with every folder above them held in place |
+| Undoing a mount from a user namespace of its own | The kernel locks the mounts such a namespace gets: none can be taken off, made writable or moved |
 
 **Worktrees.** The history of a worktree is in its repository's Git directory,
 which is shown read-only. That counts only if both name each other as Git sets it
@@ -270,6 +292,15 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - **New names in a folder that may be written.** An engine with `writes` can make
   a `.git`, a `.husky` or an `opencode.json` where there was none, and a program
   outside may obey it later.
+- **Existing files that a program outside runs later.** An engine with `writes` can
+  change a build script, or the program that a Git setting names, as in
+  `core.fsmonitor = ./watch`. The setting is read-only, the program it names isn't.
+  `git status` or `git diff` that you run there in a terminal starts that program.
+  Before you build, run or use Git in that folder, read what the engine changed: in
+  Rook's Changes view, which switches `core.fsmonitor` off, or with
+  `git -c core.fsmonitor=false diff`. The command switches off only that one
+  setting. The view also refuses to read a repository whose own settings name
+  another program that a read would run.
 - **A guarded file or folder that a program outside replaces.** The kernel drops
   the mount over the old one, so the engine can write the new one until the next
   start. That goes for each one, such as `.gitmodules`, `.mcp.json` or a `.git`,
@@ -277,6 +308,14 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - **A hard link outside the shown folders.** An engine that may write a file changes
   it under all its names, also one in a folder it can't see.
 - **New private files or sockets** in a shown folder that held none at the start.
+  That includes a second name made for a password file after Rook's look, and one
+  left on the old file if a program replaces it during the look.
+- **Password files that Rook doesn't learn of:** named only by the settings of a
+  repository outside the shown folders, of a bare repository, or of one whose
+  settings Rook can't read. A repository above a shown folder counts as outside,
+  unless that folder is the session's or holds a repository of its own. Rook also
+  doesn't look for them in the start folder it made, in `/usr` or in the names
+  from `/etc`.
 - **Another user's folder that can be searched but not read** (mode 0711). The
   engine can open a socket or file in it by name, and Rook never sees that it is
   there, so it is neither covered nor left out.
@@ -297,10 +336,12 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - **Large folders.** Rook looks at up to 2,000,000 entries at a start, and refuses
   one with more, or one that needs more than 8,900 arguments. A real home folder
   may be too large for a Home session. A made-up home with 200 projects and 200,000
-  files took 0.8 seconds, and 2.2 with `writes` (an optimized build, files in
+  files took 0.8 seconds, and 2.1 with `writes` (an optimized build, files in
   memory). With `writes` it needed 2,354 arguments, 11 for each project with a
   `.git` and a `.claude`, so by that count about 800 such projects are too many.
-  The test `how_long_a_large_home_takes` measures it.
+  When a nested repository names a password file that isn't on the list by that
+  exact name, Rook walks a second time: 1.6 seconds, and 2.8 with `writes`. The
+  test `how_long_a_large_home_takes` measures both.
 - **A nested repository whose Git settings Rook can't read** is left out as a whole,
   without a word.
 - **A sign-in renewed by replacing the file** fails inside, and one renewed outside
@@ -310,8 +351,9 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 **Claims without a test:**
 
 - a folder of another user, since a test can't make one,
-- a private folder mounted under another name. Rook knows it by its identity, and
-  that check is tested only with a hard link to a private file,
+- a private folder mounted under another name, or a password file reached through
+  a second mount. Rook knows them by their identity, and that check is tested only
+  with a hard link to a private file,
 - a folder above a guarded place that is gone at the start, apart from the place,
 - an engine-settings link that Rook can't follow, which stops the start,
 - a folder with more than 2,000,000 entries,

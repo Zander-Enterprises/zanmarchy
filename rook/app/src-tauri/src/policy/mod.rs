@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use paths::{plain, vet};
 pub use secrets::SignIn;
-pub(crate) use view::{Look, View, is_in};
+pub(crate) use view::{Look, Survey, View, is_in};
 
 use git_side::GitSide;
 use paths::{Budget, Found, Id, Lost, Node};
@@ -208,7 +208,8 @@ impl Policy {
     /// The deny list and the Git side around `paths`, as they are now.
     fn secrets(&self, paths: &[&Path], budget: Budget) -> Result<(Secrets, GitSide), Refusal> {
         let git = GitSide::around(&self.places, paths)?;
-        let secrets = Secrets::now(&self.places, git.credentials.clone(), budget)?;
+        let credentials = git.credentials.keys().cloned().collect();
+        let secrets = Secrets::now(&self.places, credentials, budget)?;
         Ok((secrets, git))
     }
 

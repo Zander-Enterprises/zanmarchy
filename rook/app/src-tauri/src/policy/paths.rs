@@ -197,6 +197,11 @@ pub fn resolve(path: &Path) -> Result<Found, Lost> {
     Ok(Found { real, node: None })
 }
 
+/// Which file a path leads to, if it leads to one.
+pub fn identity(path: &Path) -> Option<Id> {
+    fs::metadata(path).ok().map(|meta| Id::of(&meta))
+}
+
 /// The identities of a real path and of every folder above it, so a secret
 /// folder is known even when it is mounted under another name.
 pub fn ids_above(real: &Path) -> Result<Vec<Id>, Refusal> {

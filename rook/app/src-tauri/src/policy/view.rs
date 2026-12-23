@@ -2,14 +2,15 @@
 //! must leave out, and which it may show only for reading. The sandbox knows no
 //! path of its own, so the deny list is written down once.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::git_side::{self, GitSide};
-use super::paths::{self, Budget, Node};
+use super::paths::{self, Budget, Lost, Node};
 use super::secrets::{EngineSettings, Places, Secrets, SignIn, settings_link};
 use super::{Policy, Refusal};
 
@@ -49,9 +50,55 @@ pub(crate) struct Survey {
     /// Folders in which one of those is a link, or has a name but doesn't
     /// exist. Nothing can be mounted there, so the folder has to stay as it is.
     pub frozen: HashSet<PathBuf>,
+    /// The password files that Git settings down there name, each with a
+    /// settings file that names it. `View::close` makes them private.
+    pub passwords: HashMap<PathBuf, PathBuf>,
+}
+
+/// A password file that the settings of a repository further down name.
+pub(crate) struct Password {
+    file: PathBuf,
+    settings: PathBuf,
+}
+
+impl Password {
+    /// Whether `path` is this file or lies in it, under any name.
+    pub fn holds(&self, path: &Path) -> bool {
+        paths::identity(&self.file).is_some_and(|file| {
+            path.ancestors()
+                .any(|above| paths::identity(above) == Some(file))
+        })
+    }
+
+    /// Refuses the start, and says which setting the owner can change. Both
+    /// paths are escaped: a stranger may have written the settings.
+    pub fn refusal(&self, why: impl Display) -> Refusal {
+        Refusal::new(format!(
+            "{:?} has a `credential.helper = store --file` setting that names {:?}, and Rook can't \
+             keep that file from an engine: {why}. Change or remove that setting.",
+            self.settings, self.file
+        ))
+    }
 }
 
 impl Survey {
+    /// Drops what isn't there or can't be written anyway.
+    fn tidy(&mut self) {
+        let Survey {
+            left_out,
+            covered,
+            guarded,
+            frozen,
+            ..
+        } = self;
+        covered.retain(|path| !is_in(path, left_out));
+        guarded.retain(|path| !is_in(path, left_out));
+        // The mount of a guarded folder covers all that is in it.
+        let all = guarded.clone();
+        guarded.retain(|path| !path.parent().is_some_and(|folder| is_in(folder, &all)));
+        frozen.retain(|path| !is_in(path, left_out) && !is_in(path, guarded));
+    }
+
     /// Guards `path`, if it lies in `root`.
     fn guard(&mut self, root: &Path, path: &Path) {
         let path = paths::plain(path);
@@ -99,7 +146,7 @@ impl Policy {
     pub(crate) fn view(&self, folder: &Path, writes: bool) -> Result<View, Refusal> {
         let here = [folder];
         let around = if writes { &here[..] } else { &[] };
-        let (secrets, git) = self.secrets(&here, Budget::of(WALK_LIMIT, WALK_LIMIT))?;
+        let (secrets, git) = self.secrets(&here, walk_budget())?;
         Ok(View {
             places: self.places.clone(),
             secrets,
@@ -168,13 +215,8 @@ impl View {
             found.guarded.insert(root.to_path_buf());
         }
         paths::walk(root, &self.secrets.budget.searched, &mut |path, meta| {
-            let look = self.look(path, meta)?;
-            match look {
-                Look::LeftOut => found.left_out.insert(path.to_path_buf()),
-                Look::Covered => found.covered.insert(path.to_path_buf()),
-                Look::Shown | Look::Locked => false,
-            };
-            if matches!(look, Look::LeftOut | Look::Covered) {
+            let (hidden, enter) = self.entry(&mut found, path, meta)?;
+            if hidden {
                 return Ok(None);
             }
             if path.ends_with(".git") {
@@ -190,8 +232,7 @@ impl View {
                 };
                 links.push(path.to_path_buf());
             }
-            let enter = look == Look::Shown && meta.is_dir();
-            Ok(enter.then(|| path.to_path_buf()))
+            Ok(enter)
         })?;
         if writes {
             for path in self.git.found().chain(self.settings.found()) {
@@ -215,31 +256,80 @@ impl View {
                     continue;
                 }
             };
-            for file in &side.credentials {
-                found.left_out.extend(fs::canonicalize(file));
-                found.left_out.insert(file.clone());
-            }
             if writes {
                 for path in side.found() {
                     found.guard(root, path);
                 }
             }
+            found.passwords.extend(side.credentials);
         }
-        found.left_out.retain(|path| path.starts_with(root));
-        // What isn't there or can't be written anyway needs no more care.
-        let Survey {
-            left_out,
-            covered,
-            guarded,
-            frozen,
-        } = &mut found;
-        covered.retain(|path| !is_in(path, left_out));
-        guarded.retain(|path| !is_in(path, left_out));
-        // The mount of a guarded folder covers all that is in it.
-        let all = guarded.clone();
-        guarded.retain(|path| !path.parent().is_some_and(|folder| is_in(folder, &all)));
-        frozen.retain(|path| !is_in(path, left_out) && !is_in(path, guarded));
+        found.tidy();
         Ok(found)
+    }
+
+    /// Makes the password files in `named` private too, by name and by
+    /// identity, wherever they lie. Returns those that are new: if there are
+    /// any, folders need another look. One that `cant_be_hidden` is true of
+    /// can't be kept from an engine.
+    pub fn close(
+        &mut self,
+        named: HashMap<PathBuf, PathBuf>,
+        cant_be_hidden: fn(&Path) -> bool,
+    ) -> Result<Vec<Password>, Refusal> {
+        let known = self.secrets.names();
+        let new: Vec<_> = named
+            .into_iter()
+            .filter(|(file, _)| !known.contains(file))
+            .map(|(file, settings)| Password { file, settings })
+            .collect();
+        if new.is_empty() {
+            return Ok(new);
+        }
+        // Each by itself first, so that the refusal names its setting.
+        for password in &new {
+            if let Err(Lost::Unclear(why)) = paths::resolve(&password.file) {
+                return Err(password.refusal(why));
+            }
+            if cant_be_hidden(&password.file) {
+                return Err(password.refusal("every sandbox has it"));
+            }
+        }
+        let settings = new
+            .iter()
+            .map(|password| (password.file.clone(), password.settings.clone()));
+        self.git.credentials.extend(settings);
+        let all = self.git.credentials.keys().cloned().collect();
+        self.secrets = Secrets::now(&self.places, all, walk_budget())?;
+        Ok(new)
+    }
+
+    /// Looks below `root` again for what is private by now. What `found`
+    /// guards stays guarded.
+    pub fn leave_out(&self, root: &Path, found: &mut Survey) -> Result<(), Refusal> {
+        paths::walk(root, &self.secrets.budget.searched, &mut |path, meta| {
+            Ok(self.entry(found, path, meta)?.1)
+        })?;
+        found.tidy();
+        Ok(())
+    }
+
+    /// One entry of a walk: notes it if it must not be seen, and says whether
+    /// it is such a one and which folder the walk goes into.
+    fn entry(
+        &self,
+        found: &mut Survey,
+        path: &Path,
+        meta: &Metadata,
+    ) -> Result<(bool, Option<PathBuf>), Refusal> {
+        let look = self.look(path, meta)?;
+        match look {
+            Look::LeftOut => found.left_out.insert(path.to_path_buf()),
+            Look::Covered => found.covered.insert(path.to_path_buf()),
+            Look::Shown | Look::Locked => false,
+        };
+        let hidden = matches!(look, Look::LeftOut | Look::Covered);
+        let enter = look == Look::Shown && meta.is_dir();
+        Ok((hidden, enter.then(|| path.to_path_buf())))
     }
 
     /// The Git directory outside `folder` that its history is in, if it is a
@@ -276,6 +366,11 @@ impl View {
     fn guards(&self, path: &Path, meta: &Metadata) -> bool {
         self.git.holds(path, meta.is_dir()) || self.settings.refuse_write(path).is_err()
     }
+}
+
+/// What one look over everything an engine is shown may walk through.
+fn walk_budget() -> Budget {
+    Budget::of(WALK_LIMIT, WALK_LIMIT)
 }
 
 /// Whether `path` is one of `places` or lies in one.

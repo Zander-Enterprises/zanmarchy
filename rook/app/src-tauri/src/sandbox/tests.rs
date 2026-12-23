@@ -5,6 +5,8 @@
 mod asks;
 mod guards;
 mod keyrings;
+mod namespaces;
+mod passwords;
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -956,8 +958,9 @@ fn codexs_own_sandbox_starts_inside() {
 }
 
 /// Prints how long the look at a home with 200 projects takes, first with
-/// 50,000 files and then with 200,000. The files are in memory, so a disk that
-/// wasn't read yet takes longer.
+/// 50,000 files and then with 200,000. Each runs with one walk, and with the
+/// second one that a nested repository's password file needs. The files are in
+/// memory, so a disk that wasn't read yet takes longer.
 #[test]
 #[ignore = "only measures; see \"The sandbox\" in docs/rook-engines.md"]
 fn how_long_a_large_home_takes() {
@@ -969,6 +972,9 @@ fn how_long_a_large_home_takes() {
         s.repository(&project, "");
         s.file(&project.join(".claude/settings.json"), "{}");
     }
+    let kept = projects.join("1/kept");
+    s.file(&kept, "");
+    let named = format!("[credential]\n helper = store --file={}\n", kept.display());
     for files in [0..250, 250..1000] {
         for n in 0..200 {
             for file in files.clone() {
@@ -976,7 +982,8 @@ fn how_long_a_large_home_takes() {
                 s.file(&projects.join(name), "");
             }
         }
-        for writes in [false, true] {
+        for (writes, settings) in [(false, ""), (true, ""), (false, &named), (true, &named)] {
+            s.file(&projects.join("0/.git/config"), settings);
             let need = Need {
                 writes,
                 ..stand_in()
@@ -984,8 +991,10 @@ fn how_long_a_large_home_takes() {
             let start = std::time::Instant::now();
             let ready = launch(&s, &s.home(), &need);
             let (took, arguments) = (start.elapsed(), ready.args.len());
-            let files = files.end * 200;
-            println!("{files} files, writes {writes}: {took:?}, {arguments} arguments");
+            let (files, walks) = (files.end * 200, 1 + usize::from(!settings.is_empty()));
+            println!(
+                "{files} files, writes {writes}, walks {walks}: {took:?}, {arguments} arguments"
+            );
         }
     }
 }

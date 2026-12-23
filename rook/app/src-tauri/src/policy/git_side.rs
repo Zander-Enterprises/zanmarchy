@@ -5,7 +5,7 @@
 //! Rook reads the settings files itself instead of asking `git`, which would
 //! start a program and leave out an include whose condition doesn't match now.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -41,8 +41,9 @@ pub struct GitSide {
     hooks: Vec<PathBuf>,
     /// Every settings file, whether it exists or not.
     configs: Vec<PathBuf>,
-    /// Files a credential helper keeps passwords in.
-    pub credentials: Vec<PathBuf>,
+    /// Files a credential helper keeps passwords in, each with a settings file
+    /// that names it.
+    pub credentials: HashMap<PathBuf, PathBuf>,
 }
 
 impl GitSide {
@@ -136,13 +137,16 @@ impl GitSide {
                     }
                 }
                 for value in found.credentials {
-                    let file = expand(places, &value)?;
-                    if !file.is_absolute() {
+                    let kept = expand(places, &value)?;
+                    if !kept.is_absolute() {
                         return Err(Refusal::new(format!(
                             "Rook can't tell which credential file {value:?} means"
                         )));
                     }
-                    self.credentials.push(file);
+                    // Naming the null device is how some have Git keep no password.
+                    if !is_null_device(&kept) {
+                        self.credentials.insert(kept, file.clone());
+                    }
                 }
             }
             // The file a linked config leads to is refused as well, also when
@@ -165,6 +169,12 @@ impl GitSide {
         }
         Ok(())
     }
+}
+
+/// By identity, not by name: a link to the null device is it too.
+fn is_null_device(file: &Path) -> bool {
+    paths::identity(file)
+        .is_some_and(|found| paths::identity(Path::new("/dev/null")) == Some(found))
 }
 
 /// The Git directories of a repository whose top folder is `root`, or none:

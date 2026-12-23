@@ -12,7 +12,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::policy::{Look, Refusal, View, is_in};
+use super::shown_to_all;
+use crate::policy::{Look, Refusal, Survey, View, is_in};
 
 /// How one path looks in the sandbox. The sources are real paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,16 +53,53 @@ struct Part<'a> {
     rebuilt: HashSet<PathBuf>,
 }
 
+/// A real path to show, and what the first look found below it.
+struct Looked {
+    root: PathBuf,
+    writes: bool,
+    /// None for a file.
+    survey: Option<Survey>,
+}
+
 impl Plan {
-    /// Adds the real path `root` with everything below it. What the plan shows
-    /// already stays as it is.
-    pub fn add(&mut self, view: &View, root: &Path, writes: bool) -> Result<(), Refusal> {
+    /// Adds each real path, with whether it may be written. All are looked at
+    /// before any is added, since a repository in one can name a password file
+    /// in another.
+    pub fn add_all(
+        &mut self,
+        view: &mut View,
+        wanted: Vec<(PathBuf, bool)>,
+    ) -> Result<(), Refusal> {
+        let mut all = Vec::new();
+        for (root, writes) in wanted {
+            let survey = root.is_dir().then(|| view.survey(&root, writes));
+            all.push(Looked {
+                survey: survey.transpose()?,
+                root,
+                writes,
+            });
+        }
+        close_passwords(view, &mut all)?;
+        for looked in all {
+            self.add(view, looked)?;
+        }
+        Ok(())
+    }
+
+    /// Adds one path with everything below it. What the plan shows already
+    /// stays as it is.
+    fn add(&mut self, view: &View, looked: Looked) -> Result<(), Refusal> {
+        let Looked {
+            root,
+            writes,
+            survey,
+        } = looked;
+        let root = root.as_path();
         self.required.insert(root.to_path_buf());
-        if !root.is_dir() {
+        let Some(survey) = survey else {
             self.show(root, source(root, writes));
             return Ok(());
-        }
-        let survey = view.survey(root, writes)?;
+        };
         let private = survey.left_out.iter().chain(view.private_names());
         let mut rebuilt = folders_around(private, root);
         rebuilt.extend(survey.frozen.iter().cloned());
@@ -165,6 +203,29 @@ impl Plan {
         }
         counts.into_iter().max_by_key(|(_, count)| *count)
     }
+}
+
+/// Makes the password files that repositories down there name private, and if
+/// one is new, looks again at all that is shown.
+fn close_passwords(view: &mut View, all: &mut [Looked]) -> Result<(), Refusal> {
+    let surveys = all.iter().filter_map(|looked| looked.survey.as_ref());
+    let named = surveys.flat_map(|survey| &survey.passwords);
+    let named = named.map(|(file, settings)| (file.clone(), settings.clone()));
+    let new = view.close(named.collect(), shown_to_all)?;
+    if new.is_empty() {
+        return Ok(());
+    }
+    for looked in all {
+        // What was asked for by name may be private by now.
+        view.follow(&looked.root).map_err(|why| {
+            let password = new.iter().find(|password| password.holds(&looked.root));
+            password.map_or_else(|| why.clone(), |password| password.refusal(&why))
+        })?;
+        if let Some(survey) = &mut looked.survey {
+            view.leave_out(&looked.root, survey)?;
+        }
+    }
+    Ok(())
 }
 
 impl Part<'_> {
