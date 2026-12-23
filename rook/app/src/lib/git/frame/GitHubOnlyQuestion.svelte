@@ -6,11 +6,10 @@
   proof that the owner gave it.
 -->
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import { reasonOf } from "../../chat/protocol";
   import { visible } from "../../chat/text";
-  import Button from "../../components/Button.svelte";
-  import Spinner from "../../components/Spinner.svelte";
+  import Question from "../Question.svelte";
   import type { Frame } from "./frame.svelte";
   import type { Repository } from "./protocol";
 
@@ -28,107 +27,38 @@
   const toConfirm = asked.to_confirm ?? "";
   // Fetches and pushes usually go to the same one.
   const addresses = [...new Set(toConfirm.split("\n").filter(Boolean))];
-  const id = $props.id();
-  let dialog: HTMLDialogElement;
-  let cancelPlace: HTMLElement;
-  let isSaving = $state(false);
   let failed = $state("");
 
-  onMount(() => {
-    dialog.showModal();
-    // The safe choice, so Enter on a new question confirms nothing.
-    cancelPlace.querySelector("button")?.focus();
-  });
-
-  /** Closed first, which gives the focus back to what opened it. */
-  function answer(isConfirmed: boolean) {
-    dialog.close();
-    onanswer(isConfirmed);
-  }
-
-  /** Not while the yes is on its way: it would count after a "Cancel". */
-  function cancel() {
-    if (!isSaving) answer(false);
-  }
-
-  async function confirm() {
-    if (isSaving) return;
-    isSaving = true;
+  async function keep(): Promise<boolean> {
     failed = "";
     try {
       await frame.confirmGitHubOnly(asked.id, toConfirm);
+      return true;
     } catch (error) {
       failed = reasonOf(error);
-      return;
-    } finally {
-      isSaving = false;
+      return false;
     }
-    answer(true);
-  }
-
-  function pressed(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    cancel();
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<dialog
-  bind:this={dialog}
-  aria-labelledby="{id}-title"
-  aria-describedby="{id}-facts"
-  onkeydown={pressed}
-  oncancel={(event) => {
-    event.preventDefault();
-    cancel();
-  }}
+<Question
+  title="Does Forgejo really have no copy of {visible(asked.name)}?"
+  yes="Yes, it is only on GitHub"
+  prepare={keep}
+  waiting="Asking Forgejo once more…"
+  {onanswer}
 >
-  <h2 id="{id}-title">Does Forgejo really have no copy of {visible(asked.name)}?</h2>
-  <div id="{id}-facts">
-    {#each addresses as address (address)}
-      <p><code>{visible(address)}</code></p>
-    {/each}
-    <p>
-      Rook found none, but it can't see a repository that your Forgejo account can't see. If there is a copy, answer
-      Cancel: GitHub is then only updated from Forgejo.
-    </p>
-    <p>After a yes, Rook may push this repository to GitHub and open pull requests there. It asks this only once.</p>
-  </div>
-  {#if isSaving}
-    <Spinner>Asking Forgejo once more…</Spinner>
-  {/if}
-  {#if failed}
-    <p role="alert"><span aria-hidden="true">{"! "}</span>Not confirmed: {visible(failed)}</p>
-  {/if}
-  <div class="row">
-    <div bind:this={cancelPlace}><Button onclick={cancel}>Cancel</Button></div>
-    <Button onclick={confirm}>Yes, it is only on GitHub</Button>
-  </div>
-</dialog>
-
-<style>
-  dialog {
-    max-width: var(--page);
-    padding: var(--d);
-    border: var(--outline);
-    border-radius: var(--lg);
-    background: var(--surface);
-    color: inherit;
-  }
-  dialog::backdrop {
-    background: var(--veil);
-  }
-  p,
-  .row {
-    margin-top: var(--c);
-  }
-  code {
-    overflow-wrap: anywhere;
-  }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--b);
-  }
-</style>
+  {#each addresses as address (address)}
+    <p><code>{visible(address)}</code></p>
+  {/each}
+  <p>
+    Rook found none, but it can't see a repository that your Forgejo account can't see. If there is a copy, answer Cancel:
+    GitHub is then only updated from Forgejo.
+  </p>
+  <p>After a yes, Rook may push this repository to GitHub and open pull requests there. It asks this only once.</p>
+  {#snippet problem()}
+    {#if failed}
+      <p role="alert"><span aria-hidden="true">{"! "}</span>Not confirmed: {visible(failed)}</p>
+    {/if}
+  {/snippet}
+</Question>

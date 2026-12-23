@@ -8,6 +8,7 @@
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
   import { ASKED, hintFor, opened } from "./lib/chat/words";
+  import ClosingQuestion from "./lib/git/sync/ClosingQuestion.svelte";
   import type { Location } from "./lib/shell/location";
   import Shell from "./lib/shell/Shell.svelte";
   import NewSession from "./lib/sidebar/NewSession.svelte";
@@ -135,6 +136,8 @@
     {/await}
   {/snippet}
 </Shell>
+<!-- Here, because a push goes on when the Git page is left. -->
+<ClosingQuestion />
 
 <style>
   .failed {

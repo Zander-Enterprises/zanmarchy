@@ -408,7 +408,12 @@ test("the GitHub-only question names the repository and its address, and starts 
   expect(addresses).toEqual(["https://***@github.com/o/planet"]);
   expect($("dialog h2")?.textContent).toBe("Does Forgejo really have no copy of Paper Planet?");
   expect(document.activeElement).toBe(button("Cancel"));
+  // It stops at the question, and closes nothing behind it.
+  const behind = vi.fn();
+  document.addEventListener("keydown", behind);
   press("Escape");
+  document.removeEventListener("keydown", behind);
+  expect(behind).not.toHaveBeenCalled();
   expect(answers).toEqual([false]);
   expect(backend.calls).toEqual([]);
 });

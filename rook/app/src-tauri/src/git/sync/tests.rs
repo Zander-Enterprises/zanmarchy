@@ -92,7 +92,7 @@ esac"#
         let t = Test::new(name);
         t.server("forge");
         t.remote("origin", FORGE, "forge");
-        t.forgejo().push().unwrap();
+        t.push().unwrap();
         t.s.git(&["switch", "--quiet", "--create", "topic"]);
         t.disconnect();
         t
@@ -179,6 +179,23 @@ exit $code"#
         self.on(Side::GitHub).unwrap()
     }
 
+    /// The branch and commit here now. Where there is none, an empty one.
+    fn shown(&self) -> Shown {
+        let status = self.s.status();
+        Shown {
+            branch: status.branch.unwrap_or_else(|| named("")),
+            commit: status.commit.unwrap_or_default(),
+        }
+    }
+
+    fn push(&self) -> Result<Pushed, SyncError> {
+        self.forgejo().push(&self.shown())
+    }
+
+    fn pull(&self) -> Result<Pulled, SyncError> {
+        self.forgejo().pull(&self.shown(), || Ok(()))
+    }
+
     /// Every ref of the repository in `folder`, with its commit.
     fn refs(&self, folder: &Path) -> BTreeMap<String, String> {
         let args = Args::new("for-each-ref").opt_value("--format", "%(refname) %(objectname)");
@@ -227,14 +244,14 @@ exit $code"#
     /// `topic` is on the server, and both sides then got a commit of their own.
     fn apart(name: &str) -> Test {
         let t = Test::on_forgejo(name);
-        t.forgejo().push().unwrap();
+        t.push().unwrap();
         t.someone_pushes("theirs");
         t.commit("ours");
         t
     }
 
     fn rejected(&self) -> Rejected {
-        match self.forgejo().push() {
+        match self.push() {
             Err(SyncError::Rejected(rejected)) => rejected,
             other => panic!("{other:?}"),
         }
@@ -269,7 +286,7 @@ exit $code"#
     /// A push from this side is refused by the rule, and nothing connected.
     fn assert_refused(&self, side: Side) -> No {
         self.disconnect();
-        let refused = self.on(side).and_then(|server| server.push());
+        let refused = self.on(side).and_then(|server| server.push(&self.shown()));
         let Err(SyncError::Git(GitError::PushRefused(no))) = refused else {
             panic!("{refused:?}");
         };
@@ -282,7 +299,7 @@ exit $code"#
 fn the_first_push_sets_up_the_branch_and_later_ones_leave_it() {
     let t = Test::on_forgejo("sync-push");
     t.commit("new");
-    let pushed = t.forgejo().push().unwrap();
+    let pushed = t.push().unwrap();
     assert!(pushed.now_follows);
     assert_eq!(
         (pushed.branch, pushed.remote.as_str()),
@@ -293,10 +310,10 @@ fn the_first_push_sets_up_the_branch_and_later_ones_leave_it() {
     assert_eq!(upstream.name, named("origin/topic"));
 
     t.commit("newer");
-    assert!(!t.forgejo().push().unwrap().now_follows);
+    assert!(!t.push().unwrap().now_follows);
     assert_eq!(t.on_server("forge")["refs/heads/topic"], t.head());
     // Nothing new is fine too.
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
 }
 
 #[test]
@@ -319,7 +336,7 @@ fn settings_do_not_widen_a_push() {
     t.s.config(
         "[push]\n\tfollowTags = true\n\trecurseSubmodules = check\n\tdefault = matching\n[remote \"origin\"]\n\tpush = +refs/*:refs/*\n",
     );
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     let there: Vec<String> = t.on_server("forge").into_keys().collect();
     assert_eq!(there, ["refs/heads/main", "refs/heads/topic"]);
 }
@@ -344,7 +361,7 @@ fn a_push_takes_no_push_options_from_settings() {
     );
     t.s.global_config("[push]\n\tpushOption = repo.private=false\n");
     t.s.config("[push]\n\tpushOption = repo.template=true\n");
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     assert_eq!(fs::read_to_string(seen).unwrap(), "0\n");
 }
 
@@ -356,7 +373,7 @@ fn a_git_that_cannot_pin_the_address_does_not_push() {
     let reader = Reader::new(&old, &t.s.repo);
     let server = Server::find(reader, &t.rule, Side::Forgejo).unwrap();
     let too_old = GitError::TooOldToPush(Version(2, 45, 2));
-    assert_eq!(server.push(), Err(too_old.into()));
+    assert_eq!(server.push(&t.shown()), Err(too_old.into()));
     assert_eq!(t.connected(), "");
     // Everything else works.
     server.fetch().unwrap();
@@ -367,7 +384,7 @@ fn a_remote_that_mirrors_is_refused() {
     let t = Test::on_forgejo("sync-mirror");
     let before = t.on_server("forge");
     t.s.config("[remote \"origin\"]\n\tmirror = true\n");
-    let refused = t.forgejo().push().unwrap_err();
+    let refused = t.push().unwrap_err();
     assert_eq!(refused, SyncError::Setting("remote.origin.mirror".into()));
     assert_eq!(
         (t.connected(), t.on_server("forge")),
@@ -411,7 +428,7 @@ fn addresses_that_change_during_a_push_do_not_go_unnoticed() {
     ] {
         fs::write(t.s.repo.join(".git/config"), &config).unwrap();
         fs::write(t.s.root.join("new-config"), format!("{config}{more}")).unwrap();
-        let error = t.forgejo().push().unwrap_err();
+        let error = t.push().unwrap_err();
         assert_eq!(error, SyncError::AddressesChanged("origin".into()));
     }
 }
@@ -439,7 +456,7 @@ fn a_push_goes_to_the_address_the_rule_saw() {
     ] {
         fs::write(&new, format!("{config}{more}")).unwrap();
         t.commit(name);
-        t.forgejo().push().unwrap();
+        t.push().unwrap();
         assert_eq!(t.on_server("forge")["refs/heads/topic"], t.head(), "{more}");
         assert!(fs::remove_file(t.s.root.join("swapped")).is_ok());
         fs::write(t.s.repo.join(".git/config"), &config).unwrap();
@@ -519,7 +536,8 @@ fn a_github_only_repository_is_pushed_after_its_confirmation() {
     let t = Test::new("sync-github-only");
     t.server("hub");
     t.remote("origin", HUB, "hub");
-    assert_eq!(t.github().push(), Err(SyncError::ConfirmGitHubOnly));
+    let push = || t.github().push(&t.shown());
+    assert_eq!(push(), Err(SyncError::ConfirmGitHubOnly));
     assert_eq!(t.connected(), "");
     let within = Deadline::new(Duration::from_secs(60), None);
     let look = t.rule.look(&t.s.git, &t.s.repo, &within).unwrap();
@@ -527,7 +545,7 @@ fn a_github_only_repository_is_pushed_after_its_confirmation() {
     t.rule
         .confirm_github_only(&t.s.git, &t.s.repo, &asked, &within)
         .unwrap();
-    t.github().push().unwrap();
+    push().unwrap();
     assert_eq!(t.on_server("hub")["refs/heads/main"], t.head());
 
     // While Forgejo does not answer, nobody knows whether it has a copy.
@@ -571,7 +589,7 @@ fn settings_do_not_widen_a_fetch_and_no_local_branch_moves() {
 #[test]
 fn a_fetch_runs_no_hook_of_the_repository() {
     let t = Test::on_forgejo("sync-fetch-hooks");
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     let ran = t.s.root.join("ran");
     let body = format!("echo x >> '{}'", ran.display());
     let evil = t.s.script("evil", &body);
@@ -609,7 +627,7 @@ fn a_fetch_runs_no_hook_of_the_repository() {
 #[test]
 fn a_pull_runs_only_the_hooks_of_moving_forward() {
     let t = Test::on_forgejo("sync-pull-hooks");
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     t.someone_pushes("theirs");
     let ran = t.s.root.join("ran");
     for name in [
@@ -626,7 +644,7 @@ fn a_pull_runs_only_the_hooks_of_moving_forward() {
     ] {
         t.hook(name, &format!("echo {name} >> '{}'", ran.display()));
     }
-    t.forgejo().pull().unwrap();
+    t.pull().unwrap();
     let ran = fs::read_to_string(ran).unwrap();
     let ran: BTreeSet<&str> = ran.lines().collect();
     let expected = ["post-index-change", "post-merge", "reference-transaction"];
@@ -660,7 +678,7 @@ fn the_distance_is_to_the_branch_of_the_same_name() {
     let t = Test::on_forgejo("sync-distance");
     assert_eq!(t.forgejo().distance(), Ok(None));
     t.commit("one");
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     t.commit("two");
     // From there it is two commits.
     t.s.git(&["branch", "--quiet", "--set-upstream-to=origin/main"]);
@@ -676,8 +694,8 @@ fn the_distance_is_to_the_branch_of_the_same_name() {
 #[test]
 fn a_pull_moves_forward_and_keeps_changes_that_are_not_in_the_way() {
     let t = Test::on_forgejo("sync-pull");
-    t.forgejo().push().unwrap();
-    assert_eq!(t.forgejo().pull().unwrap(), Pulled::NothingNew);
+    t.push().unwrap();
+    assert_eq!(t.pull().unwrap(), Pulled::NothingNew);
     t.someone_pushes("theirs");
     t.s.write("f", "changed\n");
     // Options of the branch that would make a merge instead of moving on.
@@ -685,7 +703,7 @@ fn a_pull_moves_forward_and_keeps_changes_that_are_not_in_the_way() {
         "[branch \"topic\"]\n\tmergeOptions = --no-ff -s ours\n[pull]\n\ttwohead = ours\n[merge]\n\tff = false\n",
     );
     t.hook("post-merge", "echo \"literal=$GIT_LITERAL_PATHSPECS\"");
-    let Pulled::Moved { commits, files } = t.forgejo().pull().unwrap() else {
+    let Pulled::Moved { commits, files } = t.pull().unwrap() else {
         panic!("nothing new");
     };
     assert_eq!((commits, files.differ), (1, vec![]));
@@ -701,11 +719,11 @@ fn a_pull_moves_forward_and_keeps_changes_that_are_not_in_the_way() {
 #[test]
 fn a_pull_that_would_overwrite_a_file_changes_nothing() {
     let t = Test::on_forgejo("sync-pull-env");
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     t.someone_pushes(".env");
     t.s.write(".env", "SECRET=mine\n");
     let before = t.here();
-    let error = t.forgejo().pull().unwrap_err();
+    let error = t.pull().unwrap_err();
     assert_eq!(t.here(), before);
     let SyncError::NotPulled(why) = &error else {
         panic!("{error:?}");
@@ -714,12 +732,12 @@ fn a_pull_that_would_overwrite_a_file_changes_nothing() {
     assert!(error.to_string().ends_with("\n.env"), "{error}");
 
     fs::remove_file(t.s.repo.join(".env")).unwrap();
-    t.forgejo().pull().unwrap();
+    t.pull().unwrap();
     // The same for a tracked file with changes.
     t.someone_pushes("f");
     t.s.write("f", "mine\n");
     let before = t.here();
-    let error = t.forgejo().pull().unwrap_err();
+    let error = t.pull().unwrap_err();
     assert!(error.to_string().contains("also changed here"), "{error}");
     assert_eq!(t.here(), before);
 }
@@ -729,12 +747,12 @@ fn a_pull_that_would_overwrite_a_file_changes_nothing() {
 fn a_pull_keeps_changes_in_files_that_no_status_shows() {
     for mark in ["--assume-unchanged", "--skip-worktree"] {
         let t = Test::on_forgejo(&format!("sync-marked{mark}"));
-        t.forgejo().push().unwrap();
+        t.push().unwrap();
         t.someone_pushes("f");
         t.s.git(&["update-index", mark, "f"]);
         t.s.write("f", "mine\n");
         let before = t.head();
-        let pulled = t.forgejo().pull();
+        let pulled = t.pull();
         assert!(pulled.is_err(), "{mark}: {pulled:?}");
         let file = fs::read_to_string(t.s.repo.join("f")).unwrap();
         assert_eq!((file.as_str(), t.head()), ("mine\n", before), "{mark}");
@@ -745,13 +763,13 @@ fn a_pull_keeps_changes_in_files_that_no_status_shows() {
 #[test]
 fn a_pull_goes_by_the_attributes_it_brings() {
     let t = Test::on_forgejo("sync-attributes");
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     let server = t.s.root.join("forge/thing");
     fs::write(server.join(".gitattributes"), "z eol=crlf\na eol=crlf\n").unwrap();
     fs::write(server.join("a"), "1\n").unwrap();
     t.someone_pushes("z");
     t.s.write(".rook-discard-1", "mine\n");
-    let pulled = t.forgejo().pull().unwrap();
+    let pulled = t.pull().unwrap();
     let Pulled::Moved { files, .. } = pulled else {
         panic!("{pulled:?}");
     };
@@ -777,7 +795,7 @@ fn a_pull_with_commits_on_both_sides_changes_nothing_and_leads_to_a_merge() {
         distance,
         theirs: theirs.clone(),
     };
-    assert_eq!(t.forgejo().pull(), Err(both));
+    assert_eq!(t.pull(), Err(both));
     assert_eq!(t.here(), before);
 
     // The same code as for any other branch brings the two together.
@@ -792,12 +810,12 @@ fn a_pull_that_stops_in_the_middle_says_what_it_left() {
     let t = Test::on_forgejo("sync-pull-halfway");
     t.s.write(".gitattributes", "*.slow filter=slow\n");
     t.s.commit_all();
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     t.someone_pushes("a");
     t.someone_pushes("z.slow");
     t.s.global_config("[filter \"slow\"]\n\tsmudge = false\n\tclean = cat\n\trequired = true\n");
     let before = t.head();
-    let error = t.forgejo().pull().unwrap_err();
+    let error = t.pull().unwrap_err();
     assert_eq!(t.head(), before);
     let SyncError::NotPulled(why) = &error else {
         panic!("{error:?}");
@@ -811,30 +829,35 @@ fn a_pull_that_stops_in_the_middle_says_what_it_left() {
 }
 
 #[test]
-fn a_pull_that_the_owner_stops_says_what_it_left() {
+fn a_pull_can_be_stopped_until_git_replaces_files_and_not_after() {
     let t = Test::on_forgejo("sync-pull-stopped");
     t.s.write(".gitattributes", "*.slow filter=slow\n");
     t.s.commit_all();
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     t.someone_pushes("a");
     t.someone_pushes("z.slow");
     let started = t.s.root.join("started");
-    let body = format!("echo > '{}'\nexec sleep 60", started.display());
+    // Slow enough for the stop to come while Git runs.
+    let body = format!("echo > '{}'\nsleep 1\ncat", started.display());
     let smudge = t.s.script("smudge", &body);
     t.s.global_config(&format!(
         "[filter \"slow\"]\n\tsmudge = '{}'\n\tclean = cat\n\trequired = true\n",
         smudge.display()
     ));
     let before = t.head();
-    let error = t.stopped("started", |server| server.pull()).unwrap_err();
+    let shown = t.shown();
+    let stop = || Err(GitError::Cancelled);
+    let stopped = t.forgejo().pull(&shown, stop);
+    assert_eq!(stopped, Err(GitError::Cancelled.into()));
     assert_eq!(t.head(), before);
-    let SyncError::NotPulled(why) = &error else {
-        panic!("{error:?}");
-    };
+    assert!(!started.exists() && !t.s.repo.join("a").exists());
+
+    let pulled = t.stopped("started", |server| server.pull(&shown, || Ok(())));
     assert!(
-        matches!(&**why, SwitchError::Halfway(left) if left.new == [named("a")]),
-        "{error:?}"
+        matches!(&pulled, Ok(Pulled::Moved { commits: 2, .. })),
+        "{pulled:?}"
     );
+    assert!(t.s.repo.join("z.slow").exists());
 }
 
 #[test]
@@ -842,7 +865,9 @@ fn a_push_without_an_answer_may_have_arrived() {
     let t = Test::on_forgejo("sync-no-answer");
     t.commit("new");
     t.flag("hangs");
-    let stopped = t.stopped("waiting", |server| server.push()).unwrap_err();
+    let shown = t.shown();
+    let stopped = t.stopped("waiting", |server| server.push(&shown));
+    let stopped = stopped.unwrap_err();
     assert!(
         matches!(stopped, SyncError::MayHaveArrived(_)),
         "{stopped:?}"
@@ -854,7 +879,8 @@ fn a_push_without_an_answer_may_have_arrived() {
     let lost = std::thread::scope(|scope| {
         let reader = t.s.reader().cancel(&cancel);
         let server = Server::find(reader, &t.rule, Side::Forgejo).unwrap();
-        let running = scope.spawn(move || server.push());
+        let shown = &shown;
+        let running = scope.spawn(move || server.push(shown));
         // Should Git and the stand-in wait for each other, this ends it.
         let start = Instant::now();
         while !running.is_finished() && start.elapsed() < Duration::from_secs(20) {
@@ -1021,7 +1047,7 @@ fn a_hook_sees_plain_patterns_and_its_words_come_back() {
         "pre-push",
         "echo \"literal=$GIT_LITERAL_PATHSPECS\"\necho 'Permission denied (publickey).' >&2\nexit 1",
     );
-    let error = t.forgejo().push().unwrap_err();
+    let error = t.push().unwrap_err();
     let SyncError::NotPushed(message) = &error else {
         panic!("{error:?}");
     };
@@ -1036,7 +1062,7 @@ fn a_refusal_by_the_server_offers_no_force_push() {
     let hooks = t.s.root.join("forge/thing/.git/hooks");
     fs::create_dir_all(&hooks).unwrap();
     script(&hooks.join("pre-receive"), "echo 'not today' >&2\nexit 1");
-    let error = t.forgejo().push().unwrap_err();
+    let error = t.push().unwrap_err();
     assert!(
         matches!(&error, SyncError::ServerRefused(m) if m.contains("remote: not today")),
         "{error:?}"
@@ -1050,8 +1076,8 @@ fn local_work_goes_on_while_the_server_cannot_be_reached() {
     let server = t.forgejo();
     let failures = [
         server.fetch().unwrap_err(),
-        server.pull().unwrap_err(),
-        server.push().unwrap_err(),
+        t.pull().unwrap_err(),
+        t.push().unwrap_err(),
     ];
     for error in failures {
         assert!(matches!(error, SyncError::Offline(_)), "{error:?}");
@@ -1092,7 +1118,7 @@ fn the_two_hosts_are_compared_as_of_the_last_fetch() {
     t.s.git(&["switch", "--quiet", "main"]);
     t.commit("one");
     t.commit("two");
-    t.forgejo().push().unwrap();
+    t.push().unwrap();
     let expected = |only_forgejo, only_github| {
         Some(Between {
             only_forgejo,
@@ -1110,13 +1136,13 @@ fn the_two_hosts_are_compared_as_of_the_last_fetch() {
 fn a_branch_without_commits_and_no_branch_are_explained() {
     let t = Test::on_forgejo("sync-detached");
     t.s.git(&["switch", "--quiet", "--detach"]);
-    assert_eq!(t.forgejo().push(), Err(SyncError::NoBranch));
-    assert_eq!(t.forgejo().pull(), Err(SyncError::NoBranch));
+    assert_eq!(t.push(), Err(SyncError::NoBranch));
+    assert_eq!(t.pull(), Err(SyncError::NoBranch));
     t.s.git(&["switch", "--quiet", "topic"]);
     let missing = SyncError::NotOnServer(named("topic"));
-    assert_eq!(t.forgejo().pull(), Err(missing));
+    assert_eq!(t.pull(), Err(missing));
     t.s.git(&["switch", "--quiet", "--orphan", "empty"]);
-    assert_eq!(t.forgejo().push(), Err(SyncError::NoCommits));
+    assert_eq!(t.push(), Err(SyncError::NoCommits));
 }
 
 #[test]
@@ -1172,7 +1198,7 @@ fn what_a_failed_hook_wrote_is_not_taken_for_the_servers_answer() {
         "echo ' ! [rejected]        topic -> topic (fetch first)' >&2\necho \"error: failed to push some refs to 'mirror'\" >&2\nexit 1",
     ] {
         t.hook("pre-push", body);
-        let error = t.forgejo().push().unwrap_err();
+        let error = t.push().unwrap_err();
         assert!(matches!(error, SyncError::NotPushed(_)), "{error:?}");
     }
     assert!(!t.on_server("forge").contains_key("refs/heads/topic"));
@@ -1207,6 +1233,71 @@ fn a_lost_connection_is_not_called_a_push_that_failed() {
     assert!(matches!(denied, SyncError::NoAccess(_)), "{denied:?}");
     let hook = of(&format!("Connection timed out{failed}"));
     assert!(matches!(hook, SyncError::NotPushed(_)), "{hook:?}");
+}
+
+#[test]
+fn gits_progress_lines_are_read() {
+    let progress = |part, percent| Some(Progress { part, percent });
+    for (line, expected) in [
+        (
+            "Receiving objects:  40% (4/10), 1.00 KiB | 1.00 KiB/s",
+            progress(Part::Receiving, Some(40)),
+        ),
+        (
+            "remote: Counting objects: 100% (3/3), done.",
+            progress(Part::Preparing, Some(100)),
+        ),
+        (
+            "Enumerating objects: 5, done.",
+            progress(Part::Preparing, None),
+        ),
+        (
+            "Writing objects:   7% (1/14)",
+            progress(Part::Sending, Some(7)),
+        ),
+        (
+            "Resolving deltas: 900% (9/1)",
+            progress(Part::Finishing, None),
+        ),
+        ("remote: Create a pull request for 'topic':", None),
+        ("a hook: Writing objects: 7% (1/14)", None),
+    ] {
+        assert_eq!(progress_of(line), expected, "{line}");
+    }
+}
+
+#[test]
+fn a_fetch_and_a_push_report_progress_and_leave_it_out_of_the_note() {
+    let t = Test::on_forgejo("sync-progress");
+    t.commit("new");
+    let hook = t.s.root.join("forge/thing/.git/hooks/post-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    script(&hook, "echo 'see the new branch'");
+    let lines = std::sync::Mutex::new(Vec::new());
+    let report = |line: &str| lines.lock().unwrap().push(line.to_string());
+    let parts = || -> Vec<Part> {
+        let lines = std::mem::take(&mut *lines.lock().unwrap());
+        let seen = lines.iter().filter_map(|line| progress_of(line));
+        seen.map(|progress| progress.part).collect()
+    };
+    let server = t.forgejo().progress(&report);
+    let pushed = server.push(&t.shown()).unwrap();
+    assert!(parts().contains(&Part::Sending));
+    let note = pushed.note.unwrap();
+    assert!(note.contains("see the new branch"), "{note}");
+    for word in ["objects", "Delta compression", "Total"] {
+        assert!(!note.contains(word), "{note}");
+    }
+    t.someone_pushes("theirs");
+    t.forgejo().progress(&report).fetch().unwrap();
+    assert!(!parts().is_empty());
+}
+
+#[test]
+fn a_repository_has_the_name_from_its_address() {
+    let t = Test::new("sync-repo-name");
+    t.remote("origin", FORGE, "forge");
+    assert_eq!(t.forgejo().repo_name(), Some("thing"));
 }
 
 #[test]

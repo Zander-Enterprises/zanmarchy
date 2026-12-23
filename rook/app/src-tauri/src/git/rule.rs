@@ -346,6 +346,38 @@ impl Rule {
         (is_known, self.answer().as_ref().err().cloned())
     }
 
+    /// The words for "no answer", with the reason if it is another than that
+    /// Forgejo can't be reached. The caller ends the sentence.
+    pub(super) fn no_answer(&self) -> String {
+        let words = "Forgejo gave no answer";
+        match self.forgejo() {
+            (_, Some(failure)) if failure.kind != Trouble::NoAnswer => {
+                format!("{words}: {}", failure.why.trim_end_matches('.'))
+            }
+            _ => words.into(),
+        }
+    }
+
+    /// Whether the owner has confirmed that this repository, with the addresses
+    /// it has now, is only on GitHub. It says nothing of what Forgejo has now.
+    pub(super) fn is_confirmed(
+        &self,
+        git: &Git,
+        repo: &Path,
+        within: &Deadline,
+    ) -> Result<bool, GitError> {
+        let remotes = hosts::remotes(git, repo, within)?;
+        let write = Write::PullRequest(Side::GitHub);
+        let verdict = self.decide(
+            repo,
+            &HostKind::GitHubOnly,
+            &remotes,
+            &self.forgejo_hosts(),
+            write,
+        );
+        Ok(matches!(verdict, Ok(Verdict::Allowed(_))))
+    }
+
     /// Sorts one repository by what is known now, without asking Forgejo, and
     /// says what each host's side can do with it.
     pub fn look(&self, git: &Git, repo: &Path, within: &Deadline) -> Result<Look, GitError> {
@@ -368,12 +400,7 @@ impl Rule {
             (side, _, None) => decide(Write::PullRequest(side)).and_then(Verdict::now),
         };
         let outlook = |side: Side| {
-            let remote = match side {
-                Side::Forgejo => {
-                    origin_or_first(&remotes, |r| leads_to(std::slice::from_ref(r), &forgejo))
-                }
-                Side::GitHub => github_remote(&remotes),
-            };
+            let remote = side_remote(&remotes, side, &forgejo);
             Outlook {
                 remote: remote.map(|r| r.name.clone()),
                 push: push(side, remote).map(drop),
@@ -407,15 +434,7 @@ impl Rule {
     ) -> Result<Option<Remote>, GitError> {
         let remotes = hosts::remotes(git, repo, within)?;
         let forgejo = self.forgejo_hosts();
-        let remote = match side {
-            Side::GitHub => github_remote(&remotes),
-            // Not one that only pushes there: its fetches would show another
-            // host's commits as Forgejo's.
-            Side::Forgejo => origin_or_first(&remotes, |r| {
-                r.fetch.first().is_some_and(|a| is_on(a, &forgejo))
-            }),
-        };
-        Ok(remote.cloned())
+        Ok(side_remote(&remotes, side, &forgejo).cloned())
     }
 
     /// What the rule says about a write to a repository of this kind. `check`
@@ -648,11 +667,25 @@ fn may_be_github(remotes: &[Remote]) -> bool {
         .any(|a| matches!(a.host, Host::Unidentified(_)))
 }
 
-/// The remote the Forgejo side uses: `origin` if it `is_there`, or else the
-/// first that is.
-fn origin_or_first(remotes: &[Remote], is_there: impl Fn(&Remote) -> bool) -> Option<&Remote> {
+/// The remote the Forgejo side uses: `origin` if it fetches from there, or else
+/// the first that does. Not one that only pushes there: its fetches would show
+/// another host's commits as Forgejo's.
+fn forgejo_remote<'a>(remotes: &'a [Remote], forgejo: &BTreeSet<String>) -> Option<&'a Remote> {
+    let is_there = |r: &&Remote| r.fetch.first().is_some_and(|a| is_on(a, forgejo));
     let origin = remotes.iter().find(|r| r.name == "origin" && is_there(r));
-    origin.or_else(|| remotes.iter().find(|r| is_there(r)))
+    origin.or_else(|| remotes.iter().find(is_there))
+}
+
+/// The one remote a side fetches from and pushes to.
+fn side_remote<'a>(
+    remotes: &'a [Remote],
+    side: Side,
+    forgejo: &BTreeSet<String>,
+) -> Option<&'a Remote> {
+    match side {
+        Side::Forgejo => forgejo_remote(remotes, forgejo),
+        Side::GitHub => github_remote(remotes),
+    }
 }
 
 /// What to do about an `origin` that leads to GitHub, for a repository that is

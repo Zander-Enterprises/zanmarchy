@@ -109,9 +109,11 @@ fn default_branch_within(
     remote: &str,
     within: &Deadline,
 ) -> Option<String> {
-    if let Some(branch) = default_branch_now(git, repo, remote, within) {
-        return Some(branch);
-    }
+    default_branch_now(git, repo, remote, within).or_else(|| noted_default(git, repo, remote))
+}
+
+/// What the remote said at the last clone or fetch. It asks no server.
+pub(super) fn noted_default(git: &Git, repo: &Path, remote: &str) -> Option<String> {
     let kept = Args::new("for-each-ref")
         .opt_value("--format", "%(symref)")
         .name(format!("refs/remotes/{remote}/HEAD"));

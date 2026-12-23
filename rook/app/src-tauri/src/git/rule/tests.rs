@@ -722,9 +722,12 @@ fn a_confirmation_is_for_the_address_it_was_given_for() {
     let old = t.look().to_confirm.unwrap();
     t.confirm().unwrap();
     t.may_push("origin").unwrap();
+    let is_confirmed = || t.rule.is_confirmed(&t.s.git, &t.s.repo, &within());
+    assert_eq!(is_confirmed(), Ok(true));
     let config = t.s.repo.join(".git/config");
     let text = fs::read_to_string(&config).unwrap();
     fs::write(&config, text.replace("o/thing", "o/another")).unwrap();
+    assert_eq!(is_confirmed(), Ok(false));
     assert_eq!(t.assert_refused("origin"), No::NotConfirmed);
     // A question that was still open about the old address.
     assert_eq!(t.confirm_asked(&old).unwrap_err(), No::ConfirmedAnother);
@@ -927,6 +930,28 @@ fn a_look_shows_what_each_side_can_do_and_agrees_with_the_check() {
             t.assert_look_agrees("confirmed", &[side]);
         }
     }
+}
+
+/// The screen would otherwise name a remote that `remote_of` does not use.
+#[test]
+fn a_look_names_the_remote_that_is_used() {
+    let t = Test::reached("rule-look-push-only");
+    t.s.config(&format!(
+        "[remote \"origin\"]\n\turl = {HUB}\n\tpushurl = {FORGE}\n"
+    ));
+    let used = || {
+        let remote = t
+            .rule
+            .remote_of(&t.s.git, &t.s.repo, Side::Forgejo, &within());
+        remote.unwrap().map(|remote| remote.name)
+    };
+    let look = t.look();
+    assert_eq!(look.kind, HostKind::ForgejoFirst);
+    assert_eq!(look.forgejo, outlook(None, Err(No::NoForgejoRemote)));
+    assert_eq!(used(), None);
+    t.remote("work", FORGE);
+    assert_eq!(t.look().forgejo, outlook(Some("work"), Ok(())));
+    assert_eq!(used().as_deref(), Some("work"));
 }
 
 #[test]

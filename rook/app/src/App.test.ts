@@ -48,6 +48,16 @@ test("says so when the backend does not answer", async () => {
   expect(document.querySelector("footer [role=alert] [aria-hidden=true]")?.textContent).toBe("! ");
 });
 
+test("asks before it closes during a push, also outside the Git page", async () => {
+  const backend = new Backend();
+  backend.replies.git_is_pushing = () => true;
+  app = mount(App, { target: document.body });
+  await vi.waitFor(async () => {
+    await emit("rook://git-closing");
+    expect(document.querySelector("dialog h2")?.textContent).toBe("Close Rook during a push?");
+  });
+});
+
 test("puts text from rook --ask in the message box and sends nothing", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
   // Each look at the clock is 2 s later, so the pause after such text is always

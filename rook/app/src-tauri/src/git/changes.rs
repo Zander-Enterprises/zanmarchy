@@ -229,7 +229,8 @@ impl Changes {
         }
     }
 
-    fn refresh(&self, repository: &str) {
+    /// Makes the open view of this repository look again, if there is one.
+    pub(super) fn refresh(&self, repository: &str) {
         // A page that has gone needs no answer.
         if let Ok(open) = opened(&mut self.now().open, repository) {
             open.watch.refresh();

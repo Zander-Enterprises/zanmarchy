@@ -28,6 +28,8 @@ const REMOTES_LIMIT: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Pushed {
     pub branch: Name,
+    /// Not for the page: the name can be an address with a token in it.
+    #[serde(skip)]
     pub remote: String,
     /// The branch follows the one on the server from now on.
     pub now_follows: bool,
@@ -44,6 +46,31 @@ pub enum Pulled {
         commits: u32,
         files: Switched,
     },
+}
+
+/// The branch and commit here that the owner saw when they chose to pull or
+/// push. For any other, nothing is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub branch: Name,
+    pub commit: String,
+}
+
+impl Shown {
+    fn refuse_other(&self, branch: &Name, commit: &str) -> Result<(), SyncError> {
+        if self.branch == *branch && self.commit == commit {
+            return Ok(());
+        }
+        Err(SyncError::NotAsShown)
+    }
+}
+
+/// The name of a remote and the address it fetches from, without a password.
+/// What Rook knows of a server holds only as long as neither changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    remote: String,
+    address: String,
 }
 
 /// Commits of one branch that only one of the two hosts has, as of the last
@@ -63,6 +90,62 @@ pub struct Rejected {
     commit: String,
 }
 
+impl Rejected {
+    /// Whether the branch and the commit here are still those that were refused.
+    pub fn still_holds(&self, status: &Status) -> bool {
+        status.branch.as_ref() == Some(&self.branch) && status.commit.as_ref() == Some(&self.commit)
+    }
+}
+
+/// What a line of Git's progress meter is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    Preparing,
+    Receiving,
+    Sending,
+    Finishing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    pub part: Part,
+    pub percent: Option<u8>,
+}
+
+/// What Git's meters begin with. The server's have `remote: ` before that.
+const METERS: [(&str, Part); 7] = [
+    ("Enumerating objects: ", Part::Preparing),
+    ("Counting objects: ", Part::Preparing),
+    ("Compressing objects: ", Part::Preparing),
+    ("Receiving objects: ", Part::Receiving),
+    ("Unpacking objects: ", Part::Receiving),
+    ("Writing objects: ", Part::Sending),
+    ("Resolving deltas: ", Part::Finishing),
+];
+
+/// Reads a line such as `remote: Counting objects:  40% (4/10)`. None for any
+/// other line.
+pub fn progress_of(line: &str) -> Option<Progress> {
+    let line = line.strip_prefix("remote: ").unwrap_or(line);
+    let is_this = |(start, _): &&(&str, Part)| line.starts_with(start);
+    let (start, part) = METERS.iter().find(is_this)?;
+    let count = line[start.len()..].trim_start().split_once('%');
+    let percent = count.and_then(|(number, _)| number.parse().ok());
+    Some(Progress {
+        part: *part,
+        percent: percent.filter(|percent| *percent <= 100),
+    })
+}
+
+/// What `--progress` makes Git write, which says nothing once it is over.
+fn is_about_progress(line: &str) -> bool {
+    let own = line.strip_prefix("remote: ").unwrap_or(line);
+    progress_of(line).is_some()
+        || own.starts_with("Delta compression using up to ")
+        || own.starts_with("Total ") && own.contains(" (delta ")
+}
+
 /// What the owner is asked before a force-push.
 #[derive(Clone, Debug)]
 pub struct ToForce {
@@ -80,6 +163,8 @@ pub enum SyncError {
     Unknown(Why),
     NoBranch,
     NoCommits,
+    /// The branch or commit here is not the one in `Shown`.
+    NotAsShown,
     /// The server had no branch of this name at the last fetch.
     NotOnServer(Name),
     /// This setting would make Git do more than Rook asks for.
@@ -139,6 +224,9 @@ impl fmt::Display for SyncError {
                 "You are on no branch, so there is nothing to pull or push: switch to a branch first."
             }
             SyncError::NoCommits => "This branch has no commits yet.",
+            SyncError::NotAsShown => {
+                "The branch or its newest commit here is not the one you were shown, so nothing was done. Look at the next step again: it is for what is here now."
+            }
             SyncError::NotOnServer(branch) => {
                 return write!(
                     f,
@@ -181,7 +269,7 @@ impl fmt::Display for SyncError {
             SyncError::NotPulled(why) => return not_pulled(f, why),
             SyncError::ConfirmGitHubOnly => return write!(f, "{}", No::NotConfirmed),
             SyncError::Rejected(_) => {
-                "The server has commits on this branch that are not here, so it refused the push. Pull first. If there are new commits here too, a pull changes nothing: merge the server's branch into this one, and push again."
+                "The server has commits on this branch that are not here, so it refused the push. Fetch first: Rook then shows how many there are, and whether you can pull them or have to merge them."
             }
             SyncError::Moved => {
                 "Someone pushed to this branch after Rook last looked, so nothing was replaced: fetch, and look at what is new."
@@ -239,6 +327,9 @@ impl fmt::Display for SyncError {
     }
 }
 
+/// What the owner can do when changed files keep a pull from starting.
+const PULL_LATER: &str = "The pull can wait, and your changes stay as they are. If you commit them first, both sides have new commits, which then have to be merged. Don't commit files that are left from a pull that ended in the middle";
+
 /// The reasons of a switch, in words that fit a pull.
 fn not_pulled(f: &mut fmt::Formatter<'_>, why: &SwitchError) -> fmt::Result {
     match why {
@@ -248,7 +339,7 @@ fn not_pulled(f: &mut fmt::Formatter<'_>, why: &SwitchError) -> fmt::Result {
         ),
         SwitchError::LocalChanges(files) => write!(
             f,
-            "The new commits change files that are also changed here, so nothing was done. Commit your changes first, but not files that are left from a pull that ended in the middle:\n{}",
+            "The new commits change files that are also changed here, so nothing was done. {PULL_LATER}:\n{}",
             list(&files.iter().collect::<Vec<_>>(), false)
         ),
         SwitchError::InTheWay(found) => write!(
@@ -256,8 +347,9 @@ fn not_pulled(f: &mut fmt::Formatter<'_>, why: &SwitchError) -> fmt::Result {
             "The new commits would overwrite files that Git ignores or does not track, so nothing was done. Move or rename these first:\n{}",
             list(&found.files.iter().collect::<Vec<_>>(), found.more)
         ),
-        SwitchError::TooManyChanges => f.write_str(
-            "So many files are changed here that Rook can't tell whether the new commits change one of them too, so nothing was done. Commit your changes first, but not files that are left from a pull that ended in the middle.",
+        SwitchError::TooManyChanges => write!(
+            f,
+            "So many files are changed here that Rook can't tell whether the new commits change one of them too, so nothing was done. {PULL_LATER}."
         ),
         SwitchError::NotSwitched(message) => {
             write!(f, "Git did not pull, and nothing changed:\n{message}")
@@ -291,6 +383,7 @@ pub struct Server<'a> {
     rule: &'a Rule,
     side: Side,
     remote: Remote,
+    progress: Option<&'a (dyn Fn(&str) + Sync)>,
 }
 
 /// What a force-push would do now.
@@ -328,11 +421,44 @@ impl<'a> Server<'a> {
             rule,
             side,
             remote: remote.ok_or(SyncError::NoRemote(side))?,
+            progress: None,
         })
+    }
+
+    /// Passes on each line Git writes during a fetch, pull or push, for
+    /// `progress_of`.
+    pub fn progress(self, report: &'a (dyn Fn(&str) + Sync)) -> Server<'a> {
+        Server {
+            progress: Some(report),
+            ..self
+        }
     }
 
     pub fn remote(&self) -> &str {
         &self.remote.name
+    }
+
+    pub fn source(&self) -> Source {
+        Source {
+            remote: self.remote.name.clone(),
+            address: self.remote.fetched_from().into(),
+        }
+    }
+
+    /// The server's branch of this name, as this copy knows it.
+    pub(super) fn theirs(&self, branch: &Name) -> Place {
+        let folder = format!("{}/", self.remote.name);
+        Place::Remote(Name::new(&[folder.as_bytes(), branch.bytes()].concat()))
+    }
+
+    /// The repository's name on the server, as it is written in the address.
+    pub fn repo_name(&self) -> Option<&str> {
+        let address = self.remote.fetch.first()?;
+        let address_here = address.shown.trim_end_matches('/');
+        let last = address_here.rsplit(['/', ':']).next()?;
+        let name = last.strip_suffix(".git").unwrap_or(last);
+        // What is shown can have lost a part of the address.
+        (Some(name.to_lowercase()) == address.repo_name).then_some(name)
     }
 
     /// How far the current branch and the server's branch of the same name are
@@ -368,9 +494,11 @@ impl<'a> Server<'a> {
             return Err(SyncError::Bundles);
         }
         let args = Args::fetch_from(&self.remote.name);
+        let mut report = self.reporter();
         let options = Options {
             time_limit: SERVER_LIMIT,
             cancel: self.reader.cancel.cloned(),
+            progress: Some(&mut report),
             ..Options::default()
         };
         self.reader
@@ -389,8 +517,14 @@ impl<'a> Server<'a> {
 
     /// Fetches, and moves the current branch forward to what the server has.
     /// With new commits on both sides, or with a file in the way, nothing
-    /// changes.
-    pub fn pull(&self) -> Result<Pulled, SyncError> {
+    /// changes. `begin_files` is called straight before Git replaces files, and
+    /// an error from it ends the pull there. After it nothing stops the pull,
+    /// because that could leave files half changed.
+    pub fn pull(
+        &self,
+        shown: &Shown,
+        begin_files: impl FnOnce() -> Result<(), GitError>,
+    ) -> Result<Pulled, SyncError> {
         self.fetch()?;
         let reader = &self.reader;
         // From the checks to the end, no other change by Rook can come between.
@@ -400,6 +534,7 @@ impl<'a> Server<'a> {
             return Err(SwitchError::Unfinished(operation).into());
         }
         let (branch, commit) = on_branch(&before)?;
+        shown.refuse_other(&branch, &commit)?;
         let Some(target) = self.seen(&branch)? else {
             return Err(SyncError::NotOnServer(branch));
         };
@@ -408,11 +543,9 @@ impl<'a> Server<'a> {
             return Ok(Pulled::NothingNew);
         }
         if distance.ahead > 0 {
-            let folder = format!("{}/", self.remote.name);
-            let theirs = Name::new(&[folder.as_bytes(), branch.bytes()].concat());
             return Err(SyncError::BothSides {
                 distance,
-                theirs: Place::Remote(theirs),
+                theirs: self.theirs(&branch),
             });
         }
         let changes = match check_files(reader, &target, &before) {
@@ -425,11 +558,12 @@ impl<'a> Server<'a> {
             checked => checked?,
         };
 
+        begin_files()?;
+        // From here on without the owner's stop.
+        let reader = &Reader::new(reader.git, reader.path);
         let args = Args::fast_forward(&branch, &target);
         let ran = held.run(&args, moving(reader)).map(|output| output.stderr);
-        // The owner's stop may just have ended the pull. Another one ends the
-        // comparing.
-        let within = Deadline::new(COMPARE_LIMIT, reader.cancel.map(Cancel::next));
+        let within = Deadline::new(COMPARE_LIMIT, None);
         let arrived = |now: &Status| {
             now.branch.as_ref() == Some(&branch) && now.commit == Some(target.clone())
         };
@@ -440,11 +574,57 @@ impl<'a> Server<'a> {
         })
     }
 
+    /// The question before a pull from GitHub while Forgejo gives no answer. The
+    /// yes holds for this branch and commit, and for this address.
+    pub fn ask_to_pull(
+        &self,
+        confirmations: &Confirmations,
+        shown: &Shown,
+    ) -> Result<Question, SyncError> {
+        let (branch, commit) = on_branch(&self.reader.tracked_status()?)?;
+        shown.refuse_other(&branch, &commit)?;
+        let description = format!(
+            "{}. Rook therefore can't check whether this repository is there too. If it is, pull it from Forgejo once that answers again: GitHub may have older commits. A pull sends nothing to any server. It only adds GitHub's new commits on {} to your branch and files.",
+            self.rule.no_answer(),
+            branch.shown()
+        );
+        let (action, state) = self.unchecked_pull(shown);
+        let question = confirmations.ask(self.reader.path, action, state, description);
+        Ok(question.map_err(not_asked)?)
+    }
+
+    /// Uses up the owner's yes to `ask_to_pull`. `pull` then compares `shown`
+    /// with what is here.
+    pub fn check_yes_to_pull(
+        &self,
+        confirmations: &Confirmations,
+        token: Option<&str>,
+        shown: &Shown,
+    ) -> Result<(), SyncError> {
+        let (action, state) = self.unchecked_pull(shown);
+        let answer = confirmations.check(token, self.reader.path, &action, &state);
+        Ok(answer.map_err(GitError::Refused)?)
+    }
+
+    fn unchecked_pull(&self, shown: &Shown) -> (Action, State) {
+        let action = Action {
+            kind: Dangerous::PullUnchecked,
+            target: self.remote.name.clone(),
+        };
+        let state = State::new(&[
+            ("branch", &hex(shown.branch.bytes())),
+            ("commit", &shown.commit),
+            ("address", self.remote.fetched_from()),
+        ]);
+        (action, state)
+    }
+
     /// Pushes the current branch. The first time, the branch then follows the
     /// one on the server.
-    pub fn push(&self) -> Result<Pushed, SyncError> {
+    pub fn push(&self, shown: &Shown) -> Result<Pushed, SyncError> {
         let held = self.reader.git.hold(self.reader.path)?;
         let (branch, commit) = on_branch(&self.reader.tracked_status()?)?;
+        shown.refuse_other(&branch, &commit)?;
         self.refuse_mirror()?;
         let now_follows = !self.has_upstream(&branch)?;
         let mut args = Args::push_to(&self.remote.name);
@@ -454,7 +634,7 @@ impl<'a> Server<'a> {
         let args = args.same_branch(&branch);
         let before = push_addresses(self.remote_now(&self.reader)?);
         // Asks the push rule, and then starts Git at once.
-        let ran = held.run(&args, self.push_options());
+        let ran = held.run(&args, self.push_options(&mut self.reporter()));
         let from = String::from_utf8_lossy(branch.bytes()).into_owned();
         let note = self.after_push(&before, ran, &branch, &commit, &from)?;
         Ok(Pushed {
@@ -463,6 +643,18 @@ impl<'a> Server<'a> {
             now_follows,
             note,
         })
+    }
+
+    /// Why the refused push can't be followed by a force-push, whatever the
+    /// owner says. It asks the server for its default branch. A server that does
+    /// not answer now is no such reason: `ask_to_force` asks it again.
+    pub fn never_forced(&self, rejected: &Rejected) -> Option<SyncError> {
+        let remote = self.remote_now(&self.reader).ok()?;
+        let no = self
+            .refuse_default(remote.as_ref(), &rejected.branch)
+            .err()?;
+        let is_lasting = matches!(no, SyncError::DefaultBranch | SyncError::PushesElsewhere(_));
+        is_lasting.then_some(no)
     }
 
     /// The question to put before the owner after `push` was refused. It holds
@@ -496,7 +688,7 @@ impl<'a> Server<'a> {
         let action = self.force_action(&force.branch);
         let question = confirmations
             .ask(self.reader.path, action, force.state(), description)
-            .map_err(|e| failed(format!("Rook could not make a confirmation: {e}")))?;
+            .map_err(not_asked)?;
         Ok(ToForce {
             seen: force.seen,
             lost: force.lost,
@@ -533,7 +725,7 @@ impl<'a> Server<'a> {
                 Err(_) => Ok(State::new(&[])),
             },
             &args,
-            self.push_options(),
+            self.push_options(&mut self.reporter()),
         );
         let from = &force.commit;
         let note = self.after_push(&before, ran, &force.branch, &force.commit, from)?;
@@ -631,13 +823,23 @@ impl<'a> Server<'a> {
         Ok(last.is_some_and(|(_, value)| value != "false"))
     }
 
-    fn push_options(&self) -> Options<'a> {
+    fn push_options<'b>(&'b self, report: &'b mut dyn FnMut(&str)) -> Options<'b> {
         Options {
             time_limit: SERVER_LIMIT,
             cancel: self.reader.cancel.cloned(),
+            progress: Some(report),
             push_rule: Some((self.rule, self.side)),
             hooks: true,
             ..Options::default()
+        }
+    }
+
+    fn reporter(&self) -> impl FnMut(&str) {
+        let progress = self.progress;
+        move |line: &str| {
+            if let Some(report) = progress {
+                report(line);
+            }
         }
     }
 
@@ -733,6 +935,10 @@ fn seen_on(reader: &Reader<'_>, remote: &str, branch: &Name) -> Result<Option<St
 /// Everything a push to this remote reaches.
 fn push_addresses(remote: Option<Remote>) -> Vec<Address> {
     remote.map_or(Vec::new(), |r| r.push_targets().cloned().collect())
+}
+
+fn not_asked(error: std::io::Error) -> GitError {
+    failed(format!("Rook could not make a confirmation: {error}"))
 }
 
 /// The current branch and its commit.
@@ -888,7 +1094,7 @@ fn explain(error: GitError) -> SyncError {
 /// What Git, a hook or the server wrote, safe to show.
 fn shown(message: &str) -> String {
     let lines = message.split(['\n', '\r']).map(str::trim_end);
-    let lines = lines.filter(|line| !line.is_empty());
+    let lines = lines.filter(|line| !line.is_empty() && !is_about_progress(line));
     lines
         .map(|line| plain(line, true))
         .collect::<Vec<_>>()

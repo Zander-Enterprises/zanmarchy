@@ -768,8 +768,8 @@ the staged content before the status.
 ## Branches and history (G5)
 
 `git/branch.rs` lists, creates and deletes branches, `git/switch.rs` switches, and
-`git/log.rs` reads the history. Of these only the history has commands and a screen
-(G15, below). Deleting a branch on a server is not part of this.
+`git/log.rs` reads the history. The branch menu (G14, below) uses the first two, and the
+History view (G15, below) the last. Deleting a branch on a server is not part of this.
 
 **Names.** A branch is always addressed by its whole name (`refs/heads/…`), because
 for Git a tag beats a branch with the same short name. Branch names, titles, people
@@ -944,15 +944,13 @@ All tests ran with Git 2.56.1 only. They do not cover:
 
 `git/sync.rs`. `Server::find` takes the side of the host switcher and picks the
 remote: for GitHub the one the push rule uses, for Forgejo `origin` or else the first
-that fetches from Forgejo. There are no Tauri commands or screens for this yet.
+that fetches from Forgejo. The sync control (G14, below) has its commands and screen.
 Everything goes between the current branch and the branch **of the same name** on that
 remote, even if the branch follows another one. All calls wait for Git, so make them on a
 worker thread.
 
-For the Forgejo side, `Rule::look`, which the frame shows (G12, below), also counts a
-remote that only pushes there. So for a clone with such a remote the two can name
-different ones; #108 has to settle that before it shows a button. On the GitHub side both
-name the same remote and give the same answer.
+`Rule::look`, which the frame shows (G12, below), picks the remote in the same way
+(`side_remote`), so both name the same one and give the same answer.
 
 ### Fetching
 
@@ -964,7 +962,8 @@ address: if the remote has another address now, there is no last fetch.
 apart, as of the last fetch or push, or that the server has no such branch. It asks no
 server. The distance in the status is to the upstream, which can be another branch.
 
-A fetch and a push report no progress yet; the screen (#108) will need that.
+A fetch, a pull's fetch and a push run with `--progress`. `progress_of` reads Git's lines
+about it, `Server::progress` passes them on, and they are left out of the note.
 
 - It gets all branches into `refs/remotes/<remote>/` and nothing else. The refspec is
   Rook's own, and `--refmap=` keeps `remote.<name>.fetch` from storing branches
@@ -985,7 +984,9 @@ A fetch and a push report no progress yet; the screen (#108) will need that.
 commits on both sides it says how many and changes nothing. `SyncError::BothSides` then
 names the server's branch, and `merge::look` takes that as it is (G9). So a pull and a
 merge of any other branch use the same code. The checks for files in the
-way, and what happens after a stop, are those of a switch (G5), with the same `Halfway`.
+way are those of a switch (G5), but with advice that fits a pull: a commit made first
+gives both sides new commits. Only the fetch can be stopped. From `begin_files` on, the
+pull runs to its end, because Git may be replacing files.
 Moving forward runs the owner's `post-merge`, `post-index-change` and
 `reference-transaction` hooks, and none of a commit or a checkout.
 
@@ -1092,8 +1093,7 @@ submodule with a remote of its own; a push that is stopped while the commits are
 way (one that waits for the server, and one whose server goes away, are); a normal push to
 a remote with two addresses on Forgejo; that no maintenance runs (only the options are
 checked); and a real older Git (a stand-in names version 2.45). The words of Forgejo's and
-GitHub's refusals over SSH are only tested as texts. Also not tested: closing Rook during a
-fetch or a push, which leaves Git running.
+GitHub's refusals over SSH are only tested as texts.
 
 ## Discarding and stashing (G8)
 
@@ -1420,6 +1420,9 @@ The backend can't tell the owner's click from a call by the page's own code. The
 stored "GitHub only" answer is therefore no proof that the owner gave it, and #108
 and #113 must not take it for one.
 
+To find a repository by its ID, a command lists the projects folder again. It gives up
+after 10 seconds, so a folder that never answers can't hold every command.
+
 What a look says about pushing is only for showing: `Rule::check` decides again at
 every push. Later commands of the screen use `screen::off_main` and
 `Tools::repository`.
@@ -1457,11 +1460,9 @@ itself, but for drafts, which may live outside if they are kept by repository ID
 ### For the next issues
 
 - A view goes into its line in `places.ts` and gets `frame`, `id`, `name` and `host`.
-- The branch control (#108) is no view of `places.ts`. It needs a spot of its own in
-  `GitView.svelte`, with a `{#key}` and fixed values like those of the views.
 - `GitHubOnlyQuestion.svelte` is the question before the first push or pull request
-  of a GitHub-only repository. #108 and #113 open it when a side's access is
-  `asks_first`; the frame doesn't.
+  of a GitHub-only repository. The sync control (G14, below) opens it, and #113 will,
+  when a side's access is `asks_first`; the frame doesn't.
 - `HostProblem.svelte` has the words for a host whose program is not installed, that is
   not set up, not signed in, not reached, that gave an answer Rook can't use, or whose
   first question the owner stopped. The frame uses it for Forgejo. Nothing contacts GitHub yet, so its
@@ -1552,9 +1553,9 @@ emptied only once its commit is made.
 
 ### For the next issues
 
-- **#108:** `git_changes_look` already sends `upstream` with ahead and behind. That is the
-  distance to the upstream, which can be another branch than the one Rook pulls and
-  pushes. For those, use `distance` (G6), which has no command yet.
+- `git_changes_look` sends `upstream` with ahead and behind. That is the distance to the
+  upstream, which can be another branch than the one Rook pulls and pushes. For those,
+  `git_sync_look` (G14, below) has the step.
 - **#111:** the last commit, with Amend and Undo, goes under the commit box, after
   `CommitForm` in `ChangesView.svelte`. To put the old message back after an undo, take
   the box with `boxOf(id)` from `commit.svelte.ts`, and only if the owner has typed none.
@@ -1571,6 +1572,139 @@ emptied only once its commit is made.
 **Not tested:** the page in a real window, in WebKitGTK or with a screen reader, and so
 also whether it counts a double click as one when the button changes in between; real hooks such as `pre-commit`; how fast a list of thousands of files is; closing the real
 window during a commit.
+
+## The branch menu and the sync control (G14)
+
+Above the views of the Git page: a menu to search, switch, create and delete branches,
+and one control that shows the one next step between this branch and the chosen host. The
+page is in `rook/app/src/lib/git/sync/`, its commands in `src-tauri/src/git/exchange.rs`.
+Its keys are in `rook/app/src/lib/shell/interaction.md`. #117 gives it its design.
+
+### Commands
+
+All take the repository's ID. Branches go by the hex ID of their name. No command takes
+an address, a path or the name of a remote.
+
+| Command | Does | Contacts |
+|---|---|---|
+| `git_sync_look` | the branch, the next step, the last fetch, whether a force-push may be offered, what waits for `promote`, and what runs | nothing |
+| `git_sync_fetch`, `git_sync_pull`, `git_sync_push` | as in G6 | the host; before a push, and before a pull from GitHub, also Forgejo |
+| `git_sync_ask_pull` | the question before a pull from GitHub while Forgejo gives no answer | nothing |
+| `git_sync_ask_force`, `git_sync_force_push` | the question, and the force-push with its token | the host |
+| `git_sync_stop` | asks the one that runs in this repository to stop | nothing |
+| `git_branches`, `git_branch_switch` | as in G5 | nothing |
+| `git_branch_create` | makes a branch and switches to it | nothing |
+| `git_branch_ask_delete`, `git_branch_delete` | the question, and the deletion with its token | the remotes, for up to 20 seconds, for the question |
+| `git_branch_stop` | stops that question to the remotes | nothing |
+| `git_is_pushing`, `git_close_rook` | whether a push runs in any repository; closes the window without asking (`closing.rs`) | nothing |
+
+The event `rook://git-sync` tells of progress, and has `doing: null` at the end.
+`rook://git-closing` tells the page to ask before Rook closes.
+
+**A pull and a push are for what the button showed.** The look gives the branch and its
+newest commit, and the page sends both back, also after a question. The backend compares
+them while it holds the repository's lock, before it pushes or changes a file. If the owner
+switched or committed in between, in a terminal for example, nothing is pushed or pulled
+(`SyncError::NotAsShown`) and the page shows the new step.
+
+The control only listens to `rook://git-changes`. It never opens or closes the watch
+behind that event, because there is only one and it belongs to the Changes or the History
+view that opened it. So with no such view open, the control looks again only when the
+window gets the focus and after its own actions.
+
+After every action, also a refused one, the backend itself makes that watch tell the page
+(`Exchange::refresh_view`), so that the open view shows the new state. The watch would not
+always notice: it compares `git status`, and that stays the same when a fetch brings only
+other branches, or after a push if the branch follows another one than the pushed one.
+
+### The next step
+
+`next_step` in `exchange.rs` works it out, and the page only shows it. No count is shown
+before Rook has fetched since it started, nor after a push that was refused or cut off,
+because it could be wrong. The step is then "fetch". The page fetches once by itself when
+it opens a repository or changes the host; offline it says so and waits for the owner. A
+fetch counts only for the remote's name and address at that time.
+
+The counts compare with one branch: the one of the same name on the chosen host. That is
+where a push goes. The History view compares with all branches there (G15), so its number
+can be smaller. The words name the branch ("the branch topic on Forgejo"), so that the two
+numbers don't seem to contradict each other.
+
+- **Not finished:** a merge, rebase or the like that is half done comes before every other
+  step. Only a fetch is offered then.
+- **Not allowed:** where the push button would be, the push rule's reason stands.
+- **Both sides have new commits:** `Diverged.svelte` explains it and shows the `git merge`
+  command, until #115 adds merging. If the push rule says no, its reason stands there too.
+  If it says yes, a normal push is a second button, with the words that the server will
+  most likely refuse it. That is the way to a force-push after a pushed commit was amended.
+- **GitHub's copy of a Forgejo-first repository** is only compared: nothing is pulled from
+  it or pushed to it. A fetch there gets both hosts. The control counts the commits of
+  the default branch that wait, and shows the `promote` command to copy, without a server
+  name. It takes the repository's name, without its owner, from its address on Forgejo, and
+  shows no command if that has characters a shell could read otherwise. With Forgejo chosen
+  the command is folded under the count, so that the view below stays in sight.
+
+### Force-push
+
+It is offered only while the commit and branch are those of a normal push that the server
+refused, for the same remote name and address, and after a fetch, so that the owner sees how
+many commits it would remove. For the default branch, or a remote that pushes elsewhere
+than it fetches from, the page says why it isn't offered, and the normal push stays. If the
+server did not say which branch is its default, Rook asks it again before the question, and
+refuses there if it still doesn't. The question starts on Cancel. If anything changed, the
+backend refuses the token and the page asks again with the new facts.
+
+### Running and stopping
+
+In a repository one fetch, pull or push runs at a time, and one action on branches. A
+switch, creating and deleting can't be stopped, because a stop could leave files half
+changed. The same goes for a pull once its fetch is done: `Working::begin_files` either
+finds a stop that came before and ends the pull there, or takes Stop away. Closing Rook
+stops the others and waits up to 15 seconds for all of them, so that Git removes its locks
+(`Exchange::shut`). As for a commit (G13), a killed Rook can't.
+
+### Closing during a push
+
+The owner decided that this always asks, every time. A push that is stopped may have
+arrived or not, and only a later fetch shows which.
+
+- `closing::ask_first` holds back the window's own close request while a push runs in any
+  repository, and `ClosingQuestion.svelte` asks. It starts on "Keep Rook open". A yes
+  closes the window, and `Exchange::shut` then stops the push as always.
+- If the push ends while the question is open, the question says so and stays. Rook never
+  closes by itself.
+- A signal still ends Rook at once, with no question. A logout that first asks windows to
+  close gets the question on the screen instead of a closed window, and then goes on when
+  its own wait is over. Rook adds nothing to that wait.
+- A page that has crashed can't ask, and must not keep the window open until the push ends.
+  The page calls `git_is_pushing` on every closing event, which shows that it works. If it
+  has not done so, a close request that comes at least 2 seconds after the first unanswered
+  one closes the window, and the push is stopped as always. So with a dead page the owner
+  presses the close button a second time. A page that works still asks every time.
+
+### Other decisions of the owner
+
+- **Creating a branch also switches to it.** If the switch is refused, the branch exists
+  and the owner stays where they are. The page says both, beside the form, and ends with
+  how to switch later.
+- **A GitHub-only repository may be pulled while Forgejo gives no answer, after a yes each
+  time.** Rook asks Forgejo again before every pull from GitHub. Without an answer, Rook
+  knows that a repository is only on GitHub if the owner confirmed that before, for the
+  addresses it has now (`Rule::is_confirmed`). Then the pull needs the token of
+  `git_sync_ask_pull`, which works once and only for the branch and commit that were shown.
+  Without that confirmation the pull is refused until Forgejo answers, whatever the token.
+  If Forgejo has the repository after all, the pull is refused too.
+
+### For the next issues
+
+- **#112** adds putting changes aside to `SwitchRefused.svelte`, for a switch and a pull.
+- **#113** can use `git/Question.svelte`, the dialog of every question here; make a new one
+  for each question.
+- `git/focus.ts` has what the views share for buttons that change when pressed.
+
+**Not tested:** a real server; the page in a real window or with a screen reader; copying
+to the clipboard in WebKitGTK; closing the real window or a real logout during a push; a
+switch or pull that is still replacing files after 15 seconds at the close.
 
 ## Reading pull requests and checks (G10)
 
@@ -1734,10 +1868,10 @@ identifier is marked and the page says to press Ctrl+C.
 
 **For the next issues**
 
-- **#108:** after a fetch, push or switch, call `git_changes_refresh`, so that the marks
-  are right at once and not only when the watch notices. Its control must not make a
-  second `Watched` beside a view: the backend has only one watch, and a second
-  `git_changes_open` replaces the first one together with its look and its open file.
+- What stands beside a view, like the sync control (G14), must not make a second `Watched`:
+  the backend has only one watch, and a second `git_changes_open` replaces the first one
+  together with its look and its open file. A new action on the repository has to make the
+  watch tell the page, as `Exchange::refresh_view` does, or the marks can stay old.
 - **#111:** Undo and Amend belong to the Changes view. The history has no actions.
 - **#117:** the rows out of sight are not laid out (`content-visibility`). Keep that, or
   a history of thousands of loaded commits scrolls badly.

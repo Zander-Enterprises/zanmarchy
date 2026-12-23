@@ -1,6 +1,7 @@
 <!--
   The Git page: the two switchers, what the chosen repository may do on the chosen
-  host, and the places for changes, history and pull requests (places.ts).
+  host, its branch and next step (../sync), and the places for changes, history and
+  pull requests (places.ts).
 -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
@@ -9,6 +10,7 @@
   import EmptyState from "../../components/EmptyState.svelte";
   import ErrorPanel from "../../components/ErrorPanel.svelte";
   import Spinner from "../../components/Spinner.svelte";
+  import SyncControl from "../sync/SyncControl.svelte";
   import { Frame } from "./frame.svelte";
   import HostProblem from "./HostProblem.svelte";
   import HostSwitcher from "./HostSwitcher.svelte";
@@ -105,6 +107,9 @@
           </p>
         {/if}
       </section>
+      {#key `${frame.host} ${repository.id}`}
+        <PlaceView View={SyncControl} {frame} id={repository.id} name={repository.name} host={frame.host} />
+      {/key}
       <nav aria-label="Git views">
         {#each places as one (one.id)}
           <button type="button" aria-current={one === place ? "page" : undefined} onclick={() => (placeId = one.id)}

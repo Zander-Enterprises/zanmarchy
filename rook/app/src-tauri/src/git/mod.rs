@@ -4,10 +4,12 @@
 // Parallel branches add lines here: one module per line, new ones at the end.
 pub mod branch;
 pub mod changes;
+pub mod closing;
 pub mod commit;
 pub mod confirm;
 pub mod diff;
 pub mod discard;
+pub mod exchange;
 pub mod forge;
 pub mod forgejo;
 pub mod history;

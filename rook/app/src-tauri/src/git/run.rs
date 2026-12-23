@@ -188,8 +188,9 @@ const SENDS: &[&str] = &[
 const RUN_HOOKS: [&str; 4] = ["commit", "merge", "push", "switch"];
 
 /// The only options a push may have, besides the one `Args::lease` adds.
-const PUSH_OPTIONS: [&str; 3] = [
+const PUSH_OPTIONS: [&str; 4] = [
     "--no-follow-tags",
+    "--progress",
     "--recurse-submodules=no",
     "--set-upstream",
 ];
@@ -405,6 +406,7 @@ impl Args {
             .setting("color.transport=false")
             .opt("--no-follow-tags")
             .opt("--recurse-submodules=no")
+            .opt("--progress")
             .name(remote);
         args.push_remote = Some(remote.into());
         args
@@ -468,6 +470,7 @@ impl Args {
             .opt("--no-write-commit-graph")
             // That file belongs to the owner's own fetches.
             .opt("--no-write-fetch-head")
+            .opt("--progress")
             .name(remote);
         let remote = args.plain_branch(OsStr::new(remote));
         let mut word = OsString::from("+refs/heads/*:refs/remotes/");
@@ -2423,6 +2426,7 @@ mod tests {
             "push",
             "--no-follow-tags",
             "--recurse-submodules=no",
+            "--progress",
             "origin",
             "refs/heads/topic:refs/heads/topic",
         ];
@@ -2451,6 +2455,7 @@ mod tests {
             "--recurse-submodules=no",
             "--refmap=",
             "--no-auto-maintenance",
+            "--progress",
         ] {
             assert!(fetch.iter().any(|w| w == option), "{option}");
         }

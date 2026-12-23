@@ -32,6 +32,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(ask::plugin())
         .plugin(git::screen::plugin())
         .plugin(git::changes::plugin())
+        .plugin(git::exchange::plugin())
         .plugin(git::history::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
@@ -49,6 +50,20 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::screen::git_ask_forgejo,
             git::screen::git_remember,
             git::screen::git_confirm_github_only,
+            git::exchange::git_sync_look,
+            git::exchange::git_sync_fetch,
+            git::exchange::git_sync_pull,
+            git::exchange::git_sync_ask_pull,
+            git::exchange::git_sync_push,
+            git::exchange::git_sync_ask_force,
+            git::exchange::git_sync_force_push,
+            git::exchange::git_sync_stop,
+            git::exchange::git_branches,
+            git::exchange::git_branch_switch,
+            git::exchange::git_branch_create,
+            git::exchange::git_branch_ask_delete,
+            git::exchange::git_branch_delete,
+            git::exchange::git_branch_stop,
             git::changes::git_changes_open,
             git::changes::git_changes_close,
             git::changes::git_changes_refresh,
@@ -58,6 +73,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::changes::git_changes_stage_all,
             git::changes::git_commit,
             git::changes::git_commit_stop,
+            git::closing::git_is_pushing,
+            git::closing::git_close_rook,
             git::history::git_history_look,
             git::history::git_history_page,
             git::history::git_history_commit,
@@ -166,6 +183,20 @@ mod tests {
         for command in [
             "git_remember",
             "git_confirm_github_only",
+            "git_sync_look",
+            "git_sync_fetch",
+            "git_sync_pull",
+            "git_sync_ask_pull",
+            "git_sync_push",
+            "git_sync_ask_force",
+            "git_sync_force_push",
+            "git_sync_stop",
+            "git_branches",
+            "git_branch_switch",
+            "git_branch_create",
+            "git_branch_ask_delete",
+            "git_branch_delete",
+            "git_branch_stop",
             "git_changes_open",
             "git_changes_close",
             "git_changes_refresh",
@@ -184,6 +215,9 @@ mod tests {
         }
         let nothing = call(&window, "git_commit_stop", json!({ "repository": "x" }));
         assert_eq!(nothing, Ok(json!(false)));
+        let is_pushing = call(&window, "git_is_pushing", json!({}));
+        assert_eq!(is_pushing, Ok(json!(false)));
+        assert_eq!(call(&window, "git_close_rook", json!({})), Ok(json!(null)));
     }
 
     // mock_context leaves permissions out, so this builds with Rook's own

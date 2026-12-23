@@ -30,7 +30,7 @@ function build(to, ...more) {
 }
 build(dist);
 
-// No page opens the Git page's GitHub-only question yet, so it gets one here.
+// The Git page's GitHub-only question, on a page of its own.
 const question = join(out, "question");
 mkdirSync(question, { recursive: true });
 const asked = { id: "paper-planet", name: "paper-planet", to_confirm: "https://github.com/o/paper-planet" };
@@ -148,6 +148,21 @@ const git = {
 };
 // The same page with other changes: see `looks`.
 for (const state of ["?git-conflict", "?git-elsewhere", "?git-many"]) git[state] = git["?git"];
+// And with other next steps: see `syncs`.
+const otherSteps = ["?git-behind", "?git-both", "?git-diverged", "?git-empty", "?git-pushing", "?git-unfinished"];
+for (const state of otherSteps) git[state] = git["?git"];
+// Forgejo answered before, but not now. The owner has confirmed that paper-planet is only on GitHub.
+const silent = "Forgejo did not answer: it took too long";
+const unsure = `Rook cannot tell whether Forgejo has a copy of this repository (${silent})`;
+git["?git-unchecked"] = {
+  repositories: [
+    repositories[0],
+    repository("night-orchard", "unknown", no(unsure), no(unsure)),
+    repository("paper-planet", "unknown", no(unsure), no(unsure, { remote: "origin", access: "read_only" })),
+  ],
+  forgejo: { reached: true, problem: { kind: "no_answer", why: silent } },
+  last: { host: "github", repository: "paper-planet" },
+};
 for (const state of Object.keys(git)) views[state] = view;
 // Its Changes view: files in every state, and the two sides of some of them.
 const named = (shown) => ({ shown, id: shown });
@@ -273,7 +288,7 @@ history.commits.splice(
   commitAt(1, { title: `Counts the tide ${"and the one after it ".repeat(8)}`, not_pushed: true }),
   commitAt(2, { marks: there }),
 );
-const histories = { "?git": history, "?git-elsewhere": { ...history, commits: [], more: false, not_pushed: null } };
+const histories = { "?git": history, "?git-empty": { ...history, commits: [], more: false, not_pushed: null } };
 const committedFiles = [
   { path: named("src/orbit.ts"), from: null, kind: "modified", submodule: false },
   { path: named("src/tides.ts"), from: named("src/waves.ts"), kind: "renamed", submodule: false },
@@ -291,13 +306,90 @@ src/tides.ts:12: a line is longer than 100 characters
 2 problems found
 `,
 };
+// The branch menu and the sync control. In "/?git-diverged" the server has refused
+// a push, in "/?git-both" not yet, and in "/?git-pushing" one runs. A pull and a
+// switch are refused, and in "/?git-unchecked" Forgejo can't be asked before a pull.
+for (const state of [...otherSteps, "?git-unchecked"]) looks[state] = looks["?git"];
+const fetched = 1767000000;
+const syncLook = (step, more = {}) => ({
+  ...{ branch: named("main"), commit: "c0ffee", step, merge: null },
+  ...{ asks_first: false, last_fetch: fetched, force: null, running: null },
+  promote: {
+    branch: named("main"),
+    is_fetched: true,
+    between: { only_forgejo: 4, only_github: 0 },
+    forgejo_fetch: fetched,
+    github_fetch: fetched,
+    command: "~/apps/promote/promote moonseed",
+  },
+  ...more,
+});
+const bothSides = { kind: "both_sides", here: 1, there: 2, no_push: null };
+const onTides = { branch: named("tides"), merge: "git merge 'origin/tides'", promote: null };
+const unfinished = syncLook({ kind: "unfinished", operation: "merge" });
+const syncs = {
+  "?git": syncLook({ kind: "push", commits: 2 }),
+  "?git-conflict": unfinished,
+  "?git-empty": syncLook({ kind: "no_commits" }, { commit: null }),
+  "?git-behind": syncLook({ kind: "pull", commits: 3 }),
+  "?git-both": syncLook(bothSides, onTides),
+  "?git-diverged": syncLook(bothSides, { ...onTides, force: { never: null } }),
+  "?git-pushing": syncLook({ kind: "push", commits: 2 }, { running: { host: "forgejo", doing: "push", can_stop: true } }),
+  "?git-unchecked": syncLook({ kind: "pull", commits: 1 }, { promote: null }),
+  "?git-unfinished": unfinished,
+};
+const gitHubSync = syncLook({ kind: "not_allowed", reason: promoted.reason });
+const branch = (name, more = {}) => ({
+  ...{ name: named(name), is_remote: false, is_current: false, is_default: false, commit: "c0ffee" },
+  ...{ title: "Counts the moons", time: fetched, upstream: null, open_in: null, points_to: null },
+  ...more,
+});
+const branches = {
+  branches: [
+    branch("main", {
+      is_current: true,
+      is_default: true,
+      upstream: { name: named("origin/main"), standing: { known: { ahead: 2, behind: 0 } } },
+    }),
+    branch("tides", { upstream: { name: named("origin/tides"), standing: "gone" } }),
+    branch("origin/main", { is_remote: true }),
+    branch("origin/craters", { is_remote: true }),
+  ],
+  more: false,
+};
+const forceQuestion = {
+  description:
+    "Replace the branch tides on \"origin\" with the one here? The server's branch then loses 2 commit(s) that are not here. The server's branch is now at c0ffee. Others who work on it keep what they have, but have to bring it onto the new branch by hand. To keep those commits here, first run this in a terminal: git branch 'a-new-name' c0ffee",
+  token: "1",
+  lost: 2,
+};
+const inTheWay = {
+  kind: "local_changes",
+  message:
+    "The other branch has other content for files that are changed here, so nothing was done. Commit your changes first, but not files that are left from a switch that ended in the middle:\nREADME.md\nsrc/orbit.ts",
+};
+const notPulled = {
+  kind: "local_changes",
+  message:
+    "The new commits change files that are also changed here, so nothing was done. The pull can wait, and your changes stay as they are. If you commit them first, both sides have new commits, which then have to be merged. Don't commit files that are left from a pull that ended in the middle:\nREADME.md\nsrc/orbit.ts",
+};
+const pullQuestion = {
+  description:
+    "Forgejo gave no answer. Rook therefore can't check whether this repository is there too. If it is, pull it from Forgejo once that answers again: GitHub may have older commits. A pull sends nothing to any server. It only adds GitHub's new commits on main to your branch and files.",
+  token: "1",
+  lost: 0,
+};
 const bridge = `const views = ${JSON.stringify(views)};
 const git = ${JSON.stringify(git)};
+const sync = ${JSON.stringify(syncs)}[location.search] ?? ${JSON.stringify(syncs["?git"])};
 const changedFiles = ${JSON.stringify(changedFiles)};
 const looks = ${JSON.stringify(looks)}[location.search] ?? [];
 const histories = ${JSON.stringify(histories)};
 window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
-window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command, args) => {
+const callbacks = [];
+window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(callback) - 1, invoke: async (command, args) => {
+  if (command === "plugin:event|listen" && args.event === "rook://git-closing") window.askToClose = callbacks[args.handler];
+  if (command === "git_is_pushing") return true;
   if (command === "plugin:event|unlisten") return null;
   if (command === "git_changes_open") return 1;
   if (command === "git_changes_look" && looks.length > 0) return looks.length > 1 ? looks.shift() : looks[0];
@@ -308,6 +400,14 @@ window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (comman
     const change = { path: { shown: args.file, id: args.file }, from: null, staged: null, unstaged: null, conflict: null, submodule: false };
     return { number: 1, change, ...changedFiles[args.file] };
   }
+  const isUnchecked = location.search === "?git-unchecked";
+  if (command === "git_sync_look") return args.host === "github" && !isUnchecked ? ${JSON.stringify(gitHubSync)} : sync;
+  if (command === "git_branches") return ${JSON.stringify(branches)};
+  if (command === "git_sync_ask_force") return ${JSON.stringify(forceQuestion)};
+  if (command === "git_sync_ask_pull") return ${JSON.stringify(pullQuestion)};
+  if (command === "git_sync_pull") throw isUnchecked ? { kind: "ask_again", message: "" } : ${JSON.stringify(notPulled)};
+  if (command === "git_branch_switch") throw ${JSON.stringify(inTheWay)};
+  if (command === "git_branch_create") return { not_switched: ${JSON.stringify(inTheWay)} };
   if (command === "git_history_look" && histories[location.search]) return histories[location.search];
   if (command === "git_history_commit") {
     const { not_pushed, ...entry } = histories[location.search].commits.find((commit) => commit.id === args.commit);
@@ -415,10 +515,11 @@ await call("Runtime.enable");
  * order), then the first element of each CSS selector in `press`, searches the
  * changed files for `search`, commits with the title `commit`, and chooses `choose` in the first select, if they are given,
  * presses Tab `tabs` times, types `typed` in the text box with an Enter after it,
- * if there is any, scrolls the content to `top`, if it is given, and saves a picture.
+ * if there is any, scrolls the content to `top`, if it is given, closes the window
+ * during a push, if `closes` is true, and saves a picture.
  */
 async function shot(name, path, width, height, options = {}) {
-  const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top } = options;
+  const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false } = options;
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   // Through about:blank, so a change of #frame alone still loads the page.
@@ -471,6 +572,10 @@ async function shot(name, path, width, height, options = {}) {
     await evaluate(`document.querySelector("main > section").scrollTop = ${top}`);
     await pause(200);
   }
+  if (closes) {
+    await evaluate("window.askToClose({ payload: null })");
+    await pause(200);
+  }
   const { data } = await call("Page.captureScreenshot", { format: "png" });
   writeFileSync(join(out, `${name}.png`), Buffer.from(data, "base64"));
   const facts = await evaluate(`({
@@ -507,6 +612,18 @@ try {
   await shot("app-600-git-list", "/?git", 600, 700, { click: ["Git", "Repository: moonseed"] });
   await shot("app-1000-git-unreached", "/?git-unreached", 1000, 700, { click: "Git" });
   await shot("app-1000-git-origin", "/?git-origin", 1000, 700, { click: "Git" });
+  await shot("app-1000-git-behind", "/?git-behind", 1000, 900, { click: "Git" });
+  await shot("app-1000-git-pushing", "/?git-pushing", 1000, 900, { click: "Git" });
+  await shot("app-1000-git-diverged", "/?git-diverged", 1000, 900, { click: "Git" });
+  await shot("app-1000-git-force", "/?git-diverged", 1000, 900, { click: ["Git", "Replace the branch on Forgejo…"] });
+  await shot("app-1000-git-both", "/?git-both", 1000, 900, { click: "Git" });
+  await shot("app-1000-git-unfinished", "/?git-unfinished", 1000, 900, { click: "Git" });
+  await shot("app-1000-git-pull-refused", "/?git-behind", 1000, 900, { click: ["Git", "Pull 3 commits from Forgejo"] });
+  await shot("app-1000-git-pull-unchecked", "/?git-unchecked", 1000, 900, { click: ["Git", "Pull 1 commit from GitHub"] });
+  await shot("app-1000-git-closing", "/?git-pushing", 1000, 900, { click: "Git", closes: true });
+  await shot("app-1000-git-branches", "/?git", 1000, 900, { click: ["Git", "Branch: main"], top: 200 });
+  await shot("app-600-git-branches", "/?git", 600, 900, { click: ["Git", "Branch: main"], top: 200 });
+  await shot("app-1000-git-switch-refused", "/?git", 1000, 900, { click: ["Git", "Branch: main", "tides"], top: 100 });
   // The third file is partly staged, the second is binary.
   const fileAt = (place) => `[aria-label="Changed files"] li:nth-child(${place}) button`;
   const partly = [fileAt(3), "[data-line]"];
@@ -537,7 +654,7 @@ try {
   await shot("app-1000-git-history-merge", "/?git", 1000, 900, { ...inHistory, press: [merge] });
   await shot("app-600-git-history-merge", "/?git", 600, 700, { ...inHistory, press: [merge] });
   await shot("app-1000-git-history-diff", "/?git", 1000, 900, { ...inHistory, press: diff });
-  await shot("app-1000-git-history-none", "/?git-elsewhere", 1000, 900, inHistory);
+  await shot("app-1000-git-history-none", "/?git-empty", 1000, 900, inHistory);
   await shot("app-1000-git-history-failed", "/?git", 1000, 900, {
     click: ["Git", "History", "Show older commits"],
     top: 600,

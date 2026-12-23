@@ -23,6 +23,8 @@ pub enum Dangerous {
     DeleteBranch,
     DeleteStash,
     MergeIntoDefault,
+    /// From GitHub, while Forgejo gives no answer.
+    PullUnchecked,
 }
 
 /// One action on one thing: a branch, a stash, a file.
@@ -148,7 +150,8 @@ impl Confirmations {
     /// Uses up the token, whatever the outcome, and checks that it was given
     /// for this repository, action and current state. Only the runner, `discard`,
     /// `stash` and `merge` call it, holding the repository's lock until the
-    /// action has run.
+    /// action has run, and `sync` before a pull, which compares the branch and
+    /// commit again once it holds that lock.
     pub(super) fn check(
         &self,
         token: Option<&str>,

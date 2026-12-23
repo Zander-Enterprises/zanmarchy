@@ -31,6 +31,10 @@ const LOOK_AT_ONCE: usize = 8;
 /// How long Forgejo may take to list its repositories.
 const ASK_LIMIT: Duration = Duration::from_secs(60);
 
+/// How long a command waits for the list of repositories, to find the one with
+/// its ID.
+const LIST_LIMIT: Duration = Duration::from_secs(10);
+
 /// What a caller waits beyond those limits, which don't stop a read of a
 /// folder that never answers.
 const GRACE: Duration = Duration::from_secs(5);
@@ -45,6 +49,7 @@ pub struct Tools {
     /// However often a page asks, and however many pages.
     looks: SharedRun<Result<ScreenView, Problem>>,
     asks: SharedRun<Result<(), Problem>>,
+    lists: SharedRun<Result<Vec<PathBuf>, Problem>>,
 }
 
 /// In Tauri's state. Nothing is opened before the screen asks, and a missing
@@ -63,6 +68,16 @@ pub enum ProblemKind {
     NoRepository,
     /// The push rule said no.
     Refused,
+    /// The owner has to answer the one-time "GitHub only" question first.
+    ConfirmGithubOnly,
+    /// What the owner confirmed no longer holds: ask again with the new facts.
+    AskAgain,
+    /// Files with the owner's changes are in the way of a switch.
+    LocalChanges,
+    /// Files that Git ignores or does not track are.
+    InTheWay,
+    /// The owner stopped it.
+    Stopped,
     Other,
 }
 
@@ -89,6 +104,8 @@ impl From<GitError> for Problem {
     fn from(error: GitError) -> Problem {
         let kind = match error {
             GitError::Missing | GitError::TooOld(_) => ProblemKind::NoGit,
+            GitError::Cancelled => ProblemKind::Stopped,
+            GitError::Refused(_) => ProblemKind::AskAgain,
             _ => ProblemKind::Other,
         };
         Problem::new(kind, error.to_string())
@@ -196,6 +213,7 @@ impl Tools {
             home,
             looks: SharedRun::new(LOOK_LIMIT + GRACE),
             asks: SharedRun::new(ASK_LIMIT + GRACE),
+            lists: SharedRun::new(LIST_LIMIT),
         }
     }
 
@@ -210,17 +228,19 @@ impl Tools {
         Ok(Tools::new(Arc::new(Git::find()?), rule, home))
     }
 
-    fn list(&self) -> Result<Vec<PathBuf>, Problem> {
-        repos::list(&self.home).map_err(|e| {
-            Problem::other(format!(
-                "Rook can't read the folder ~/Documents/Projects: {e}"
-            ))
-        })
-    }
-
-    /// The repository with this ID, if the screen may still work in it.
+    /// The repository with this ID, if the screen may still work in it. Gives
+    /// up on a projects folder that never answers.
     pub fn repository(&self, id: &str) -> Result<PathBuf, Problem> {
-        let found = self.list()?.into_iter().find(|repo| id_of(repo) == id);
+        let home = self.home.clone();
+        let listed = self.lists.run(move || list(&home)).map_err(|no| {
+            Problem::other(match no {
+                NoResult::StillRunning => {
+                    "The folder ~/Documents/Projects is not answering, so nothing was done. Try again in a while."
+                }
+                NoResult::Panicked => MISTAKE,
+            })
+        })?;
+        let found = listed?.into_iter().find(|repo| id_of(repo) == id);
         found.ok_or_else(|| {
             let message = "This repository is not in ~/Documents/Projects any more";
             Problem::new(ProblemKind::NoRepository, message)
@@ -242,7 +262,7 @@ impl Tools {
     }
 
     fn look_now(&self) -> Result<ScreenView, Problem> {
-        let paths = self.list()?;
+        let paths = list(&self.home)?;
         let within = &Deadline::new(LOOK_LIMIT, None);
         let mut repositories = Vec::with_capacity(paths.len());
         for some in paths.chunks(LOOK_AT_ONCE) {
@@ -298,8 +318,8 @@ impl Tools {
 
     /// `asked` is the `to_confirm` the owner was shown. Rook can't tell the
     /// owner's yes from a call by the page's own code: the stored yes is no
-    /// proof of the owner. So #108 and #113 must not take it for one, and the
-    /// rule asks Forgejo again at every push.
+    /// proof of the owner. So `exchange.rs` and #113 must not take it for one,
+    /// and the rule asks Forgejo again at every push.
     fn confirm_github_only(&self, repository: &str, asked: &str) -> Result<(), Problem> {
         let repo = self.repository(repository)?;
         let within = Deadline::new(ASK_LIMIT, None);
@@ -310,13 +330,21 @@ impl Tools {
     }
 }
 
+fn list(home: &Path) -> Result<Vec<PathBuf>, Problem> {
+    repos::list(home).map_err(|e| {
+        Problem::other(format!(
+            "Rook can't read the folder ~/Documents/Projects: {e}"
+        ))
+    })
+}
+
 pub(super) fn id_of(repo: &Path) -> String {
     hex(repo.as_os_str().as_bytes())
 }
 
 /// What the window may show of a text that names a remote: the name can be an
 /// address with a token in it.
-fn shown(text: impl ToString) -> String {
+pub(super) fn shown(text: impl ToString) -> String {
     redact(&text.to_string())
 }
 
@@ -638,6 +666,29 @@ esac"#
         assert_eq!(tools.looks.run(hangs), Err(NoResult::StillRunning));
         let problem = Arc::new(tools).look().unwrap_err();
         assert!(problem.message.contains("still looking"), "{problem:?}");
+        go.send(()).unwrap();
+    }
+
+    /// Otherwise a saved choice or the "GitHub only" question waits forever.
+    #[test]
+    fn a_projects_folder_that_never_answers_holds_up_no_command() {
+        let room = Room::new("screen-list-hangs");
+        let id = room.repository("mine", "");
+        let mut tools = tools(&room.s.root, &room.s.git);
+        tools.lists = SharedRun::new(Duration::from_millis(100));
+        let (go, wait) = mpsc::channel::<()>();
+        let hangs = move || {
+            let _ = wait.recv();
+            Err(Problem::other("too late"))
+        };
+        assert_eq!(tools.lists.run(hangs), Err(NoResult::StillRunning));
+        let refused = [
+            tools.remember(Side::Forgejo, Some(&id)),
+            tools.confirm_github_only(&id, ""),
+        ];
+        for problem in refused.map(Result::unwrap_err) {
+            assert!(problem.message.contains("not answering"), "{problem:?}");
+        }
         go.send(()).unwrap();
     }
 
