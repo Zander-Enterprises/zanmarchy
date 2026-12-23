@@ -78,6 +78,148 @@ fn only_the_childs_own_socket_counts_as_its_server() {
     assert!(!children.listens(Name::OpenCode, program.addr));
 }
 
+/// In a sandbox the server is below `bwrap`, not `bwrap` itself.
+#[test]
+fn a_socket_of_a_process_below_the_child_counts_too() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let server = fake_program(addr, None, false);
+    let mut args = vec![
+        "-c".into(),
+        "\"$@\" & wait".into(),
+        "sh".into(),
+        server.command.clone(),
+    ];
+    args.extend(server.args.clone());
+    let program = Program {
+        command: "/bin/sh".into(),
+        args,
+        ..server
+    };
+    let children = Children::default();
+    assert_eq!(children.start(Name::OpenCode, &program), Ok(Started::Now));
+    assert!(children.listens(Name::OpenCode, addr));
+    assert!(children.stop(Name::OpenCode));
+    assert!(!answers(addr));
+}
+
+/// What a sandbox runs is in no group Rook can signal, and ends on its own
+/// just after `bwrap`.
+#[test]
+fn a_stop_waits_for_what_the_child_left_outside_its_group() {
+    crate::test_wall::require();
+    let pid_file = temp_file("outside");
+    let server = fake_program(free_port(), None, false);
+    let mut args: Vec<OsString> = vec![
+        "-c".into(),
+        "setsid sleep 3 & echo $! > \"$1\"; shift; exec \"$@\"".into(),
+        "sh".into(),
+        pid_file.clone().into(),
+        server.command.clone(),
+    ];
+    args.extend(server.args.clone());
+    let program = Program {
+        command: "/bin/sh".into(),
+        args,
+        ..server
+    };
+    let children = Children::default();
+    assert_eq!(children.start(Name::OpenCode, &program), Ok(Started::Now));
+    let outside = read_pid(&pid_file);
+    assert!(!is_gone(outside), "it ended too soon to prove anything");
+    assert!(children.stop(Name::OpenCode));
+    // It closes stderr a moment before it counts as ended. Without the wait it
+    // would sleep on for seconds.
+    let stopped = Instant::now();
+    while !is_gone(outside) {
+        let waited = stopped.elapsed() < Duration::from_millis(500);
+        assert!(waited, "the stop didn't wait for it");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = std::fs::remove_file(pid_file);
+}
+
+/// The other half of what keeps a stopped OpenCode's folder while it may run.
+#[test]
+fn a_stop_in_another_thread_is_not_called_done() {
+    crate::test_wall::require();
+    let children = Children::with_grace(Duration::from_secs(1));
+    let stubborn = fake_program(free_port(), None, true);
+    assert_eq!(children.start(Name::ComfyUi, &stubborn), Ok(Started::Now));
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| children.stop(Name::ComfyUi));
+        let began = Instant::now();
+        while children.pid(Name::ComfyUi).is_some() {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!children.stop_all(), "it still runs");
+        assert!(other.join().unwrap());
+    });
+}
+
+/// The status and the line are the probe's own, as `sandbox/probe.sh` has them.
+/// Both are needed: the engine may end with that status too.
+#[test]
+fn only_the_probes_status_and_line_say_that_a_sandbox_did_not_hold() {
+    crate::test_wall::require();
+    let children = Children::default();
+    let ends = |script: &str| Program {
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        dir: None,
+        env: Vec::new(),
+        clear_env: false,
+        addr: free_port(),
+        ready_within: Duration::from_secs(10),
+    };
+    let line = "rook-sandbox: refused: /x is there";
+    let probe = ends(&format!("echo before >&2; echo '{line}' >&2; exit 97"));
+    let refused = children.start(Name::OpenCode, &probe);
+    assert_eq!(refused, Err(RuntimeError::Unheld(line.to_string())));
+
+    for other in [
+        format!("echo '{line}' >&2; exit 3"),
+        "echo 'refused: /x is there' >&2; exit 97".to_string(),
+    ] {
+        let error = children.start(Name::OpenCode, &ends(&other)).unwrap_err();
+        assert!(
+            matches!(&error, RuntimeError::Start(m) if m.contains("ended before")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_cant_be_started_is_named_and_so_is_a_missing_bubblewrap() {
+    crate::test_wall::require();
+    let children = Children::default();
+    let missing = Program {
+        command: "/nowhere/rook-made-up".into(),
+        args: Vec::new(),
+        dir: None,
+        env: Vec::new(),
+        clear_env: false,
+        addr: free_port(),
+        ready_within: Duration::from_secs(10),
+    };
+    let error = children.start(Name::ComfyUi, &missing).unwrap_err();
+    assert!(
+        matches!(&error, RuntimeError::Start(m) if m.contains("/nowhere/rook-made-up")
+            && !m.contains("bubblewrap")),
+        "{error:?}"
+    );
+
+    let not_found = io::Error::from(io::ErrorKind::NotFound);
+    let error = not_spawned(OsStr::new(BWRAP), &not_found).to_string();
+    assert!(error.contains(BWRAP), "{error}");
+    assert!(error.contains("Install the bubblewrap package"), "{error}");
+    // Another fault of `bwrap` is not a missing package.
+    let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+    let error = not_spawned(OsStr::new(BWRAP), &denied).to_string();
+    assert!(!error.contains("Install"), "{error}");
+}
+
 #[test]
 fn dropping_the_children_stops_them() {
     crate::test_wall::require();
@@ -225,9 +367,9 @@ fn a_late_caller_leaves_a_replacement_alone() {
     };
     let asked = Instant::now();
     for error in [
-        children.failed(Name::ComfyUi, first, &program, true),
+        children.failed(Name::ComfyUi, first, program.addr, true),
         children
-            .wait_ready(Name::ComfyUi, first, &silent)
+            .wait_ready(Name::ComfyUi, first, silent.addr, silent.ready_within)
             .unwrap_err(),
     ] {
         assert!(

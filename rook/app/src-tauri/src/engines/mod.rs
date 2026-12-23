@@ -30,7 +30,8 @@ pub const KEPT_ENV: [&str; 9] = [
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TMPDIR",
 ];
 
-/// How an adapter must start its engine. Only `Conversation::start` makes one.
+/// How an adapter must start its engine. `Conversation::start` makes the one it
+/// gets.
 #[derive(Debug)]
 pub struct Start {
     folder: PathBuf,
@@ -39,6 +40,24 @@ pub struct Start {
 }
 
 impl Start {
+    /// The start in `folder`, the real path of a session's folder. `var` reads
+    /// one variable of Rook's environment, of which only `KEPT_ENV` goes on.
+    pub(crate) fn new(
+        folder: PathBuf,
+        policy: Arc<Policy>,
+        var: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Start {
+        let env = KEPT_ENV
+            .iter()
+            .filter_map(|name| Some((name.into(), var(name)?)))
+            .collect();
+        Start {
+            folder,
+            env,
+            policy,
+        }
+    }
+
     /// The session's folder, which the engine must work in.
     pub fn folder(&self) -> &Path {
         &self.folder
@@ -53,8 +72,14 @@ impl Start {
     /// Prepares the engine's start inside the operating system's sandbox, for
     /// this session's folder and with this environment. On an error the
     /// adapter must not start its engine: there is no way around the sandbox.
-    pub fn sandbox(&self, need: &Need) -> Result<SandboxedStart, EngineError> {
-        sandbox::prepare(&self.policy, &self.folder, &self.env, need).map_err(EngineError::Refused)
+    /// It gives up once `ended` says so.
+    pub fn sandbox(
+        &self,
+        need: &Need,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<SandboxedStart, EngineError> {
+        sandbox::prepare_unless(&self.policy, &self.folder, &self.env, need, ended)
+            .map_err(EngineError::Refused)
     }
 }
 
@@ -162,6 +187,10 @@ pub trait Engine {
         start: &Start,
         ended: &dyn Fn() -> bool,
     ) -> Result<Box<dyn EngineSession>, EngineError>;
+
+    /// The next start is for the message numbered `request`, which a session
+    /// tried to send, and not for a new one.
+    fn keep_request(&mut self, _request: u64) {}
 }
 
 /// One session of a running engine. Dropping it ends the session, with "no"
@@ -191,6 +220,12 @@ pub trait EngineSession: Send {
         ended: &dyn Fn() -> bool,
     ) -> Result<Stopper, EngineError>;
 
+    /// The number of the message last given to `send`, if the engine has one
+    /// server for several chats and numbers messages to say which is later.
+    fn latest_request(&self) -> Option<u64> {
+        None
+    }
+
     /// Waits for the next event. If the engine asks for several tool calls at
     /// once, the adapter queues them and gives one at a time.
     fn next_event(&mut self) -> Result<Event, EngineError>;
@@ -198,6 +233,12 @@ pub trait EngineSession: Send {
     /// The owner is asked now, which may take long. So an adapter lets go of
     /// what others wait for, such as the GPU's turn, until `answer`.
     fn asks_the_owner(&mut self) {}
+
+    /// Whether the engine can still take the owner's answer. Asked now and then
+    /// while a card is open, so it waits for nothing.
+    fn still_there(&mut self) -> Result<(), EngineError> {
+        Ok(())
+    }
 
     fn answer(&mut self, id: &RequestId, answer: Answer) -> Result<(), EngineError>;
 }
@@ -272,14 +313,7 @@ impl Conversation {
         let folder = policy
             .session_folder(folder.path())
             .map_err(EngineError::Refused)?;
-        let start = Start {
-            folder: folder.clone(),
-            env: KEPT_ENV
-                .iter()
-                .filter_map(|name| Some((name.into(), var(name)?)))
-                .collect(),
-            policy: Arc::clone(&policy),
-        };
+        let start = Start::new(folder.clone(), Arc::clone(&policy), &var);
         let mut running = engine.start(&start, ended)?;
         let works_in = running.folder(ended)?;
         if works_in != folder {
@@ -314,6 +348,11 @@ impl Conversation {
         self.engine.send(model, prompt, ended)
     }
 
+    /// See `EngineSession::latest_request`.
+    pub fn latest_request(&self) -> Option<u64> {
+        self.engine.latest_request()
+    }
+
     /// The model that writes the answer, if the engine has said it yet.
     pub fn model(&self) -> Option<&str> {
         self.model.as_deref()
@@ -322,6 +361,11 @@ impl Conversation {
     /// The open card, if there is one.
     pub fn card(&self) -> Option<&Approval> {
         self.waiting.as_ref().map(|(_, approval)| &**approval)
+    }
+
+    /// Whether the engine of an open card can still take the answer.
+    pub fn still_there(&mut self) -> Result<(), EngineError> {
+        self.engine.still_there()
     }
 
     /// Waits for the engine's next step, and refuses a tool call that the

@@ -185,6 +185,6 @@ fn the_next_launch_deletes_what_a_crash_left() {
     let folder = LaunchFolder::new(&bench.data, &json!({})).unwrap();
     let root = folder.root.clone();
     folder.release();
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     assert!(!root.exists());
 }

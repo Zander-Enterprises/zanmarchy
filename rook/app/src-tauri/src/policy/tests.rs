@@ -488,6 +488,23 @@ fn a_private_place_that_is_a_link_is_closed_under_both_names() {
     }
 }
 
+/// A place linked to the null device keeps no file. It is still closed by name,
+/// and a place linked to any other device still stops every call.
+#[test]
+fn a_private_place_linked_to_the_null_device_stops_no_call() {
+    let s = Scratch::new("null-place");
+    let project = s.project();
+    s.file(&project.join("notes.txt"), "");
+    let netrc = s.home().join(".netrc");
+    s.link(Path::new("/dev/null"), &netrc);
+    let policy = s.policy();
+    assert!(!refused(&policy, &project, "read", "notes.txt"));
+    assert!(closed(&policy, &project, &netrc));
+
+    s.link(Path::new("/dev/zero"), &s.home().join(".git-credentials"));
+    assert!(refused(&policy, &project, "read", "notes.txt"));
+}
+
 #[test]
 fn a_hard_link_to_a_secret_is_closed() {
     let (s, token) = with_token("hard");
@@ -710,6 +727,40 @@ fn a_search_folds_only_the_names_of_the_files_it_meets() {
     }
     let names = paths::folded_names(&project.join("0")).len();
     assert_eq!(folds() - empty, 10 * names);
+}
+
+#[test]
+fn a_home_chat_is_told_to_start_a_project_chat_instead_of_a_smaller_folder() {
+    let s = Scratch::new("way-out");
+    s.file(&s.project().join("a"), "x");
+    let policy = s.policy();
+    let way_out = |folder: &Path| policy.view(folder, false).unwrap().way_out();
+    assert_eq!(way_out(&s.home()), paths::PROJECT_CHAT);
+    assert_eq!(way_out(&s.project()), paths::SMALLER_FOLDER);
+
+    // A password file makes the list anew, which keeps the advice.
+    let mut view = policy.view(&s.home(), false).unwrap();
+    let password = s.project().join("kept");
+    let named = [(password, s.project().join("config"))].into();
+    assert_eq!(view.close(named, |_| false).unwrap().len(), 1);
+    assert_eq!(view.way_out(), paths::PROJECT_CHAT);
+
+    // What a limit that is passed says, in the look before a session starts
+    // and in one that judges a call.
+    let budgets = [
+        (
+            Budget::of(0, 0).advising(paths::PROJECT_CHAT),
+            "Start a project chat instead",
+        ),
+        (Budget::of(0, 0), "Choose a smaller folder"),
+    ];
+    for (budget, way_out) in budgets {
+        for entries in [&budget.searched, &budget.private] {
+            let why = paths::walk(&s.project(), entries, &mut |_, _| Ok(None));
+            let why = why.unwrap_err().to_string();
+            assert!(why.ends_with(way_out), "{why}");
+        }
+    }
 }
 
 #[test]

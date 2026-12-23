@@ -45,6 +45,9 @@ pub struct Adapter {
     runtime: Arc<Runtime>,
     model: String,
     context: u32,
+    /// The number the owner's message already has, if a session tried to send
+    /// it before this start.
+    request: Option<u64>,
     /// `SETTLE`, except in tests.
     settle: Duration,
 }
@@ -55,6 +58,7 @@ impl Adapter {
             runtime,
             model: model.to_string(),
             context,
+            request: None,
             settle: SETTLE,
         }
     }
@@ -88,9 +92,11 @@ impl Engine for Adapter {
             .to_str()
             .ok_or_else(|| odd("it can't be given a folder whose name isn't UTF-8"))?;
         refuse_mercurial(folder).map_err(failed)?;
+        let request = self.request.take();
+        let request = request.unwrap_or_else(|| self.runtime.next_request());
         let opencode = self
             .runtime
-            .opencode_unless(&self.model, self.context, ended)
+            .opencode_for(request, &self.model, self.context, start, ended)
             .map_err(failed)?;
         if ended() {
             return Err(EngineError::Stopped);
@@ -114,11 +120,17 @@ impl Engine for Adapter {
             by: None,
             said: String::new(),
             differs: false,
+            prompted: false,
+            latest_request: None,
             next_look: Instant::now(),
             events: VecDeque::new(),
             open: None,
             answered: HashSet::new(),
         }))
+    }
+
+    fn keep_request(&mut self, request: u64) {
+        self.request = Some(request);
     }
 }
 
@@ -154,6 +166,10 @@ struct Session {
     said: String,
     /// At the last look the text didn't go on from `said`.
     differs: bool,
+    /// A prompt was sent before, so the next one is a new request of its own.
+    prompted: bool,
+    /// The number of that request.
+    latest_request: Option<u64>,
     /// When it may look again, also after a look that found something.
     next_look: Instant,
     events: VecDeque<Event>,
@@ -190,6 +206,10 @@ impl EngineSession for Session {
         if model != self.model {
             return Err(odd(&format!("it was started for {}", self.model)));
         }
+        // The first prompt belongs to the request that started the session.
+        if std::mem::replace(&mut self.prompted, true) {
+            self.latest_request = Some(self.runtime.opencode_asked_again(&self.launch));
+        }
         // OpenCode may look at the folder afresh for each request.
         refuse_mercurial(&self.folder).map_err(failed)?;
         let runtime = Arc::clone(&self.runtime);
@@ -214,6 +234,10 @@ impl EngineSession for Session {
         }
         self.turn = Some(opencode.into_turn());
         Ok(self.stopper())
+    }
+
+    fn latest_request(&self) -> Option<u64> {
+        self.latest_request
     }
 
     fn next_event(&mut self) -> Result<Event, EngineError> {
@@ -245,6 +269,11 @@ impl EngineSession for Session {
 
     fn asks_the_owner(&mut self) {
         self.turn = None;
+    }
+
+    /// Another chat may have taken the server while the turn was free.
+    fn still_there(&mut self) -> Result<(), EngineError> {
+        self.runtime.opencode_runs(&self.launch).map_err(failed)
     }
 
     fn answer(&mut self, id: &RequestId, answer: Answer) -> Result<(), EngineError> {
@@ -716,6 +745,7 @@ fn odd(why: &str) -> EngineError {
 fn failed(error: RuntimeError) -> EngineError {
     match error {
         RuntimeError::TurnNotWanted => EngineError::Stopped,
+        RuntimeError::Refused(why) => EngineError::Refused(Refusal::new(why)),
         error => EngineError::Failed(error.to_string()),
     }
 }

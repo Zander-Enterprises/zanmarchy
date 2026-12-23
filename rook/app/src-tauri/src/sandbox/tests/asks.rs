@@ -32,9 +32,9 @@ impl Engine for InSandbox {
     fn start(
         &mut self,
         start: &Start,
-        _: &dyn Fn() -> bool,
+        unwanted: &dyn Fn() -> bool,
     ) -> Result<Box<dyn EngineSession>, EngineError> {
-        let ready = start.sandbox(&self.need)?;
+        let ready = start.sandbox(&self.need, unwanted)?;
         self.started = true;
         let failed = |e: io::Error| EngineError::Failed(e.to_string());
         let ended = run_with_limit(ready.command().map_err(failed)?, LIMIT).map_err(failed)?;

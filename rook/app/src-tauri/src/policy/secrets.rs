@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::Refusal;
 use super::paths::{self, Budget, Found, Id, Lost};
+use super::view::still_wanted;
 
 /// Below the home folder.
 const IN_HOME: [&str; 26] = [
@@ -395,6 +396,8 @@ impl Secrets {
                 // Nothing is there yet, but an engine could make what the link
                 // names. The place's own name stays refused in any case.
                 Err(Lost::Dangling) => names.extend(paths::follow(&named).unwrap_or_default()),
+                // A place linked to the null device keeps no file.
+                Err(Lost::Unclear(_)) if paths::is_null_device(&named) => {}
                 Err(lost) => return Err(lost.refusal(&named)),
             }
             names.push(named);
@@ -452,8 +455,9 @@ impl Secrets {
         if !meta.is_file() || meta.nlink() < 2 {
             return Ok(false);
         }
-        let linked = self.linked.get_or_init(|| self.find_linked()).as_ref();
-        linked.map(|ids| ids.contains(&id)).map_err(Refusal::clone)
+        let linked = self.linked.get_or_init(|| self.find_linked(&|| false));
+        let linked = linked.as_ref().map_err(Refusal::clone)?;
+        Ok(linked.contains(&id))
     }
 
     fn refuse_name(&self, path: &Path) -> Result<(), Refusal> {
@@ -474,7 +478,7 @@ impl Secrets {
 
     /// Refuses a file with several names when one of them is a secret's.
     fn refuse_linked(&self, path: &Path, id: Id) -> Result<(), Refusal> {
-        let linked = self.linked.get_or_init(|| self.find_linked());
+        let linked = self.linked.get_or_init(|| self.find_linked(&|| false));
         match linked {
             Ok(linked) if linked.contains(&id) => Err(denied(path)),
             Ok(_) => Ok(()),
@@ -482,10 +486,24 @@ impl Secrets {
         }
     }
 
-    fn find_linked(&self) -> Result<HashSet<Id>, Refusal> {
+    /// What to do about a limit that is passed.
+    pub fn way_out(&self) -> &'static str {
+        self.budget.searched.way_out()
+    }
+
+    /// Finds the other names of secret files ahead of `holds`, if `meta` needs
+    /// them, so that a look nothing waits for stops there too.
+    pub fn seek_linked(&self, meta: &Metadata, ended: &dyn Fn() -> bool) {
+        if meta.is_file() && meta.nlink() > 1 {
+            self.linked.get_or_init(|| self.find_linked(ended));
+        }
+    }
+
+    fn find_linked(&self, ended: &dyn Fn() -> bool) -> Result<HashSet<Id>, Refusal> {
         let mut linked = HashSet::new();
         // The list often names one folder twice, or a folder and one in it.
         let mut entered = HashSet::new();
+        let mut seen = 0;
         for root in &self.names {
             // A secret that is one file is known by its own identity already.
             let folder = fs::metadata(root).ok().filter(Metadata::is_dir);
@@ -493,6 +511,7 @@ impl Secrets {
                 continue;
             }
             paths::walk(root, &self.budget.private, &mut |path, meta| {
+                still_wanted(&mut seen, ended)?;
                 if meta.is_dir() {
                     return Ok(entered.insert(Id::of(meta)).then(|| path.to_path_buf()));
                 }
@@ -515,7 +534,12 @@ fn linked_inside(folder: &Path) -> Result<Vec<PathBuf>, Refusal> {
         Err(e) => return Err(paths::unreadable(folder, &e)),
     };
     let targets = links.iter().filter_map(|link| paths::follow(link).ok());
-    Ok(targets.flatten().collect())
+    // A link to the null device is how a file is thrown away, such as
+    // `known_hosts`. Listed, it would be hidden, and every sandbox has it.
+    let targets = targets
+        .flatten()
+        .filter(|path| !paths::is_null_device(path));
+    Ok(targets.collect())
 }
 
 /// The engines' settings around some paths, with their links followed: a

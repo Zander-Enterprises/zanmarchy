@@ -629,6 +629,18 @@ fn a_crash_keeps_the_part_says_why_and_the_chat_goes_on() {
 }
 
 #[test]
+fn a_refusal_is_shown_as_it_is() {
+    let room = Room::new("refusal");
+    let chats = room.chats();
+    let id = room.session();
+    let why = "there are too many files. Start a project chat";
+    room.stage.refuses(why);
+    let answer = chats.send(id, "go".into()).unwrap();
+    let (state, _, problem) = room.end_of(answer);
+    assert_eq!((state, problem.as_str()), (State::Failed, why));
+}
+
+#[test]
 fn an_engine_that_cant_start_is_named_as_the_cause() {
     let room = Room::new("nostart");
     let chats = room.chats();
@@ -780,6 +792,25 @@ fn a_call_too_large_to_show_ends_the_answer_without_a_card() {
     let asks = |event: &ChatEvent| matches!(event.what, What::Ask { .. });
     assert!(!room.events(|_| true).iter().any(asks));
     room.engine_did(|log| log.ended == 1);
+    assert!(!room.stage.log().answers.contains(&true));
+}
+
+/// Another chat can take the engine while the card waits for the owner.
+#[test]
+fn a_card_ends_with_the_engine_behind_it() {
+    let room = Room::new("cardlost");
+    room.scratch
+        .file(&room.scratch.project().join("note.txt"), "x");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Read("note.txt".into())]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.events(|events| events.iter().any(|e| matches!(e.what, What::Ask { .. })));
+    room.stage.loses_its_sessions();
+    let (state, _, problem) = room.end_of(answer);
+    assert_eq!(state, State::Failed);
+    assert!(problem.contains("this session has ended"), "{problem}");
+    assert_eq!(chats.open(Some(id)).unwrap().card, None);
     assert!(!room.stage.log().answers.contains(&true));
 }
 

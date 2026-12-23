@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::engines::chosen::Chosen;
 use crate::engines::fake::TOOLS;
 use crate::engines::{self, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper};
-use crate::policy::Tool;
+use crate::policy::{Refusal, Tool};
 
 /// The model a session gets that has none pinned.
 pub const ASKED: &str = "asked-model";
@@ -48,7 +48,7 @@ pub enum Does {
 struct Script {
     plays: VecDeque<Vec<Does>>,
     /// The next start fails with this.
-    broken: Option<&'static str>,
+    broken: Option<EngineError>,
     /// Starting waits for `go`.
     slow_start: bool,
     /// Sending waits for `go`, as for the GPU's turn.
@@ -91,7 +91,13 @@ impl Stage {
     }
 
     pub fn breaks(&self, why: &'static str) {
-        self.lock().broken = Some(why);
+        self.lock().broken = Some(EngineError::Failed(why.into()));
+    }
+
+    /// The next start is refused.
+    pub fn refuses(&self, why: &str) {
+        let refusal = Refusal::new(why.into());
+        self.lock().broken = Some(EngineError::Refused(refusal));
     }
 
     pub fn starts_slowly(&self) {
@@ -168,8 +174,8 @@ impl Engine for Actor {
         let folder = start.folder().to_path_buf();
         let (number, slow) = {
             let mut script = self.0.lock();
-            if let Some(why) = script.broken.take() {
-                return Err(EngineError::Failed(why.into()));
+            if let Some(error) = script.broken.take() {
+                return Err(error);
             }
             script.lost = false;
             script.log.starts.push(folder.clone());
@@ -284,6 +290,13 @@ impl EngineSession for Acting {
                 Some(Does::WaitDeaf) => continue,
             });
         }
+    }
+
+    fn still_there(&mut self) -> Result<(), EngineError> {
+        if self.stage.lock().lost {
+            return Err(EngineError::Failed("this session has ended".into()));
+        }
+        Ok(())
     }
 
     fn answer(&mut self, _: &RequestId, answer: engines::Answer) -> Result<(), EngineError> {

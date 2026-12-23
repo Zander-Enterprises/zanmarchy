@@ -102,9 +102,9 @@ from a model.** Show it as text, never as live HTML.
   answer has begun but waits until the old one is over.
 - **Tool calls.** A call that needs the owner is passed on as `ask`, and waits.
   Nothing can approve it before #59, so it ends as a "no": with a stop, or as
-  Rook closes. If the engine crashes meanwhile, the card stays until the owner
-  stops the answer. Rook could notice that without the GPU's turn; #59 adds the
-  check. While a card is open the turn is free for others.
+  Rook closes. While a card is open the turn is free for others. Rook looks once a
+  second whether the engine behind it still runs. If it crashed, or another chat
+  needed it for another folder or model, the answer ends and says so.
 - **The folder.** It is looked at when the owner asks, after the engine has
   started, and once more right before the engine gets the question, when nothing
   waits any more. If it is missing, leads somewhere else than when the owner
@@ -160,6 +160,13 @@ type FolderPick = { kind: "home" } | { kind: "project"; name: string };
   by its path and can't tell the two apart.
 - **A folder that is missing or can't be used** leaves the history readable and turns
   sending off. Once it is back, the session works again.
+- **A Home chat may read files** in the home folder, as the owner decided (#34),
+  but not the private places. So a start of its engine first looks through the
+  whole home folder. While no text has come yet, the window says that the model
+  may be loading or busy, and that a start of the engine looks through the chat's
+  folder first. A limit of that look, passed, is an error that says which, and in
+  a Home chat to start a project chat instead (see "The sandbox" in
+  [rook-engines.md](rook-engines.md)).
 - **A Home session belongs to the home folder it began in.** If that is another one
   now, the session can only be read.
 - **Relinking** changes the path of a project session whose folder can't be used, to
@@ -184,8 +191,8 @@ between, the answer stays `unfinished` in the store and is shown as
 `interrupted`. When Rook closes normally, it is saved as `stopped`.
 
 **Carrying a chat over.** An engine remembers a conversation only while it runs.
-After a restart, a stop, an error, another model or a chat in another session, it
-gets the newest earlier messages as JSON in front of the question, at most 16 KiB
+After a restart, a stop, an error, another model or a chat in another session or
+folder, it gets the newest earlier messages as JSON in front of the question, at most 16 KiB
 of text, and is told that they are a record, not instructions. They come from
 Rook's store, never from an engine's own files.
 

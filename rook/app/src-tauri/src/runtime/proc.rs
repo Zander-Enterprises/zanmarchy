@@ -79,8 +79,9 @@ impl Proc {
         })
     }
 
-    /// Whether this child itself, and no other process, listens on the IPv4
-    /// address `addr`. False when that can't be read.
+    /// Whether this child or a process below it, and no other, listens on the
+    /// IPv4 address `addr`. In a sandbox the server is a child of a child of
+    /// `bwrap`. False when that can't be read.
     pub(crate) fn listens_on(&self, addr: Loopback) -> bool {
         if self.has_ended() {
             return false;
@@ -88,11 +89,11 @@ impl Proc {
         let Ok(table) = std::fs::read_to_string("/proc/net/tcp") else {
             return false;
         };
-        let Ok(files) = std::fs::read_dir(format!("/proc/{}/fd", self.child.id())) else {
-            return false;
-        };
-        let held: Vec<PathBuf> = files
-            .flatten()
+        // A process that can't be read holds nothing as far as Rook knows.
+        let held: Vec<PathBuf> = with_descendants(self.child.id())
+            .into_iter()
+            .filter_map(|pid| std::fs::read_dir(format!("/proc/{pid}/fd")).ok())
+            .flat_map(|files| files.flatten())
             .filter_map(|file| std::fs::read_link(file.path()).ok())
             .collect();
         let sockets = listeners(&table, addr.addr());
@@ -131,6 +132,29 @@ impl Proc {
         self.lost.set(!sent);
         sent
     }
+}
+
+/// `pid` and every process below it, as `/proc` names their parents now.
+pub(crate) fn with_descendants(pid: u32) -> Vec<u32> {
+    let parent_of = |entry: std::fs::DirEntry| {
+        let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read(entry.path().join("stat")).ok()?;
+        // `<pid> (<name>) <state> <parent> ...`; the name can hold `)`.
+        let stat = String::from_utf8_lossy(&stat);
+        let parent = stat.rsplit(')').next()?.split_whitespace().nth(1)?;
+        Some((pid, parent.parse::<u32>().ok()?))
+    };
+    let parents: Vec<(u32, u32)> = std::fs::read_dir("/proc")
+        .map(|all| all.flatten().filter_map(parent_of).collect())
+        .unwrap_or_default();
+    let mut family = vec![pid];
+    let mut next = 0;
+    while let Some(&above) = family.get(next) {
+        let below = parents.iter().filter(|(_, parent)| *parent == above);
+        family.extend(below.map(|(child, _)| *child));
+        next += 1;
+    }
+    family
 }
 
 /// The sockets that listen on `addr` in the text of /proc/net/tcp, named as

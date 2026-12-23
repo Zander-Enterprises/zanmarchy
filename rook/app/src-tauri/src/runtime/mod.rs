@@ -16,7 +16,7 @@ pub(crate) mod testing;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,6 +48,10 @@ pub enum RuntimeError {
     /// A job runs there, so its models can't be unloaded now.
     Busy(String),
     Start(String),
+    /// Rook won't do it. The reason is in full sentences, shown as they are.
+    Refused(String),
+    /// A sandbox's first program found a gap from inside, and names it.
+    Unheld(String),
     /// The server refused the password Rook sent.
     WrongPassword(String),
     /// A request Rook may not send there.
@@ -71,6 +75,8 @@ impl fmt::Display for RuntimeError {
             }
             RuntimeError::Busy(m) => write!(f, "busy: {m}"),
             RuntimeError::Start(m) => write!(f, "could not start: {m}"),
+            RuntimeError::Refused(m) => f.write_str(m),
+            RuntimeError::Unheld(m) => write!(f, "the sandbox did not hold: {m}"),
             RuntimeError::WrongPassword(m) => write!(f, "password refused: {m}"),
             RuntimeError::NotAllowed(m) => write!(f, "not allowed: {m}"),
             RuntimeError::TurnNotWanted => f.write_str("ended while it waited for the GPU"),
@@ -232,6 +238,8 @@ pub struct Runtime {
     config: Config,
     /// The OpenCode server Rook started last.
     opencode: Mutex<Option<opencode::Launched>>,
+    /// How many requests for OpenCode there have been, which orders them.
+    opencode_requests: AtomicU64,
     /// Whether someone has the one `Turn`.
     taken: Arc<AtomicBool>,
     /// How many callers of `turn_unless` found it taken, for tests that need
@@ -248,6 +256,7 @@ impl Runtime {
             children: Children::default(),
             config,
             opencode: Mutex::new(None),
+            opencode_requests: AtomicU64::new(0),
             taken: Arc::default(),
             #[cfg(test)]
             waited: Default::default(),

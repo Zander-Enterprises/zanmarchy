@@ -144,7 +144,7 @@ impl GitSide {
                         )));
                     }
                     // Naming the null device is how some have Git keep no password.
-                    if !is_null_device(&kept) {
+                    if !paths::is_null_device(&kept) {
                         self.credentials.insert(kept, file.clone());
                     }
                 }
@@ -169,12 +169,6 @@ impl GitSide {
         }
         Ok(())
     }
-}
-
-/// By identity, not by name: a link to the null device is it too.
-fn is_null_device(file: &Path) -> bool {
-    paths::identity(file)
-        .is_some_and(|found| paths::identity(Path::new("/dev/null")) == Some(found))
 }
 
 /// The Git directories of a repository whose top folder is `root`, or none:

@@ -64,22 +64,23 @@ struct Looked {
 impl Plan {
     /// Adds each real path, with whether it may be written. All are looked at
     /// before any is added, since a repository in one can name a password file
-    /// in another.
+    /// in another. The looks give up once `ended` says so.
     pub fn add_all(
         &mut self,
         view: &mut View,
         wanted: Vec<(PathBuf, bool)>,
+        ended: &dyn Fn() -> bool,
     ) -> Result<(), Refusal> {
         let mut all = Vec::new();
         for (root, writes) in wanted {
-            let survey = root.is_dir().then(|| view.survey(&root, writes));
+            let survey = root.is_dir().then(|| view.survey(&root, writes, ended));
             all.push(Looked {
                 survey: survey.transpose()?,
                 root,
                 writes,
             });
         }
-        close_passwords(view, &mut all)?;
+        close_passwords(view, &mut all, ended)?;
         for looked in all {
             self.add(view, looked)?;
         }
@@ -207,7 +208,11 @@ impl Plan {
 
 /// Makes the password files that repositories down there name private, and if
 /// one is new, looks again at all that is shown.
-fn close_passwords(view: &mut View, all: &mut [Looked]) -> Result<(), Refusal> {
+fn close_passwords(
+    view: &mut View,
+    all: &mut [Looked],
+    ended: &dyn Fn() -> bool,
+) -> Result<(), Refusal> {
     let surveys = all.iter().filter_map(|looked| looked.survey.as_ref());
     let named = surveys.flat_map(|survey| &survey.passwords);
     let named = named.map(|(file, settings)| (file.clone(), settings.clone()));
@@ -222,7 +227,7 @@ fn close_passwords(view: &mut View, all: &mut [Looked]) -> Result<(), Refusal> {
             password.map_or_else(|| why.clone(), |password| password.refusal(&why))
         })?;
         if let Some(survey) = &mut looked.survey {
-            view.leave_out(&looked.root, survey)?;
+            view.leave_out(&looked.root, survey, ended)?;
         }
     }
     Ok(())

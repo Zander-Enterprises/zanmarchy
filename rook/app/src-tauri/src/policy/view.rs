@@ -10,13 +10,17 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::git_side::{self, GitSide};
-use super::paths::{self, Budget, Lost, Node};
+use super::paths::{self, Budget, Lost, Node, PROJECT_CHAT, SMALLER_FOLDER};
 use super::secrets::{EngineSettings, Places, Secrets, SignIn, settings_link};
 use super::{Policy, Refusal};
 
 /// The most entries Rook looks at for one start of an engine. More than for a
 /// tool call, since this happens once and covers all the engine may see.
 const WALK_LIMIT: usize = 2_000_000;
+
+/// How many entries of a walk go by between two looks at whether it is still
+/// wanted. Asking can look at the disk.
+const ASK_EVERY: usize = 1024;
 
 /// The rules around one session's folder, as they are now.
 pub(crate) struct View {
@@ -146,7 +150,8 @@ impl Policy {
     pub(crate) fn view(&self, folder: &Path, writes: bool) -> Result<View, Refusal> {
         let here = [folder];
         let around = if writes { &here[..] } else { &[] };
-        let (secrets, git) = self.secrets(&here, walk_budget())?;
+        let budget = walk_budget(way_out(folder, self.places.home()));
+        let (secrets, git) = self.secrets(&here, budget)?;
         Ok(View {
             places: self.places.clone(),
             secrets,
@@ -159,6 +164,11 @@ impl Policy {
 impl View {
     pub fn home(&self) -> &Path {
         self.places.home()
+    }
+
+    /// What the owner can do about a limit that is passed.
+    pub fn way_out(&self) -> &'static str {
+        self.secrets.way_out()
     }
 
     /// The deny list by full name, also of places that don't exist.
@@ -204,8 +214,13 @@ impl View {
         })
     }
 
-    /// Looks at everything below the real folder `root`.
-    pub fn survey(&self, root: &Path, writes: bool) -> Result<Survey, Refusal> {
+    /// Looks at everything below the real folder `root`, unless `ended`.
+    pub fn survey(
+        &self,
+        root: &Path,
+        writes: bool,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Survey, Refusal> {
         let mut found = Survey::default();
         let mut repositories = Vec::new();
         let mut settings_links = Vec::new();
@@ -214,8 +229,10 @@ impl View {
         if writes && (inside_git || self.settings.refuse_write(root).is_err()) {
             found.guarded.insert(root.to_path_buf());
         }
+        let mut seen = 0;
         paths::walk(root, &self.secrets.budget.searched, &mut |path, meta| {
-            let (hidden, enter) = self.entry(&mut found, path, meta)?;
+            still_wanted(&mut seen, ended)?;
+            let (hidden, enter) = self.entry(&mut found, path, meta, ended)?;
             if hidden {
                 return Ok(None);
             }
@@ -244,11 +261,9 @@ impl View {
         // Git's settings can name more: hooks folders under any name, and files
         // with passwords. A repository whose settings Rook can't read is left
         // out as a whole.
-        let sides = repositories
-            .iter()
-            .map(|top| (top, GitSide::around(&self.places, &[top.as_path()])));
-        for (top, side) in sides {
-            let side = match side {
+        for top in &repositories {
+            stop_if(ended)?;
+            let side = match GitSide::around(&self.places, &[top.as_path()]) {
                 Ok(side) => side,
                 Err(refusal) if top == root => return Err(refusal),
                 Err(_) => {
@@ -299,15 +314,22 @@ impl View {
             .map(|password| (password.file.clone(), password.settings.clone()));
         self.git.credentials.extend(settings);
         let all = self.git.credentials.keys().cloned().collect();
-        self.secrets = Secrets::now(&self.places, all, walk_budget())?;
+        self.secrets = Secrets::now(&self.places, all, walk_budget(self.way_out()))?;
         Ok(new)
     }
 
     /// Looks below `root` again for what is private by now. What `found`
     /// guards stays guarded.
-    pub fn leave_out(&self, root: &Path, found: &mut Survey) -> Result<(), Refusal> {
+    pub fn leave_out(
+        &self,
+        root: &Path,
+        found: &mut Survey,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<(), Refusal> {
+        let mut seen = 0;
         paths::walk(root, &self.secrets.budget.searched, &mut |path, meta| {
-            Ok(self.entry(found, path, meta)?.1)
+            still_wanted(&mut seen, ended)?;
+            Ok(self.entry(found, path, meta, ended)?.1)
         })?;
         found.tidy();
         Ok(())
@@ -320,7 +342,9 @@ impl View {
         found: &mut Survey,
         path: &Path,
         meta: &Metadata,
+        ended: &dyn Fn() -> bool,
     ) -> Result<(bool, Option<PathBuf>), Refusal> {
+        self.secrets.seek_linked(meta, ended);
         let look = self.look(path, meta)?;
         match look {
             Look::LeftOut => found.left_out.insert(path.to_path_buf()),
@@ -368,9 +392,39 @@ impl View {
     }
 }
 
+/// Counts the entries of one walk, and refuses to go on once `ended` says so.
+pub(super) fn still_wanted(seen: &mut usize, ended: &dyn Fn() -> bool) -> Result<(), Refusal> {
+    let ask = seen.is_multiple_of(ASK_EVERY);
+    *seen += 1;
+    if ask {
+        stop_if(ended)?;
+    }
+    Ok(())
+}
+
+/// Refuses to go on once `ended` says so.
+fn stop_if(ended: &dyn Fn() -> bool) -> Result<(), Refusal> {
+    if ended() {
+        return Err(Refusal::new(
+            "the look through the folder was stopped, since nothing waits for it".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// What one look over everything an engine is shown may walk through.
-fn walk_budget() -> Budget {
-    Budget::of(WALK_LIMIT, WALK_LIMIT)
+fn walk_budget(way_out: &'static str) -> Budget {
+    Budget::of(WALK_LIMIT, WALK_LIMIT).advising(way_out)
+}
+
+/// The way out of a limit for a session in `folder`: its chat is a Home chat if
+/// that is the `home` folder itself.
+fn way_out(folder: &Path, home: &Path) -> &'static str {
+    let id = |path: &Path| fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+    match (id(folder), id(home)) {
+        (Ok(folder), Ok(home)) if folder == home => PROJECT_CHAT,
+        _ => SMALLER_FOLDER,
+    }
 }
 
 /// Whether `path` is one of `places` or lies in one.

@@ -83,14 +83,19 @@ fn too_many_guarded_places_are_named_as_the_reason() {
     for n in 0..1500 {
         s.file(&project.join(format!("{n}/.mcp.json")), "{}");
     }
-    // The home folder is also rebuilt, but holds much less.
-    for folder in [project, s.home()] {
+    // The home folder is also rebuilt, but holds much less. A Home chat has no
+    // smaller folder to start in.
+    let folders = [
+        (project, "Start the session in a smaller folder"),
+        (s.home(), "Start a project chat instead"),
+    ];
+    for (folder, way_out) in folders {
         let start = |need| prepare(&s.policy(), &folder, &environment(&s), &need);
         let why = start(may_write()).unwrap_err().to_string();
         for wanted in [
             "8900 arguments",
             "there are 1500",
-            "in a smaller folder",
+            way_out,
             "let the engine only read",
         ] {
             assert!(why.contains(wanted), "{why}");

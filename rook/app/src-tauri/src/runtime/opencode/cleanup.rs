@@ -18,7 +18,7 @@ use crate::store::file;
 
 /// The sign that Rook made a launch folder. It holds the folder's name, and
 /// Rook keeps it locked while it may use the folder.
-const MARK: &str = "rook-launch";
+pub(super) const MARK: &str = "rook-launch";
 
 /// How many files and folders one cleanup deletes at most. The next one goes on.
 pub(super) const MAX_ENTRIES: usize = 100_000;

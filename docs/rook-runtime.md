@@ -96,22 +96,28 @@ loaded while Rook is closed.
   Git calls use too, checks that the child is still Rook's own, not yet reaped,
   and still leads that group. If not, nothing is sent and Rook doesn't wait for
   it. The child is reaped last, so its group number can't have been reused by
-  another program. No other process is ever signalled.
+  another program. No other process is ever signalled. OpenCode's child is the
+  `bwrap` of its sandbox, which ends at SIGTERM and takes all inside with it, in
+  other groups too. Rook then waits up to five seconds until all of it has closed
+  the child's standard error, so the port is free before the next start.
 - **When Rook exits.** Tauri's exit event stops every child, and nothing new
   starts after that. A panic elsewhere in Rook doesn't prevent it.
 - **When Rook crashes.** Each child is started with Linux's parent-death signal
   (SIGKILL, so a child can't ignore it), from one thread that lives as long as
   Rook. If Rook dies, the kernel ends the child at once. **The gap:** what the
   child itself started is not reached, and keeps running until it ends by
-  itself or the owner stops it.
+  itself or the owner stops it. OpenCode has no such gap: all in its sandbox ends
+  with `bwrap`.
 
 ## OpenCode
 
-`Runtime::opencode(model, context)` in `runtime/opencode.rs` is the only way to
-start OpenCode. It returns a handle that holds the `Turn`, so take a new one for
+`Runtime::opencode(model, context, start)` in `runtime/opencode.rs` is the only
+way to start OpenCode; `start` is the engine layer's `Start`, whose folder is what
+OpenCode may see. It returns a handle that holds the `Turn`, so take a new one for
 each request and drop it when the request is done. `opencode_again` gives a
 later handle to the same start, after the same checks. It never starts OpenCode:
-if that start has ended, so have its sessions. `interrupt_opencode` ends what a
+if that start has ended, so have its sessions. `opencode_runs` says whether it
+still runs, without the turn. `interrupt_opencode` ends what a
 session does without waiting for the turn. `opencode_unless` and
 `opencode_again_unless` give up waiting for the turn once their request has ended.
 A request that goes on keeps the turn (`into_turn`) and uses OpenCode again with
@@ -147,17 +153,42 @@ A private prompt must only reach a model on this PC. In this order:
    just be busy, and stopping it would end every conversation in it.
 
 A request must also name `model()`, or OpenCode picks a model by itself. For
-another model or context length, OpenCode is started again, which ends the
-conversations in the old one. `context` only tells OpenCode how much fits. It
+another model, context length or folder, OpenCode is started again, which ends
+the conversations in the old one. `context` only tells OpenCode how much fits. It
 doesn't change Ollama, so it must match the length Ollama itself uses
 (`OLLAMA_CONTEXT_LENGTH`, #8).
 
+- **Sandbox.** OpenCode runs only in the sandbox of
+  [rook-engines.md](rook-engines.md), read-only. It sees the session's folder,
+  its launch folder (the config and `rook-launch` read-only), the system's
+  programs and, if it lies outside `/usr`, its own program file. It connects to
+  Ollama's port alone and listens on 4096 alone. If the sandbox can't be
+  prepared, or its first program finds a gap (exit status 97), OpenCode is not
+  started and the message says what to do; there is no start without it. The 30
+  seconds above cover that first program. They don't cover the look through the
+  folder before the start, which for a Home chat goes through the whole home
+  folder. That look and the new launch folder are made without the turn, so
+  others may use the GPU and an OpenCode that runs goes on. A stop ends the look.
+  Then Rook takes the turn again and replaces the server.
+- **One server.** The owner chose one at a time. A chat in another folder may so
+  end an answer that another chat has at a card, and that one says so. While an
+  answer is being written it holds the turn, so the other chat waits. Requests are
+  numbered in the order they are made, and one that was made earlier never
+  replaces the server of a later one; it is told to send again. That goes for one
+  that was slow to prepare and for one that only waited for the GPU, also if the
+  later chat is idle by then. A server is used again only for the same folder,
+  known by device and inode. A server so serves many chats, and what its sandbox
+  shows is as old as its start (rook-engines.md, "OpenCode").
+
 - **Password.** Each start gets a new one, 256 random bits, through the
   environment: any user can read a command line, only the owner a process's
-  environment. It is in no file or error message. Before each request, with the
-  connection open, Rook checks in `/proc` that the socket listening on the port
-  belongs to the process it started. If not, it sends nothing. An OpenCode whose
-  command only starts another process that listens would be refused too.
+  environment. `bwrap`'s command line doesn't hold it either. It is in no file,
+  and is taken out of what OpenCode printed before an error message quotes it.
+  Before each request, with the connection open, Rook checks in `/proc` that the
+  socket listening on the port belongs to the process it started, which is
+  `bwrap`, or to one below it, and that the request belongs to that start. If
+  not, it sends nothing, so nothing of an older start, an interrupt either,
+  reaches a newer server.
 - **Requests.** An adapter can send only the nine in `ROUTES`: start and read a
   session, prompt, interrupt, list what runs, read messages and permission
   requests, and answer one. An ID in a path may hold only letters and digits.
@@ -182,7 +213,7 @@ doesn't change Ollama, so it must match the length Ollama itself uses
   start: the chat sends its own history along instead (rook-chat.md).
 - **Deleting them.** These folders hold OpenCode's own copies of the chats. Rook
   deletes a launch's folder with everything in it as soon as that OpenCode has
-  ended: when Rook closes, or when another model needs a new start. What a crash
+  ended: when Rook closes, or when another model or folder needs a new start. What a crash
   left goes when Rook starts OpenCode the next time. **It can't be recovered.**
   Rook's own store isn't touched. The code is in `runtime/opencode/cleanup.rs`.
   - *Which.* Only a real folder of the owner directly in `rook/opencode/`, with a
@@ -203,7 +234,8 @@ doesn't change Ollama, so it must match the length Ollama itself uses
     start of OpenCode tries again. Nothing shows it in the window yet.
 - **Permissions.** Every tool is denied except the one the adapter lists, which
   asks. A path outside the session's folder and the Git worktree around it asks
-  as `external_directory` too.
+  as `external_directory` too. In the sandbox OpenCode sees no `.git` above the
+  folder, so there the folder alone counts as inside.
   - The other built-in tools are also removed as plugins, which takes out one
     that changes a call's input after OpenCode recorded it. OpenCode's own tools
     (`opencode.tools`, which can remove a worktree) have a name of their own, so
@@ -389,6 +421,13 @@ OpenCode is still being stopped, the config's rules, the environment OpenCode
 gets, and its end when Rook exits. The checks behind these were each broken on
 purpose to see a test fail, except refusing a cloud model or a remote Ollama and
 the end at exit, which older code does.
+
+**Since #34** the stand-in server runs in the sandbox, so these tests need
+`bwrap`. Added: what the sandboxed server can and can't reach, a server per
+folder and for another folder put at the same path, two chats that prepare at
+once, a replaced server's requests, a refusal before the start and from inside, a
+start that never answers, and an end at SIGTERM. A real OpenCode has run in the
+sandbox only for its token gate (see rook-engines.md).
 
 **Since #50:** the turn that ends its wait, and deleting the launch folders with
 their contents. The tests of the deletion cover a crash's left-over, links inside

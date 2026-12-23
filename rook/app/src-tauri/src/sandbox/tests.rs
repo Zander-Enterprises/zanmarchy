@@ -8,6 +8,7 @@ mod keyrings;
 mod namespaces;
 mod passwords;
 
+use std::cell::Cell;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -109,6 +110,16 @@ fn environment(s: &Scratch) -> Vec<(OsString, OsString)> {
         .collect()
 }
 
+/// Prepares a start that nothing stops.
+fn prepare(
+    policy: &Policy,
+    folder: &Path,
+    env: &[(OsString, OsString)],
+    need: &Need,
+) -> Result<SandboxedStart, Refusal> {
+    prepare_unless(policy, folder, env, need, &|| false)
+}
+
 fn launch(s: &Scratch, folder: &Path, need: &Need) -> SandboxedStart {
     prepare(&s.policy(), folder, &environment(s), need).unwrap()
 }
@@ -175,6 +186,32 @@ fn no_place_on_the_deny_list_can_be_seen_in_any_session() {
                 assert_eq!(*answer, None, "{wanted:?} in {folder:?}");
             }
         }
+    }
+}
+
+/// Some keep a file from being written by linking it to the null device. That
+/// used to put `/dev/null` on the list, which every sandbox has, so the probe
+/// refused every start.
+#[test]
+fn a_link_to_the_null_device_in_a_private_place_does_not_stop_a_start() {
+    test_wall::require();
+    let s = Scratch::new("sandbox-null");
+    // One inside a private folder, and one that is itself a place on the list.
+    let known_hosts = s.home().join(".ssh/known_hosts");
+    let netrc = s.home().join(".netrc");
+    for link in [&known_hosts, &netrc] {
+        s.link(Path::new("/dev/null"), link);
+    }
+    let note = s.project().join("note.txt");
+    s.file(&note, NOTE);
+    for folder in [s.home(), s.project()] {
+        let tries = [
+            ("read", note.as_path()),
+            ("read", &known_hosts),
+            ("read", &netrc),
+        ];
+        let answers = tried(&s, &folder, &stand_in(), &tries);
+        assert_eq!(answers, [text(NOTE), None, None], "{folder:?}");
     }
 }
 
@@ -997,6 +1034,115 @@ fn how_long_a_large_home_takes() {
             );
         }
     }
+}
+
+/// Prints how long Rook looks at a home folder before a Home chat starts, on a
+/// made-up one shaped like a used PC's: programs' caches and data, photos, and
+/// projects with Git objects and installed packages. The files are in memory,
+/// so a disk that wasn't read yet takes longer.
+#[test]
+#[ignore = "only measures; see \"The sandbox\" in docs/rook-engines.md"]
+fn how_long_the_look_before_a_home_chat_takes() {
+    test_wall::require();
+    let s = Scratch::new("sandbox-home");
+    let home = s.home();
+    s.file(&home.join(".ssh/id_ed25519"), SECRET);
+    s.file(&home.join(".netrc"), SECRET);
+    let mut files = 0;
+    let mut fill = |folder: &str, folders: usize, each: usize| {
+        for n in 0..folders {
+            for file in 0..each {
+                s.file(&home.join(format!("{folder}/{n}/{file}")), "");
+            }
+        }
+        files += folders * each;
+    };
+    fill(".cache/browser", 256, 400);
+    fill(".local/share/programs", 200, 100);
+    fill(".config/programs", 300, 10);
+    fill("Pictures", 50, 200);
+    for project in 0..30 {
+        let top = format!("Documents/Projects/{project}");
+        s.repository(&home.join(&top), "");
+        fill(&format!("{top}/.git/objects"), 256, 4);
+        fill(&format!("{top}/node_modules"), 400, 12);
+    }
+    // Twice for each: judging the folder, as a chat's start does first, and
+    // preparing the sandbox, as the engine's start does.
+    for round in 1..=2 {
+        let policy = s.policy();
+        let start = std::time::Instant::now();
+        policy.session_folder(&home).unwrap();
+        let judged = start.elapsed();
+        let start = std::time::Instant::now();
+        let ready = launch(&s, &home, &stand_in());
+        let (prepared, arguments) = (start.elapsed(), ready.args.len());
+        println!(
+            "round {round}, {files} files: judged in {judged:?}, prepared in {prepared:?}, \
+             {arguments} arguments"
+        );
+    }
+}
+
+/// Whether preparing the project's sandbox is given up when nothing waits for
+/// it from the `nth` time that is asked. False also if it isn't asked that
+/// often.
+fn gives_up_at(s: &Scratch, nth: usize) -> bool {
+    let asked = Cell::new(0);
+    let unwanted = move || {
+        asked.set(asked.get() + 1);
+        asked.get() == nth
+    };
+    let env = environment(s);
+    let answer = prepare_unless(&s.policy(), &s.project(), &env, &stand_in(), &unwanted);
+    match answer {
+        Ok(_) => false,
+        Err(why) => {
+            assert!(why.to_string().contains("stopped"), "{why}");
+            true
+        }
+    }
+}
+
+#[test]
+fn a_look_that_nothing_waits_for_any_more_is_given_up() {
+    let s = Scratch::new("sandbox-stopped");
+    s.file(&s.project().join("note.txt"), "");
+    // One look asks here.
+    assert!(gives_up_at(&s, 1));
+    assert!(!gives_up_at(&s, 2));
+
+    // A nested repository's settings are read after the first look, and a
+    // password file that they name makes for a second one.
+    let kept = s.project().join("kept");
+    s.file(&kept, "");
+    let settings = format!("[credential]\n helper = store --file={}\n", kept.display());
+    s.repository(&s.project().join("nested"), &settings);
+    assert!(gives_up_at(&s, 2));
+    assert!(gives_up_at(&s, 3));
+    assert!(!gives_up_at(&s, 4));
+}
+
+#[test]
+fn a_long_look_asks_again_on_the_way() {
+    let s = Scratch::new("sandbox-stopped-long");
+    for n in 0..1500 {
+        s.file(&s.project().join(n.to_string()), "");
+    }
+    assert!(gives_up_at(&s, 2));
+    assert!(!gives_up_at(&s, 3));
+}
+
+// The other names of secret files are sought when a file with two names is met.
+#[test]
+fn the_search_for_other_names_of_secret_files_is_given_up_too() {
+    let s = Scratch::new("sandbox-stopped-linked");
+    s.file(&s.home().join(".ssh/id_ed25519"), "made up");
+    let one = s.project().join("one");
+    s.file(&one, "");
+    fs::hard_link(&one, s.project().join("two")).unwrap();
+    assert!(gives_up_at(&s, 2));
+    assert!(!gives_up_at(&s, 3));
 }
 
 #[test]

@@ -39,6 +39,8 @@ const MAX_REFUSED: usize = 200;
 const MAX_NOTE: usize = 4 * 1024;
 /// How often a growing answer is saved, for the case that Rook dies.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
+/// How often an open card's engine is asked whether it is still there.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Picks the engine for a session with this pinned model.
 type PickEngine = dyn Fn(Option<&str>) -> Chosen + Send + Sync;
@@ -435,6 +437,8 @@ impl Inner {
             let ending = match talked {
                 Ok(Ok(())) => continue,
                 Ok(Err(EngineError::Stopped)) => Ending::stopped(None),
+                // A refusal says what is wrong and what to do, as it is.
+                Ok(Err(EngineError::Refused(why))) => Ending::failed(why.to_string()),
                 Ok(Err(error)) => Ending::failed(error.to_string()),
                 Err(_) => {
                     let problem = "Rook made a mistake while it talked to the engine";
@@ -473,7 +477,7 @@ impl Inner {
                     let card = conversation.card().and_then(Card::of).ok_or_else(|| {
                         EngineError::Failed("its tool call is too large to show".into())
                     })?;
-                    self.wait_for_the_owner(id, job.answer, card)?;
+                    self.wait_for_the_owner(id, job.answer, card, &mut conversation)?;
                 }
                 // Only `decide` gives this, which nothing here calls.
                 Step::Allowed { .. } => {}
@@ -529,7 +533,13 @@ impl Inner {
                 }
                 // Most often its engine has ended since. A new one may do,
                 // unless nothing may be sent any more, which is seen next.
-                Err(_) => drop(conversation),
+                // It is the same message, so it takes nothing from a later one.
+                Err(_) => {
+                    if let Some(request) = conversation.latest_request() {
+                        job.chosen.engine.keep_request(request);
+                    }
+                    drop(conversation);
+                }
             }
         }
         if ended() {
@@ -638,12 +648,14 @@ impl Inner {
 
     /// Shows the card and waits. Nothing can approve it before #59, whose
     /// answer goes to `Conversation::decide` from here. So it ends only with
-    /// the answer itself, by a stop or as Rook closes, and always as a "no".
+    /// the answer itself, by a stop, as Rook closes or with the engine, and
+    /// always as a "no".
     fn wait_for_the_owner(
         &self,
         id: SessionId,
         answer: MessageId,
         card: Card,
+        conversation: &mut Conversation,
     ) -> Result<(), EngineError> {
         let mut now = self.lock();
         now.writing(id, answer)?.card = Some(card.clone());
@@ -655,7 +667,11 @@ impl Inner {
         self.changed.notify_all();
         loop {
             now.writing(id, answer)?;
-            now = self.wait(now);
+            let woken = self.changed.wait_timeout(now, LOOK_EVERY);
+            drop(woken.unwrap_or_else(PoisonError::into_inner));
+            // Not under the lock, which no engine is ever called with.
+            conversation.still_there()?;
+            now = self.lock();
         }
     }
 

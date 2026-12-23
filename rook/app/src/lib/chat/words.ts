@@ -33,8 +33,9 @@ export function opened(title: string, conversation: Conversation): string {
 /** The line under an answer; empty under one that is complete. */
 export function stateOf(answer: Message): string {
   if (answer.text === "") {
-    // No event says which of the two it is.
-    if (answer.state === "running") return "Waiting for the first words. The model may still be loading or busy.";
+    // No event says which of these it is.
+    if (answer.state === "running")
+      return "Waiting for the first words. The model may be loading or busy. If Rook has to start its engine, it first looks through the chat's folder, which can take a while.";
     if (answer.state === "complete") return "The model wrote nothing.";
   }
   return answer.state === "complete" ? "" : STATES[answer.state];

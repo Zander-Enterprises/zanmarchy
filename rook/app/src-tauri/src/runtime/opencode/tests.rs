@@ -3,16 +3,18 @@
 //! of tests/walled.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::policy::Policy;
 use crate::runtime::Config;
 use crate::runtime::locality::Endpoint;
+use crate::runtime::proc::with_descendants;
 use crate::runtime::testing::{self, free_port, is_gone, wait_gone};
 
+mod confined;
 mod folders;
 mod sessions;
 
@@ -23,14 +25,46 @@ pub(crate) const CONTEXT: u32 = 16_384;
 /// How long the "late" stand-in takes for one answer.
 const LATE: Duration = Duration::from_secs(3);
 
-/// A runtime whose OpenCode is the stand-in, in a data folder of its own.
-/// Dropping the runtime stops the stand-in; the files go with the wall's
-/// `/tmp`.
+/// Has OpenCode start with the kept variables that `var` reads, and keep its
+/// launch folders in the data folder they name, as Rook does.
+pub(crate) fn live_in(config: &mut Config, var: impl Fn(&str) -> Option<OsString>) {
+    config.data = Some(file::data_home(&var).unwrap().join(file::DIR_NAME));
+    let env = &mut config.opencode.env;
+    env.retain(|(name, _)| !KEPT_ENV.iter().any(|kept| *name == **kept));
+    env.extend(
+        KEPT_ENV
+            .iter()
+            .filter_map(|name| Some((name.into(), var(name)?))),
+    );
+}
+
+/// The start the engine layer would make for a chat in `folder`, where `var`
+/// reads Rook's environment.
+pub(crate) fn start_in(folder: PathBuf, var: impl Fn(&str) -> Option<OsString>) -> Start {
+    let policy = Arc::new(Policy::new(&var).unwrap());
+    Start::new(folder, policy, &var)
+}
+
+/// A Rook whose home is `home`.
+fn fake_home(home: &Path) -> impl Fn(&str) -> Option<OsString> + use<> {
+    let home = OsString::from(home);
+    move |name| match name {
+        "HOME" => Some(home.clone()),
+        "PATH" => Some("/usr/bin:/bin".into()),
+        _ => None,
+    }
+}
+
+/// A runtime whose OpenCode is the stand-in, with a fake home of its own for a
+/// chat's folder and Rook's data folder. Dropping the runtime stops the
+/// stand-in; the files go with the wall's `/tmp`.
 pub(crate) struct Bench {
     pub(crate) runtime: Arc<Runtime>,
+    home: PathBuf,
     data: PathBuf,
-    /// Where the stand-in writes one line for each launch.
-    launches: PathBuf,
+    /// What the stand-in Ollama was asked. The stand-in OpenCode reports there
+    /// too: in its sandbox it can write no file that a test reads.
+    requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl Bench {
@@ -50,13 +84,15 @@ impl Bench {
             (CLOUD.to_string(), cloud),
         ]);
         let ollama = testing::ollama(catalog, &[], false);
-        let data = testing::temp_file("opencode");
-        let launches = testing::temp_file("launches");
+        let home = testing::temp_file("opencode");
+        fs::create_dir_all(home.join("project")).unwrap();
+        let home = home.canonicalize().unwrap();
+        let data = home.join(".local/share/rook");
         let addr = free_port();
         let mut config = Config::from_env();
         config.ollama = Endpoint::parse(&ollama.fake.addr.to_string(), ollama::DEFAULT_PORT);
         config.comfyui.addr = Loopback::port(1);
-        config.data = Some(data.clone());
+        live_in(&mut config, fake_home(&home));
         config.opencode_system_config = data.join("no-system-config");
         config.opencode.command = std::env::current_exe().unwrap().into();
         config.opencode.args = [
@@ -71,37 +107,61 @@ impl Bench {
         config.opencode.env.extend([
             ("ROOK_FAKE_ADDR".into(), OsString::from(addr.to_string())),
             ("ROOK_FAKE_FAULT".into(), OsString::from(fault)),
-            ("ROOK_FAKE_LAUNCHES".into(), launches.clone().into()),
         ]);
         change(&mut config);
         Bench {
             runtime: Arc::new(Runtime::new(config)),
+            home,
             data,
-            launches,
+            requests: ollama.fake.requests,
         }
+    }
+
+    /// A chat's start in `folder` of the fake home.
+    fn chat_in(&self, folder: &str) -> Start {
+        start_in(self.home.join(folder), fake_home(&self.home))
+    }
+
+    /// OpenCode for a chat in the bench's project folder.
+    fn opencode(&self, model: &str, context: u32) -> Result<OpenCode<'_>, RuntimeError> {
+        let start = self.chat_in("project");
+        self.runtime.opencode(model, context, &start)
+    }
+
+    /// What the stand-in OpenCode reported under `what` so far.
+    fn reports(&self, what: &str) -> Vec<Value> {
+        let start = format!("POST /rook-fake/{what} ");
+        let requests = self.requests.lock().unwrap();
+        let bodies = requests.iter().filter_map(|r| r.strip_prefix(&start));
+        bodies
+            .map(|body| serde_json::from_str(body).unwrap())
+            .collect()
+    }
+
+    /// How many launch folders there are now.
+    pub(crate) fn launch_folders(&self) -> usize {
+        // Where the runtime has them, which `live_in` may have moved.
+        let data = self.runtime.config.data.as_ref().unwrap();
+        let folders = data.join("opencode").read_dir();
+        folders.map_or(0, |found| found.count())
     }
 
     /// The arguments and environment of each launch so far.
     pub(crate) fn launches(&self) -> Vec<Value> {
-        let text = std::fs::read_to_string(&self.launches).unwrap_or_default();
-        text.lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+        self.reports("launch")
     }
 
     /// The bodies POSTed so far to a path that ends in `end`.
     pub(crate) fn posted(&self, end: &str) -> Vec<Value> {
-        let log = self.launches.with_extension("posted");
-        let text = std::fs::read_to_string(log).unwrap_or_default();
-        text.lines()
-            .filter_map(|line| line.split_once(' '))
-            .filter(|(path, _)| path.ends_with(end))
-            .map(|(_, body)| serde_json::from_str(body).unwrap())
+        let posts = self.reports("posted").into_iter();
+        posts
+            .filter(|post| post["path"].as_str().unwrap().ends_with(end))
+            .map(|post| post["body"].clone())
             .collect()
     }
 
     fn error(&self, model: &str) -> RuntimeError {
-        let answer = self.runtime.opencode(model, CONTEXT);
+        let answer = self.opencode(model, CONTEXT);
         answer.err().expect("OpenCode should be refused")
     }
 
@@ -134,16 +194,34 @@ fn names_in(dir: &Path) -> Vec<OsString> {
     entries.map(|entry| entry.unwrap().file_name()).collect()
 }
 
+/// Sends `body` to the stand-in Ollama, the one thing outside its sandbox that
+/// the stand-in OpenCode may reach. Returns once it is recorded.
+fn report(ollama: &str, what: &str, body: &Value) {
+    let body = body.to_string();
+    let length = body.len();
+    let mut stream = TcpStream::connect(ollama).unwrap();
+    write!(
+        stream,
+        "POST /rook-fake/{what} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n{body}"
+    )
+    .unwrap();
+    stream.read_to_end(&mut Vec::new()).unwrap();
+}
+
+/// What the stand-in prints before it gives up, past the test harness, which
+/// would keep what `eprintln!` writes.
+fn give_up(words: &str, status: i32) -> ! {
+    let _ = writeln!(std::io::stderr(), "{words}");
+    std::process::exit(status)
+}
+
 /// Not a test: a stand-in for `opencode serve`. It wants the password from
 /// its environment, offers what its config file says, and ends when asked for
 /// `/crash`. Does nothing when run by hand.
 #[test]
 #[ignore]
 fn fake_opencode() {
-    let (Ok(addr), Ok(launches)) = (
-        std::env::var("ROOK_FAKE_ADDR"),
-        std::env::var("ROOK_FAKE_LAUNCHES"),
-    ) else {
+    let Ok(addr) = std::env::var("ROOK_FAKE_ADDR") else {
         return;
     };
     let fault = std::env::var("ROOK_FAKE_FAULT").unwrap();
@@ -153,16 +231,25 @@ fn fake_opencode() {
     }
     let args: Vec<String> = std::env::args().collect();
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let mut log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&launches)
-        .unwrap();
-    writeln!(log, "{}", json!({ "args": args, "env": env })).unwrap();
-
     let config = Path::new(&env["XDG_CONFIG_HOME"]).join("opencode/opencode.json");
     let config: Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+    let base_url = config["providers"][PROVIDER]["settings"]["baseURL"].as_str();
+    let ollama = base_url.unwrap().trim_start_matches("http://");
+    let ollama = ollama.trim_end_matches("/v1");
+    let could = (fault == "probe").then(|| confined::tries(&env));
+    let launch = json!({ "args": args, "env": env, "could": could });
+    report(ollama, "launch", &launch);
+
     let mut password = env["OPENCODE_PASSWORD"].clone();
+    match fault.as_str() {
+        "tells" => give_up(&password, 1),
+        // As the sandbox's own first program ends when it finds a gap.
+        "refuses" => give_up("rook-sandbox: refused: x is there", 97),
+        "hangs" => loop {
+            std::thread::park();
+        },
+        _ => {}
+    }
     if fault == "password" {
         password = "another".into();
     }
@@ -170,22 +257,19 @@ fn fake_opencode() {
     let mut booting = fault == "slow";
     let mut provider_lists = 0;
     let mut sessions = sessions::Sessions::new(&fault, &config);
-    let mut posted = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(Path::new(&launches).with_extension("posted"))
-        .unwrap();
     for stream in TcpListener::bind(addr).unwrap().incoming().flatten() {
         let Some(request) = read_request(&stream) else {
             continue;
         };
         let Request { method, path, .. } = &request;
         if request.authorization.as_deref() != Some(login.as_str()) {
+            report(ollama, "unauthorized", &json!(path));
             reply(stream, 401, &json!({"error": "unauthorized"}));
             continue;
         }
         if method == "POST" {
-            writeln!(posted, "{path} {}", request.body).unwrap();
+            let post = json!({ "path": path, "body": request.body });
+            report(ollama, "posted", &post);
         }
         if path == "/api/provider" {
             provider_lists += 1;
@@ -306,20 +390,29 @@ fn offer(path: &str, config: &Value, fault: &str) -> Option<Value> {
 fn opencode_starts_once_with_a_password_and_only_rooks_model() {
     crate::test_wall::require();
     let bench = Bench::new("slow");
-    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     assert_eq!(
         opencode.model(),
         json!({"providerID": "rook-local", "id": CHAT})
     );
     drop(opencode);
     assert_eq!(bench.runtime.opencode_version(), "2.6.6");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
 
     let launches = bench.launches();
     assert_eq!(launches.len(), 1, "a second use started it again");
     let password = launches[0]["env"]["OPENCODE_PASSWORD"].as_str().unwrap();
     assert_eq!(password.len(), 64);
     assert!(!launches[0]["args"].to_string().contains(password));
+    // Every user on a PC can read a command line, the sandbox's too.
+    let sandbox = bench.runtime.children.pid(Name::OpenCode).unwrap();
+    let processes = with_descendants(sandbox);
+    assert!(processes.len() > 1, "nothing runs inside: {processes:?}");
+    for pid in processes {
+        let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let line = String::from_utf8_lossy(&line);
+        assert!(!line.contains(password), "process {pid} shows the password");
+    }
 
     let home = folder(&launches[0], "XDG_CONFIG_HOME");
     let config = home.join("opencode");
@@ -337,7 +430,7 @@ fn opencode_starts_once_with_a_password_and_only_rooks_model() {
 fn a_launch_reads_nothing_an_earlier_one_left() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let first = folder(&bench.launches()[0], "XDG_CONFIG_HOME").join("opencode");
     fs::set_permissions(&first, Permissions::from_mode(0o700)).unwrap();
     let planted = [first.join("opencode.jsonc"), first.join("plugin/x.js")];
@@ -349,7 +442,7 @@ fn a_launch_reads_nothing_an_earlier_one_left() {
     fs::write(&database, "").unwrap();
 
     // Another model needs a new launch.
-    assert!(bench.runtime.opencode(OTHER, CONTEXT).is_ok());
+    assert!(bench.opencode(OTHER, CONTEXT).is_ok());
     let second = &bench.launches()[1];
     let config = folder(second, "XDG_CONFIG_HOME").join("opencode");
     assert_eq!(names_in(&config), [CONFIG_FILE]);
@@ -373,39 +466,40 @@ fn a_launch_reads_nothing_an_earlier_one_left() {
 #[test]
 fn rook_exiting_keeps_the_config_of_an_opencode_still_being_stopped() {
     crate::test_wall::require();
-    // It ignores SIGTERM, so stopping it takes the whole grace period.
-    let bench = Bench::new("stubborn");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
-    let pid = bench.runtime.children.pid(Name::OpenCode).unwrap();
+    let bench = Bench::new("");
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let home = folder(&bench.launches()[0], "XDG_CONFIG_HOME");
     let config = home.join("opencode").join(CONFIG_FILE);
+    // A sandbox ends at once when it is stopped, so a program that ignores
+    // SIGTERM takes the server's place: stopping it takes the whole grace time.
+    let children = &bench.runtime.children;
+    assert!(children.stop(Name::OpenCode));
+    let stubborn = testing::fake_program(free_port(), None, true);
+    assert_eq!(children.start(Name::OpenCode, &stubborn), Ok(Started::Now));
+    let pid = children.pid(Name::OpenCode).unwrap();
     std::thread::scope(|scope| {
-        // Another model: this thread stops the first OpenCode.
-        let other = scope.spawn(|| bench.error(OTHER));
-        let started = Instant::now();
-        while bench.runtime.children.pid(Name::OpenCode).is_some() {
-            assert!(started.elapsed() < Duration::from_secs(5));
+        let other = scope.spawn(|| bench.runtime.stop_opencode());
+        let began = Instant::now();
+        while children.pid(Name::OpenCode).is_some() {
+            assert!(began.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
         }
         bench.runtime.stop_all();
         let kept = config.exists();
         assert!(!is_gone(pid), "it ended too soon to prove anything");
-        assert!(kept, "OpenCode ran on without its config");
-        assert_eq!(other.join().unwrap(), RuntimeError::Exiting);
+        assert!(kept, "OpenCode may run on without its config");
+        let lock = config.ancestors().nth(3).unwrap().join("rook-launch");
+        assert!(File::open(lock).unwrap().try_lock().is_err());
+        other.join().unwrap();
     });
     assert!(wait_gone(pid));
-    // The folder stays locked until Rook's process ends, also for the cleanup
-    // before the other launch.
-    assert!(config.exists());
-    let lock = config.ancestors().nth(3).unwrap().join("rook-launch");
-    assert!(File::open(lock).unwrap().try_lock().is_err());
 }
 
 #[test]
 fn opencode_gets_nothing_else_of_rooks_environment() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let launch = &bench.launches()[0];
     let env = launch["env"].as_object().unwrap();
     // Cargo gives this test program CARGO_MANIFEST_DIR, which stands for any
@@ -416,7 +510,9 @@ fn opencode_gets_nothing_else_of_rooks_environment() {
             || SWITCHES.contains(&name.as_str())
             || name == "OPENCODE_PASSWORD"
             || name.starts_with("XDG_")
-            || name.starts_with("ROOK_FAKE_");
+            || name.starts_with("ROOK_FAKE_")
+            // The sandbox's shell sets these.
+            || ["PWD", "SHLVL", "_"].contains(&name.as_str());
         assert!(known, "OpenCode was given {name}");
     }
     let own = bench.data.join("opencode");
@@ -482,13 +578,12 @@ fn git_starts_no_program_of_a_hostile_folder_under_these_switches() {
 fn a_crashed_opencode_is_started_again_with_a_new_password() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     let pid = bench.runtime.children.pid(Name::OpenCode).unwrap();
     let launch = opencode.launch().clone();
-    let children = &bench.runtime.children;
-    let crash = launch
-        .client
-        .call(children, "GET", "/crash", None, CHECK_LIMIT);
+    let crash = bench
+        .runtime
+        .send_to_server(&launch, "GET", "/crash", None, CHECK_LIMIT);
     assert!(crash.is_err());
     assert!(wait_gone(pid));
     drop(opencode);
@@ -496,12 +591,13 @@ fn a_crashed_opencode_is_started_again_with_a_new_password() {
     // A conversation that began in it can't go on, and starts nothing.
     let gone = |launch: &Launch| {
         let again = bench.runtime.opencode_again(launch).err();
-        matches!(again, Some(RuntimeError::NotRunning(m)) if m.contains("start a new conversation"))
+        matches!(again, Some(RuntimeError::Refused(m)) if m.contains("Send your message again"))
     };
     assert!(gone(&launch));
+    assert!(bench.runtime.opencode_runs(&launch).is_err());
     assert_eq!(bench.launches().len(), 1);
 
-    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     let second = opencode.launch().clone();
     drop(opencode);
     let launches = bench.launches();
@@ -519,7 +615,7 @@ fn a_conversation_goes_on_only_in_an_opencode_that_still_passes() {
     crate::test_wall::require();
     // Its second provider list is empty.
     let bench = Bench::new("empties");
-    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     let launch = opencode.launch().clone();
     drop(opencode);
     let error = bench.runtime.opencode_again(&launch).err().unwrap();
@@ -535,7 +631,7 @@ fn an_opencode_that_only_answers_late_runs_on() {
     let bench = Bench::with("late", |config| {
         config.opencode_check_limit = LATE - Duration::from_secs(1);
     });
-    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     let launch = opencode.launch().clone();
     drop(opencode);
     let error = bench.runtime.opencode_again(&launch).err().unwrap();
@@ -548,7 +644,7 @@ fn an_opencode_that_only_answers_late_runs_on() {
 fn a_system_wide_config_ends_a_running_conversation() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     let launch = opencode.launch().clone();
     drop(opencode);
     fs::write(bench.data.join("no-system-config"), "").unwrap();
@@ -564,7 +660,7 @@ fn a_system_wide_config_ends_a_running_conversation() {
 fn rook_sends_opencode_nothing_but_the_requests_on_its_list() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    let opencode = bench.runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     for (method, path) in [
         // These run commands without the shell tool.
         ("POST", "/api/shell"),
@@ -624,15 +720,15 @@ fn an_approval_can_be_answered_and_its_session_read() {
 fn another_model_or_context_gets_an_opencode_of_its_own() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let first = bench.runtime.children.pid(Name::OpenCode).unwrap();
-    let opencode = bench.runtime.opencode(OTHER, CONTEXT).ok().unwrap();
+    let opencode = bench.opencode(OTHER, CONTEXT).ok().unwrap();
     assert_eq!(opencode.model()["id"], OTHER);
     assert!(wait_gone(first));
     assert_eq!(bench.launches().len(), 2);
     drop(opencode);
 
-    assert!(bench.runtime.opencode(OTHER, CONTEXT / 2).is_ok());
+    assert!(bench.opencode(OTHER, CONTEXT / 2).is_ok());
     assert_eq!(bench.launches().len(), 3);
 }
 
@@ -641,7 +737,7 @@ fn a_running_opencode_that_changed_is_stopped_at_once() {
     crate::test_wall::require();
     // Its second provider list is empty, and later ones are right again.
     let bench = Bench::new("empties");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let error = bench.error(CHAT);
     assert!(matches!(error, RuntimeError::NotReady(_)), "{error:?}");
     assert!(!bench.is_running());
@@ -651,12 +747,14 @@ fn a_running_opencode_that_changed_is_stopped_at_once() {
 fn the_password_goes_only_to_the_server_rook_started() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    let mut launch = bench.opencode(CHAT, CONTEXT).ok().unwrap().launch().clone();
     let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = Loopback::new(theirs.local_addr().unwrap()).unwrap();
-    let client = Client::new(addr, "secret");
+    // The current start, as if another program had its server's port.
+    launch.client.addr = Loopback::new(theirs.local_addr().unwrap()).unwrap();
     let limit = Duration::from_millis(200);
-    let answer = client.call(&bench.runtime.children, "GET", "/api/info", None, limit);
+    let answer = bench
+        .runtime
+        .send_to_server(&launch, "GET", "/api/info", None, limit);
     assert!(
         matches!(&answer, Err(RuntimeError::Start(m)) if m.contains("didn't start")),
         "{answer:?}"
@@ -776,7 +874,7 @@ fn a_server_rook_did_not_start_is_not_used() {
 fn no_opencode_is_left_when_rook_exits() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT).is_ok());
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let pid = bench.runtime.children.pid(Name::OpenCode).unwrap();
     bench.runtime.stop_all();
     assert!(wait_gone(pid));
@@ -789,6 +887,8 @@ fn the_config_allows_one_provider_and_no_tool_without_asking() {
         model: CHAT.into(),
         context: CONTEXT,
         ollama: Loopback::port(11434),
+        folder: "/home/project".into(),
+        folder_id: (1, 2),
     };
     let config = setup.config();
     let providers = config["providers"].as_object().unwrap();

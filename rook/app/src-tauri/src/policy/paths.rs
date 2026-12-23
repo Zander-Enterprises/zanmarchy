@@ -202,6 +202,12 @@ pub fn identity(path: &Path) -> Option<Id> {
     fs::metadata(path).ok().map(|meta| Id::of(&meta))
 }
 
+/// Whether `path` leads to the null device, which some name or link to where
+/// no file should be kept. By identity, not by name: a link to it is it too.
+pub fn is_null_device(path: &Path) -> bool {
+    identity(path).is_some_and(|found| identity(Path::new("/dev/null")) == Some(found))
+}
+
 /// The identities of a real path and of every folder above it, so a secret
 /// folder is known even when it is mounted under another name.
 pub fn ids_above(real: &Path) -> Result<Vec<Id>, Refusal> {
@@ -258,7 +264,21 @@ pub struct Budget {
     pub private: Entries,
 }
 
+/// What the owner can do about a limit that is passed. The first is for a look
+/// that judges one call. The others are for the look before a session starts,
+/// and a Home chat has no smaller folder to start in.
+pub const CHOOSE_SMALLER: &str = "Choose a smaller folder";
+pub const SMALLER_FOLDER: &str = "Start the session in a smaller folder";
+pub const PROJECT_CHAT: &str = "Start a project chat instead";
+
 impl Budget {
+    /// The same, with another way out of a passed limit.
+    pub fn advising(mut self, way_out: &'static str) -> Budget {
+        self.searched.way_out = way_out;
+        self.private.way_out = way_out;
+        self
+    }
+
     pub fn full() -> Budget {
         Budget::of(WALK_LIMIT, WALK_LIMIT)
     }
@@ -275,6 +295,7 @@ impl Budget {
 pub struct Entries {
     left: Cell<usize>,
     limit: usize,
+    way_out: &'static str,
 }
 
 impl Entries {
@@ -282,15 +303,19 @@ impl Entries {
         Entries {
             left: Cell::new(limit),
             limit,
+            way_out: CHOOSE_SMALLER,
         }
+    }
+
+    pub fn way_out(&self) -> &'static str {
+        self.way_out
     }
 
     fn spend(&self, folder: &Path) -> Result<(), Refusal> {
         let left = self.left.get().checked_sub(1).ok_or_else(|| {
             Refusal::new(format!(
-                "there are more than {} files to check, and Rook stopped in {folder:?}. Choose \
-                 a smaller folder",
-                self.limit
+                "there are more than {} files to check, and Rook stopped in {folder:?}. {}",
+                self.limit, self.way_out
             ))
         })?;
         self.left.set(left);

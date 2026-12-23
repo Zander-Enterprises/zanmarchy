@@ -23,7 +23,7 @@ use crate::policy::{Policy, Refusal, View, plain};
 use plan::{Plan, Show, source};
 
 /// By its full path: a `bwrap` found through `PATH` could be anyone's.
-const BWRAP: &str = "/usr/bin/bwrap";
+pub(crate) const BWRAP: &str = "/usr/bin/bwrap";
 
 /// Looks from inside whether the sandbox holds, then becomes the engine.
 const PROBE: &str = include_str!("probe.sh");
@@ -217,14 +217,17 @@ impl SandboxedStart {
 
 /// Prepares the sandbox for a session in `folder`, with `env` as the engine's
 /// environment. It holds what is there now: prepare it anew for each start.
-pub(crate) fn prepare(
+/// Looking through a large folder takes long, so it gives up once `ended` says
+/// that nothing waits for it.
+pub(crate) fn prepare_unless(
     policy: &Policy,
     folder: &Path,
     env: &[(OsString, OsString)],
     need: &Need,
+    ended: &dyn Fn() -> bool,
 ) -> Result<SandboxedStart, Refusal> {
     let folder = policy.session_folder(folder)?;
-    let layout = lay_out(policy, &folder, need)?;
+    let layout = lay_out(policy, &folder, need, ended)?;
 
     let mut args = Args::default();
     args.system(&need.network);
@@ -235,7 +238,7 @@ pub(crate) fn prepare(
     args.0.push(need.program.clone().into());
     args.0.extend(need.args.iter().cloned());
     if args.0.len() > ARGUMENT_LIMIT {
-        return Err(too_crowded(&folder, &layout.plan));
+        return Err(too_crowded(&folder, &layout.plan, layout.way_out));
     }
 
     // Rook's own temporary folder isn't in there, but `/tmp` is.
@@ -260,17 +263,17 @@ pub(crate) fn prepare(
 }
 
 /// Names what takes up the most arguments, and the way out of that.
-fn too_crowded(folder: &Path, plan: &Plan) -> Refusal {
+fn too_crowded(folder: &Path, plan: &Plan, way_out: &str) -> Refusal {
     let why = match plan.most_crowded() {
         Some((path, n)) if n > plan.guarded => format!(
             "In a folder with something private Rook shows every other entry one by one. The \
-             most crowded is {path:?} with {n}: move what is private there, or most of the \
-             rest, into a folder of its own. Or start the session in a smaller folder."
+             most crowded is {path:?} with {n}. {way_out}, or move what is private there, or \
+             most of the rest, into a folder of its own."
         ),
         _ => format!(
             "The engine may write there, so Rook protects each Git directory, hooks folder and \
-             engine's settings on its own, and there are {}. Start the session in a smaller \
-             folder, or let the engine only read.",
+             engine's settings on its own, and there are {}. {way_out}, or let the engine only \
+             read.",
             plan.guarded
         ),
     };
@@ -286,9 +289,16 @@ struct Layout {
     /// What must not be there.
     hidden: Vec<PathBuf>,
     work_in: PathBuf,
+    /// What the owner can do about a limit that is passed.
+    way_out: &'static str,
 }
 
-fn lay_out(policy: &Policy, folder: &Path, need: &Need) -> Result<Layout, Refusal> {
+fn lay_out(
+    policy: &Policy,
+    folder: &Path,
+    need: &Need,
+    ended: &dyn Fn() -> bool,
+) -> Result<Layout, Refusal> {
     let mut view = policy.view(folder, need.writes)?;
     let own_folder = match &need.own_folder {
         Some(named) => Some(OwnFolder {
@@ -311,7 +321,7 @@ fn lay_out(policy: &Policy, folder: &Path, need: &Need) -> Result<Layout, Refusa
         wanted.push((view.follow(path)?, false));
     }
     let mut plan = Plan::default();
-    plan.add_all(&mut view, wanted)?;
+    plan.add_all(&mut view, wanted, ended)?;
 
     // The two exceptions from the deny list.
     let mut own = Vec::new();
@@ -348,6 +358,7 @@ fn lay_out(policy: &Policy, folder: &Path, need: &Need) -> Result<Layout, Refusa
     hidden.dedup();
     Ok(Layout {
         plan,
+        way_out: view.way_out(),
         hidden,
         work_in: work_folder(need, folder, own_folder.as_ref())?,
     })

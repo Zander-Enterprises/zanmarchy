@@ -2,11 +2,11 @@
 //! stopped when Rook exits, and gone even when Rook crashes.
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
@@ -15,8 +15,11 @@ use std::time::{Duration, Instant};
 use super::RuntimeError;
 use super::locality::Loopback;
 use super::proc::{Proc, own_session_ending_with_rook};
+use crate::sandbox::{BWRAP, REFUSED_STATUS, SandboxedStart};
 
 const TICK: Duration = Duration::from_millis(50);
+/// How long a stop waits for what still holds a stopped child's stderr.
+const GONE: Duration = Duration::from_secs(5);
 /// How many of a child's last stderr lines are kept for an error message.
 const STDERR_LINES: usize = 20;
 /// The most bytes kept as one line; a longer line is kept in pieces.
@@ -42,6 +45,23 @@ pub struct Program {
     pub clear_env: bool,
     pub addr: Loopback,
     pub ready_within: Duration,
+}
+
+impl Program {
+    /// The command that starts it as it is, outside any sandbox.
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.command);
+        if self.clear_env {
+            command.env_clear();
+        }
+        command
+            .args(&self.args)
+            .envs(self.env.iter().map(|(k, v)| (k, v)));
+        if let Some(dir) = &self.dir {
+            command.current_dir(dir);
+        }
+        command
+    }
 }
 
 /// What `start` found or did.
@@ -100,6 +120,29 @@ impl Children {
 
     /// Starts `name` unless it runs already, and waits until it answers.
     pub fn start(&self, name: Name, program: &Program) -> Result<Started, RuntimeError> {
+        let command = || Ok(program.command());
+        self.start_with(name, program.addr, program.ready_within, command)
+    }
+
+    /// The same for a program in its sandbox, which answers on `addr`. There
+    /// is no other way to start it if the sandbox fails.
+    pub(crate) fn start_sandboxed(
+        &self,
+        name: Name,
+        sandbox: &SandboxedStart,
+        addr: Loopback,
+        ready_within: Duration,
+    ) -> Result<Started, RuntimeError> {
+        self.start_with(name, addr, ready_within, || sandbox.command())
+    }
+
+    fn start_with(
+        &self,
+        name: Name,
+        addr: Loopback,
+        ready_within: Duration,
+        command: impl FnOnce() -> io::Result<Command>,
+    ) -> Result<Started, RuntimeError> {
         let (started, generation) = {
             let mut running = lock(&self.running);
             if self.exiting.load(Ordering::SeqCst) {
@@ -111,17 +154,21 @@ impl Children {
                     if let Some(mut ended) = running.remove(&name) {
                         ended.proc.stop(Duration::ZERO);
                     }
-                    if answers(program.addr) {
+                    if answers(addr) {
                         return Ok(Started::NotRooks);
                     }
-                    let child = self.spawn(program)?;
+                    let command =
+                        command().map_err(|e| RuntimeError::Start(format!("{name:?}: {e}")))?;
+                    let program = command.get_program().to_owned();
+                    let child = self.spawn(command);
+                    let child = child.map_err(|e| not_spawned(&program, &e))?;
                     let generation = child.generation;
                     running.insert(name, child);
                     (Started::Now, generation)
                 }
             }
         };
-        self.wait_ready(name, generation, program)?;
+        self.wait_ready(name, generation, addr, ready_within)?;
         Ok(started)
     }
 
@@ -182,10 +229,14 @@ impl Children {
 
     /// Stops a child taken out of `running`. One that refused a signal counts
     /// as being stopped from then on, since it may never end.
-    fn end(&self, child: &mut Running) {
-        if child.proc.stop(self.grace).is_some() {
-            self.stopping.fetch_sub(1, Ordering::SeqCst);
-        }
+    fn end(&self, child: &mut Running) -> Option<ExitStatus> {
+        let status = child.proc.stop(self.grace)?;
+        // What runs in a sandbox is outside `bwrap`'s group and ends just after
+        // it. All of it holds stderr, so wait until that closes: then its port
+        // is free and nothing uses its folder.
+        let _ = child.stderr_closed.recv_timeout(GONE);
+        self.stopping.fetch_sub(1, Ordering::SeqCst);
+        Some(status)
     }
 
     fn all_ended(&self) -> bool {
@@ -194,24 +245,13 @@ impl Children {
 
     /// Starts the program on the spawner thread, with stdin closed, stdout
     /// dropped and the last lines of stderr kept.
-    fn spawn(&self, program: &Program) -> Result<Running, RuntimeError> {
-        let mut command = Command::new(&program.command);
-        if program.clear_env {
-            command.env_clear();
-        }
+    fn spawn(&self, mut command: Command) -> io::Result<Running> {
         command
-            .args(&program.args)
-            .envs(program.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        if let Some(dir) = &program.dir {
-            command.current_dir(dir);
-        }
         own_session_ending_with_rook(&mut command);
-        let mut child = self
-            .spawn_on_thread(command)
-            .map_err(|e| RuntimeError::Start(format!("{:?}: {e}", program.command)))?;
+        let mut child = self.spawn_on_thread(command)?;
         let stderr = Arc::new(Mutex::new(VecDeque::new()));
         let pipe = child.stderr.take().expect("stderr is piped");
         let lines = Arc::clone(&stderr);
@@ -258,11 +298,12 @@ impl Children {
         &self,
         name: Name,
         generation: u64,
-        program: &Program,
+        addr: Loopback,
+        ready_within: Duration,
     ) -> Result<(), RuntimeError> {
         let started = Instant::now();
         loop {
-            if answers(program.addr) {
+            if answers(addr) {
                 return Ok(());
             }
             let ended = {
@@ -272,9 +313,10 @@ impl Children {
                     _ => return Err(self.stopped_meanwhile(name)),
                 }
             };
-            let late = started.elapsed() > program.ready_within;
+            // This also bounds a sandbox's probe, which has no limit of its own.
+            let late = started.elapsed() > ready_within;
             if ended || late {
-                return Err(self.failed(name, generation, program, ended));
+                return Err(self.failed(name, generation, addr, ended));
             }
             std::thread::sleep(TICK);
         }
@@ -289,7 +331,7 @@ impl Children {
         RuntimeError::Start(format!("{name:?} was stopped before it answered"))
     }
 
-    fn failed(&self, name: Name, generation: u64, program: &Program, ended: bool) -> RuntimeError {
+    fn failed(&self, name: Name, generation: u64, addr: Loopback, ended: bool) -> RuntimeError {
         let child = {
             let mut running = lock(&self.running);
             match running.get(&name) {
@@ -300,21 +342,33 @@ impl Children {
         let Some(mut child) = child else {
             return self.stopped_meanwhile(name);
         };
-        self.end(&mut child);
-        // Its group is gone, so the pipe closes once the last lines are read.
-        let _ = child.stderr_closed.recv_timeout(Duration::from_secs(1));
+        let status = self.end(&mut child);
         let tail: Vec<String> = lock(&child.stderr).iter().cloned().collect();
+        let tail = tail.join("\n");
+        if status.and_then(|status| status.code()) == Some(REFUSED_STATUS)
+            && tail.contains("rook-sandbox:")
+        {
+            let probe = tail.lines().filter(|line| line.contains("rook-sandbox:"));
+            return RuntimeError::Unheld(probe.collect::<Vec<_>>().join("\n"));
+        }
         let what = if ended {
             "ended before it answered"
         } else {
             "did not answer in time"
         };
-        RuntimeError::Start(format!(
-            "{name:?} {what} on {}: {}",
-            program.addr,
-            tail.join("\n")
-        ))
+        RuntimeError::Start(format!("{name:?} {what} on {addr}: {tail}"))
     }
+}
+
+/// The error for a `program` that couldn't be started at all.
+fn not_spawned(program: &OsStr, error: &io::Error) -> RuntimeError {
+    let no_sandbox = program == BWRAP && error.kind() == io::ErrorKind::NotFound;
+    let hint = if no_sandbox {
+        ". Install the bubblewrap package: Rook runs no engine without it"
+    } else {
+        ""
+    };
+    RuntimeError::Start(format!("{program:?}: {error}{hint}"))
 }
 
 impl Drop for Children {

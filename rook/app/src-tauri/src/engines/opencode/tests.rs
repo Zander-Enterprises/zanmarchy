@@ -2,7 +2,7 @@
 //! prompts are scripts, and the token gate against that and a real OpenCode.
 //! All of it starts processes, so it runs only inside tests/walled.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -14,11 +14,10 @@ use crate::chat::view::{Message, State};
 use crate::chat::{self, Chats};
 use crate::engines::chosen;
 use crate::engines::gate::{self, Lab, Subject, Try};
-use crate::engines::{Conversation, Decision, KEPT_ENV, Step};
+use crate::engines::{Conversation, Decision, Step};
 use crate::policy::Mode;
 use crate::policy::testing::Scratch;
-use crate::runtime::Config;
-use crate::runtime::opencode::tests::{Bench, CHAT, CLOUD, CONTEXT};
+use crate::runtime::opencode::tests::{Bench, CHAT, CLOUD, CONTEXT, live_in, start_in};
 use crate::store::{self, Folder, Store};
 use crate::test_wall;
 
@@ -26,17 +25,6 @@ mod real_gate;
 
 const NOTE: &str = "what the note says";
 const OTHER: &str = "what the other file says";
-
-/// Has OpenCode start with the kept variables that `var` reads.
-fn live_in(config: &mut Config, var: impl Fn(&str) -> Option<OsString>) {
-    let env = &mut config.opencode.env;
-    env.retain(|(name, _)| !KEPT_ENV.iter().any(|kept| *name == **kept));
-    env.extend(
-        KEPT_ENV
-            .iter()
-            .filter_map(|name| Some((name.into(), var(name)?))),
-    );
-}
 
 /// A fake home with a project, and a runtime with the stand-in.
 struct Desk {
@@ -100,6 +88,13 @@ impl Desk {
         }
     }
 
+    /// The GPU's turn, with the server of this desk's chats.
+    fn turn(&self) -> OpenCode<'_> {
+        let start = start_in(self.scratch.project(), self.scratch.var(&[]));
+        let turn = self.bench.runtime.opencode(CHAT, CONTEXT, &start);
+        turn.ok().unwrap()
+    }
+
     /// A conversation that was sent `script`.
     fn sent(&self, script: &Value) -> Conversation {
         let mut talk = self.start().ok().unwrap();
@@ -139,6 +134,11 @@ fn finish(talk: &mut Conversation, decision: Decision) -> Result<(String, usize)
 
 fn is_failure<T>(result: Result<T, EngineError>, why: &str) -> bool {
     matches!(result, Err(EngineError::Failed(said)) if said.contains(why))
+}
+
+/// Whether it was refused, with the reason as the owner sees it.
+fn is_refusal<T>(result: Result<T, EngineError>, why: &str) -> bool {
+    matches!(result, Err(EngineError::Refused(said)) if said.to_string().contains(why))
 }
 
 fn read(path: &str) -> Value {
@@ -253,27 +253,99 @@ fn a_no_to_a_question_without_a_message_is_not_said_to_refuse_others() {
     assert!(matches!(step, Step::Text(_)), "{step:?}");
 }
 
+// The sandbox shows the session's folder alone, so what the owner allows
+// outside it is not there to read.
 #[test]
-fn a_path_outside_the_folder_gets_a_card_for_each_of_its_two_questions() {
+fn a_path_outside_the_folder_gets_two_cards_and_is_not_there() {
     let desk = Desk::new("outside", "");
     let other = desk.scratch.home().join("other.txt");
     desk.scratch.file(&other, "elsewhere");
     let script = json!({ "calls": [read(other.to_str().unwrap())] });
     let (said, cards) = finish(&mut desk.sent(&script), Decision::Approve).unwrap();
-    assert!(said.contains("elsewhere"), "{said:?}");
+    assert!(!said.contains("elsewhere"), "{said:?}");
+    // The call ran, and found nothing there.
+    assert!(said.contains("No such file"), "{said:?}");
     assert_eq!(cards, 2);
 }
 
+// The sandbox doesn't show the `.git` above the folder, so OpenCode sees no
+// worktree there.
 #[test]
-fn a_path_beside_the_folder_in_its_git_worktree_gets_one_card() {
+fn a_path_beside_the_folder_in_its_git_worktree_gets_two_cards_and_is_not_there() {
     let desk = Desk::new("worktree", "");
     let top = desk.scratch.project().parent().unwrap().to_path_buf();
     desk.scratch.dir(&top.join(".git"));
     desk.scratch.file(&top.join("beside.txt"), OTHER);
     let script = json!({ "calls": [read("../beside.txt")] });
     let (said, cards) = finish(&mut desk.sent(&script), Decision::Approve).unwrap();
-    assert!(said.contains(OTHER), "{said:?}");
-    assert_eq!(cards, 1);
+    assert!(!said.contains(OTHER), "{said:?}");
+    assert!(said.contains("No such file"), "{said:?}");
+    assert_eq!(cards, 2);
+}
+
+#[test]
+fn an_open_card_ends_once_another_chat_takes_opencode() {
+    let desk = Desk::new("taken", "");
+    let mut talk = desk.sent(&json!({ "calls": [read("note.txt")] }));
+    while !matches!(talk.step().unwrap(), Step::Ask) {}
+    assert_eq!(talk.still_there(), Ok(()));
+    let other = desk.scratch.home().join("elsewhere");
+    desk.scratch.dir(&other);
+    let start = start_in(other, desk.scratch.var(&[]));
+    assert!(desk.bench.runtime.opencode(CHAT, CONTEXT, &start).is_ok());
+    assert!(is_refusal(talk.still_there(), "another chat"));
+}
+
+#[test]
+fn a_follow_up_keeps_opencode_from_a_start_that_asked_before_it() {
+    let desk = Desk::new("follow-up", "");
+    let mut talk = desk.sent(&json!({ "calls": [] }));
+    finish(&mut talk, Decision::Approve).unwrap();
+    let other = desk.scratch.home().join("elsewhere");
+    desk.scratch.dir(&other);
+    let start = start_in(other, desk.scratch.var(&[]));
+    let talk = RefCell::new(talk);
+    let followed = Cell::new(false);
+    // While the other chat's start is being prepared, this one asks again.
+    let ended = || {
+        if !followed.get() && desk.bench.launch_folders() > 1 {
+            followed.set(true);
+            let script = json!({ "calls": [] }).to_string();
+            let mut talk = talk.borrow_mut();
+            talk.send(CHAT, &script).ok().unwrap();
+            finish(&mut talk, Decision::Approve).unwrap();
+        }
+        false
+    };
+    let older = desk
+        .bench
+        .runtime
+        .opencode_unless(CHAT, CONTEXT, &start, &ended)
+        .map(drop);
+    assert!(followed.get());
+    assert!(
+        matches!(&older, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
+        "{older:?}"
+    );
+    assert_eq!(talk.borrow_mut().still_there(), Ok(()));
+}
+
+// A passed limit or a refused folder is told as it is.
+#[test]
+fn a_folder_opencode_cant_be_shown_is_refused_with_the_reason() {
+    let desk = Desk::new("crowded", "");
+    let many = desk.scratch.project().join("many");
+    desk.scratch.file(&many.join(".netrc"), "made up");
+    for n in 0..3000 {
+        desk.scratch.file(&many.join(n.to_string()), "");
+    }
+    let error = desk.start().map(drop).unwrap_err();
+    let EngineError::Refused(why) = &error else {
+        panic!("{error:?}");
+    };
+    let why = why.to_string();
+    assert!(why.starts_with("a sandbox for"), "{why}");
+    assert!(why.contains("8900 arguments"), "{why}");
 }
 
 #[test]
@@ -486,7 +558,7 @@ fn a_crash_ends_the_conversation_and_a_new_one_starts_opencode_again() {
     // It ends without an answer.
     assert!(is_failure(waits.step(), "malformed answer"));
     assert!(desk.bench.has_crashed());
-    assert!(is_failure(waits.send(CHAT, "{}"), "has ended"));
+    assert!(is_refusal(waits.send(CHAT, "{}"), "has ended"));
     assert_eq!(desk.bench.launches().len(), 1);
 
     // Just as the owner's yes is sent.
@@ -502,7 +574,7 @@ fn a_crash_ends_the_conversation_and_a_new_one_starts_opencode_again() {
     let mut talk = desk.start().ok().unwrap();
     assert_eq!(desk.bench.launches().len(), 3);
     // The old one can't go on in the new server.
-    assert!(is_failure(answers.send(CHAT, "{}"), "has ended"));
+    assert!(is_refusal(answers.send(CHAT, "{}"), "has ended"));
     let script = json!({ "calls": calls }).to_string();
     talk.send(CHAT, &script).ok().unwrap();
     let (said, _) = finish(&mut talk, Decision::Approve).unwrap();
@@ -618,7 +690,7 @@ fn a_stop_wakes_a_yes_that_waits_for_its_turn_and_it_is_never_sent() {
     assert!(matches!(talk.step(), Ok(Step::Ask)));
     let runtime = &desk.bench.runtime;
     // While the owner is asked, another conversation can have the turn.
-    let turn = runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let turn = desk.turn();
     let yes = || talk.decide(Decision::Approve).map(drop);
     let ended = stopped_while_it_waits(runtime, turn, yes, &*stop);
     assert_eq!(ended, Some(EngineError::Stopped));
@@ -632,7 +704,7 @@ fn a_prompt_that_is_stopped_while_it_waits_for_the_turn_is_never_sent() {
     let runtime = &desk.bench.runtime;
     let stopped = AtomicBool::new(false);
     let ended = || stopped.load(Ordering::SeqCst);
-    let turn = runtime.opencode(CHAT, CONTEXT).ok().unwrap();
+    let turn = desk.turn();
     let send = || talk.send_unless(CHAT, "{}", &ended).map(drop);
     let stop = || stopped.store(true, Ordering::SeqCst);
     let result = stopped_while_it_waits(runtime, turn, send, stop);
@@ -773,10 +845,16 @@ fn the_pause_grows_with_the_time_a_look_takes_and_a_stop_ends_it() {
     assert!(began.elapsed() < Duration::from_secs(5));
 }
 
-/// Asks `question` in a new session of the chat, with `pinned` as its model, and
-/// returns the answer once it has ended.
-fn asked_in_the_chat(desk: &Desk, pinned: Option<&str>, question: &Value) -> Message {
+/// The chat as the app has it, with this adapter, and a new session in the
+/// project with `pinned` as its model.
+fn chat_of(desk: &Desk, pinned: Option<&str>) -> (Chats, i64) {
     let db = desk.scratch.data().join(store::file::FILE_NAME);
+    // The scratch folder removes only what it made itself.
+    if !db.exists() {
+        desk.scratch.file(&db, "");
+        let private = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(desk.scratch.data(), private).unwrap();
+    }
     let mut saved = Store::open(&db).unwrap();
     let folder = Folder::Project(desk.scratch.project());
     let id = saved.create_session(&folder, "").unwrap();
@@ -790,10 +868,14 @@ fn asked_in_the_chat(desk: &Desk, pinned: Option<&str>, question: &Value) -> Mes
         save_every: Duration::ZERO,
     })
     .unwrap();
-    chats.send(id.0, question.to_string()).unwrap();
+    (chats, id.0)
+}
+
+/// The last answer of the session, once it has ended.
+fn ended_answer(chats: &Chats, id: i64) -> Message {
     let began = Instant::now();
     loop {
-        let answer = chats.open(Some(id.0)).unwrap().messages.pop().unwrap();
+        let answer = chats.open(Some(id)).unwrap().messages.pop().unwrap();
         if answer.state != State::Running {
             return answer;
         }
@@ -802,15 +884,55 @@ fn asked_in_the_chat(desk: &Desk, pinned: Option<&str>, question: &Value) -> Mes
     }
 }
 
+/// Asks `question` in a new session of the chat, with `pinned` as its model, and
+/// returns the answer once it has ended.
+fn asked_in_the_chat(desk: &Desk, pinned: Option<&str>, question: &Value) -> Message {
+    let (chats, id) = chat_of(desk, pinned);
+    chats.send(id, question.to_string()).unwrap();
+    ended_answer(&chats, id)
+}
+
+// The chat starts again when the conversation it kept can't take a message.
+// That is the same message, so it takes nothing from a chat that asked later.
+#[test]
+fn a_message_that_a_later_chat_overtook_is_not_started_again_over_it() {
+    let desk = Desk::new("overtaken", "");
+    let (chats, id) = chat_of(&desk, None);
+    let script = json!({ "calls": [] }).to_string();
+    chats.send(id, script.clone()).unwrap();
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    let other = desk.scratch.home().join("elsewhere");
+    desk.scratch.dir(&other);
+    let start = start_in(other, desk.scratch.var(&[]));
+
+    // The next message waits for the GPU, and meanwhile a later chat starts.
+    let runtime = &desk.bench.runtime;
+    let turn = runtime.free_turn().unwrap();
+    let before = runtime.requests_made();
+    chats.send(id, script).unwrap();
+    let began = Instant::now();
+    while runtime.requests_made() == before {
+        assert!(began.elapsed() < Duration::from_secs(20), "it never asked");
+        thread::sleep(TICK);
+    }
+    let later = runtime.start_for_a_later_chat(&turn, CHAT, CONTEXT, &start);
+    later.unwrap();
+    drop(turn);
+
+    let answer = ended_answer(&chats, id);
+    // The later chat's server is the last one that was started.
+    assert_eq!(desk.bench.launches().len(), 2);
+    assert_eq!(answer.state, State::Failed);
+    let problem = answer.problem.unwrap().0;
+    assert!(
+        problem.starts_with("another chat, which asked"),
+        "{problem}"
+    );
+}
+
 #[test]
 fn the_chat_joins_text_parts_and_names_a_refused_model() {
     let desk = Desk::new("chat", "");
-    // The scratch folder removes only what it made itself.
-    desk.scratch
-        .file(&desk.scratch.data().join(store::file::FILE_NAME), "");
-    let private = fs::Permissions::from_mode(0o700);
-    fs::set_permissions(desk.scratch.data(), private).unwrap();
-
     let refused = asked_in_the_chat(&desk, Some(CLOUD), &json!({}));
     assert_eq!(refused.state, State::Failed);
     assert_eq!(refused.model, None);

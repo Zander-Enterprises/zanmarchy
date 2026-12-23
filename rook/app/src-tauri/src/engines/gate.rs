@@ -105,6 +105,11 @@ impl Lab {
         lab
     }
 
+    /// The project session's folder.
+    pub fn project(&self) -> PathBuf {
+        self.scratch.project()
+    }
+
     /// Puts a file in the folder of each session, as a hostile project could
     /// bring it.
     pub fn plant(&self, name: &str, text: &str) {

@@ -77,7 +77,7 @@ test("a message goes out with Enter and its answer appears piece by piece", asyn
   expect(articles()[0]?.textContent).toContain("You");
   expect(articles()[0]?.textContent).toContain("How?\n<b>now</b>");
   expect(articles()[1]?.textContent).toContain("Rook · the model is shown when the answer ends");
-  expect(articles()[1]?.textContent).toContain("Waiting for the first words.");
+  expect(articles()[1]?.textContent).toContain("Waiting for the first words. The model may be loading or busy. If Rook has to start its engine");
   expect(button("Stop")).toBeDefined();
 
   await backend.tell({ type: "text", answer: 2, text: "Like " });

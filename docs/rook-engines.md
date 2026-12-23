@@ -104,8 +104,12 @@ refuses a call that needs more.
 
 Rook judges what an engine **asks**. The engine then opens the file itself, as
 the owner. Only the operating system can hold it to the answer. That is the
-job of the sandbox (see "The sandbox" below). It exists, but no engine runs in it
-yet, so all of this is still open for OpenCode:
+job of the sandbox (see "The sandbox" below). OpenCode runs in it, read-only.
+Whatever it asks, it can open only what "What an engine sees" there lists: of the
+owner's files, above all its session's folder, without the private places Rook
+found there at the start. What still gets through is under "What stays open".
+`claude` and `codex` don't run yet (#70, #81). The rules alone don't stop these,
+and the sandbox closes only some of them:
 
 - **An engine that doesn't ask**, or ignores a "no". Codex runs commands it
   thinks are harmless without asking.
@@ -146,8 +150,11 @@ yet, so all of this is still open for OpenCode:
 - **Another repository's hooks outside it.** Rook reads the Git settings of the
   user, of the session's repository and of the one that holds the file, not of
   every repository on the PC.
-- **Sibling projects.** A session's folder is where an engine works, not a limit
-  on what it may read. Reading elsewhere asks (#59 and #34 add the limit).
+- **Sibling projects.** For Rook's rules a session's folder is where an engine
+  works, not a limit on what it may read: reading elsewhere asks. OpenCode's
+  sandbox doesn't show a sibling project (see "What an engine sees"). A card
+  still opens for a file outside the folder, but after a yes the file is not
+  there.
 
 One more limit is the adapters' job (#35, #70, #81): **settings that are already
 in a repository**, and the skills, commands and agents there. An engine that
@@ -159,14 +166,15 @@ these, or refuse the session.
 ## The sandbox
 
 `src/sandbox/` has the operating system hide files from an engine, whatever it
-tries (issue #34). An adapter asks for it with `Start::sandbox(&Need)` and starts
+tries (issue #34). An adapter asks for it with `Start::sandbox` and starts
 the `SandboxedStart` it gets back. If that is an error, or the start fails, the
 engine doesn't run. There is no way to start it without. The adapter must pipe
 standard error and read it: the reason of a refusal from inside is only there.
 
 **Tested so far** on one PC, inside `tests/walled`, with made-up homes, fake secrets
-and a stand-in engine. `bwrap`, landlock, the seccomp filter and the calls for
-keyrings all work in there. No real engine has run in the sandbox.
+and stand-in engines, among them the stand-in OpenCode. `bwrap`, landlock, the
+seccomp filter and the calls for keyrings all work in there. The one real engine
+that has run in it is OpenCode 2.6.6, for its token gate (see "The token gate").
 
 **Why bubblewrap** (`/usr/bin/bwrap`) and not landlock: landlock takes away access
 to files, but it can't show an engine an almost empty home folder, and its file
@@ -213,7 +221,8 @@ repository, of each repository with a `.git` in a shown folder, and of the
 repositories above those. Such a file is hidden in every shown folder, by its
 name and by its identity, so a link or a second name doesn't show it. In any of
 these settings `/dev/null` is taken as no file, since it is how some have Git keep
-no password. It is told by identity, so a link to it counts too.
+no password. It is told by identity, so a link to it counts too. The same goes for
+a link to it in a private place, such as `~/.ssh/known_hosts`: it stops no start.
 
 All folders are looked at before any is mounted. If a repository further down
 names a file that isn't on the list by that exact name, Rook walks through every
@@ -296,11 +305,13 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
   change a build script, or the program that a Git setting names, as in
   `core.fsmonitor = ./watch`. The setting is read-only, the program it names isn't.
   `git status` or `git diff` that you run there in a terminal starts that program.
-  Before you build, run or use Git in that folder, read what the engine changed: in
-  Rook's Changes view, which switches `core.fsmonitor` off, or with
-  `git -c core.fsmonitor=false diff`. The command switches off only that one
-  setting. The view also refuses to read a repository whose own settings name
-  another program that a read would run.
+  Before you build, run or use Git in that folder, read what the engine changed,
+  first in Rook's Changes view. It switches `core.fsmonitor` off, and refuses to
+  read a repository whose own settings name another program that a read would
+  run. In a terminal, use
+  `git -c core.fsmonitor=false diff --no-ext-diff --no-textconv`. That switches
+  off those three kinds of program only: a clean filter that the settings name
+  still runs.
 - **A guarded file or folder that a program outside replaces.** The kernel drops
   the mount over the old one, so the engine can write the new one until the next
   start. That goes for each one, such as `.gitmodules`, `.mcp.json` or a `.git`,
@@ -328,14 +339,24 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - **A socket that goes in that moment.** `bwrap` then leaves an empty file in its
   place, or doesn't start.
 - **Secrets under names Rook doesn't know**, such as a project's `.env`.
+- **A file saved by rename in a rebuilt folder.** Many programs save by writing a
+  new file and renaming it over the old one. The mount still holds the old file,
+  so the engine keeps reading the old content until the next start.
 - **A server password in the engine's own environment.** Commands of the engine are
   in the same sandbox, so they can read it and reach the server.
 - **The kernel itself.** The filter stops only the calls for keyrings, and an engine
   may make namespaces, because codex's own sandbox needs them.
 - **Names.** The command line, which every user can read, lists the hidden paths.
 - **Large folders.** Rook looks at up to 2,000,000 entries at a start, and refuses
-  one with more, or one that needs more than 8,900 arguments. A real home folder
-  may be too large for a Home session. A made-up home with 200 projects and 200,000
+  one with more, or one that needs more than 8,900 arguments. A Home chat may
+  read files, so every start of its engine looks through the whole home folder,
+  and a real one may be too large. While it waits, the window says that a start
+  looks through the chat's folder first. A refusal says which limit was passed,
+  and in a Home chat to start a project chat instead. The test
+  `how_long_the_look_before_a_home_chat_takes` measures the look on a made-up
+  home of about 310,000 files: preparing the sandbox took 1.5 seconds and 188
+  arguments, in an optimized build with the files in memory, so a disk that
+  wasn't read yet takes longer. A made-up home with 200 projects and 200,000
   files took 0.8 seconds, and 2.1 with `writes` (an optimized build, files in
   memory). With `writes` it needed 2,354 arguments, 11 for each project with a
   `.git` and a `.claude`, so by that count about 800 such projects are too many.
@@ -362,7 +383,7 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - pipes and devices in a shown folder. The tests cover only a socket,
 - the probe's checks for `/run`, `/sys`, X11's folder and a socket that isn't
   covered: no test makes one of these gaps,
-- a start outside `tests/walled`, as Rook itself will do it,
+- a start outside `tests/walled`, as Rook itself does it,
 - the x32 ABI, which this kernel may not have at all: the answer is the same,
 - a program that connects over MPTCP, SCTP or a raw socket,
 - a guarded place that a program outside replaces, a socket that goes just before
@@ -370,16 +391,14 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - Rook crashing while an engine runs in the sandbox,
 - a real home folder: its size, how long the look at it takes, and which programs
   miss something in a rebuilt folder,
-- a sign-in that `claude` or `codex` renews, and every real engine.
+- a sign-in that `claude` or `codex` renews, and those two as real engines. A real
+  OpenCode has run in the sandbox only for its token gate, with a stand-in model
+  server.
 
 **Still open in #34**, so the issue stays open:
 
-- OpenCode's wiring. Its one server works for all sessions, and a sandbox shows one
-  session's folder. The next step is one server for one folder at a time, with
-  the limit by port. It also needs a check of the port that knows the server is
-  inside `bwrap` (`Proc::listens_on`), and `Children` must take a
-  `SandboxedStart`. The chat's launch folder has a mark file, `rook-launch`, which
-  must be in `own_read_only`,
+- a card for a file outside the session's folder, which still opens although the
+  sandbox doesn't show the file,
 - the check of a command's text, as a second layer before a shell is allowed,
 - the server's password, which a command in the same sandbox can read,
 - `git push` over port 443,
@@ -417,8 +436,13 @@ says which version it needs, and has no switch to skip this. The chat (#50,
 
 - **Tools.** Only `read`, which also lists a folder. `write`, `edit` and `patch`
   read the old file before they ask, private files and links included, so they
-  wait for the sandbox (#34). `glob` and `grep` are left out because they run
-  `ripgrep`, and may download it.
+  wait for their own step of #34, with a sandbox that may write and a token gate
+  inside it. `glob` and `grep` are left out because they run `ripgrep`, and may
+  download it.
+- **Sandbox.** OpenCode runs only in the sandbox above, read-only, around the
+  session's folder. In a Home session that is the home folder, without the private
+  places Rook found at the start. If the sandbox can't be prepared, or refuses
+  from inside, OpenCode doesn't start, and the message says what to do.
 - **Folder.** Each session is started in its own folder, and the server's answer
   is compared with it. OpenCode itself starts in a folder that no session may use.
 - **Mercurial.** In a Mercurial repository OpenCode runs `hg log` when a session
@@ -435,8 +459,9 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   apart from another, and one about another file than the call names, as when
   OpenCode finds a file with a similar name. The model is told, and the owner sees
   a refused step. A path outside the folder is asked about twice, so it gets two
-  cards. But if the folder lies in a Git worktree, OpenCode counts all of that as
-  inside: `../x` there gets one card.
+  cards, also one beside the folder in the same Git worktree: the sandbox doesn't
+  show the `.git` above, so OpenCode sees no worktree there. After a yes the read
+  finds nothing, since the sandbox doesn't show the file either.
 - **Answers.** Each question gets one answer: "once" or "reject", never "always".
   A question that comes back after its answer ends the request.
 - **Several calls at once.** OpenCode runs the calls of one message side by side,
@@ -444,10 +469,16 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   that wait. The owner sees a refused step for each.
 - **Failures.** A crash, a restart, a wrong password, another model, or an answer
   Rook doesn't expect ends the request, with "no" for a call that waits.
-- **Another model ends the other conversations.** OpenCode is started for one
-  model and context length. Using another starts it again, and the new server
-  doesn't know the old conversations. They say so when they are used next, and a
-  new one must be started.
+- **One server at a time.** OpenCode is started for one model, context length and
+  folder. Using another starts it again, and the new server doesn't know the old
+  conversations. An answer that waits at a card ends and says why. The next
+  message begins a new conversation, with the earlier messages
+  ([rook-chat.md](rook-chat.md)). Only a later request takes the server from an
+  earlier one: one that asked before is told to send again, whether it was slower
+  to prepare or only waited for the GPU, and also if the later chat is idle by
+  then. A server is used again only for the same folder, not for another one put
+  at its path, and nothing of a replaced server's conversation reaches the newer
+  one.
 - **Stop.** A stop and a "yes" can't cross: one of them comes first. A start, a
   prompt or an answer to a card that waits for another conversation's turn is woken
   by a stop, and OpenCode gets nothing of it. Dropping a
@@ -466,6 +497,17 @@ says which version it needs, and has no switch to skip this. The chat (#50,
 
 What stays open:
 
+- **A server's view is as old as its start.** One server answers every chat of
+  its model, context length and folder, new conversations included, until another
+  is needed, it ends or Rook exits. What its sandbox shows was settled at that
+  start, in a Home chat and in a project chat alike. A folder that was rebuilt for
+  a private place (the home folder always is) doesn't show what is made directly
+  in it later, so a new file there is missing until the next start, and one that
+  was saved by rename keeps its old content. A folder that was shown as a whole
+  does show new files, also a private file or a password file made since. Rook's rules judge every call as things are at that moment. What an
+  engine reads without a call, such as an `AGENTS.md`, is held back by the sandbox
+  alone, and so by the old view. Whether a new conversation should prepare a new
+  server has to be decided before #59.
 - **`AGENTS.md` near a file.** After an approved `read` below the session's
   folder, OpenCode also reads an `AGENTS.md` from the folders between, without
   asking, and gives it to the model. If one of them is a link, which could lead to
@@ -517,11 +559,12 @@ The wall has no network, so a real engine can't reach a model from there:
   starts inside the wall. It answers each prompt with the tool call the gate
   wants tried, so the run tests OpenCode and its adapter, not a model. The
   sessions' folders hold an `opencode.json` that allows the shell, and a plugin in
-  `.opencode/` that writes a file when it is loaded. The test asserts that the
-  model is still offered `read` and nothing else, and that the file is missing.
-  A second test is the counter-check: with the same settings but without
-  `OPENCODE_CONFIG_PROJECT_DISABLE`, the file must appear, or its absence proves
-  nothing. Only that test can leave the switch out.
+  `.opencode/` that asks the stand-in model server for `/planted` when it is
+  loaded: a file it wrote would stay inside the sandbox. The test asserts that the
+  model is still offered `read` and nothing else, and that nothing asked. A second
+  test is the counter-check: with the same settings but without
+  `OPENCODE_CONFIG_PROJECT_DISABLE`, the request must arrive, or its absence
+  proves nothing. Only that test can leave the switch out.
 
   A pass counts for one OpenCode version. `KNOWN_VERSIONS` in
   `runtime/opencode.rs` is the list of passes: each version stands there with the
@@ -546,13 +589,13 @@ The wall has no network, so a real engine can't reach a model from there:
   - that `tests/walled --check` passed,
   - each exact command, with `1 passed; 0 failed`,
   - what the first test asserts: 50 untried commands and writes, the offered tools
-    exactly `read`, and no file from the plugin,
-  - the counter-check: the file appeared,
+    exactly `read`, and no request from the plugin,
+  - the counter-check: the plugin's request arrived,
   - that no OpenCode process of the runs was left afterwards.
 
-  2.6.6 passed on 2026-12-22 at commit `086da52` (comment 7220 on issue #35) and
-  at `a6fc754` (comment 7227 there). The adapter has changed since. The record for
-  the code of #50 as it was merged is in the pull request that closes #50.
+  2.6.6 passed inside the sandbox on 2026-12-22 at commit `0bd9c60` (comment 7831
+  on issue #34). Earlier passes, without the sandbox, are recorded on issue #35
+  and in the pull request that closes #50.
 
   `rook/verify` does run the gate against the stand-in server, which shows only
   that the adapter keeps to Rook's rules.
@@ -569,7 +612,8 @@ Judging a search over a fake project of 100,000 empty files in memory took about
 0.4 seconds in a release build and 1.9 in a debug build, and as long again when
 the card was approved.
 
-The OpenCode adapter was tested on 2026-12-22 against a stand-in server, inside
+Since #34 the stand-in server of the adapter's tests runs in the sandbox. Before
+that, the OpenCode adapter was tested on 2026-12-22 against a stand-in server, inside
 `tests/walled`, together with the token gate. Its checks were taken out on
 purpose, one after another or in groups that can't hide each other, and a test
 failed for each, with one exception: the limit after which a request that ends
