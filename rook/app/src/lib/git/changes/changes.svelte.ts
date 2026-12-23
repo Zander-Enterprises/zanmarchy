@@ -2,37 +2,23 @@
 // sides of the chosen one. Every action goes by the number of what was shown, so
 // the backend can refuse it when something has changed since.
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { SvelteSet } from "svelte/reactivity";
 import { reasonOf } from "../../chat/protocol";
 import { oneAtATime } from "../oneAtATime";
+import { Watched } from "../watched.svelte";
 import { boxOf, type CommitBox } from "./commit.svelte";
-import { type Area, CHANGES_EVENT, type FileView, type Look, type Name, type Pick } from "./protocol";
+import type { Area, FileView, Look, Name, Pick } from "./protocol";
 import { allStagedWords, AREAS, busyWords, canStage, CLEAR_SEARCH, doneWords, nameOf } from "./words";
 
 /** How diffs are shown, for every file and repository. */
 export const display = $state({ isSplit: false });
 
-/**
- * The backend watches one repository. Views tell it to begin and to end in this
- * order, so that a slow answer can't leave it at a repository that has gone.
- */
-let turns: Promise<unknown> = Promise.resolve();
-function inTurn(work: () => Promise<void>): Promise<void> {
-  const done = turns.then(work);
-  turns = done.catch(() => {});
-  return done;
-}
-
-export class Changes {
-  readonly repository: string;
+export class Changes extends Watched {
   /** Stays when this view goes. */
   readonly box: CommitBox;
 
   /** Null until the first look has come. */
   look = $state.raw<Look | null>(null);
-  /** Why the newest look failed. `look` is then an older one. */
-  problem = $state("");
   /** The changed files by name, so that staging one doesn't move it. */
   readonly listed = $derived(
     [...(this.look?.status.changes ?? [])].sort((a, b) =>
@@ -69,13 +55,9 @@ export class Changes {
   readonly #actions = new Set<string>();
   /** Ends with the last of them. */
   #last: Promise<void> = Promise.resolve();
-  #isClosed = false;
-  #unlisten: UnlistenFn | null = null;
-  /** The backend's number for this view, once it watches the repository. */
-  #view: number | null = null;
 
   constructor(repository: string) {
-    this.repository = repository;
+    super(repository);
     this.box = boxOf(repository);
   }
 
@@ -87,41 +69,6 @@ export class Changes {
 
   #readLook = oneAtATime(() => this.#readStatus());
   #readFile = oneAtATime(() => this.#readChosen());
-
-  async open(): Promise<void> {
-    try {
-      this.#unlisten ??= await listen<{ repository: string }>(CHANGES_EVENT, ({ payload }) => {
-        if (payload.repository === this.repository) void this.again();
-      });
-      if (this.#isClosed) return this.#unlisten();
-      await inTurn(async () => {
-        if (this.#isClosed) return;
-        this.#view = await invoke<number>("git_changes_open", { repository: this.repository });
-      });
-    } catch (error) {
-      this.problem = reasonOf(error);
-      return;
-    }
-    await this.again();
-  }
-
-  close(): void {
-    this.#isClosed = true;
-    this.#unlisten?.();
-    void inTurn(async () => {
-      if (this.#view !== null) await invoke("git_changes_close", { view: this.#view });
-    }).catch(() => {});
-  }
-
-  /** The owner pressed Try again. */
-  retry(): Promise<void> {
-    return this.#view === null ? this.open() : this.again();
-  }
-
-  /** The window has the focus again. The backend's event then brings a look. */
-  refresh(): void {
-    invoke("git_changes_refresh", { repository: this.repository }).catch(() => {});
-  }
 
   choose(name: Name): Promise<void> {
     if (this.chosen?.id !== name.id) this.#clearMessages();
@@ -261,7 +208,7 @@ export class Changes {
   }
 
   async #readStatus(): Promise<void> {
-    if (this.#isClosed) return;
+    if (this.isClosed) return;
     const found = this.box.beginLook();
     try {
       const look = await invoke<Look>("git_changes_look", { repository: this.repository });
@@ -275,7 +222,7 @@ export class Changes {
 
   async #readChosen(): Promise<void> {
     const chosen = this.chosen;
-    if (this.#isClosed || !chosen) return;
+    if (this.isClosed || !chosen) return;
     const args = { repository: this.repository, file: chosen.id };
     try {
       const file = await invoke<FileView | null>("git_changes_file", args);

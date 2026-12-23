@@ -353,6 +353,12 @@ impl<'a> Server<'a> {
         self.rule.store.last_fetch(self.reader.path, &self.remote)
     }
 
+    /// Whether the remote had another address at the last fetch.
+    pub(super) fn was_elsewhere(&self) -> bool {
+        let store = &self.rule.store;
+        store.was_elsewhere(self.reader.path, &self.remote)
+    }
+
     /// Looks at what the server has. The screen calls it when a repository is
     /// opened and when the owner asks. It changes no file and no local branch,
     /// and local work goes on meanwhile. Returns the time.
@@ -597,7 +603,7 @@ impl<'a> Server<'a> {
     }
 
     /// The server's branch of this name, as of the last fetch or push.
-    fn seen(&self, branch: &Name) -> Result<Option<String>, GitError> {
+    pub(super) fn seen(&self, branch: &Name) -> Result<Option<String>, GitError> {
         seen_on(&self.reader, &self.remote.name, branch)
     }
 

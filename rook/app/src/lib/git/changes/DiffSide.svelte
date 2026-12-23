@@ -9,7 +9,7 @@
   import type { Changes } from "./changes.svelte";
   import DiffLines from "./DiffLines.svelte";
   import type { Diff, LineAt } from "./protocol";
-  import { type Block, blocksOf, LINES_AT_ONCE, linesOf, placeOf } from "./rows";
+  import { type Block, blocksOf, isMixed, LINES_AT_ONCE, linesOf, placeOf } from "./rows";
   import { AREAS, lines, nameOf, noticesOf } from "./words";
 
   let { changes, diff, isSplit }: { changes: Changes; diff: Diff; isSplit: boolean } = $props();
@@ -23,7 +23,6 @@
   const all = $derived(linesOf(diff.content));
   const blocks = $derived(blocksOf(diff.content, limit));
   const rest = $derived(Math.max(0, all.length - limit));
-  const isMixed = $derived(all.some((line) => line.windows_ending) && all.some((line) => !line.windows_ending));
   const canPick = $derived(all.length > 0 && diff.no_lines === null);
 
   function take(picked: LineAt[]) {
@@ -77,7 +76,7 @@
       label="Lines, {words.title.toLowerCase()}"
       {blocks}
       {isSplit}
-      {isMixed}
+      isMixed={isMixed(all)}
       marked={canPick ? marked : undefined}
       ontake={take}
       {head}

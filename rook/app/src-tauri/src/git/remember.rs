@@ -119,6 +119,14 @@ impl Store {
         (last.from == remote.fetched_from()).then_some(last.at)
     }
 
+    /// Whether the last fetch from this remote that worked was from another
+    /// address. False if there was none.
+    pub(super) fn was_elsewhere(&self, repo: &Path, remote: &Remote) -> bool {
+        let now = self.now();
+        let last = now.fetched.get(&fetch_key(repo, &remote.name));
+        last.is_some_and(|last| last.from != remote.fetched_from())
+    }
+
     pub(super) fn remember_fetch(
         &self,
         repo: &Path,

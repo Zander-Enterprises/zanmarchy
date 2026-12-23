@@ -101,13 +101,17 @@ export type Content =
   | ({ kind: "binary" | "image" | "too_large" | "lfs" } & Sizes)
   | { kind: "submodule"; old: string | null; new: string | null };
 
-export interface Diff {
+/** What a commit changed in one file; for showing only. */
+export interface CommittedDiff {
   path: Name;
   from: Name | null;
-  area: Area;
   old_mode: string | null;
   new_mode: string | null;
   content: Content;
+}
+
+export interface Diff extends CommittedDiff {
+  area: Area;
   /** Why it can't be staged or unstaged as a whole. */
   no_file: string | null;
   /** Why no hunk or line of it can be. */

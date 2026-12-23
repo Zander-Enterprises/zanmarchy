@@ -8,6 +8,7 @@
   import Button from "../../components/Button.svelte";
   import ErrorPanel from "../../components/ErrorPanel.svelte";
   import Spinner from "../../components/Spinner.svelte";
+  import { dropRepeat, hasNoFocus } from "../focus";
   import type { PlaceProps } from "../frame/places";
   import { Changes } from "./changes.svelte";
   import CommitForm from "./CommitForm.svelte";
@@ -28,25 +29,11 @@
 
   const linesIn = (side: Element | null | undefined) => [...(side?.querySelectorAll<HTMLElement>("[data-line]") ?? [])];
 
-  function hasNoFocus(): boolean {
-    const now = document.activeElement;
-    return !now || now === document.body || !now.isConnected;
-  }
-
   /** Tries again, and then puts the focus in the view if the button has gone. */
   async function retry() {
     await changes.retry();
     await tick();
     if (hasNoFocus()) view?.focus();
-  }
-
-  // After a press the same button can mean something else, such as Unstage, or the
-  // next part. So the rest of a double click and Enter held down do nothing.
-  function dropRepeat(event: MouseEvent | KeyboardEvent) {
-    const isRepeat = event instanceof KeyboardEvent ? event.key === "Enter" && event.repeat : event.detail > 1;
-    if (!isRepeat || !(event.target instanceof Element && event.target.closest("button"))) return;
-    event.preventDefault();
-    event.stopPropagation();
   }
 
   // Staging takes away the line or button that was used. The focus then goes to

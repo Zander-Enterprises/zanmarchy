@@ -768,8 +768,8 @@ the staged content before the status.
 ## Branches and history (G5)
 
 `git/branch.rs` lists, creates and deletes branches, `git/switch.rs` switches, and
-`git/log.rs` reads the history. There are no Tauri commands or screens for them
-yet. Deleting a branch on a server is not part of this.
+`git/log.rs` reads the history. Of these only the history has commands and a screen
+(G15, below). Deleting a branch on a server is not part of this.
 
 **Names.** A branch is always addressed by its whole name (`refs/heads/…`), because
 for Git a tag beats a branch with the same short name. Branch names, titles, people
@@ -1393,8 +1393,8 @@ stored, whatever `refs/replace` says. More than one means a merge, which #111 re
 
 The frame is the page behind "Git" in the sidebar: a host switcher, a repository
 switcher, what the chosen repository may do on the chosen host, and places for the
-changes (G13, below), the history (#109) and the pull requests (#113). The last two
-say that they are not built yet. The page is in `rook/app/src/lib/git/frame/`, its
+changes (G13, below), the history (G15, below) and the pull requests (#113). The last
+one says that it is not built yet. The page is in `rook/app/src/lib/git/frame/`, its
 commands in `src-tauri/src/git/screen.rs`. It has no design of its own; #117 applies
 that.
 
@@ -1565,7 +1565,6 @@ emptied only once its commit is made.
   control reached with Tab must not end up under it, or the owner can't see where the
   focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is
   one way.
-- **#109:** `DiffLines.svelte` without `marked` only shows lines.
 - **#155:** there is no permission list for the app's own commands yet, so these nine
   have no entry.
 
@@ -1676,3 +1675,84 @@ guess are `gh`'s exact error texts and what the hosts answer only to a signed-in
 Also not tested: `gh` with its sign-in in the keyring when Rook is started from the
 desktop, where a locked keyring might open a window to unlock it; a repository that was
 renamed on its host.
+
+## The History view (G15)
+
+The view lists the commits of what is checked out, marks those that are not pushed, and
+shows the message, files and diffs of a chosen one. It only reads, and contacts no
+server. The page is in `rook/app/src/lib/git/history/`, its commands in
+`src-tauri/src/git/history.rs`, and the reading itself is `log.rs` (G5). Diffs use the
+Changes view's `DiffFrame.svelte` and `DiffLines.svelte`. #117 gives it its design.
+
+| Command | Does |
+|---|---|
+| `git_history_look` | the branch, its newest 100 commits, and what is not pushed; no commits if there are none |
+| `git_history_page` | the next 100 commits of the look with this number, after those the page has |
+| `git_history_commit` | one commit: the message, who and when, and its files |
+| `git_history_diff` | what that commit changed in one of its files; null if Git finds nothing |
+
+**Not pushed** means: in none of the chosen host's branches, as this copy last saw them,
+at the last fetch or push (`rev-list HEAD --not --remotes=<remote>`). If none of them has
+the current branch's name, the page says that Rook has seen no such branch. If there is
+nothing to compare with, nothing is marked and the page says why: no remote for that
+host, Forgejo never reached, no branch seen yet, or another address at Rook's last fetch,
+because the known branches may then be another server's. With merges the commits that are
+not pushed need not be the newest ones, so Git lists them by ID. At most 10,000 are
+marked, and the page says when there are more. An opened commit carries its own mark,
+because the list can have begun again without it. For a host that Rook may not push to,
+the page says "not on GitHub" instead, so that no word suggests a push.
+
+**Only what was shown.** The page sends a commit's ID and a file's ID back, and the
+backend takes only those it has sent for that repository and host since Rook started. A
+look has a number and a fixed newest commit, so pages fit together while new commits are
+made. The same content keeps its number. A page of an older look is refused, and the
+view looks again.
+
+**Choices.** Decided for #109:
+
+- *Compare with all known branches of the chosen host, and not only with the one of the
+  same name.* After `origin/main` was merged into a branch, that one lacks the commits of
+  `main`, although they are on the server. So the number here can be smaller than the one
+  of the sync control (#108), which counts what the branch of the same name lacks. The
+  upstream is not used, because it can be another host's.
+- *A changed history starts at the top and says so.* The new commits would else be out of
+  sight. If only marks, tags or server branches have changed, it is the same history: the
+  loaded pages are read again for their marks and stay, and nothing is announced.
+
+**When it looks again.** The view uses the watch of the Changes view: `git_changes_open`,
+`git_changes_close`, `git_changes_refresh` and the event `rook://git-changes`. Both views
+get it from the class `Watched` in `lib/git/watched.svelte.ts`. If the
+history has changed, the list begins again at its newest commit and the page says so. An
+open commit stays if it is certainly still part of the history, and else is closed.
+
+**Late answers.** Every answer is compared with what is chosen by then: the look's number
+for a page, the commit for its details, the commit and the file for a diff. Another
+repository or host gets a new view (G12).
+
+**Copying the identifier** uses the web page's own clipboard call. If that is refused, the
+identifier is marked and the page says to press Ctrl+C.
+
+**For the next issues**
+
+- **#108:** after a fetch, push or switch, call `git_changes_refresh`, so that the marks
+  are right at once and not only when the watch notices. Its control must not make a
+  second `Watched` beside a view: the backend has only one watch, and a second
+  `git_changes_open` replaces the first one together with its look and its open file.
+- **#111:** Undo and Amend belong to the Changes view. The history has no actions.
+- **#117:** the rows out of sight are not laid out (`content-visibility`). Keep that, or
+  a history of thousands of loaded commits scrolls badly.
+
+**Limits.** Each page makes Git walk past all newer commits, so far-back pages of a very
+long history take longer, and so does reading many loaded pages again after a push. A
+branch or tag that was moved on an older page shows only when something else changes the
+look.
+
+What this copy knows of a server can be old, and Rook's fetch keeps branches that were
+deleted there. A commit that only such a branch has counts as pushed. The same goes for a
+remote whose address was changed: Rook notices that by the address of its own last fetch,
+so not if only a clone or a terminal has fetched, and no more after Rook's next fetch, although
+branches of the old server can remain. `git fetch --prune` in a terminal removes them.
+
+**Not tested:** the page in a real window, in WebKitGTK or with a screen reader, and so
+also the clipboard and how smoothly thousands of rows scroll; a shallow or partial clone
+through these commands; more than 10,000 commits that are not pushed.

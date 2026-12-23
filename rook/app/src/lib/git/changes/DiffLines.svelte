@@ -2,7 +2,7 @@
   The lines of a diff, in one column or side by side, always as text and never as
   HTML. With `marked`, changed lines are buttons that can be marked: the group is
   one stop for Tab, and its keys are in shell/interaction.md. Without it, it only
-  shows lines, as a commit's diff in the history will.
+  shows lines, as a commit's diff in the history.
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";

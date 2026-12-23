@@ -344,4 +344,4 @@ pub fn commit_diff(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

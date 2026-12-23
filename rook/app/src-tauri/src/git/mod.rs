@@ -10,6 +10,7 @@ pub mod diff;
 pub mod discard;
 pub mod forge;
 pub mod forgejo;
+pub mod history;
 mod host_api;
 pub mod hosts;
 mod index;

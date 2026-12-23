@@ -48,6 +48,10 @@ function hunksOf(content: Content): { place: string; lines: Line[] }[] {
 
 export const linesOf = (content: Content): Line[] => hunksOf(content).flatMap((hunk) => hunk.lines);
 
+/** Some lines end as on Windows and some don't. */
+export const isMixed = (lines: Line[]) =>
+  lines.some((line) => line.windows_ending) && lines.some((line) => !line.windows_ending);
+
 /** The first `limit` lines, by hunk. */
 export function blocksOf(content: Content, limit: number): Block[] {
   const blocks: Block[] = [];

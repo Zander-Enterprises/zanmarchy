@@ -69,8 +69,9 @@ export class GitBackend {
 
   constructor(view: ScreenView) {
     this.replies.git_look = () => view;
-    // The Changes view goes on waiting, unless a test is about it.
+    // The views go on waiting, unless a test is about them.
     this.replies.git_changes_look = () => new Promise(() => {});
+    this.replies.git_history_look = () => new Promise(() => {});
     mockIPC(
       (command, args) => {
         const given = (args ?? {}) as Record<string, unknown>;

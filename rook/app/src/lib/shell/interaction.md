@@ -28,6 +28,7 @@ The composer's row ends with Stop, while an answer is written, and Send.
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
 | Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
+| Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
 | Escape | In the folder choice of a new session or a relink, the Git page's repository list and its GitHub-only question: closes it and changes nothing. In a diff it takes away the marks. Elsewhere it does nothing |
 
 ## Where focus goes
@@ -63,6 +64,13 @@ The composer's row ends with Stop, while an answer is written, and Send.
 - **Commit, Stop and I have looked:** to the title, because the button is turned off or
   goes away.
 - **Show more files, and Show more lines:** to the first one that was added.
+- **In the history:** opening a commit or a file stays in the list, and the page scrolls
+  the list to the top, so that what opened below it is seen. Show older commits
+  and Show more files go to the first one that was added. Show more lines stays, or
+  moves to the lines once all are shown. Back to the commits goes to the chosen
+  commit. If older commits can't be loaded, or a new history takes away what had the
+  focus, it goes to the list of commits. The rest of a double click, and Enter held
+  down, do nothing on a button, because the first press can have moved the list.
 
 ## What a screen reader is told
 
@@ -77,7 +85,9 @@ was staged, that a file is open, changed or has no changes any more, why somethi
 refused, that something else changed what is staged, that a commit runs or stops, and
 what became of it. Title, description and Commit are read out with the reason why Commit
 is off, and Commit with what goes into it. Of what a failed hook
-wrote only the first line is read out; the rest is a stop of its own.
+wrote only the first line is read out; the rest is a stop of its own. In its History
+view: how many commits are listed, that a commit or file is open, that the history has
+changed (not when only marks did), and whether the identifier was copied.
 
 ## Motion
 

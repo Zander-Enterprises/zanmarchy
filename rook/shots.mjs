@@ -251,6 +251,33 @@ const changedFiles = {
     staged: null,
   },
 };
+// Its History view: a merge, commits that are not pushed, and older pages.
+const commitAt = (at, more = {}) => ({
+  ...{ id: String(at).padStart(40, "c0ffee"), parents: ["b"], author: person, time: 1_700_000_000 - at * 5000 },
+  ...{ marks: [], is_cut_off: false, title: `Moves the moon by ${at + 1} degrees`, not_pushed: false },
+  ...more,
+});
+const here = [{ kind: "head" }, { kind: "local", name: named("main") }];
+const there = [{ kind: "remote", name: named("origin/main") }, { kind: "tag", name: named("v0.3.0") }];
+const history = {
+  number: 1,
+  branch: named("main"),
+  commits: Array.from({ length: 100 }, (_, at) => commitAt(at)),
+  more: true,
+  not_pushed: { against: { kind: "branches", has_this: true }, count: 2, more: false },
+};
+history.commits.splice(
+  0,
+  3,
+  commitAt(0, { title: "Merge branch 'tides'", parents: ["a", "b"], marks: here, not_pushed: true }),
+  commitAt(1, { title: `Counts the tide ${"and the one after it ".repeat(8)}`, not_pushed: true }),
+  commitAt(2, { marks: there }),
+);
+const histories = { "?git": history, "?git-elsewhere": { ...history, commits: [], more: false, not_pushed: null } };
+const committedFiles = [
+  { path: named("src/orbit.ts"), from: null, kind: "modified", submodule: false },
+  { path: named("src/tides.ts"), from: named("src/waves.ts"), kind: "renamed", submodule: false },
+];
 const refusal = {
   kind: "other",
   message: "This file has changed since it was shown, so nothing was done: look at it again.",
@@ -268,6 +295,7 @@ const bridge = `const views = ${JSON.stringify(views)};
 const git = ${JSON.stringify(git)};
 const changedFiles = ${JSON.stringify(changedFiles)};
 const looks = ${JSON.stringify(looks)}[location.search] ?? [];
+const histories = ${JSON.stringify(histories)};
 window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
 window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command, args) => {
   if (command === "plugin:event|unlisten") return null;
@@ -280,6 +308,14 @@ window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (comman
     const change = { path: { shown: args.file, id: args.file }, from: null, staged: null, unstaged: null, conflict: null, submodule: false };
     return { number: 1, change, ...changedFiles[args.file] };
   }
+  if (command === "git_history_look" && histories[location.search]) return histories[location.search];
+  if (command === "git_history_commit") {
+    const { not_pushed, ...entry } = histories[location.search].commits.find((commit) => commit.id === args.commit);
+    const message = entry.title + "\\n\\nThe moon pulls the sea.\\n" + "So the orbit has to know the tide.\\n".repeat(40);
+    const files = ${JSON.stringify(committedFiles)};
+    return { entry, not_pushed, committer: entry.author, committed: entry.time, message, message_is_cut: false, files, total: 2 };
+  }
+  if (command === "git_history_diff") return changedFiles["src/orbit.ts"].unstaged;
   if (command === "session_list" && views[location.search]) {
     return ${JSON.stringify(sessions)}.map((entry) => entry.session === 1 ? { ...entry, folder: views[location.search].folder } : entry);
   }
@@ -492,6 +528,20 @@ try {
   // Something else staged before the button was pressed.
   await shot("app-1000-git-changes-elsewhere", "/?git-elsewhere", 1000, 900, { click: "Git", press: stage, top: 1100 });
   await shot("app-1000-git-commit-failed", "/?git", 1000, 900, { click: "Git", commit: "Counts the tide", top: 700 });
+  // The first commit is a merge. No page after the first can be read.
+  const inHistory = { click: ["Git", "History"] };
+  const merge = "[aria-label^=Commits] li button";
+  const diff = [merge, "[aria-label^='Files of'] li button"];
+  await shot("app-1000-git-history", "/?git", 1000, 900, { ...inHistory, top: 300 });
+  await shot("app-600-git-history", "/?git", 600, 700, { ...inHistory, top: 400 });
+  await shot("app-1000-git-history-merge", "/?git", 1000, 900, { ...inHistory, press: [merge] });
+  await shot("app-600-git-history-merge", "/?git", 600, 700, { ...inHistory, press: [merge] });
+  await shot("app-1000-git-history-diff", "/?git", 1000, 900, { ...inHistory, press: diff });
+  await shot("app-1000-git-history-none", "/?git-elsewhere", 1000, 900, inHistory);
+  await shot("app-1000-git-history-failed", "/?git", 1000, 900, {
+    click: ["Git", "History", "Show older commits"],
+    top: 600,
+  });
   await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
   // The stand-in knows no chat_send, so this fails.

@@ -32,6 +32,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(ask::plugin())
         .plugin(git::screen::plugin())
         .plugin(git::changes::plugin())
+        .plugin(git::history::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
@@ -57,6 +58,10 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::changes::git_changes_stage_all,
             git::changes::git_commit,
             git::changes::git_commit_stop,
+            git::history::git_history_look,
+            git::history::git_history_page,
+            git::history::git_history_commit,
+            git::history::git_history_diff,
             //
         ])
 }
@@ -169,6 +174,10 @@ mod tests {
             "git_changes_stage",
             "git_changes_stage_all",
             "git_commit",
+            "git_history_look",
+            "git_history_page",
+            "git_history_commit",
+            "git_history_diff",
         ] {
             let error = call(&window, command, json!({ "repository": 1 })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");

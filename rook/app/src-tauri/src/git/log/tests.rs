@@ -44,7 +44,7 @@ fn clone(r: &TestRepo, less: &'static str, name: &str) -> PathBuf {
 
 /// `count` commits on `main` from one call: one `git` for each would take
 /// minutes.
-fn many(r: &TestRepo, count: usize) {
+pub(in crate::git) fn many(r: &TestRepo, count: usize) {
     let mut stream = String::new();
     for n in 0..count {
         let title = format!("number {n}");

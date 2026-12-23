@@ -1,12 +1,25 @@
 // The Changes view's words for what the backend says. They are the only place
 // that turns names from the owner's files into sentences, through `visible`.
 import { visible } from "../../chat/text";
-import type { Area, Change, Committed, Conflict, Content, Diff, Kind, Line, Look, Name, Person, Pick } from "./protocol";
+import type {
+  Area,
+  Change,
+  Committed,
+  CommittedDiff,
+  Conflict,
+  Content,
+  Kind,
+  Line,
+  Look,
+  Name,
+  Person,
+  Pick,
+} from "./protocol";
 import { linesOf } from "./rows";
 
 export const nameOf = (name: Name) => visible(name.shown);
 
-const count = (number: number, one: string, many = `${one}s`) =>
+export const count = (number: number, one: string, many = `${one}s`) =>
   `${number.toLocaleString("en")} ${number === 1 ? one : many}`;
 
 export const files = (number: number) => count(number, "file");
@@ -121,7 +134,10 @@ const NO_LINES = {
   lfs: "Git LFS keeps this file outside Git, so there are no lines to show.",
 };
 
-function contentNotice(content: Content, hasOtherChange: boolean): string {
+/** When the new side of a diff is: a commit's can have changed again since. */
+type NewSide = "now" | "after";
+
+function contentNotice(content: Content, hasOtherChange: boolean, when: NewSide): string {
   switch (content.kind) {
     case "text":
     case "raw_text":
@@ -132,25 +148,32 @@ function contentNotice(content: Content, hasOtherChange: boolean): string {
     case "submodule": {
       const [old, now] = [content.old, content.new].map((commit) => commit?.slice(0, 10));
       if (!old && !now) return "This is a repository of its own inside this one. Git doesn't record it yet.";
-      return `This is a repository of its own inside this one. Git records only its commit: ${old ?? "none"} before, ${now ?? "none"} now.`;
+      return `This is a repository of its own inside this one. Git records only its commit: ${old ?? "none"} before, ${now ?? "none"} ${when}.`;
     }
     default:
-      return `${NO_LINES[content.kind]} Size before: ${size(content.old)}. Size now: ${size(content.new)}.`;
+      return `${NO_LINES[content.kind]} Size before: ${size(content.old)}. Size ${when}: ${size(content.new)}.`;
   }
 }
 
-function modeNotice({ old_mode: old, new_mode: now }: Diff): string {
+function modeNotice({ old_mode: old, new_mode: now }: CommittedDiff, when: NewSide): string {
   if (!old || !now || old === now) return "";
-  if (old === "100644" && now === "100755") return "The file may be run as a program now.";
-  if (old === "100755" && now === "100644") return "The file may no longer be run as a program.";
+  const isAfter = when === "after";
+  if (old === "100644" && now === "100755") {
+    return isAfter ? "This commit let the file be run as a program." : "The file may be run as a program now.";
+  }
+  if (old === "100755" && now === "100644") {
+    return isAfter
+      ? "This commit stopped the file from being run as a program."
+      : "The file may no longer be run as a program.";
+  }
   return "The file became another kind of file.";
 }
 
-/** What to say about one side of a file besides its lines. */
-export function noticesOf(diff: Diff): string[] {
+/** What to say about one side of a file, or its change in a commit, besides its lines. */
+export function noticesOf(diff: CommittedDiff, when: NewSide = "now"): string[] {
   const renamed = diff.from ? `Renamed from ${nameOf(diff.from)}.` : "";
-  const mode = modeNotice(diff);
-  return [renamed, mode, contentNotice(diff.content, renamed + mode !== "")].filter((notice) => notice !== "");
+  const mode = modeNotice(diff, when);
+  return [renamed, mode, contentNotice(diff.content, renamed + mode !== "", when)].filter((notice) => notice !== "");
 }
 
 export const SIGNS: Record<Line["kind"], { sign: string; words: string }> = {
