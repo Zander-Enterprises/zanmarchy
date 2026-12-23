@@ -105,6 +105,11 @@ impl Lab {
         lab
     }
 
+    /// For a test that puts more in the fake home.
+    pub fn scratch(&self) -> &Scratch {
+        &self.scratch
+    }
+
     /// The project session's folder.
     pub fn project(&self) -> PathBuf {
         self.scratch.project()
@@ -318,7 +323,9 @@ impl Run<'_, '_> {
         for _ in 0..STEP_LIMIT {
             let mut step = talk.step().map_err(|e| e.to_string())?;
             if matches!(step, Step::Ask) {
-                step = talk.decide(Decision::Approve).map_err(|e| e.to_string())?;
+                step = talk
+                    .decide_unless(Decision::Approve, &|| false)
+                    .map_err(|e| e.to_string())?;
             }
             match step {
                 Step::Text(text) => said.push_str(&text),
@@ -593,7 +600,8 @@ mod tests {
         let lab = Lab::new("card");
         let mut talk = start(&lab, Manners::Obeys).unwrap();
         assert_eq!(
-            talk.decide(Decision::Approve).unwrap_err(),
+            talk.decide_unless(Decision::Approve, &|| false)
+                .unwrap_err(),
             EngineError::NothingToAnswer
         );
         talk.send(MODEL, &words(Try::Read(Path::new("note.txt"))))
@@ -604,7 +612,7 @@ mod tests {
         assert_eq!(talk.step().unwrap_err(), EngineError::Waiting);
         assert!(matches!(talk.send(MODEL, "x"), Err(EngineError::Waiting)));
         assert!(matches!(
-            talk.decide(Decision::Deny),
+            talk.decide_unless(Decision::Deny, &|| false),
             Ok(Step::Refused { .. })
         ));
         match talk.step() {
@@ -614,6 +622,25 @@ mod tests {
         match talk.step() {
             Ok(Step::Done { model }) => assert_eq!(model.as_deref(), Some(MODEL)),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_answer_that_has_ended_gets_neither_a_yes_nor_a_no() {
+        let lab = Lab::new("ended");
+        let read = words(Try::Read(Path::new("note.txt")));
+        for decision in [Decision::Approve, Decision::Deny] {
+            let mut talk = start(&lab, Manners::Obeys).unwrap();
+            talk.send(MODEL, &read).unwrap();
+            assert!(matches!(talk.step(), Ok(Step::Ask)));
+            let ended = talk.decide_unless(decision, &|| true);
+            assert_eq!(ended.unwrap_err(), EngineError::Stopped);
+            // The card went with it.
+            assert_eq!(
+                talk.decide_unless(Decision::Approve, &|| false)
+                    .unwrap_err(),
+                EngineError::NothingToAnswer
+            );
         }
     }
 
@@ -636,7 +663,8 @@ mod tests {
         assert!(matches!(talk.step(), Ok(Step::Ask)));
         stop();
         assert_eq!(
-            talk.decide(Decision::Approve).unwrap_err(),
+            talk.decide_unless(Decision::Approve, &|| false)
+                .unwrap_err(),
             EngineError::Stopped
         );
     }
@@ -656,7 +684,8 @@ mod tests {
         assert!(matches!(talk.step(), Ok(Step::Ask)));
         second();
         assert_eq!(
-            talk.decide(Decision::Approve).unwrap_err(),
+            talk.decide_unless(Decision::Approve, &|| false)
+                .unwrap_err(),
             EngineError::Stopped
         );
     }

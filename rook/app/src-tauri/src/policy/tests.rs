@@ -38,6 +38,7 @@ fn session(folder: &Path) -> Session {
     Session {
         folder: folder.to_path_buf(),
         mode: Mode::AskAlways,
+        reads: Vec::new(),
     }
 }
 

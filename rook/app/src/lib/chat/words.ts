@@ -14,7 +14,7 @@ const STATES: Record<State, string> = {
 };
 
 export const ANSWERING = "Rook is answering.";
-export const ASKING = "The answer waits for a permission that Rook can't give yet. Stop ends it.";
+export const ASKING = "The answer waits for your permission. Answer the card above the text box, or press Stop.";
 /** After text from `rook --ask`. */
 export const ASKED =
   "Another program added text here. Read all of it, scrolling if it is long, then press Send: Enter doesn't send it.";

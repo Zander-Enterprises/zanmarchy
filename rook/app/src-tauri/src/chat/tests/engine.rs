@@ -53,6 +53,14 @@ struct Script {
     slow_start: bool,
     /// Sending waits for `go`, as for the GPU's turn.
     slow_send: bool,
+    /// Getting ready for a yes waits for `go`, as for the GPU's turn.
+    slow_yes: bool,
+    /// What the engine finds wrong with a call once it gets a yes for it.
+    yes_refused: Option<&'static str>,
+    /// What the engine reads with a call besides what it names.
+    brings: Vec<PathBuf>,
+    /// Why it may not read what it would bring.
+    brings_refused: Option<&'static str>,
     /// Every session that runs has ended, as when the engine was started again.
     lost: bool,
     /// The prompts that were stopped, by number.
@@ -106,6 +114,22 @@ impl Stage {
 
     pub fn sends_slowly(&self, slowly: bool) {
         self.lock().slow_send = slowly;
+    }
+
+    pub fn gets_ready_slowly(&self) {
+        self.lock().slow_yes = true;
+    }
+
+    pub fn refuses_the_yes(&self, why: &'static str) {
+        self.lock().yes_refused = Some(why);
+    }
+
+    pub fn brings(&self, files: impl IntoIterator<Item = PathBuf>) {
+        self.lock().brings = files.into_iter().collect();
+    }
+
+    pub fn refuses_what_it_brings(&self, why: &'static str) {
+        self.lock().brings_refused = Some(why);
     }
 
     pub fn loses_its_sessions(&self) {
@@ -244,6 +268,10 @@ impl EngineSession for Acting {
         }))
     }
 
+    fn sandbox_shows(&self) -> &[PathBuf] {
+        &[]
+    }
+
     fn next_event(&mut self) -> Result<Event, EngineError> {
         let request = self.request;
         loop {
@@ -297,6 +325,25 @@ impl EngineSession for Acting {
             return Err(EngineError::Failed("this session has ended".into()));
         }
         Ok(())
+    }
+
+    fn reads_also(&self) -> Result<Vec<PathBuf>, Refusal> {
+        let script = self.stage.lock();
+        match script.brings_refused {
+            Some(why) => Err(Refusal::new(why.into())),
+            None => Ok(script.brings.clone()),
+        }
+    }
+
+    fn ready_for_yes(&mut self) -> Result<Result<(), Refusal>, EngineError> {
+        let slow = self.stage.lock().slow_yes;
+        if slow {
+            self.stage.wait(|_| false);
+        }
+        match self.stage.lock().yes_refused.take() {
+            Some(why) => Ok(Err(Refusal::new(why.into()))),
+            None => Ok(Ok(())),
+        }
     }
 
     fn answer(&mut self, _: &RequestId, answer: engines::Answer) -> Result<(), EngineError> {

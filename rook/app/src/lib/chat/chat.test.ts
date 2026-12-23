@@ -7,7 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import App from "../../App.svelte";
 import { viewOf as sectionView } from "../shell/fixtures/view";
 import { sections } from "../shell/navigation";
-import { answer, Backend, endOf, later, question, SESSION, viewOf } from "./fixtures/backend";
+import { answer, Backend, cardOf, endOf, later, question, SESSION, viewOf } from "./fixtures/backend";
 import type { ChatView, Message } from "./protocol";
 
 let app: ReturnType<typeof mount> | undefined;
@@ -104,9 +104,9 @@ test("nothing a model writes becomes live", async () => {
   await show({
     messages,
     refused: [{ tool: hostile, why: hostile }],
-    card: { tool: hostile, input: { [hostile]: hostile }, files: [hostile] },
+    card: cardOf({ tool: hostile, input: { [hostile]: hostile }, files: [{ path: hostile, kind: "file", unseen: false }] }),
   });
-  expect(area().querySelectorAll("img, script, a, iframe, video").length).toBe(0);
+  expect($("main")?.querySelectorAll("img, script, a, iframe, video").length).toBe(0);
   expect(articles()[1]?.querySelector(".code code")?.textContent).toBe(hostile);
 });
 
@@ -122,11 +122,12 @@ test("hidden characters are written out where they could mislead, not in prose",
   await show({
     messages: half({ text: `${hidden}\n\`\`\`${hidden}\n${hidden}` }),
     refused: [{ tool: hidden, why: "no" }],
-    card: { tool: hidden, input: { command: hidden }, files: [hidden] },
+    card: cardOf({ tool: hidden, input: { command: hidden }, files: [{ path: hidden, kind: "file", unseen: false }] }),
   });
   expect(articles()[1]?.querySelector(".text")?.textContent).toBe(hidden);
   expect($(".code .note")?.textContent).toBe(`Code · ${shown}`);
-  const codes = [...document.querySelectorAll("article code")].map((code) => code.textContent);
+  const places = "article code, section[aria-label=Approvals] code";
+  const codes = [...document.querySelectorAll(places)].map((code) => code.textContent);
   expect(codes).toEqual([shown, shown, shown, shown, `{\n  "command": "${shown}"\n}`]);
 });
 
@@ -393,20 +394,21 @@ test("a complete answer without a word says so", async () => {
   expect(articles()[1]?.querySelector(".note")?.textContent).toBe("The model wrote nothing.");
 });
 
-test("a tool that waits for permission is shown, with Stop as the only way on", async () => {
+test("a command that waits for permission is shown, and can only be refused or stopped", async () => {
   await show({
     messages: half(),
-    card: { tool: "bash", input: { command: "ls /tmp" }, files: ["/tmp"] },
+    card: cardOf({ tool: "bash", action: "shell", input: { command: "ls /tmp" }, files: [] }),
     refused: [{ tool: "read", why: "a secret file" }],
   });
-  const card = $("[aria-label='Waiting for permission']");
+  const card = $("section[aria-label=Approvals]");
   expect(card?.textContent).toContain("bash");
   expect(card?.textContent).toContain('"command": "ls /tmp"');
-  expect(card?.querySelector("button")).toBeNull();
-  expect(news()).toContain("Stop ends it");
+  expect(card?.textContent).toContain("can't be allowed here");
+  expect(news()).toContain("waits for your permission");
+  expect(articles()[1]?.textContent).toContain("Waiting for your permission.");
   expect(articles()[1]?.textContent).toContain("a secret file");
   const labels = [...document.querySelectorAll("main button")].map((b) => b.textContent);
-  expect(labels).toEqual(["Stop", "Send"]);
+  expect(labels).toEqual(["Refuse", "Stop", "Send"]);
 });
 
 test("a missing folder leaves the history readable and turns sending off", async () => {
@@ -572,9 +574,10 @@ test("an answer goes on while a section is open, and a waiting tool is said ther
   button("Test")?.click();
   await vi.waitFor(() => expect(area().textContent).toContain("Test view"));
   await backend.tell({ type: "text", answer: 2, text: " and more" });
-  await backend.tell({ type: "ask", answer: 2, card: { tool: "read", input: {}, files: [] } });
+  await backend.tell({ type: "ask", answer: 2, card: cardOf() });
   flushSync();
-  expect(hint()).toBe("The answer waits for a permission that Rook can't give yet. Stop ends it.");
+  expect(hint()).toBe("The answer waits for your permission. Answer the card above the text box, or press Stop.");
+  expect($("section[aria-label=Approvals]")?.textContent).toContain("Rook asks to read a file");
   expect(button("Stop")).toBeDefined();
   await backend.tell(endOf(2));
   button("Chat")?.click();

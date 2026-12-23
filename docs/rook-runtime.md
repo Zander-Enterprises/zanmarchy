@@ -96,10 +96,11 @@ loaded while Rook is closed.
   Git calls use too, checks that the child is still Rook's own, not yet reaped,
   and still leads that group. If not, nothing is sent and Rook doesn't wait for
   it. The child is reaped last, so its group number can't have been reused by
-  another program. No other process is ever signalled. OpenCode's child is the
-  `bwrap` of its sandbox, which ends at SIGTERM and takes all inside with it, in
-  other groups too. Rook then waits up to five seconds until all of it has closed
-  the child's standard error, so the port is free before the next start.
+  another program. No other process is ever signalled. After each child it
+  stops, ComfyUI too, Rook waits up to five seconds until everything that holds
+  the child's standard error has closed it. OpenCode's child is the `bwrap` of
+  its sandbox, which ends at SIGTERM and takes all inside with it, in other
+  groups too, so with that wait its port is free before the next start.
 - **When Rook exits.** Tauri's exit event stops every child, and nothing new
   starts after that. A panic elsewhere in Rook doesn't prevent it.
 - **When Rook crashes.** Each child is started with Linux's parent-death signal

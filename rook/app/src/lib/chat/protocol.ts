@@ -20,10 +20,26 @@ export interface Message {
 
 /** A tool call that waits for the owner. */
 export interface Card {
+  /** An answer names it, so that it can't reach another card. */
+  number: number;
   tool: string;
+  /** What the tool does with the files. */
+  action: "read" | "write" | "search" | "shell";
   input: unknown;
-  files: string[];
+  files: CardFile[];
+  /** Files the engine reads with the call, which it doesn't name. */
+  also: string[];
 }
+
+export interface CardFile {
+  /** Where the named path leads, with every link followed. */
+  path: string;
+  kind: "file" | "folder" | "missing";
+  /** Outside what the engine is shown, so a yes doesn't let it see this. */
+  unseen: boolean;
+}
+
+export type Decision = "approve" | "deny";
 
 export interface Refused {
   tool: string;
@@ -35,6 +51,7 @@ export type ChatEvent = { session: number; seq: number } & (
   | { type: "text"; answer: number; text: string }
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
+  | { type: "answered"; answer: number; number: number }
   | {
       type: "ended";
       answer: number;

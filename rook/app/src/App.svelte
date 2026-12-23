@@ -2,6 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount, untrack } from "svelte";
   import { receiveAsks } from "./ask";
+  import ApprovalCard from "./lib/approvals/ApprovalCard.svelte";
   import ChatView from "./lib/chat/ChatView.svelte";
   import { Conversation } from "./lib/chat/conversation.svelte";
   import { Drafts } from "./lib/chat/drafts.svelte";
@@ -121,6 +122,9 @@
   {/snippet}
   {#snippet chat()}
     <ChatView {conversation} {toTextBox} />
+  {/snippet}
+  {#snippet approvals()}
+    <ApprovalCard {conversation} {toTextBox} />
   {/snippet}
   {#snippet composerNotice()}
     <SendNotice {conversation} sessions={all} onrelink={relinked} {toTextBox} />

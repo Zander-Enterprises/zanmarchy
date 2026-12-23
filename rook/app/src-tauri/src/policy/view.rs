@@ -22,6 +22,18 @@ const WALK_LIMIT: usize = 2_000_000;
 /// wanted. Asking can look at the disk.
 const ASK_EVERY: usize = 1024;
 
+/// What a sandbox for `folder` shows of the owner's files, besides an engine's
+/// own folder and sign-in: the folder, the history of a worktree, and what the
+/// adapter asks to `read`. The mounts are made from this list, and a card says
+/// "the engine can't see it" by it.
+/// A sign-in shown below `/tmp` has a path there that no rule refuses, so an
+/// adapter may not show one until the policy does.
+pub(crate) fn shown_of_owner(folder: &Path, read: &[PathBuf]) -> Result<Vec<PathBuf>, Refusal> {
+    let history = git_side::shared_by_worktree(folder)?;
+    let own = std::iter::once(folder.to_path_buf());
+    Ok(own.chain(history).chain(read.iter().cloned()).collect())
+}
+
 /// The rules around one session's folder, as they are now.
 pub(crate) struct View {
     places: Places,
@@ -354,12 +366,6 @@ impl View {
         let hidden = matches!(look, Look::LeftOut | Look::Covered);
         let enter = look == Look::Shown && meta.is_dir();
         Ok((hidden, enter.then(|| path.to_path_buf())))
-    }
-
-    /// The Git directory outside `folder` that its history is in, if it is a
-    /// worktree.
-    pub fn shared_git(&self, folder: &Path) -> Result<Option<PathBuf>, Refusal> {
-        git_side::shared_by_worktree(folder)
     }
 
     /// The sign-in file of `engine` in `home`: the path the engine opens, and

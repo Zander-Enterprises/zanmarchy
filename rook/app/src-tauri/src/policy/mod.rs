@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use paths::{plain, vet};
 pub use secrets::SignIn;
-pub(crate) use view::{Look, Survey, View, is_in};
+pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};
 
 use git_side::GitSide;
 use paths::{Budget, Found, Id, Lost, Node};
@@ -63,6 +63,9 @@ pub struct Session {
     /// The real path of the folder it is bound to.
     pub folder: PathBuf,
     pub mode: Mode,
+    /// What the engine's sandbox shows of the owner's files besides the
+    /// folder's own, such as the engine's program.
+    pub reads: Vec<PathBuf>,
 }
 
 /// The right to run one judged tool call. Only this module can make one.
@@ -74,10 +77,19 @@ pub struct Pass(());
 pub struct Target {
     /// Its real path, with every link followed.
     pub path: PathBuf,
+    /// The engine's sandbox has nothing there, so the engine can't see it,
+    /// whatever the owner says. False whenever Rook can't tell.
+    pub unseen: bool,
     node: Option<Node>,
 }
 
 impl Target {
+    /// Whether something was there when it was judged, and whether that was a
+    /// folder.
+    pub(crate) fn is_folder(&self) -> Option<bool> {
+        self.node.as_ref().map(|node| node.is_dir)
+    }
+
     fn is_same(&self, other: &Target) -> bool {
         let id = |target: &Target| target.node.as_ref().map(|node| node.id);
         self.path == other.path && id(self) == id(other)
@@ -90,6 +102,8 @@ pub struct Approval {
     pub call: Call,
     /// The files and folders it names.
     pub targets: Vec<Target>,
+    /// Files the engine reads with the call, which it doesn't name.
+    pub also: Vec<PathBuf>,
     session: Session,
 }
 
@@ -136,6 +150,7 @@ impl Policy {
             Mode::AskAlways => Verdict::Ask(Box::new(Approval {
                 call,
                 targets,
+                also: Vec::new(),
                 session: session.clone(),
             })),
         }
@@ -198,7 +213,11 @@ impl Policy {
                 }
             }
         }
-        let target = |Named { found, .. }| Target {
+        // Where a link leads inside the sandbox can't be told from here, so
+        // only a path with no link on its way is ever said to be unseen.
+        let target = |Named { plain, found }: Named| Target {
+            unseen: plain == found.real
+                && crate::sandbox::hides(&session.folder, &session.reads, &found.real),
             path: found.real,
             node: found.node,
         };
@@ -216,6 +235,8 @@ impl Policy {
     /// Refuses a folder that holds a private place at any depth, or a link to
     /// one: Rook can't tell what a search leaves out.
     fn search(&self, secrets: &Secrets, folder: &Path, id: Id) -> Result<(), Refusal> {
+        #[cfg(test)]
+        testing::searching(folder);
         let within = |refusal: Refusal| {
             Refusal::new(format!("{folder:?} can't be searched or listed: {refusal}"))
         };

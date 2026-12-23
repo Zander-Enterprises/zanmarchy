@@ -31,6 +31,7 @@ The composer's row ends with Stop, while an answer is written, and Send.
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
 | Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
+| Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
 | Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu and the questions about Git: closes it and changes nothing. In a diff it takes away the marks. Elsewhere it does nothing |
 
@@ -43,6 +44,10 @@ The composer's row ends with Stop, while an answer is written, and Send.
 - **Send, Stop, Ask again, Try again and the buttons of a notice in the chat:**
   focus moves to the text box, because the button goes away or is turned off. The
   same if the answer ends while Stop has the focus.
+- **A new approval card:** focus stays where it was.
+- **Refuse and Allow this once, and a card that goes away or is replaced while it
+  has the focus:** to the text box. So no press meant for one card reaches the
+  next.
 - **Opening a session from the list:** focus stays on it.
 - **New session:** to the folder choice. Cancel and Escape lead back to the button,
   and Start session to the text box once the session is open.
@@ -82,7 +87,9 @@ The composer's row ends with Stop, while an answer is written, and Send.
 ## What a screen reader is told
 
 That an answer begins, waits for a permission or has ended, and how, and that
-`rook --ask` added text. After a session is opened: its title, its folder or Home
+`rook --ask` added text. An approval card is a group named by what it asks, in the
+region "Approvals"; Refuse is read with that name, and Allow this once with what a
+yes does. After a session is opened: its title, its folder or Home
 with broad access, and whether it is answering. An answer's text isn't read out while it is written; it
 is in the conversation to be read.
 
@@ -106,5 +113,5 @@ changed (not when only marks did), and whether the identifier was copied.
 
 ## Not specified yet
 
-Focus and Escape for menus, other pickers, dialogs, drawers, approval cards and quick
-ask are written with the views that build them.
+Focus and Escape for menus, other pickers, dialogs, drawers and quick ask are
+written with the views that build them.

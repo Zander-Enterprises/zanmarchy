@@ -169,6 +169,18 @@ impl Bench {
         self.runtime.children.is_running(Name::OpenCode)
     }
 
+    /// Has the stand-in end now, as in a crash, while Rook sends it nothing.
+    pub(crate) fn crash(&self) {
+        let launched = lock(&self.runtime.opencode);
+        let launch = launched.as_ref().unwrap().launch.clone();
+        drop(launched);
+        let sent = self
+            .runtime
+            .send_to_server(&launch, "GET", "/crash", None, CHECK_LIMIT);
+        assert!(sent.is_err());
+        assert!(self.has_crashed());
+    }
+
     /// Waits until the stand-in has ended by itself. Its connections close
     /// just before that. It asks as Rook does: `/proc` can call a program gone
     /// while some of its threads still end.
@@ -489,8 +501,11 @@ fn rook_exiting_keeps_the_config_of_an_opencode_still_being_stopped() {
         assert!(!is_gone(pid), "it ended too soon to prove anything");
         assert!(kept, "OpenCode may run on without its config");
         let lock = config.ancestors().nth(3).unwrap().join("rook-launch");
-        assert!(File::open(lock).unwrap().try_lock().is_err());
+        assert!(File::open(&lock).unwrap().try_lock().is_err());
         other.join().unwrap();
+        // The stop that finished last must not remove or unlock it either.
+        assert!(config.exists());
+        assert!(File::open(&lock).unwrap().try_lock().is_err());
     });
     assert!(wait_gone(pid));
 }

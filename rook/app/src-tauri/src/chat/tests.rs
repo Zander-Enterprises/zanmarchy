@@ -1,6 +1,7 @@
 //! The chat without a window, against a stand-in engine and with a fake home.
 //! Nothing here starts a process.
 
+mod cards;
 pub mod engine;
 mod folders;
 
@@ -11,8 +12,9 @@ use std::sync::Barrier;
 use serde_json::json;
 
 use super::folders::Doing;
-use super::view::FolderView;
+use super::view::{CardFile, FolderView};
 use super::*;
+use crate::policy::Action;
 use crate::policy::testing::Scratch;
 use crate::store;
 use engine::{ASKED, Does, MAX_MESSAGE, Stage};
@@ -766,7 +768,12 @@ fn a_question_of_the_engine_waits_and_a_stop_is_a_no() {
     assert_eq!(card.tool.0, "read");
     assert_eq!(card.input.0, json!({ "filePath": "note.txt" }));
     let note = room.scratch.project().join("note.txt");
-    assert_eq!(card.files.0, [note.display().to_string()]);
+    let file = CardFile {
+        path: note.display().to_string(),
+        kind: "file",
+        unseen: false,
+    };
+    assert!(card.files.0 == [file]);
     // A view that opens later finds it too.
     assert_eq!(chats.open(Some(id)).unwrap().card, Some(card));
 
@@ -1030,10 +1037,18 @@ fn a_debug_print_holds_no_words_of_the_conversation() {
         tool: secret(),
         why: secret(),
     };
+    let file = CardFile {
+        path: "secret".into(),
+        kind: "file",
+        unseen: false,
+    };
     let card = Card {
+        number: 1,
         tool: secret(),
+        action: Action::Read,
         input: Private(json!("secret")),
-        files: Private(vec!["secret".into()]),
+        files: Private(vec![file]),
+        also: Private(vec!["secret".into()]),
     };
     let shown = format!("{refused:?} {card:?}");
     assert!(!shown.contains("secret"), "{shown}");
@@ -1084,12 +1099,24 @@ fn the_json_is_as_documented() {
         "id": 7, "role": "assistant", "text": "hi", "state": "interrupted",
         "engine": "e", "model": null, "problem": null, "created_ms": 5,
     });
-    let card = Card {
-        tool: Private("read".into()),
-        input: Private(json!({ "path": "a" })),
-        files: Private(vec!["/a".into()]),
+    let file = CardFile {
+        path: "/a".into(),
+        kind: "file",
+        unseen: true,
     };
-    let card_json = json!({ "tool": "read", "input": { "path": "a" }, "files": ["/a"] });
+    let card = Card {
+        number: 3,
+        tool: Private("read".into()),
+        action: Action::Read,
+        input: Private(json!({ "path": "a" })),
+        files: Private(vec![file]),
+        also: Private(vec!["/b/AGENTS.md".into()]),
+    };
+    let card_json = json!({
+        "number": 3, "tool": "read", "action": "read", "input": { "path": "a" },
+        "files": [{ "path": "/a", "kind": "file", "unseen": true }],
+        "also": ["/b/AGENTS.md"],
+    });
     let call = Refused {
         tool: Private("bash".into()),
         why: Private("no".into()),
@@ -1132,6 +1159,13 @@ fn the_json_is_as_documented() {
                 card: card.clone(),
             },
             json!({ "type": "ask", "answer": 7, "card": card_json }),
+        ),
+        (
+            What::Answered {
+                answer: 7,
+                number: 3,
+            },
+            json!({ "type": "answered", "answer": 7, "number": 3 }),
         ),
         (
             ended,

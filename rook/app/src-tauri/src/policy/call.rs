@@ -2,6 +2,7 @@
 //! its adapter didn't list is refused, since it could name a path Rook doesn't
 //! see, and so is every command.
 
+use serde::Serialize;
 use serde_json::Value;
 
 use super::Refusal;
@@ -10,8 +11,9 @@ use super::paths;
 /// The most paths one call may name in a list.
 const PATHS_LIMIT: usize = 64;
 
-/// What a tool does with the paths it is given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a tool does with the paths it is given. A card shows it by these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     /// Reads the named files, or lists the named folders.
     Read,

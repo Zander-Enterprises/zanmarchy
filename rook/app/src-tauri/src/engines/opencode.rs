@@ -39,6 +39,8 @@ const TICK: Duration = Duration::from_millis(100);
 /// The most messages OpenCode lists at once. The runtime allows this number
 /// only.
 const PAGE: usize = 200;
+/// See `instructions_with`.
+const LINKED: &str = "OpenCode would also read an AGENTS.md beside it, which is a link";
 
 /// OpenCode for one local model with `context` tokens.
 pub struct Adapter {
@@ -144,6 +146,13 @@ enum Request {
     Over,
 }
 
+/// A permission request that waits for Rook's answer.
+struct Open {
+    id: RequestId,
+    /// The path its call names.
+    path: String,
+}
+
 struct Session {
     runtime: Arc<Runtime>,
     /// The start of OpenCode that knows this session.
@@ -174,7 +183,7 @@ struct Session {
     next_look: Instant,
     events: VecDeque<Event>,
     /// The permission request Rook has to answer.
-    open: Option<RequestId>,
+    open: Option<Open>,
     /// Every permission request that got its one answer.
     answered: HashSet<String>,
 }
@@ -276,9 +285,32 @@ impl EngineSession for Session {
         self.runtime.opencode_runs(&self.launch).map_err(failed)
     }
 
+    fn sandbox_shows(&self) -> &[PathBuf] {
+        self.launch.reads()
+    }
+
+    fn reads_also(&self) -> Result<Vec<PathBuf>, Refusal> {
+        let Some(open) = &self.open else {
+            return Ok(Vec::new());
+        };
+        instructions_with(&self.folder, &open.path).map_err(|why| Refusal::new(why.into()))
+    }
+
+    /// Takes the turn now, which another chat may hold for long, and checks the
+    /// server with it.
+    fn ready_for_yes(&mut self) -> Result<Result<(), Refusal>, EngineError> {
+        self.still_runs()?;
+        let runtime = Arc::clone(&self.runtime);
+        match self.my_turn(&runtime) {
+            Ok(opencode) => self.turn = Some(opencode.into_turn()),
+            Err(error) => return Err(self.end_with(error)),
+        }
+        Ok(Ok(()))
+    }
+
     fn answer(&mut self, id: &RequestId, answer: Answer) -> Result<(), EngineError> {
         self.still_runs()?;
-        if self.open.as_ref() != Some(id) {
+        if self.open.as_ref().map(|open| &open.id) != Some(id) {
             return Err(EngineError::NothingToAnswer);
         }
         self.open = None;
@@ -415,7 +447,11 @@ impl Session {
         match self.input_of(ask, call.as_ref()) {
             Ok(input) => {
                 let id = RequestId(id.to_string());
-                self.open = Some(id.clone());
+                let path = input["path"].as_str().unwrap_or_default().to_string();
+                self.open = Some(Open {
+                    id: id.clone(),
+                    path,
+                });
                 self.events.push_back(Event::Tool { id, name, input });
             }
             Err(why) => {
@@ -461,9 +497,7 @@ impl Session {
             if !fits(&self.folder, ask, path) {
                 return Err("OpenCode asked for another file than the call names");
             }
-            if brings_linked_instructions(&self.folder, path) {
-                return Err("OpenCode would also read an AGENTS.md beside it, which is a link");
-            }
+            instructions_with(&self.folder, path)?;
         }
         Ok(input.clone())
     }
@@ -698,18 +732,35 @@ fn fits(folder: &Path, ask: &Value, path: &str) -> bool {
     }
 }
 
-/// Whether reading `path` would have OpenCode read a linked `AGENTS.md` too,
-/// without asking. It takes one from each folder above the file, up to those
-/// that hold the session's folder, and a link could lead to any file.
-fn brings_linked_instructions(folder: &Path, path: &str) -> bool {
+/// The `AGENTS.md` files that reading `path` has OpenCode read too, without
+/// asking: one from each folder between the file and the session's folder.
+/// Refused if one is a link, which could lead to any file.
+fn instructions_with(folder: &Path, path: &str) -> Result<Vec<PathBuf>, &'static str> {
     let Ok(real) = folder.join(path).canonicalize() else {
         // Nothing to read, so OpenCode doesn't look for one.
-        return false;
+        return Ok(Vec::new());
     };
-    real.ancestors()
+    let mut brought = Vec::new();
+    // Up to the folders that hold the session's, so outside it they are
+    // checked too, but not named.
+    for above in real
+        .ancestors()
         .take_while(|above| !folder.starts_with(above))
-        .filter_map(|above| above.join("AGENTS.md").symlink_metadata().ok())
-        .any(|meta| meta.is_symlink() || meta.nlink() > 1)
+    {
+        let file = above.join("AGENTS.md");
+        let Ok(meta) = file.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_symlink() || meta.nlink() > 1 {
+            return Err(LINKED);
+        }
+        // The card names the file that is asked for already.
+        if file != real && above.starts_with(folder) {
+            brought.push(file);
+        }
+    }
+    brought.reverse();
+    Ok(brought)
 }
 
 fn lock(request: &Mutex<Request>) -> MutexGuard<'_, Request> {

@@ -3,7 +3,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, expect, test, vi } from "vitest";
 import { Conversation } from "./conversation.svelte";
-import { answer, Backend, endOf, entryOf, later, project, question, SESSION, viewOf } from "./fixtures/backend";
+import { answer, Backend, cardOf, endOf, entryOf, later, project, question, SESSION, viewOf } from "./fixtures/backend";
 import type { ChatView } from "./protocol";
 
 let conversation: Conversation;
@@ -220,11 +220,33 @@ test("refused calls stay after the answer has ended, a card doesn't", async () =
   const messages = [question(1, "hi"), answer(2)];
   const backend = await opened({ messages, refused: [{ tool: "a", why: "no" }] });
   await backend.tell({ type: "refused", answer: 2, call: { tool: "b", why: "never" } });
-  await backend.tell({ type: "ask", answer: 2, card: { tool: "c", input: {}, files: [] } });
+  await backend.tell({ type: "ask", answer: 2, card: cardOf({ tool: "c" }) });
   expect(conversation.card?.tool).toBe("c");
   await backend.tell(endOf(2, { state: "stopped" }));
   expect(conversation.card).toBeNull();
   expect(conversation.refused[2]?.map((call) => call.tool)).toEqual(["a", "b"]);
+});
+
+/** A running answer that waits at a card. */
+const waiting = () => ({ messages: [question(1, "hi"), answer(2)], card: cardOf() });
+
+test.each([
+  ["no session", () => (conversation.session = null)],
+  ["no running answer", () => (conversation.messages = [question(1, "hi")])],
+  ["no card", () => (conversation.card = null)],
+])("with %s, an answer to a card goes nowhere", async (_, take) => {
+  const backend = await opened(waiting());
+  take();
+  await conversation.decide("approve");
+  expect(backend.count("chat_decide")).toBe(0);
+});
+
+test("an answer to a card that was taken doesn't look again", async () => {
+  const backend = await opened(waiting());
+  backend.replies.chat_decide = () => true;
+  await conversation.decide("deny");
+  expect(backend.count("chat_decide")).toBe(1);
+  expect(backend.count("chat_open")).toBe(1);
 });
 
 const OTHER = SESSION + 1;
@@ -236,6 +258,19 @@ function bothOpen(backend: Backend, views: Record<number, Partial<ChatView>> = {
     return viewOf({ session: id, ...views[id] });
   };
 }
+
+test("a late word that a card was gone doesn't reopen a session that was left", async () => {
+  const backend = await opened(waiting());
+  bothOpen(backend);
+  const reply = later<boolean>();
+  backend.replies.chat_decide = () => reply.promise;
+  const decided = conversation.decide("approve");
+  await conversation.open(OTHER);
+  reply.resolve(false);
+  await decided;
+  expect(conversation.session).toBe(OTHER);
+  expect(backend.count("chat_open")).toBe(2);
+});
 
 test("a send whose reply came doesn't keep another session, or a return to this one, waiting", async () => {
   const backend = await opened();

@@ -8,6 +8,8 @@
 // Parallel branches add lines here: one adapter per line, new ones at the end.
 pub mod chosen;
 #[cfg(test)]
+pub mod confinement;
+#[cfg(test)]
 pub mod fake;
 #[cfg(test)]
 pub mod gate;
@@ -18,6 +20,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
@@ -231,8 +234,28 @@ pub trait EngineSession: Send {
     fn next_event(&mut self) -> Result<Event, EngineError>;
 
     /// The owner is asked now, which may take long. So an adapter lets go of
-    /// what others wait for, such as the GPU's turn, until `answer`.
+    /// what others wait for, such as the GPU's turn, until the answer.
     fn asks_the_owner(&mut self) {}
+
+    /// What its sandbox shows of the owner's files besides the folder's own,
+    /// such as its program. A card doesn't call those unseen. There is no
+    /// default: a wrong "nothing" would mislead the owner.
+    fn sandbox_shows(&self) -> &[PathBuf];
+
+    /// The files the engine reads with the call that waits, besides those the
+    /// call names. The card names them, and they are asked for again at a yes.
+    /// A refusal means "no".
+    fn reads_also(&self) -> Result<Vec<PathBuf>, Refusal> {
+        Ok(Vec::new())
+    }
+
+    /// The owner said yes to the call that waits. An adapter waits here for all
+    /// that sending it needs, so that nothing slow lies between the last
+    /// judgment and the yes, and looks again at what only it knows about the
+    /// call. A refusal then means "no". `answer` follows either way.
+    fn ready_for_yes(&mut self) -> Result<Result<(), Refusal>, EngineError> {
+        Ok(Ok(()))
+    }
 
     /// Whether the engine can still take the owner's answer. Asked now and then
     /// while a card is open, so it waits for nothing.
@@ -247,7 +270,7 @@ pub trait EngineSession: Send {
 #[derive(Debug)]
 pub enum Step {
     Text(String),
-    /// A card is open, in `Conversation::card`, and waits for `decide`.
+    /// A card is open, in `Conversation::card`, and waits for `decide_unless`.
     Ask,
     /// The owner approved this call.
     Allowed {
@@ -268,7 +291,8 @@ pub enum Step {
 }
 
 /// The owner's answer to a card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Decision {
     Approve,
     Deny,
@@ -319,11 +343,16 @@ impl Conversation {
         if works_in != folder {
             return Err(EngineError::WrongFolder(works_in));
         }
+        let reads = running.sandbox_shows().to_vec();
         Ok(Conversation {
             engine: running,
             tools: engine.tools(),
             policy,
-            session: Session { folder, mode },
+            session: Session {
+                folder,
+                mode,
+                reads,
+            },
             waiting: None,
             model: None,
         })
@@ -331,7 +360,7 @@ impl Conversation {
 
     /// Starts a request. What it returns ends this request and no later one,
     /// also while `step` waits in another thread. An open card still needs
-    /// `decide`, which then allows nothing.
+    /// `decide_unless`, which then allows nothing.
     pub fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError> {
         self.send_unless(model, prompt, &|| false)
     }
@@ -393,24 +422,44 @@ impl Conversation {
             Err(why) => return self.refuse(&id, name, None, why),
         };
         match self.policy.judge(&self.session, call.clone()) {
-            Verdict::Ask(approval) => {
-                self.waiting = Some((id, approval));
-                self.engine.asks_the_owner();
-                Ok(Step::Ask)
-            }
+            Verdict::Ask(approval) => self.ask(id, approval),
             Verdict::Refuse(why) => self.refuse(&id, name, Some(call), why),
         }
     }
 
+    /// Opens the card, with what else the engine would read named on it.
+    fn ask(&mut self, id: RequestId, mut approval: Box<Approval>) -> Result<Step, EngineError> {
+        match self.engine.reads_also() {
+            Ok(also) => approval.also = also,
+            Err(why) => {
+                let call = approval.call;
+                return self.refuse(&id, call.tool.clone(), Some(call), why);
+            }
+        }
+        self.waiting = Some((id, approval));
+        self.engine.asks_the_owner();
+        Ok(Step::Ask)
+    }
+
     /// Passes on the owner's answer to the open card. A yes is judged once
-    /// more, so it can still come out as `Step::Refused`.
-    pub fn decide(&mut self, decision: Decision) -> Result<Step, EngineError> {
+    /// more, so it can still come out as `Step::Refused`. The card is gone
+    /// after this, also after an error: one card gets one answer. The engine
+    /// gets no answer if `ended` says so first. It is asked last, with all
+    /// waiting and judging done.
+    pub fn decide_unless(
+        &mut self,
+        decision: Decision,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Step, EngineError> {
         let (id, approval) = self.waiting.take().ok_or(EngineError::NothingToAnswer)?;
         let call = approval.call.clone();
         let pass = match decision {
-            Decision::Approve => self.policy.approve(*approval),
-            Decision::Deny => Err(Refusal::new("the owner said no".into())),
+            Decision::Approve => self.judge_yes(*approval)?,
+            Decision::Deny => Err(Refusal::new("refused on the card".into())),
         };
+        if ended() {
+            return Err(EngineError::Stopped);
+        }
         match pass {
             Ok(pass) => {
                 self.engine.answer(&id, Answer::Allow(pass))?;
@@ -418,6 +467,24 @@ impl Conversation {
             }
             Err(why) => self.refuse(&id, call.tool.clone(), Some(call), why),
         }
+    }
+
+    /// The last judgment of a yes. The engine gets ready first, so that nothing
+    /// is waited for between these looks and the answer.
+    fn judge_yes(&mut self, approval: Approval) -> Result<Result<Pass, Refusal>, EngineError> {
+        if let Err(why) = self.engine.ready_for_yes()? {
+            return Ok(Err(why));
+        }
+        let shown = approval.also.clone();
+        Ok(self.policy.approve(approval).and_then(|pass| {
+            // Listed last, since judging a folder walks it, which takes long.
+            if self.engine.reads_also()? != shown {
+                return Err(Refusal::new(
+                    "what the engine would also read changed while the card was open".into(),
+                ));
+            }
+            Ok(pass)
+        }))
     }
 
     fn refuse(

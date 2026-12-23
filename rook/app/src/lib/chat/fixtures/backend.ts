@@ -4,6 +4,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import {
   CHAT_EVENT,
+  type Card,
   type ChatEvent,
   type ChatView,
   type Folder,
@@ -60,6 +61,17 @@ export const viewOf = (more: Partial<ChatView> = {}): ChatView => ({
   messages: [],
   card: null,
   refused: [],
+  ...more,
+});
+
+/** A card for reading one file, the first one. */
+export const cardOf = (more: Partial<Card> = {}): Card => ({
+  number: 1,
+  tool: "read",
+  action: "read",
+  input: { path: "note.txt" },
+  files: [{ path: "/home/user/note.txt", kind: "file", unseen: false }],
+  also: [],
   ...more,
 });
 

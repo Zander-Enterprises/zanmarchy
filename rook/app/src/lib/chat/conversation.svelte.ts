@@ -9,6 +9,7 @@ import {
   type Card,
   type ChatEvent,
   type ChatView,
+  type Decision,
   type Folder,
   kindOf,
   type Message,
@@ -202,6 +203,30 @@ export class Conversation {
     }
   }
 
+  /**
+   * Answers the card on the screen. The card goes when the backend says that it
+   * has the answer; it takes one for each card.
+   */
+  async decide(decision: Decision): Promise<void> {
+    const { session } = this;
+    const answer = this.running?.id;
+    const number = this.card?.number;
+    if (session === null || answer === undefined || number === undefined) return;
+    this.#forget(session);
+    try {
+      const isTaken = await invoke<boolean>("chat_decide", { session, answer, number, decision });
+      // The card was gone by then, or its end never came here.
+      if (!isTaken && this.#wanted === session) await this.open();
+    } catch (error) {
+      this.problem = {
+        session,
+        here: "Your answer to the card did not arrive, so nothing was allowed.",
+        elsewhere: "Your answer to a card in another session did not arrive, so nothing was allowed.",
+        why: reasonOf(error),
+      };
+    }
+  }
+
   /** Takes away the problem if it is one of `session`. */
   #forget(session: number | null): void {
     if (this.problem?.session === session) this.problem = null;
@@ -330,6 +355,10 @@ export class Conversation {
       case "ask":
         this.card = event.card;
         this.news = ASKING;
+        break;
+      case "answered":
+        this.card = null;
+        this.news = ANSWERING;
         break;
       case "ended":
         answer.state = event.state;

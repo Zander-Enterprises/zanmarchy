@@ -25,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::engines::chosen::Chosen;
-use crate::engines::{Conversation, EngineError, Step, Stopper};
+use crate::engines::{Conversation, Decision, EngineError, Step, Stopper};
 use crate::policy::{Mode, Policy, Refusal};
 use crate::store::{Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError};
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
@@ -80,6 +80,8 @@ struct Now {
     events: VecDeque<ChatEvent>,
     kept: Option<Kept>,
     closing: bool,
+    /// The number of the last card.
+    cards: u64,
 }
 
 /// What a session does now. The store has the rest.
@@ -104,7 +106,10 @@ struct Writing {
     model: Option<String>,
     text: String,
     refused: Vec<Refused>,
+    /// The open card. It is gone once it has its answer.
     card: Option<Card>,
+    /// The owner's answer, until the thread takes it.
+    decision: Option<Decision>,
     /// None until the engine has the prompt.
     stopper: Option<Stopper>,
     saved: Instant,
@@ -214,19 +219,60 @@ impl Chats {
         true
     }
 
+    /// Passes the owner's answer to the card `number` of `answer`. A card takes
+    /// one answer. False if that card isn't open here, or can't be allowed:
+    /// then nothing happens.
+    pub fn decide(&self, id: i64, answer: i64, number: u64, decision: Decision) -> bool {
+        let (id, answer) = (SessionId(id), MessageId(answer));
+        let mut now = self.inner.lock();
+        let Ok(writing) = now.writing(id, answer) else {
+            return false;
+        };
+        let open = writing.card.as_ref().filter(|card| card.number == number);
+        if !open.is_some_and(|card| decision == Decision::Deny || card.can_allow()) {
+            return false;
+        }
+        writing.card = None;
+        writing.decision = Some(decision);
+        let answer = answer.0;
+        now.tell(id, What::Answered { answer, number });
+        drop(now);
+        self.inner.changed.notify_all();
+        true
+    }
+
+    /// The window loads a page. Nobody can answer a card of the page before, so
+    /// its answer ends, which is a "no".
+    pub fn page_lost(&self) {
+        let now = self.inner.lock();
+        self.end_all(
+            now,
+            |writing| writing.card.is_some(),
+            "the window was reloaded while it waited for your permission",
+        );
+    }
+
     /// Ends every answer as stopped, with "no" for an open card, and takes no
     /// more. It doesn't wait for the engines, which end with Rook.
     pub fn close(&self) {
         let mut now = self.inner.lock();
         now.closing = true;
+        self.end_all(now, |_| true, "Rook was closed");
+    }
+
+    /// Ends the answers that `which` picks, as stopped, because of `why`.
+    fn end_all(&self, mut now: MutexGuard<'_, Now>, which: fn(&Writing) -> bool, why: &str) {
         let writing: Vec<_> = now
             .live
             .iter()
-            .filter_map(|(id, live)| Some((*id, live.writing.as_ref()?.answer)))
+            .filter_map(|(id, live)| {
+                let writing = live.writing.as_ref().filter(|writing| which(writing))?;
+                Some((*id, writing.answer))
+            })
             .collect();
         let mut stoppers = Vec::new();
         for (id, answer) in writing {
-            let ended = now.end(id, answer, Ending::stopped(Some("Rook was closed")));
+            let ended = now.end(id, answer, Ending::stopped(Some(why)));
             stoppers.extend(ended.and_then(|ended| ended.stopper));
         }
         drop(now);
@@ -370,6 +416,7 @@ impl Inner {
             text: String::new(),
             refused: Vec::new(),
             card: None,
+            decision: None,
             stopper: None,
             saved: Instant::now(),
         });
@@ -463,8 +510,15 @@ impl Inner {
     /// and means "no" for a tool call that waits.
     fn talk(&self, id: SessionId, mut job: Job) -> Result<(), EngineError> {
         let mut conversation = self.ask_engine(id, &mut job)?;
+        let answer = job.answer;
+        let has_ended = || self.lock().writing(id, answer).is_err();
+        // The owner's answer to the card that was shown last.
+        let mut decided = None;
         let model = loop {
-            let step = conversation.step();
+            let step = match decided.take() {
+                Some(decision) => conversation.decide_unless(decision, &has_ended),
+                None => conversation.step(),
+            };
             if let Some(model) = conversation.model() {
                 self.lock().writing(id, job.answer)?.model = Some(model.to_string());
             }
@@ -474,12 +528,11 @@ impl Inner {
                     self.add_refused(id, job.answer, &tool, &why.to_string())?;
                 }
                 Step::Ask => {
-                    let card = conversation.card().and_then(Card::of).ok_or_else(|| {
-                        EngineError::Failed("its tool call is too large to show".into())
-                    })?;
-                    self.wait_for_the_owner(id, job.answer, card, &mut conversation)?;
+                    let asked = conversation.card().ok_or(EngineError::NothingToAnswer)?;
+                    let card = Card::of(asked).map_err(|why| EngineError::Failed(why.into()))?;
+                    decided = Some(self.wait_for_the_owner(id, answer, card, &mut conversation)?);
                 }
-                // Only `decide` gives this, which nothing here calls.
+                // The engine has the yes and goes on.
                 Step::Allowed { .. } => {}
                 Step::Done { model } => break model,
             }
@@ -646,18 +699,19 @@ impl Inner {
         Ok(())
     }
 
-    /// Shows the card and waits. Nothing can approve it before #59, whose
-    /// answer goes to `Conversation::decide` from here. So it ends only with
-    /// the answer itself, by a stop, as Rook closes or with the engine, and
-    /// always as a "no".
+    /// Shows the card and waits for the owner's answer. Without one it ends with
+    /// the answer itself, by a stop, a lost page, as Rook closes or with the
+    /// engine, and always as a "no".
     fn wait_for_the_owner(
         &self,
         id: SessionId,
         answer: MessageId,
-        card: Card,
+        mut card: Card,
         conversation: &mut Conversation,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Decision, EngineError> {
         let mut now = self.lock();
+        now.cards += 1;
+        card.number = now.cards;
         now.writing(id, answer)?.card = Some(card.clone());
         let ask = What::Ask {
             answer: answer.0,
@@ -666,7 +720,9 @@ impl Inner {
         now.tell(id, ask);
         self.changed.notify_all();
         loop {
-            now.writing(id, answer)?;
+            if let Some(decision) = now.writing(id, answer)?.decision.take() {
+                return Ok(decision);
+            }
             let woken = self.changed.wait_timeout(now, LOOK_EVERY);
             drop(woken.unwrap_or_else(PoisonError::into_inner));
             // Not under the lock, which no engine is ever called with.

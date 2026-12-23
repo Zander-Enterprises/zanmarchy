@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use tauri::plugin::TauriPlugin;
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use super::folders::{FolderPick, Projects, SessionView};
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
-use crate::engines::chosen;
+use crate::engines::{Decision, chosen};
 use crate::runtime::Runtime;
 use crate::store::Store;
 
@@ -31,6 +32,7 @@ fn plugin_with<R: tauri::Runtime>(
             app.manage(Arc::new(Chats::new(desk(app))?));
             Ok(())
         })
+        .on_page_load(|webview, payload| page_load(webview, payload.event()))
         .on_event(|app, event| {
             if let RunEvent::Exit = event
                 && let Some(chats) = app.try_state::<Arc<Chats>>()
@@ -39,6 +41,15 @@ fn plugin_with<R: tauri::Runtime>(
             }
         })
         .build()
+}
+
+/// A page that starts to load takes the place of the one the cards were on.
+fn page_load<R: tauri::Runtime>(app: &impl Manager<R>, event: PageLoadEvent) {
+    if event == PageLoadEvent::Started
+        && let Some(chats) = app.try_state::<Arc<Chats>>()
+    {
+        chats.page_lost();
+    }
 }
 
 fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
@@ -100,6 +111,21 @@ pub async fn chat_stop(
     answer: i64,
 ) -> Result<bool, ChatError> {
     off_main(chats, move |chats| Ok(chats.stop(session, answer))).await
+}
+
+/// `Chats::decide`: the owner's answer to a card.
+#[tauri::command]
+pub async fn chat_decide(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    answer: i64,
+    number: u64,
+    decision: Decision,
+) -> Result<bool, ChatError> {
+    off_main(chats, move |chats| {
+        Ok(chats.decide(session, answer, number, decision))
+    })
+    .await
 }
 
 /// `Chats::sessions`.
@@ -183,6 +209,65 @@ mod tests {
         // The session used last.
         let last = call(&window, "chat_open", json!({})).unwrap();
         assert_eq!(last["session"], id);
+    }
+
+    /// `chat_decide`, with the window's names for a card and its answer. A page
+    /// that loads again ends the answer whose card is open.
+    #[test]
+    fn the_window_can_answer_a_card_and_a_new_page_cannot() {
+        let room = Room::new("decidecommand");
+        let id = room.session();
+        room.stage.plays([Does::Write(1), Does::Done(None)]);
+        room.stage.plays([Does::Write(1), Does::Done(None)]);
+        let desk = room.desk();
+        let app = mock_builder()
+            .plugin(plugin_with(move |_| desk))
+            .invoke_handler(tauri::generate_handler![
+                crate::chat::app::chat_open,
+                crate::chat::app::chat_send,
+                crate::chat::app::chat_decide,
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        let card = |answer: &Value| {
+            for _ in 0..1000 {
+                let view = call(&window, "chat_open", json!({ "session": id })).unwrap();
+                if !view["card"].is_null() {
+                    let number = &view["card"]["number"];
+                    return json!({ "session": id, "answer": answer, "number": number });
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no card was shown");
+        };
+        let decide = |card: &Value, decision: &str| {
+            let mut arguments = card.clone();
+            arguments["decision"] = decision.into();
+            call(&window, "chat_decide", arguments)
+        };
+        let send = json!({ "session": id, "text": "write it" });
+
+        let first = card(&call(&window, "chat_send", send.clone()).unwrap());
+        let error = decide(&first, "always").unwrap_err();
+        assert!(error.to_string().contains("invalid args"), "{error}");
+        // A change can't be allowed yet, but it can be refused.
+        assert_eq!(decide(&first, "approve"), Ok(json!(false)));
+        assert_eq!(decide(&first, "deny"), Ok(json!(true)));
+
+        let view = || call(&window, "chat_open", json!({ "session": id })).unwrap();
+        while view()["messages"][1]["state"] == "running" {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let second = card(&call(&window, "chat_send", send).unwrap());
+        page_load(app.handle(), PageLoadEvent::Finished);
+        assert!(
+            !view()["card"].is_null(),
+            "only the start of a load ends it"
+        );
+        page_load(app.handle(), PageLoadEvent::Started);
+        assert!(view()["card"].is_null());
+        assert_eq!(decide(&second, "deny"), Ok(json!(false)));
     }
 
     /// The commands for sessions and their folders, with the window's names for

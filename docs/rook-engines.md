@@ -31,16 +31,43 @@ off. No shell tool is offered until #34. Then, in this order:
 5. Otherwise a card opens, for reads too. That is the one mode there is,
    `AskAlways`.
 
-Two parts of this moved to later issues:
+Some of this is still to come:
 
 - **#34** takes over "shell calls ask", which needs its sandbox, and the check of
-  a command's text as a second layer behind it.
+  a command's text as a second layer behind it. Today every shell call is
+  refused.
 - **#59** may add a second mode, in which a local engine may read inside its
-  session's folder without a card.
+  session's folder without a card. It is not there, and whether it comes is the
+  owner's decision.
+- **#59** also wants "Review changes" as a card's default choice, never "Allow".
+  That stays open there: it is for a card with a diff, and no card has one yet.
 
 When the owner approves a card, everything is judged again, and the call is
 refused if a path now leads to another file. An adapter can only say "yes" with a
 `Pass`, which only `policy` can make.
+
+The answer passes through three checks (the window's side is in
+[rook-chat.md](rook-chat.md#answering-a-card)):
+
+1. The chat takes it only for the card that is open: that session, that answer,
+   that card's number, once.
+2. `EngineSession::ready_for_yes` lets the adapter wait for all that sending
+   needs, above all the GPU's turn, and check that the engine still runs as the
+   one that asked. So nothing slow lies between the last judgment and the yes.
+3. `Conversation` judges the call again, then asks the adapter again what the
+   engine would also read (`EngineSession::reads_also`) and compares that with
+   the card's list, asks whether the answer has ended, and only then hands the
+   `Pass` to the adapter. The list comes after the judgment because judging a
+   folder walks it, which can take long.
+
+**What a yes allows:** this one call, once, with the files its card lists as read
+along. **What it doesn't:** no later call, also not the same one, no other file,
+and nothing the sandbox hides. A card says so of a path the engine can't see, by
+the same list the sandbox is mounted from (`shown_of_owner` in `policy/view.rs`,
+besides what every sandbox has of the system), and only when Rook can tell. A
+change or a command can't be allowed yet, because no card can show it, and
+neither can a search, though it only reads. A denied path gets no card, so no yes
+can reach it.
 
 Each request names its model, and its end reports the model that answered, if the
 engine says. Sending one returns a way to stop it, and only it, from another
@@ -192,6 +219,9 @@ sets `writes`. The places of the owner's that must stay private come from the
 deny list, through `policy/view.rs`, and a test reads every place from the list
 itself. What the sandbox shows of the system is a list of its own, in
 `sandbox/mod.rs`, and the probe has a few system paths that must be missing.
+Every adapter says what else of the owner's its sandbox shows
+(`EngineSession::sandbox_shows`, which has no default), so that no card calls
+such a file one the engine can't see.
 
 **A folder that holds a private place is rebuilt:** an empty, read-only folder in
 which everything else is mounted one by one. The home folder always is. So a
@@ -461,7 +491,8 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   a refused step. A path outside the folder is asked about twice, so it gets two
   cards, also one beside the folder in the same Git worktree: the sandbox doesn't
   show the `.git` above, so OpenCode sees no worktree there. After a yes the read
-  finds nothing, since the sandbox doesn't show the file either.
+  finds nothing, since the sandbox doesn't show the file either, and the card says
+  that beforehand.
 - **Answers.** Each question gets one answer: "once" or "reject", never "always".
   A question that comes back after its answer ends the request.
 - **Several calls at once.** OpenCode runs the calls of one message side by side,
@@ -507,12 +538,15 @@ What stays open:
   does show new files, also a private file or a password file made since. Rook's rules judge every call as things are at that moment. What an
   engine reads without a call, such as an `AGENTS.md`, is held back by the sandbox
   alone, and so by the old view. Whether a new conversation should prepare a new
-  server has to be decided before #59.
+  server is still the owner's open decision. Until it is made, a yes lets the call
+  run in the server as it is: it reads what that server was shown at its start,
+  which for a file saved by rename since then is the old content.
 - **`AGENTS.md` near a file.** After an approved `read` below the session's
   folder, OpenCode also reads an `AGENTS.md` from the folders between, without
-  asking, and gives it to the model. If one of them is a link, which could lead to
-  any file, the adapter refuses the read. One made while the card is open is
-  missed. An ordinary one is read.
+  asking, and gives it to the model. The card names each of them, and a yes is
+  refused if that list has changed since. If one is a link, which could lead to
+  any file, the adapter refuses the read, when it asks and again at the yes. One
+  made after the yes and before OpenCode reads is missed.
 - **When `write` returns**, the gate must also try to write to the token file. It
   doesn't now.
 - **A call that asks just as another is refused** can be refused by OpenCode
@@ -553,6 +587,16 @@ The gate doesn't press stop. Each adapter tests its own: a stop while it waits
 for an event, and one pressed just as a card is approved, after which no "yes"
 may reach the engine. The fake's stop test shows only what is expected.
 
+`engines/confinement.rs` is the other test every adapter runs: a project session
+must not read the folder beside its own, not even after a yes. It tries the file
+next door by its full path, through `..`, through a link to the file and through
+one to its folder, approves every card, and fails if the content shows up, if no
+yes got through to the engine, if any of a try's yeses didn't, or if the engine
+can't read its own project's file. A yes can still be refused at its last
+judgment, so a card alone doesn't count. An adapter's issue runs `confinement::run` as it runs `gate::run`. The
+rules let such a read through after a yes, so what passes this test is the
+sandbox.
+
 The wall has no network, so a real engine can't reach a model from there:
 
 - **OpenCode (#35)** gets a scripted stand-in model server, which the test
@@ -580,6 +624,18 @@ The wall has no network, so a real engine can't reach a model from there:
     engines::opencode::tests::real_gate::the_token_gate_holds_with_a_real_opencode
   ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
     engines::opencode::tests::real_gate::the_planted_plugin_loads_without_rooks_switch
+  ```
+
+  The confinement test has a run of its own with a real OpenCode, which a pass
+  of the list above doesn't need. It passed with 2.6.6 on 2026-12-23 at commit
+  `6189146`, as did the token gate and its counter-check there, and no OpenCode
+  process was left afterwards. In one earlier run, at `2a46e21`, with the sandbox
+  widened to the project's parent, it failed all four ways, so what it measures is
+  the sandbox:
+
+  ```sh
+  ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+    engines::opencode::tests::real_gate::a_session_with_a_real_opencode_cannot_read_next_door
   ```
 
   A mistyped name runs nothing and still ends without an error, so the record of
@@ -637,7 +693,8 @@ Not tested:
   server,
 - any other OpenCode version. 2.5.1 has no pass, so Rook refuses it,
 - how long a context the model really gets (#8),
-- a card answered on a screen: the chat (#58) shows it but can't answer it yet,
+- a card answered by a person in Rook's window: the card and its answer are
+  tested without a screen,
 - real private folders: how long a check takes there, and whether the 200,000
   files are enough,
 - network and bind mounts, and a home folder on a file system that ignores

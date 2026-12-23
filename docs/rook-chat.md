@@ -12,7 +12,7 @@ pinned model, or `qwen3.5:4b-q4_K_M` (#8).
 
 ## For the window
 
-Four commands, and four more about [sessions and folders](#sessions-and-folders).
+Five commands, and four more about [sessions and folders](#sessions-and-folders).
 Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
@@ -21,6 +21,7 @@ Each may take a while and none blocks the window.
 | `chat_send` | `session: number, text: string` | the ID of the answer that began |
 | `chat_retry` | `session: number` | the same |
 | `chat_stop` | `session: number, answer: number` | `true`, or `false` if that answer had ended already |
+| `chat_decide` | `session: number, answer: number, number: number, decision: "approve" \| "deny"` | `true`, or `false` if nothing happened: see [Answering a card](#answering-a-card) |
 
 A command that fails rejects with a `ChatError`. Then nothing was saved or sent,
 so keep the typed message in the box.
@@ -40,7 +41,16 @@ interface Message {
   problem: string | null;   // why it ended early, to show as it is
   created_ms: number;
 }
-interface Card { tool: string; input: unknown; files: string[] }
+interface Card {
+  number: number;           // counts up while Rook runs; an answer to the card names it
+  tool: string;
+  action: "read" | "write" | "search" | "shell"; // what the tool does with the files
+  input: unknown;           // the whole input, as the engine sent it
+  files: { path: string; kind: "file" | "folder" | "missing"; unseen: boolean }[];
+                            // real paths, links followed; unseen: Rook can tell that
+                            // the engine can't see it
+  also: string[];           // files the engine reads with the call, which it doesn't name
+}
 interface Refused { tool: string; why: string }
 
 type ChatEvent = { session: number; seq: number } & (
@@ -48,6 +58,7 @@ type ChatEvent = { session: number; seq: number } & (
   | { type: "text"; answer: number; text: string }                 // add it at the end
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
+  | { type: "answered"; answer: number; number: number }           // that card is gone
   | { type: "ended"; answer: number; state: State; engine: string | null;
       model: string | null; problem: string | null }
 );
@@ -100,11 +111,11 @@ from a model.** Show it as text, never as live HTML.
 - **Retry** asks the last question again if its answer isn't complete. The old
   answer stays in the history. If the engine still works on that one, the new
   answer has begun but waits until the old one is over.
-- **Tool calls.** A call that needs the owner is passed on as `ask`, and waits.
-  Nothing can approve it before #59, so it ends as a "no": with a stop, or as
-  Rook closes. While a card is open the turn is free for others. Rook looks once a
-  second whether the engine behind it still runs. If it crashed, or another chat
-  needed it for another folder or model, the answer ends and says so.
+- **Tool calls.** A call that needs the owner is passed on as `ask`, and waits for
+  its [answer](#answering-a-card). While a card is open the turn is free for
+  others. Rook looks once a second whether the engine behind it still runs. If it
+  crashed, or another chat needed it for another folder or model, the answer ends
+  and says so.
 - **The folder.** It is looked at when the owner asks, after the engine has
   started, and once more right before the engine gets the question, when nothing
   waits any more. If it is missing, leads somewhere else than when the owner
@@ -113,6 +124,47 @@ from a model.** Show it as text, never as live HTML.
 - **Attribution.** `model` is only what the engine reports. OpenCode's adapter
   checks it before it passes on the first text, so a stopped or failed answer with
   text has one too.
+
+## Answering a card
+
+The card is where the owner decides, so what a yes reaches is narrow.
+
+- **A yes allows one call, once.** It is the call on the card: its tool, its input,
+  the files it names, and the files the card lists as read with them. With OpenCode
+  those are the `AGENTS.md` files in the folders between the file and the session's
+  folder. The engine's next call asks again, also for the same file. Nothing
+  remembers a yes: there is no "always allow".
+- **A yes does not** widen what the engine can see or do. The deny list and the
+  sandbox hold as before, so a yes for a file the sandbox doesn't show finds
+  nothing there ([rook-engines.md](rook-engines.md)), and the card says that the
+  engine can't see it. It says so only when Rook can tell. It doesn't for anything
+  the sandbox shows from outside the session's folder: a few folders of the system,
+  such as `/usr`, the repository's Git directory when the folder is a Git worktree,
+  and the engine's own program. Nor for a folder that holds one of those or the
+  session's folder, or for a path with a link on its way, since where a link leads
+  inside the sandbox can't be told from outside. The card shows the path, not the
+  content. What the engine then reads is what its sandbox shows, which for a file
+  saved by rename since the engine started can still be the old content
+  ([what stays open](rook-engines.md#opencode)).
+- **Said beside the buttons.** When a yes also covers files read along, the
+  sentence by the buttons says so and how many, since the list itself may be
+  scrolled out of sight.
+- **One card, one answer.** `chat_decide` names the session, the answer and the
+  card's number. Anything that doesn't fit the open card returns `false` and
+  changes nothing: a second click, an old card's number, another session.
+- **Judged again.** After a yes the engine first takes its turn, which another
+  answer may hold for long, and checks that its server is the one the call came
+  from. Then the policy judges the call once more, the engine lists again what it
+  would also read, and only then is the yes sent. A file or link that changed in
+  between is refused, and so is a list that is no longer the card's.
+- **Only a read can be allowed.** No card can show yet what a change or a command
+  would do, so for those `"approve"` returns `false`. A search only reads, and
+  changes and runs nothing, but its card can't show yet which files it would go
+  through, so it gets no yes either. `write` comes with #34.
+- **Everything else is a "no":** Refuse, Stop, closing Rook, a window that loads
+  its page again, and an engine that crashed or was replaced. A refusal lets the
+  answer go on; the others end it. A stop that comes after the yes, while the
+  engine still waits for its turn, keeps the yes from being sent.
 
 ## Sessions and folders
 
@@ -252,6 +304,25 @@ print, the pinned model and the event's name. One test runs the chat with the
 OpenCode adapter against a stand-in server: an answer in several parts, and a model
 that isn't local.
 
+For the approval card (#59), on 2026-12-23, these were each taken out or broken on
+purpose, and a test failed for each: that no yes goes out for an answer that has
+ended, the second judgment after a yes, what the engine checks before a yes, the
+second look for a linked `AGENTS.md`, that a reloaded page is a no, that only a
+read can be allowed, that an answer names the open card, that a crashed engine
+ends the answer, and in the window the checks before an answer is sent, the first
+second without Allow, the dropping of a repeated press, new buttons for each card,
+where the focus goes, and a title that claims no more than the action. After its
+second review the same was done for: what the card counts as shown to the engine
+(a worktree's history, the folder above the session's, a linked path, the
+engine's program, and what can't be told), the list of files read along being
+taken last, its stopping at the session's folder, a lost second yes in the
+confinement test, and the number of files in the sentence by the buttons. After
+its first review the same was done for: the order of the two buttons, the judgment
+coming after the engine is ready, the engine's turn taken before it, the list of
+files read along (on the card, and again at the yes), the files the engine can't
+see, right-to-left names, the confinement test's count of yeses that reached the
+engine, and the word a search card and a refusal give.
+
 **Not tested:** a chat with a real engine or a real model, offline on the laptop
 or anywhere else; a real window as the listener; a full disk while an answer is
 saved; and the time a very long history takes to open.
@@ -266,6 +337,17 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
   isn't drawn, and links and images stay as they were written. In code, tool names,
   paths and a card's input, invisible, direction and control characters are written
   out, such as `\u{202e}`. All but U+FE0F, which ordinary emoji are written with.
+  In a card's paths and tool name, tabs and line breaks are written out too.
+- **Right-to-left names.** Each part of a card's path is drawn on its own (`<bdi>`),
+  so that folders in right-to-left letters keep their places. A card's input is cut
+  the same way at slashes, quotes and line ends. What stands between two of those is
+  drawn as it reads: two such names in one string with only a space between them
+  look swapped.
+- **The approval card** (`lib/approvals/`) is above the text box, in every
+  location. It never takes the focus. Its buttons are Allow this once and then
+  Refuse, on screen as in the document, so that Shift+Tab from the text box reaches
+  Refuse first. Allow this once is off for the card's first second. A card shows
+  the session on the screen; another session that waits says so in the list.
 - **The typed text** leaves the box only once `chat_send` has worked. It belongs to
   its session (`drafts.svelte.ts`): in another session the box holds that one's text,
   and the list says "Unsent text". A window that reloads loses it: it is kept nowhere
@@ -291,13 +373,17 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
 - **The folders are looked at again** when the window gets the focus, when an answer
   begins, waits or ends, and when a session is opened. Nothing watches them in
   between.
-- **What the view of a session lacks:** why an answer waits.
+- **What the view of a session lacks:** why an answer waits for the engine's turn.
 
 The tests use Tauri's `mockIPC` and a browser stand-in that lays nothing out. The
 layout was looked at in the pictures of `rook/shots.mjs`, from Chromium with made-up
-conversations, from 1440x900 down to 1000x500 and 600x700. In a window too short for
-a notice and a long text at once, the part with the text box scrolls, and the status
-line with the folder stays in view.
+conversations, from 1440x900 down to 1000x500 and 600x700. They show the card for an
+ordinary read, a long path, hidden characters, a file beside the project, and
+right-to-left folders with files read along. No test lays a window out, so the
+script also says of each picture whether the text box or Stop is out of sight: in
+none of the card's is it, also 500 high. In a window too short for a notice and a
+long text at once, the part with the text box scrolls, and the status line with the
+folder stays in view.
 
 For sessions and folders (#68), each of these was taken out on purpose to see a test
 fail: the check for exactly the bound folder and for today's home, what keeps a used

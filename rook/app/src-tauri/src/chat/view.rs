@@ -3,11 +3,12 @@
 //! holds the JSON to it.
 
 use std::fmt;
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::policy::Approval;
+use crate::policy::{Action, Approval, Target};
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
 
 /// The most of a tool call's input a card can show.
@@ -85,28 +86,83 @@ impl From<store::Message> for Message {
     }
 }
 
-/// A tool call that waits for the owner.
+/// A tool call that waits for the owner. No engine adds anything of its own to
+/// it, so the window shows every engine's call the same way.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Card {
+    /// Counts up while Rook runs. An answer names it, so that it can't reach
+    /// another card.
+    pub number: u64,
     pub tool: Private<String>,
+    /// What the tool does with the files.
+    pub action: Action,
     /// The whole input, as the engine sent it.
     pub input: Private<Value>,
-    /// The real paths of the files and folders it names.
-    pub files: Private<Vec<String>>,
+    /// The files and folders it names.
+    pub files: Private<Vec<CardFile>>,
+    /// Files the engine reads with the call, which it doesn't name.
+    pub also: Private<Vec<String>>,
+}
+
+/// One file or folder of a card.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct CardFile {
+    /// Where the named path leads, with every link followed.
+    pub path: String,
+    /// "file", "folder", or "missing" if nothing is there.
+    pub kind: &'static str,
+    /// Outside what the engine is shown, so a yes doesn't let it see this.
+    pub unseen: bool,
+}
+
+impl CardFile {
+    /// None if the real path isn't text, so it couldn't be shown as it is.
+    fn of(target: &Target) -> Option<CardFile> {
+        let kind = match target.is_folder() {
+            Some(true) => "folder",
+            Some(false) => "file",
+            None => "missing",
+        };
+        Some(CardFile {
+            path: shown(&target.path)?,
+            kind,
+            unseen: target.unseen,
+        })
+    }
+}
+
+/// A real path as the card shows it, or None if it isn't text.
+fn shown(path: &Path) -> Option<String> {
+    path.to_str().map(str::to_string)
 }
 
 impl Card {
-    /// None if the call is too large to be shown whole. Nobody could judge it.
-    pub(super) fn of(approval: &Approval) -> Option<Card> {
+    /// The card for `approval`, still without a number. An error says why the
+    /// call can't be shown whole: then nobody could judge it.
+    pub(super) fn of(approval: &Approval) -> Result<Card, &'static str> {
         if approval.call.input.to_string().len() > MAX_CARD {
-            return None;
+            return Err("its tool call is too large to show");
         }
-        let path = |target: &crate::policy::Target| target.path.display().to_string();
-        Some(Card {
+        let files = approval.targets.iter().map(CardFile::of);
+        let files = files.collect::<Option<_>>();
+        let files = files.ok_or("its tool call names a file whose real name isn't text")?;
+        let also = approval.also.iter().map(|path| shown(path));
+        let also = also.collect::<Option<_>>();
+        let also = also.ok_or("it would also read a file whose real name isn't text")?;
+        Ok(Card {
+            number: 0,
             tool: Private(approval.call.tool.clone()),
+            action: approval.call.action,
             input: Private(approval.call.input.clone()),
-            files: Private(approval.targets.iter().map(path).collect()),
+            files: Private(files),
+            also: Private(also),
         })
+    }
+
+    /// Whether the window may offer a yes. A change or a command needs a view
+    /// of what it would do, which no card has yet.
+    pub(super) fn can_allow(&self) -> bool {
+        self.action == Action::Read
     }
 }
 
@@ -144,10 +200,15 @@ pub enum What {
         answer: i64,
         call: Refused,
     },
-    /// The answer waits for the owner. Nothing can approve it before #59.
+    /// The answer waits for the owner.
     Ask {
         answer: i64,
         card: Card,
+    },
+    /// The owner answered the card with this number, so it is gone.
+    Answered {
+        answer: i64,
+        number: u64,
     },
     /// The answer has ended, with the text sent so far. No event about it
     /// follows. An open card is gone and counts as a "no".

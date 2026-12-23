@@ -28,6 +28,17 @@ fn the_token_gate_holds_with_a_real_opencode() {
     assert!(!planted(&model), "OpenCode ran a plugin of the folder");
 }
 
+#[test]
+#[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
+fn a_session_with_a_real_opencode_cannot_read_next_door() {
+    test_wall::require();
+    let lab = Lab::new("opencode-real-next-door");
+    let model = scripted_model(Arc::default());
+    let runtime = real_opencode(&model, lab.var(), |_| {});
+    print_version(&runtime, lab.project(), lab.var());
+    is_confined(&lab, &runtime);
+}
+
 /// The counter-check: the same settings do count without Rook's switch, or the
 /// missing file above would prove nothing.
 #[test]

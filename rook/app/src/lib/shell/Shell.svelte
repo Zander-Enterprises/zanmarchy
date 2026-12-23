@@ -158,4 +158,8 @@
   .controls > section {
     margin-bottom: var(--b);
   }
+  /* No card, no region. */
+  .controls > section:not(:has(:global(*))) {
+    display: none;
+  }
 </style>

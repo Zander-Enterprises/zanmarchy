@@ -95,6 +95,8 @@
   --field-height: 54px;
   /* The most a text box grows to when it shows all of its text. */
   --field-limit: 40dvh;
+  /* Smaller for a card's call, so that the text box and Stop fit a short window. */
+  --ask-limit: 25dvh;
   --status-height: 38px;
 }
 

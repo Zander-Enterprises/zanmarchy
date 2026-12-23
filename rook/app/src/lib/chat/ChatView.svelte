@@ -140,7 +140,7 @@
         <li>
           <MessageView
             {message}
-            card={message === conversation.running ? conversation.card : null}
+            isWaiting={message === conversation.running && conversation.card !== null}
             refused={conversation.refused[message.id] ?? []}
           />
         </li>

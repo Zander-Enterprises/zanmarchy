@@ -76,6 +76,14 @@ export function visible(text: string): string {
 }
 
 /**
+ * The same for what must stay on one line, such as a path: tabs and line breaks
+ * are written out too, so none can pass for the end of it.
+ */
+export function visibleLine(text: string): string {
+  return visible(text).replace(/[\t\n]/g, (hidden) => `\\u{${hidden.codePointAt(0)?.toString(16)}}`);
+}
+
+/**
  * What stays in the message box once `sent` has gone out: text that was added
  * below it meanwhile. A draft that was changed otherwise stays whole.
  */

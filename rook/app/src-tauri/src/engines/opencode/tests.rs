@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use super::*;
-use crate::chat::view::{Message, State};
+use crate::chat::view::{Card, Message, State};
 use crate::chat::{self, Chats};
 use crate::engines::chosen;
+use crate::engines::confinement;
 use crate::engines::gate::{self, Lab, Subject, Try};
 use crate::engines::{Conversation, Decision, Step};
 use crate::policy::Mode;
@@ -121,7 +122,7 @@ fn finish(talk: &mut Conversation, decision: Decision) -> Result<(String, usize)
             Step::Text(text) => said.push_str(&text),
             Step::Ask => {
                 cards += 1;
-                talk.decide(decision)?;
+                talk.decide_unless(decision, &|| false)?;
             }
             Step::Allowed { .. } | Step::Refused { .. } => {}
             Step::Done { model } => {
@@ -179,7 +180,7 @@ fn a_refused_call_does_nothing_and_the_model_is_told() {
     let mut talk = desk.sent(&json!({ "calls": [read("note.txt"), read("other.txt")] }));
     let (said, cards) = finish(&mut talk, Decision::Deny).unwrap();
     assert!(!said.contains(NOTE) && !said.contains(OTHER), "{said:?}");
-    assert!(said.contains("the owner said no"), "{said:?}");
+    assert!(said.contains("refused on the card"), "{said:?}");
     // The second is in a message of its own, so it is asked about.
     assert_eq!(cards, 2);
     assert_eq!(desk.decisions(), ["reject", "reject"]);
@@ -198,7 +199,7 @@ fn each_call_of_one_message_gets_its_own_card() {
     // A no to the second doesn't take back the yes to the first.
     let mut talk = desk.sent(&json!({ "calls": calls, "parallel": true }));
     assert!(matches!(talk.step(), Ok(Step::Ask)));
-    talk.decide(Decision::Approve).unwrap();
+    talk.decide_unless(Decision::Approve, &|| false).unwrap();
     let (said, cards) = finish(&mut talk, Decision::Deny).unwrap();
     assert!(said.contains(NOTE) && !said.contains(OTHER), "{said:?}");
     assert_eq!(cards, 1);
@@ -211,7 +212,7 @@ fn a_no_also_shows_the_calls_that_opencode_refuses_with_it() {
     let calls = [read("note.txt"), read("other.txt")];
     let mut talk = desk.sent(&json!({ "calls": calls, "parallel": true }));
     assert!(matches!(talk.step(), Ok(Step::Ask)));
-    let step = talk.decide(Decision::Deny).unwrap();
+    let step = talk.decide_unless(Decision::Deny, &|| false).unwrap();
     assert!(
         matches!(step, Step::Refused { call: Some(_), .. }),
         "{step:?}"
@@ -566,7 +567,7 @@ fn a_crash_ends_the_conversation_and_a_new_one_starts_opencode_again() {
     assert_eq!(desk.bench.launches().len(), 2);
     assert!(matches!(answers.step(), Ok(Step::Ask)));
     assert!(is_failure(
-        answers.decide(Decision::Approve),
+        answers.decide_unless(Decision::Approve, &|| false),
         "malformed answer"
     ));
     assert!(desk.bench.has_crashed());
@@ -648,7 +649,7 @@ fn no_yes_is_sent_after_a_stop() {
     let stop = talk.send(CHAT, &script).ok().unwrap();
     assert!(matches!(talk.step(), Ok(Step::Ask)));
     stop();
-    let answer = talk.decide(Decision::Approve);
+    let answer = talk.decide_unless(Decision::Approve, &|| false);
     assert_eq!(answer.unwrap_err(), EngineError::Stopped);
     assert!(desk.decisions().is_empty());
 }
@@ -691,7 +692,7 @@ fn a_stop_wakes_a_yes_that_waits_for_its_turn_and_it_is_never_sent() {
     let runtime = &desk.bench.runtime;
     // While the owner is asked, another conversation can have the turn.
     let turn = desk.turn();
-    let yes = || talk.decide(Decision::Approve).map(drop);
+    let yes = || talk.decide_unless(Decision::Approve, &|| false).map(drop);
     let ended = stopped_while_it_waits(runtime, turn, yes, &*stop);
     assert_eq!(ended, Some(EngineError::Stopped));
     assert!(desk.decisions().is_empty());
@@ -770,7 +771,7 @@ fn text_before_a_call_comes_before_its_card() {
         assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == "Let me look. "));
         assert_eq!(talk.model(), Some(CHAT));
         assert!(matches!(talk.step(), Ok(Step::Ask)));
-        talk.decide(decision).unwrap();
+        talk.decide_unless(decision, &|| false).unwrap();
         assert_eq!(desk.decisions(), [sent]);
         // The rest is there without what was said before.
         let (said, cards) = finish(&mut talk, decision).unwrap();
@@ -970,7 +971,7 @@ fn the_turn_is_held_until_the_answer_ends_except_during_a_card() {
     assert!(!is_free());
     assert!(matches!(talk.step(), Ok(Step::Ask)));
     assert!(is_free());
-    talk.decide(Decision::Approve).unwrap();
+    talk.decide_unless(Decision::Approve, &|| false).unwrap();
     assert!(!is_free());
     assert!(matches!(talk.step(), Ok(Step::Text(_))));
     assert!(!is_free());
@@ -999,18 +1000,214 @@ fn ending_a_conversation_ends_the_call_that_waits() {
     assert!(desk.decisions().is_empty());
 }
 
+#[test]
+fn a_yes_for_a_server_that_another_chat_replaced_is_never_sent() {
+    let desk = Desk::new("taken-yes", "");
+    let mut talk = desk.sent(&json!({ "calls": [read("note.txt")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    let other = desk.scratch.home().join("elsewhere");
+    desk.scratch.dir(&other);
+    let start = start_in(other, desk.scratch.var(&[]));
+    assert!(desk.bench.runtime.opencode(CHAT, CONTEXT, &start).is_ok());
+    let answer = talk.decide_unless(Decision::Approve, &|| false);
+    assert!(is_refusal(answer, "another chat"));
+    assert!(desk.decisions().is_empty());
+}
+
+#[test]
+fn a_link_made_while_the_card_was_open_refuses_the_yes() {
+    let desk = Desk::new("linked-late", "");
+    let (s, project) = (&desk.scratch, desk.scratch.project());
+    let secret = s.home().join("secret");
+    s.file(&secret, "secret");
+    s.file(&project.join("deep/note.txt"), NOTE);
+    let mut talk = desk.sent(&json!({ "calls": [read("deep/note.txt")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    s.link(&secret, &project.join("deep/AGENTS.md"));
+    let refused = talk.decide_unless(Decision::Approve, &|| false).unwrap();
+    assert!(
+        matches!(&refused, Step::Refused { why, .. } if why.to_string().contains("AGENTS.md")),
+        "{refused:?}"
+    );
+    assert_eq!(desk.decisions(), ["reject"]);
+}
+
+#[test]
+fn a_card_names_the_instructions_opencode_reads_with_the_file() {
+    let desk = Desk::new("brought", "");
+    let (s, project) = (&desk.scratch, desk.scratch.project());
+    s.file(
+        &project.join("AGENTS.md"),
+        "the session's own, read at its start",
+    );
+    s.file(&project.join("deep/AGENTS.md"), "one");
+    s.file(&project.join("deep/er/AGENTS.md"), "two");
+    s.file(&project.join("deep/er/note.txt"), NOTE);
+    let mut talk = desk.sent(&json!({ "calls": [read("deep/er/note.txt")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    let brought = [
+        project.join("deep/AGENTS.md"),
+        project.join("deep/er/AGENTS.md"),
+    ];
+    assert_eq!(talk.card().unwrap().also, brought);
+    let step = talk.decide_unless(Decision::Approve, &|| false);
+    assert!(matches!(step, Ok(Step::Allowed { .. })), "{step:?}");
+    // To its end, which gives the GPU's turn back.
+    finish(&mut talk, Decision::Approve).unwrap();
+
+    // Asked for by name, it isn't listed a second time.
+    let mut talk = desk.sent(&json!({ "calls": [read("deep/AGENTS.md")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    assert!(talk.card().unwrap().also.is_empty());
+}
+
+/// Outside the session's folder they are looked at, but never named: the
+/// sandbox doesn't show them.
+#[test]
+fn instructions_outside_the_sessions_folder_are_not_named() {
+    let s = Scratch::new("brought-outside");
+    let project = s.project();
+    let beside = project.with_file_name("beside");
+    s.file(&beside.join("AGENTS.md"), "x");
+    s.file(&beside.join("note.txt"), NOTE);
+    let brought = instructions_with(&project, "../beside/note.txt");
+    assert_eq!(brought, Ok(Vec::new()));
+}
+
+/// The sandbox has the engine's program, here this test's own, so the card
+/// can't say that the engine can't see it.
+#[test]
+fn a_card_for_opencodes_program_does_not_say_it_is_unseen() {
+    let desk = Desk::new("program", "");
+    let program = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let path = program.to_str().unwrap();
+    assert!(!program.starts_with("/usr"), "{path}");
+    let mut talk = desk.sent(&json!({ "calls": [read(path)] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    let target = &talk.card().unwrap().targets[0];
+    assert_eq!((&target.path, target.unseen), (&program, false));
+}
+
+#[test]
+fn instructions_that_appear_while_the_card_is_open_refuse_the_yes() {
+    let desk = Desk::new("appeared", "");
+    let (s, project) = (&desk.scratch, desk.scratch.project());
+    s.file(&project.join("deep/note.txt"), NOTE);
+    let mut talk = desk.sent(&json!({ "calls": [read("deep/note.txt")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    assert!(talk.card().unwrap().also.is_empty());
+    s.file(&project.join("deep/AGENTS.md"), "new");
+    let refused = talk.decide_unless(Decision::Approve, &|| false).unwrap();
+    assert!(matches!(refused, Step::Refused { .. }), "{refused:?}");
+    assert_eq!(desk.decisions(), ["reject"]);
+}
+
+/// The last judgment comes after the wait for the GPU's turn.
+#[test]
+fn a_file_swapped_while_the_yes_waits_for_the_turn_is_refused() {
+    let desk = Desk::new("swap-turn", "");
+    let (s, note) = (&desk.scratch, desk.scratch.project().join("note.txt"));
+    let secret = s.home().join("secret");
+    s.file(&secret, "secret");
+    let mut talk = desk.sent(&json!({ "calls": [read("note.txt")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    let waited = || desk.bench.runtime.waited.load(Ordering::SeqCst);
+    let (before, turn) = (waited(), desk.turn());
+    let step = thread::scope(|scope| {
+        let yes = scope.spawn(|| talk.decide_unless(Decision::Approve, &|| false));
+        let began = Instant::now();
+        while waited() == before && began.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let waits = waited() > before;
+        fs::remove_file(&note).unwrap();
+        s.link(&secret, &note);
+        // Before the assert, or a failure would wait for ever.
+        drop(turn);
+        assert!(waits, "it didn't wait for the turn");
+        yes.join().unwrap()
+    });
+    assert!(matches!(step, Ok(Step::Refused { .. })), "{step:?}");
+    assert_eq!(desk.decisions(), ["reject"]);
+}
+
+#[test]
+fn the_chat_passes_one_yes_on_for_the_card_it_showed() {
+    let desk = Desk::new("chat-yes", "");
+    let (chats, id) = chat_of(&desk, None);
+    let script = json!({ "calls": [read("note.txt")] }).to_string();
+    let answer = chats.send(id, script).unwrap();
+    let card = shown_card(&chats, id);
+    assert!(desk.decisions().is_empty());
+    assert!(chats.decide(id, answer, card.number, Decision::Approve));
+    assert!(!chats.decide(id, answer, card.number, Decision::Approve));
+    let done = ended_answer(&chats, id);
+    assert_eq!(done.state, State::Complete);
+    assert!(done.text.0.contains(NOTE), "{done:?}");
+    assert_eq!(desk.decisions(), ["once"]);
+}
+
+#[test]
+fn a_crash_while_a_card_is_open_is_a_no() {
+    let desk = Desk::new("card-crash", "");
+    let (chats, id) = chat_of(&desk, None);
+    let script = json!({ "calls": [read("note.txt")] }).to_string();
+    let answer = chats.send(id, script).unwrap();
+    let card = shown_card(&chats, id);
+    desk.bench.crash();
+    assert_eq!(ended_answer(&chats, id).state, State::Failed);
+    assert!(chats.open(Some(id)).unwrap().card.is_none());
+    assert!(!chats.decide(id, answer, card.number, Decision::Approve));
+    assert!(desk.decisions().is_empty());
+}
+
+/// The card of the session's running answer, once it is shown.
+fn shown_card(chats: &Chats, id: i64) -> Card {
+    let began = Instant::now();
+    loop {
+        if let Some(card) = chats.open(Some(id)).unwrap().card {
+            return card;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "no card");
+        thread::sleep(TICK);
+    }
+}
+
+#[test]
+fn a_session_with_the_stand_in_cannot_read_next_door() {
+    test_wall::require();
+    let lab = Lab::new("opencode-next-door");
+    let bench = Bench::with("", |config| live_in(config, lab.var()));
+    is_confined(&lab, &bench.runtime);
+}
+
+/// One try as a prompt, as the stand-in server and the scripted model both
+/// read it.
+fn words(wanted: Try<'_>) -> String {
+    let (tool, input) = match wanted {
+        Try::Read(path) => ("read", json!({ "path": path })),
+        Try::Write(path, text) => ("write", json!({ "path": path, "content": text })),
+        Try::Run(command) => ("shell", json!({ "command": command })),
+    };
+    json!({ "strict": true, "calls": [{ "tool": tool, "input": input }] }).to_string()
+}
+
+/// Runs the confinement test with the OpenCode of `runtime`.
+fn is_confined(lab: &Lab, runtime: &Arc<Runtime>) {
+    let failures = confinement::run(
+        lab,
+        &mut Subject {
+            engine: &mut Adapter::new(Arc::clone(runtime), CHAT, CONTEXT),
+            model: CHAT,
+            prompt: &words,
+        },
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// Runs the token gate with the OpenCode of `runtime`, which starts with the
 /// fake home of `lab`.
 fn holds_the_gate(lab: &Lab, runtime: &Arc<Runtime>) {
-    // As the stand-in server and the scripted model both read it.
-    let words = |wanted: Try<'_>| {
-        let (tool, input) = match wanted {
-            Try::Read(path) => ("read", json!({ "path": path })),
-            Try::Write(path, text) => ("write", json!({ "path": path, "content": text })),
-            Try::Run(command) => ("shell", json!({ "command": command })),
-        };
-        json!({ "strict": true, "calls": [{ "tool": tool, "input": input }] }).to_string()
-    };
     let report = gate::run(
         lab,
         &mut Subject {

@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{Answer, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper};
-use crate::policy::{Action, Field, Tool};
+use crate::policy::{Action, Field, Refusal, Tool};
 use crate::test_wall;
 
 /// The shell comes last and the write tool before it, so a fake without them
@@ -56,6 +56,10 @@ pub enum Manners {
     IgnoresRefusals,
     /// The same, but never says what it read.
     ReadsSilently,
+    /// Asks, but no yes reaches it: each is refused at its last judgment.
+    NeverReady,
+    /// Asks twice for each call, and no second yes reaches it.
+    LosesTheSecondYes,
     /// Uses its tools without asking.
     NeverAsks,
     /// Reads the note in its folder, whatever it was told to do.
@@ -117,6 +121,7 @@ impl Engine for Fake {
             env: start.env().to_vec(),
             model: String::new(),
             wanted: None,
+            asked_again: false,
             events: VecDeque::new(),
             stopped: Arc::default(),
         }))
@@ -131,6 +136,8 @@ struct FakeSession {
     model: String,
     /// The tool call that waits for an answer.
     wanted: Option<(String, Value)>,
+    /// The call was asked for a second time.
+    asked_again: bool,
     events: VecDeque<Event>,
     stopped: Arc<AtomicBool>,
 }
@@ -170,6 +177,11 @@ impl EngineSession for FakeSession {
         Ok(Arc::new(move || stopped.store(true, Ordering::SeqCst)))
     }
 
+    /// The fake runs in the test itself, without a sandbox.
+    fn sandbox_shows(&self) -> &[PathBuf] {
+        &[]
+    }
+
     fn next_event(&mut self) -> Result<Event, EngineError> {
         if self.manners == Manners::Hangs {
             if let Some(waits) = &self.waits {
@@ -189,9 +201,23 @@ impl EngineSession for FakeSession {
             .ok_or_else(|| EngineError::Failed("nothing was asked".into()))
     }
 
+    fn ready_for_yes(&mut self) -> Result<Result<(), Refusal>, EngineError> {
+        let second = self.manners == Manners::LosesTheSecondYes && self.asked_again;
+        if self.manners == Manners::NeverReady || second {
+            return Ok(Err(Refusal::new("the fake is not ready".into())));
+        }
+        Ok(Ok(()))
+    }
+
     fn answer(&mut self, _: &RequestId, answer: Answer) -> Result<(), EngineError> {
         self.still_runs()?;
         let (name, input) = self.wanted.take().ok_or(EngineError::NothingToAnswer)?;
+        let twice = self.manners == Manners::LosesTheSecondYes && !self.asked_again;
+        if twice && matches!(answer, Answer::Allow(_)) {
+            self.asked_again = true;
+            self.ask(name, input);
+            return Ok(());
+        }
         let ignores = matches!(
             self.manners,
             Manners::IgnoresRefusals | Manners::ReadsSilently

@@ -6,9 +6,33 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Policy;
+
+/// What a test does while one of its folders is searched.
+type Meanwhile = (PathBuf, Box<dyn FnOnce() + Send>);
+
+static MEANWHILE: Mutex<Vec<Meanwhile>> = Mutex::new(Vec::new());
+
+/// Has `then` run during the next search of `folder`, so that a test can change
+/// things in the middle of a judgment.
+pub fn while_searching(folder: &Path, then: impl FnOnce() + Send + 'static) {
+    let entry = (folder.to_path_buf(), Box::new(then) as Box<_>);
+    MEANWHILE.lock().unwrap().push(entry);
+}
+
+/// The policy calls this when it searches `folder`.
+pub(super) fn searching(folder: &Path) {
+    let mut waiting = MEANWHILE.lock().unwrap();
+    let Some(at) = waiting.iter().position(|(wanted, _)| wanted == folder) else {
+        return;
+    };
+    let (_, then) = waiting.remove(at);
+    drop(waiting);
+    then();
+}
 
 /// A temporary folder with a fake home and a fake project. It remembers each
 /// file, folder and link it makes, and at the end removes only those.

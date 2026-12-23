@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use crate::policy::SignIn;
-use crate::policy::{Policy, Refusal, View, plain};
+use crate::policy::{Policy, Refusal, View, plain, shown_of_owner};
 use plan::{Plan, Show, source};
 
 /// By its full path: a `bwrap` found through `PATH` could be anyone's.
@@ -159,6 +159,7 @@ pub struct SandboxedStart {
     env: Vec<(OsString, OsString)>,
     network: Network,
     frozen: Vec<PathBuf>,
+    reads: Vec<PathBuf>,
 }
 
 /// Leaves out the values of the variables, as for `Need`.
@@ -170,6 +171,7 @@ impl fmt::Debug for SandboxedStart {
             .field("env", &names(&self.env))
             .field("network", &self.network)
             .field("frozen", &self.frozen)
+            .field("reads", &self.reads)
             .finish()
     }
 }
@@ -200,6 +202,11 @@ impl SandboxedStart {
     /// adapter can tell the owner.
     pub fn frozen(&self) -> &[PathBuf] {
         &self.frozen
+    }
+
+    /// What the adapter asked to read, which this sandbox shows.
+    pub fn reads(&self) -> &[PathBuf] {
+        &self.reads
     }
 
     fn not_closed_off(&self) -> Command {
@@ -255,6 +262,7 @@ pub(crate) fn prepare_unless(
         args: args.0,
         env,
         network: need.network.clone(),
+        reads: need.read.clone(),
         frozen: rebuilt
             .filter(|(path, how)| *how == Show::Rebuilt && path.starts_with(&folder))
             .map(|(path, _)| path)
@@ -313,12 +321,9 @@ fn lay_out(
         .chain(own_folder.iter().map(|own| &*own.real));
     check_program(&need.program, writable)?;
 
-    let mut wanted = vec![(view.follow(folder)?, need.writes)];
-    if let Some(shared) = view.shared_git(folder)? {
-        wanted.push((view.follow(&shared)?, false));
-    }
-    for path in &need.read {
-        wanted.push((view.follow(path)?, false));
+    let mut wanted = Vec::new();
+    for path in shown_of_owner(folder, &need.read)? {
+        wanted.push((view.follow(&path)?, need.writes && path == folder));
     }
     let mut plan = Plan::default();
     plan.add_all(&mut view, wanted, ended)?;
@@ -443,6 +448,22 @@ fn outside(path: &Path, wanted: &str) -> Refusal {
 /// Whether every sandbox has what is at `path`, so that it can't be hidden.
 fn shown_to_all(path: &Path) -> bool {
     fs::canonicalize(path).is_ok_and(|real| in_every_sandbox(path, &real))
+}
+
+/// Whether the sandbox of a session in `folder`, whose adapter reads `read`, has
+/// nothing at the real path `real`, nor anything below it. If Rook can't tell, it
+/// says no.
+pub(crate) fn hides(folder: &Path, read: &[PathBuf], real: &Path) -> bool {
+    let Ok(shown) = shown_of_owner(folder, read) else {
+        return false;
+    };
+    let touches = |place: &PathBuf| {
+        let place = fs::canonicalize(place);
+        place.map_or(true, |place| {
+            real.starts_with(&place) || place.starts_with(real)
+        })
+    };
+    !shown.iter().any(touches) && !in_every_sandbox(real, real)
 }
 
 /// The same by the name and the real path: one of them lies in a mount of the
