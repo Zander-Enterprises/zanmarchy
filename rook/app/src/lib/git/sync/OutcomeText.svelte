@@ -12,7 +12,7 @@
 <p role="status">{visible((outcome?.isProblem ? outcome.done : outcome?.text) ?? "")}</p>
 {#if outcome?.isProblem}
   {#if outcome.kind === "local_changes" || outcome.kind === "in_the_way"}
-    <SwitchRefused kind={outcome.kind} message={outcome.text} isPull={outcome.isPull} />
+    <SwitchRefused kind={outcome.kind} message={outcome.text} isPull={outcome.doing === "pull"} />
   {:else}
     <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(outcome.text)}</p>
   {/if}

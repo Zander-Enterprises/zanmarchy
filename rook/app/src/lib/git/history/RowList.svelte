@@ -4,7 +4,7 @@
   scrolling or by keyboard, it asks for more.
 -->
 <script lang="ts" generics="Item">
-  import { type Snippet, tick } from "svelte";
+  import { type Snippet, tick, untrack } from "svelte";
 
   interface Props {
     label: string;
@@ -12,6 +12,8 @@
     keyOf: (item: Item) => string;
     /** The key of the chosen one. */
     chosen: string | undefined;
+    /** What the list is of. With another, it starts at the top again. */
+    listOf?: string;
     /** Opens the item below the list, and ends once it is there. */
     onchoose: (item: Item) => Promise<void>;
     /** Adds more items, if there are any, and ends once they are there. */
@@ -20,11 +22,29 @@
     row: Snippet<[Item]>;
   }
 
-  let { label, items, keyOf, chosen, onchoose, onend, row }: Props = $props();
+  let { label, items, keyOf, chosen, listOf, onchoose, onend, row }: Props = $props();
 
   let list = $state<HTMLElement>();
   /** The key of the one that had the focus last. */
   let visited = $state<string>();
+
+  // Derived, so that only another value moves the list, and no new rows do.
+  const source = $derived(listOf);
+  /** The list had the focus before its rows changed, which can take it away. */
+  let hadFocus = false;
+
+  $effect.pre(() => {
+    void source;
+    hadFocus = Boolean(list?.contains(document.activeElement));
+  });
+
+  $effect(() => {
+    void source;
+    if (!list) return;
+    list.scrollTop = 0;
+    // To the first row too, or the focus would be out of sight or gone.
+    if (hadFocus) untrack(() => focusAt(0));
+  });
 
   const keys = $derived(new Set(items.map(keyOf)));
   /** The one that Tab goes to. */

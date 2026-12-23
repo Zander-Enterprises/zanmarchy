@@ -66,6 +66,10 @@ exec sh -c "$last""#
             &bin.join("forgejo-api"),
             &format!(
                 r#"[ -e '{root}/down' ] && {{ echo "cannot connect" >&2; exit 1; }}
+if [ -e '{root}/meanwhile' ]; then
+    mv '{root}/meanwhile' '{root}/meanwhile-done'
+    sh '{root}/meanwhile-done' || exit 1
+fi
 case "$2" in
 *page=1) echo '{{"data":[{{"name":"other","ssh_url":"{FORGE}/o/other.git"}}]}}' ;;
 *) echo '{{"data":[]}}' ;;
@@ -159,6 +163,43 @@ code=$?
 exit $code"#
             ),
         );
+    }
+
+    /// With `origin` on GitHub, and the owner's answer that Forgejo has no copy.
+    fn github_only(name: &str) -> Test {
+        let t = Test::new(name);
+        t.server("hub");
+        t.remote("origin", HUB, "hub");
+        t.confirm_github_only();
+        t
+    }
+
+    /// The owner's yes for the addresses the repository has now.
+    fn confirm_github_only(&self) {
+        let within = Deadline::new(Duration::from_secs(60), None);
+        let look = self.rule.look(&self.s.git, &self.s.repo, &within).unwrap();
+        let asked = look.to_confirm.unwrap();
+        let confirmed = self
+            .rule
+            .confirm_github_only(&self.s.git, &self.s.repo, &asked, &within);
+        confirmed.unwrap();
+    }
+
+    /// Runs `git <words>` here the next time Forgejo is asked, before it answers.
+    fn while_forgejo_answers(&self, words: &str) {
+        let root = self.s.root.display();
+        let command = format!("git -C '{root}/repo' {words}\n");
+        fs::write(self.s.root.join("meanwhile"), command).unwrap();
+    }
+
+    /// The push rule asks Forgejo about a GitHub-only repository, which can take
+    /// a while. After `git <words>` in that time, nothing may go out.
+    fn assert_no_push_after(&self, words: &str) {
+        let shown = self.shown();
+        self.while_forgejo_answers(words);
+        assert_eq!(self.github().push(&shown), Err(SyncError::NotAsShown));
+        assert!(self.s.root.join("meanwhile-done").exists());
+        assert!(self.on_server("hub").is_empty());
     }
 
     /// A new commit here.
@@ -263,6 +304,54 @@ exit $code"#
 
     fn force(&self, token: Option<&str>) -> Result<Pushed, SyncError> {
         self.forgejo().force_push(&self.confirmations, token)
+    }
+
+    /// A force-push that waits for its yes, with the token, and `second`, a
+    /// server with the same branches as `forge`.
+    fn ready_to_force(name: &str) -> (Test, String) {
+        let t = Test::apart(name);
+        let rejected = t.rejected();
+        t.forgejo().fetch().unwrap();
+        let second = t.server("second");
+        let branches = "+refs/heads/*:refs/heads/*";
+        t.at(
+            &second,
+            &[
+                "fetch",
+                "--quiet",
+                "--update-head-ok",
+                "../../forge/thing",
+                branches,
+            ],
+        );
+        let asked = t.ask(&rejected).unwrap();
+        (t, asked.question.token)
+    }
+
+    /// The settings as they are, and with `origin` on `second`.
+    fn settings_for_both(&self) -> (String, String) {
+        let here = fs::read_to_string(self.s.repo.join(".git/config")).unwrap();
+        let moved = here.replace("/forge/thing", "/second/thing");
+        (here, moved)
+    }
+
+    /// Takes the yes, after `change` to a server that was read before it.
+    /// `at_first_connection` replaces the settings when Git next connects.
+    fn force_while_settings_change(
+        &self,
+        token: &str,
+        change: Option<&str>,
+        at_first_connection: &str,
+    ) {
+        let before = (self.on_server("forge"), self.on_server("second"));
+        let server = self.forgejo();
+        if let Some(settings) = change {
+            fs::write(self.s.repo.join(".git/config"), settings).unwrap();
+        }
+        fs::write(self.s.root.join("new-config"), at_first_connection).unwrap();
+        let refused = server.force_push(&self.confirmations, Some(token));
+        assert_eq!(refused, Err(SyncError::PushFirst));
+        assert_eq!((self.on_server("forge"), self.on_server("second")), before);
     }
 
     /// Runs `call` with the server on Forgejo, and stops it as soon as
@@ -465,6 +554,19 @@ fn a_push_goes_to_the_address_the_rule_saw() {
     assert!(t.on_server("hub").is_empty());
 }
 
+#[test]
+fn a_commit_made_while_the_rule_asks_forgejo_does_not_go_out() {
+    let t = Test::github_only("sync-late-commit");
+    t.assert_no_push_after("commit --quiet --allow-empty -m late");
+}
+
+/// The new branch is at the same commit.
+#[test]
+fn a_switch_made_while_the_rule_asks_forgejo_ends_the_push() {
+    let t = Test::github_only("sync-late-switch");
+    t.assert_no_push_after("switch --quiet --create other");
+}
+
 /// Such a push would reach Forgejo, and Git would then note it as GitHub's.
 #[test]
 fn a_github_side_that_pushes_to_forgejo_only_reads() {
@@ -539,12 +641,7 @@ fn a_github_only_repository_is_pushed_after_its_confirmation() {
     let push = || t.github().push(&t.shown());
     assert_eq!(push(), Err(SyncError::ConfirmGitHubOnly));
     assert_eq!(t.connected(), "");
-    let within = Deadline::new(Duration::from_secs(60), None);
-    let look = t.rule.look(&t.s.git, &t.s.repo, &within).unwrap();
-    let asked = look.to_confirm.unwrap();
-    t.rule
-        .confirm_github_only(&t.s.git, &t.s.repo, &asked, &within)
-        .unwrap();
+    t.confirm_github_only();
     push().unwrap();
     assert_eq!(t.on_server("hub")["refs/heads/main"], t.head());
 
@@ -940,6 +1037,24 @@ fn a_force_push_is_refused_after_someone_else_pushed() {
     let changed = GitError::Refused(Refused::StateChanged);
     assert_eq!(t.force(Some(&asked.question.token)), Err(changed.into()));
     assert_eq!(t.on_server("forge"), there);
+}
+
+/// The remote leads elsewhere when it is read again, and back by the time the
+/// push rule reads it: only the second reading can see that.
+#[test]
+fn a_force_push_is_refused_when_the_remote_is_read_anew_as_another() {
+    let (t, token) = Test::ready_to_force("sync-force-moved");
+    let (here, moved) = t.settings_for_both();
+    t.force_while_settings_change(&token, Some(&moved), &here);
+}
+
+/// The remote changes after it was read again, while the server is asked for
+/// its default branch: only what the push rule reads can show that.
+#[test]
+fn a_force_push_is_refused_when_the_push_rule_reads_other_addresses() {
+    let (t, token) = Test::ready_to_force("sync-force-moved-late");
+    let (_, moved) = t.settings_for_both();
+    t.force_while_settings_change(&token, None, &moved);
 }
 
 /// A fetch moves what a lease without a commit goes by.

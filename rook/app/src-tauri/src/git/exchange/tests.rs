@@ -723,6 +723,52 @@ fn a_refused_push_counts_only_for_the_address_that_refused_it() {
     assert!(refused.contains("Push normally first"), "{refused}");
 }
 
+/// The second server's branch is where the first one's was, so only the noted
+/// address tells them apart.
+#[test]
+fn a_yes_to_a_force_push_does_not_follow_the_remote_to_another_address() {
+    let room = Room::refused("exchange-yes-address");
+    let asked = room.call("git_sync_ask_force", json!({})).unwrap();
+    room.server("second");
+    let config = room.repo.join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("/forge/", "/second/")).unwrap();
+    let theirs = "refs/remotes/origin/topic:refs/heads/topic";
+    room.git(&["push", "--quiet", "origin", "main", theirs]);
+    let second = room.s.root.join("second/Thing");
+    let there = || {
+        let out = room.s.try_git_in(&second, &["rev-parse", "topic"]);
+        out.unwrap().stdout
+    };
+    let before = there();
+    let token = json!({ "token": asked["token"] });
+    let refused = message_of(room.call("git_sync_force_push", token));
+    assert!(refused.starts_with("Nothing was replaced."), "{refused}");
+    let why = "your branch or the remote may have changed since then. Push normally first.";
+    assert!(refused.ends_with(why), "{refused}");
+    assert_eq!(there(), before);
+}
+
+#[test]
+fn a_yes_to_a_force_push_does_not_follow_the_remote_to_another_name() {
+    let room = Room::refused("exchange-yes-name");
+    let asked = room.call("git_sync_ask_force", json!({})).unwrap();
+    room.git(&["remote", "rename", "origin", "other"]);
+    let before = room.on_server("topic");
+    let token = json!({ "token": asked["token"] });
+    let refused = message_of(room.call("git_sync_force_push", token));
+    assert!(refused.contains("Push normally first"), "{refused}");
+    assert_eq!(room.on_server("topic"), before);
+}
+
+#[test]
+fn a_force_push_without_a_refused_push_is_refused() {
+    let room = Room::on_topic("exchange-force-unasked");
+    let token = json!({ "token": "made-up" });
+    let refused = message_of(room.call("git_sync_force_push", token));
+    assert!(refused.contains("Push normally first"), "{refused}");
+}
+
 /// The name of a remote can be an address with a token in it.
 #[test]
 fn a_pushs_answer_does_not_name_the_remote() {
@@ -1042,6 +1088,19 @@ fn an_offline_server_leaves_the_step_at_fetch() {
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("can't be reached"), "{message}");
     assert_eq!(room.step(), json!({ "kind": "fetch" }));
+}
+
+/// Such a copy still has to be converted, so there is nothing to fetch from
+/// Forgejo with.
+#[test]
+fn a_fetch_from_github_works_without_a_forgejo_remote() {
+    let room = Room::github_only("exchange-unconverted");
+    room.git(&["push", "--quiet", "origin", "main"]);
+    room.flag("has-a-copy");
+    room.call("git_ask_forgejo", json!({})).unwrap();
+    let view = room.call("git_look", json!({})).unwrap();
+    assert_eq!(view["repositories"][0]["kind"], "forgejo_first");
+    assert_eq!(room.look_at_github()["step"]["kind"], "not_allowed");
 }
 
 #[test]

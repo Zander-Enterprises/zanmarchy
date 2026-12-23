@@ -171,6 +171,8 @@ pub enum No {
     NotConfirmed,
     /// The owner confirmed other addresses than the repository has now.
     ConfirmedAnother,
+    /// The push was checked for other addresses than the rule reads now.
+    ChangedRemote,
     /// On neither Forgejo nor GitHub.
     Neither,
     Unknown(Why),
@@ -251,6 +253,10 @@ impl fmt::Display for No {
             No::ConfirmedAnother => write!(
                 f,
                 "The address of this repository on GitHub is not the one you were asked about. Close the question and start again."
+            ),
+            No::ChangedRemote => write!(
+                f,
+                "The remote's addresses changed while Rook checked them, so nothing was pushed."
             ),
             No::Neither => write!(
                 f,

@@ -7,13 +7,14 @@ import { afterEach, expect, test, vi } from "vitest";
 import { later } from "../../chat/fixtures/backend";
 import { named } from "../changes/fixtures/backend";
 import { CHANGES_EVENT } from "../changes/protocol";
-import { MOONSEED, PLANET, screenOf } from "../frame/fixtures/backend";
+import { MOONSEED, PEBBLE, PLANET, screenOf } from "../frame/fixtures/backend";
 import { Frame } from "../frame/frame.svelte";
 import GitView from "../frame/GitView.svelte";
 import type { Host, Repository } from "../frame/protocol";
 import { commitOf, historyOf } from "../history/fixtures/backend";
 import { branchOf, SyncBackend, syncOf } from "./fixtures/backend";
 import type { Branch, Promote, Step, SyncLook } from "./protocol";
+import { outcomes } from "./sync.svelte";
 import SyncControl from "./SyncControl.svelte";
 
 let shown: ReturnType<typeof mount> | undefined;
@@ -23,6 +24,7 @@ afterEach(async () => {
   if (shown) await unmount(shown);
   shown = undefined;
   await settle();
+  outcomes.clear();
   clearMocks();
   vi.restoreAllMocks();
 });
@@ -597,3 +599,195 @@ test("a look that fails keeps the control, and can be tried again", async () => 
   await use("Look again");
   expect(alerts()).toBe("");
 });
+
+/** Leaves the control, as going to another page or repository does. */
+async function leave() {
+  if (shown) await unmount(shown);
+  shown = undefined;
+  await settle();
+}
+
+/** A push that is still running, on a control that has just been opened. */
+async function startPush() {
+  await open(syncOf({ kind: "push", commits: 1 }));
+  const pushing = later<unknown>();
+  backend.replies.git_sync_push = () => pushing.promise;
+  await use("Push 1 commit to Forgejo");
+  return pushing;
+}
+
+const HOOK = "A hook on the server refused it.";
+
+async function pushFailsAfterLeaving() {
+  const pushing = await startPush();
+  await leave();
+  pushing.reject({ kind: "other", message: HOOK });
+  await settle();
+}
+
+const PUSHED = { branch: named("topic"), now_follows: false, note: null };
+
+test("a push that fails after the owner left is told on return, with its branch, and only until they leave", async () => {
+  await pushFailsAfterLeaving();
+  // As after a refused push, nothing is known of the server now. A fetch of Rook's own would clear the message.
+  await open(syncOf({ kind: "fetch" }, { branch: named("main") }));
+  expect(alerts()).toContain(`On branch topic: ${HOOK}`);
+  expect(backend.count("git_sync_fetch")).toBe(0);
+  await leave();
+  await open(syncOf({ kind: "fetch" }));
+  expect(alerts()).toBe("");
+  expect(backend.count("git_sync_fetch")).toBe(1);
+});
+
+test("a success that the owner saw is not shown again", async () => {
+  await open(syncOf({ kind: "push", commits: 1 }));
+  backend.replies.git_sync_push = () => PUSHED;
+  await use("Push 1 commit to Forgejo");
+  expect(page()).toContain("Pushed topic to Forgejo.");
+  await leave();
+  await open(syncOf({ kind: "nothing_to_do" }));
+  expect(page()).not.toContain("Pushed topic");
+});
+
+test("a success that comes after the owner left is told on return, once", async () => {
+  const pushing = await startPush();
+  await leave();
+  pushing.resolve(PUSHED);
+  await settle();
+  await open(syncOf({ kind: "nothing_to_do" }));
+  expect(page()).toContain("On branch topic: Pushed topic to Forgejo.");
+  await leave();
+  await open(syncOf({ kind: "nothing_to_do" }));
+  expect(page()).not.toContain("Pushed topic");
+});
+
+test("a result is kept if the owner leaves before anything is on screen", async () => {
+  await pushFailsAfterLeaving();
+  const opening = open(syncOf({ kind: "push", commits: 1 }));
+  backend.replies.git_sync_look = () => new Promise(() => {});
+  await opening;
+  await leave();
+  await open(syncOf({ kind: "push", commits: 1 }));
+  expect(alerts()).toContain(HOOK);
+});
+
+test("a fetch that fails after the owner left names no branch, since it is about none", async () => {
+  await open(syncOf({ kind: "nothing_to_do" }));
+  const fetching = later<unknown>();
+  backend.replies.git_sync_fetch = () => fetching.promise;
+  await use(FETCH);
+  await leave();
+  fetching.reject({ kind: "other", message: "No server." });
+  await settle();
+  await open(syncOf({ kind: "nothing_to_do" }));
+  expect(alerts()).toBe("! No server.");
+});
+
+/** Leaves while the pull, push or question that `start` began waits for its answer. */
+async function answerAfterLeaving(command: string, answer: "resolve" | "reject", value: unknown, start: () => Promise<void>) {
+  const waiting = later<unknown>();
+  backend.replies[command] = () => waiting.promise;
+  await start();
+  await leave();
+  waiting[answer](value);
+  await settle();
+}
+
+const ASK_AGAIN = { kind: "ask_again", message: "Not asked." };
+const toForce = () => open(syncOf(BOTH, { force: { never: null } }));
+
+test.each<[string, () => Promise<void>]>([
+  [
+    "a pull",
+    async () => {
+      await open(syncOf({ kind: "pull", commits: 1 }));
+      await answerAfterLeaving("git_sync_pull", "reject", ASK_AGAIN, () => use("Pull 1 commit from Forgejo"));
+    },
+  ],
+  [
+    "a force-push",
+    async () => {
+      await toForce();
+      backend.replies.git_sync_ask_force = () => question("t1");
+      await use(REPLACE);
+      await answerAfterLeaving("git_sync_force_push", "reject", ASK_AGAIN, () => use("Replace the branch"));
+    },
+  ],
+  [
+    "the facts for a force-push",
+    async () => {
+      await toForce();
+      await answerAfterLeaving("git_sync_ask_force", "resolve", question("t1"), () => use(REPLACE));
+    },
+  ],
+  [
+    "a push of a repository that may be only on GitHub",
+    async () => {
+      await open(syncOf({ kind: "push", commits: 1 }));
+      const unconfirmed = { kind: "confirm_github_only", message: "Not confirmed." };
+      await answerAfterLeaving("git_sync_push", "reject", unconfirmed, () => use("Push 1 commit to Forgejo"));
+    },
+  ],
+])("a question that comes up after the owner left becomes a plain message: %s", async (_, leaveWithQuestion) => {
+  await leaveWithQuestion();
+  await open(syncOf({ kind: "fetch" }));
+  expect(alerts()).toContain("On branch topic: Nothing was pulled, pushed or replaced, because Rook had a question");
+  expect(alerts()).toContain("Press the button again.");
+  expect($("dialog")).toBeNull();
+  expect(backend.count("git_sync_fetch")).toBe(0);
+});
+
+test.each<[string, () => Promise<void>]>([
+  [
+    "a fetch that failed",
+    async () => {
+      await open(syncOf({ kind: "nothing_to_do" }));
+      await answerAfterLeaving("git_sync_fetch", "reject", { kind: "other", message: "No server." }, () => use(FETCH));
+    },
+  ],
+  [
+    "a success",
+    async () => {
+      const pushing = await startPush();
+      await leave();
+      pushing.resolve(PUSHED);
+      await settle();
+    },
+  ],
+  [
+    "a Stop that failed",
+    async () => {
+      await startPush();
+      await answerAfterLeaving("git_sync_stop", "reject", { kind: "other", message: "Not stopped." }, () => use("Stop"));
+    },
+  ],
+])("the automatic fetch is not held back by %s", async (_, leaveWith) => {
+  await leaveWith();
+  await open(syncOf({ kind: "fetch" }));
+  expect(backend.count("git_sync_fetch")).toBe(1);
+});
+
+test("a push that fails after the owner came back is shown there, and not again", async () => {
+  const pushing = await startPush();
+  await leave();
+  await open(syncOf({ kind: "push", commits: 1 }, { running: { host: "forgejo", doing: "push", can_stop: true } }));
+  pushing.reject({ kind: "other", message: HOOK });
+  await settle();
+  expect(alerts()).toContain(HOOK);
+  await leave();
+  await open(syncOf({ kind: "push", commits: 1 }));
+  expect(alerts()).toBe("");
+});
+
+test("a failed push is told only for its own repository and host", async () => {
+  await pushFailsAfterLeaving();
+  await open(syncOf({ kind: "push", commits: 1 }), "forgejo", PEBBLE);
+  expect(alerts()).toBe("");
+  await leave();
+  await open(syncOf({ kind: "push", commits: 1 }), "github");
+  expect(alerts()).toBe("");
+  await leave();
+  await open(syncOf({ kind: "push", commits: 1 }));
+  expect(alerts()).toContain(HOOK);
+});
+

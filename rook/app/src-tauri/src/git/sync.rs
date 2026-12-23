@@ -275,7 +275,7 @@ impl fmt::Display for SyncError {
                 "Someone pushed to this branch after Rook last looked, so nothing was replaced: fetch, and look at what is new."
             }
             SyncError::PushFirst => {
-                "Push normally first: a force-push is only for when the server refused that."
+                "Nothing was replaced. A force-push is only for the push the server refused, and your branch or the remote may have changed since then. Push normally first."
             }
             SyncError::FetchFirst => {
                 "The server has commits that Rook has not seen yet: fetch first, and look at them."
@@ -364,6 +364,8 @@ impl From<GitError> for SyncError {
     fn from(e: GitError) -> SyncError {
         match e {
             GitError::PushRefused(No::NotConfirmed) => SyncError::ConfirmGitHubOnly,
+            // Only a force-push names the addresses it was checked for.
+            GitError::PushRefused(No::ChangedRemote) => SyncError::PushFirst,
             e => SyncError::Git(e),
         }
     }
@@ -581,8 +583,7 @@ impl<'a> Server<'a> {
         confirmations: &Confirmations,
         shown: &Shown,
     ) -> Result<Question, SyncError> {
-        let (branch, commit) = on_branch(&self.reader.tracked_status()?)?;
-        shown.refuse_other(&branch, &commit)?;
+        let (branch, _) = self.on_shown(shown)?;
         let description = format!(
             "{}. Rook therefore can't check whether this repository is there too. If it is, pull it from Forgejo once that answers again: GitHub may have older commits. A pull sends nothing to any server. It only adds GitHub's new commits on {} to your branch and files.",
             self.rule.no_answer(),
@@ -623,8 +624,7 @@ impl<'a> Server<'a> {
     /// one on the server.
     pub fn push(&self, shown: &Shown) -> Result<Pushed, SyncError> {
         let held = self.reader.git.hold(self.reader.path)?;
-        let (branch, commit) = on_branch(&self.reader.tracked_status()?)?;
-        shown.refuse_other(&branch, &commit)?;
+        let (branch, commit) = self.on_shown(shown)?;
         self.refuse_mirror()?;
         let now_follows = !self.has_upstream(&branch)?;
         let mut args = Args::push_to(&self.remote.name);
@@ -633,8 +633,10 @@ impl<'a> Server<'a> {
         }
         let args = args.same_branch(&branch);
         let before = push_addresses(self.remote_now(&self.reader)?);
-        // Asks the push rule, and then starts Git at once.
-        let ran = held.run(&args, self.push_options(&mut self.reporter()));
+        // The push rule can wait for Forgejo, and a commit made in a terminal
+        // meanwhile must not go out unseen: look again before Git starts.
+        let last_look = || self.on_shown(shown).map(drop);
+        let ran = held.run_after(&args, self.push_options(&mut self.reporter()), last_look)?;
         let from = String::from_utf8_lossy(branch.bytes()).into_owned();
         let note = self.after_push(&before, ran, &branch, &commit, &from)?;
         Ok(Pushed {
@@ -643,6 +645,13 @@ impl<'a> Server<'a> {
             now_follows,
             note,
         })
+    }
+
+    /// The branch and commit here, if they are still those the owner was shown.
+    fn on_shown(&self, shown: &Shown) -> Result<(Name, String), SyncError> {
+        let (branch, commit) = on_branch(&self.reader.tracked_status()?)?;
+        shown.refuse_other(&branch, &commit)?;
+        Ok((branch, commit))
     }
 
     /// Why the refused push can't be followed by a force-push, whatever the
@@ -708,10 +717,19 @@ impl<'a> Server<'a> {
         self.refuse_mirror()?;
         let name = &self.remote.name;
         let args = Args::push_to(name).lease(&force.branch, &force.seen, &force.commit);
-        let remote = self.remote_now(&self.reader)?;
+        // Changed in a terminal since this call read it and checked it.
+        if self.remote_now(&self.reader)?.as_ref() != Some(&self.remote) {
+            return Err(SyncError::PushFirst);
+        }
         // The server's default can be another one since the question.
-        self.refuse_default(remote.as_ref(), &force.branch)?;
-        let before = push_addresses(remote);
+        self.refuse_default(Some(&self.remote), &force.branch)?;
+        let before = push_addresses(Some(self.remote.clone()));
+        let mut report = self.reporter();
+        let options = Options {
+            // The rule reads the addresses once more, straight before Git starts.
+            push_to: Some(&self.remote.push_urls),
+            ..self.push_options(&mut report)
+        };
         let ran = self.reader.git.change_confirmed(
             self.reader.path,
             confirmations,
@@ -725,7 +743,7 @@ impl<'a> Server<'a> {
                 Err(_) => Ok(State::new(&[])),
             },
             &args,
-            self.push_options(&mut self.reporter()),
+            options,
         );
         let from = &force.commit;
         let note = self.after_push(&before, ran, &force.branch, &force.commit, from)?;

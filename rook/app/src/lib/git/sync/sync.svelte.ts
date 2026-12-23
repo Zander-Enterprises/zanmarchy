@@ -3,8 +3,10 @@
 // at every action what is allowed.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { SvelteMap } from "svelte/reactivity";
 import { kindOf, reasonOf } from "../../chat/protocol";
-import { CHANGES_EVENT } from "../changes/protocol";
+import { CHANGES_EVENT, type Name } from "../changes/protocol";
+import { nameOf } from "../changes/words";
 import type { Host } from "../frame/protocol";
 import { oneAtATime } from "../oneAtATime";
 import {
@@ -36,9 +38,25 @@ export const problemOf = (error: unknown): Outcome => {
   return { isProblem: kind !== "stopped", kind, text: reasonOf(error) };
 };
 
+/**
+ * What came of the newest action, by host and repository. It lives outside the
+ * control, which goes away with every other page, host or repository, while a
+ * push can fail minutes later. What a control has shown is dropped when it
+ * closes, so only an unseen result comes back. Closing Rook loses it.
+ */
+export const outcomes = new SvelteMap<string, Outcome>();
+
+/** For an answer that would need a question, when the owner is not there to ask. */
+const UNASKED: Outcome = {
+  isProblem: true,
+  text: "Nothing was pulled, pushed or replaced, because Rook had a question for you after you had left. Press the button again.",
+};
+
 export class Sync {
   readonly repository: string;
   readonly host: Host;
+  /** The place of this control's outcome in `outcomes`. */
+  readonly #place: string;
 
   /** Null until the first look has come. */
   look = $state.raw<SyncLook | null>(null);
@@ -47,7 +65,6 @@ export class Sync {
   /** What runs in this repository, also on the other host. */
   moving = $state.raw<Moving | null>(null);
   isStopping = $state(false);
-  outcome = $state.raw<Outcome | null>(null);
   /** The question before a force-push, or before the pull of what was `shown`. */
   question = $state.raw<(Asked & { shown: Shown | null }) | null>(null);
   /** The push that waits for the answer to the GitHub-only question. */
@@ -61,6 +78,16 @@ export class Sync {
   constructor(repository: string, host: Host) {
     this.repository = repository;
     this.host = host;
+    this.#place = `${host} ${repository}`;
+  }
+
+  get outcome(): Outcome | null {
+    return outcomes.get(this.#place) ?? null;
+  }
+
+  set outcome(outcome: Outcome | null) {
+    if (outcome) outcomes.set(this.#place, outcome);
+    else outcomes.delete(this.#place);
   }
 
   /** Reads the state again, by a look that starts after this call. */
@@ -78,10 +105,15 @@ export class Sync {
       this.outcome = problemOf(error);
     }
     await this.refresh();
-    if (!this.#isClosed && this.look?.step.kind === "fetch") await this.fetch();
+    // A fetch would clear why a pull or push failed, which has not been read yet.
+    const failed = this.outcome?.isProblem ? this.outcome.doing : undefined;
+    const isUnread = failed !== undefined && failed !== "fetch";
+    if (!this.#isClosed && this.look?.step.kind === "fetch" && !isUnread) await this.fetch();
   }
 
   close(): void {
+    // Without a look, nothing was on screen yet.
+    if (this.look) this.outcome = null;
     this.#isClosed = true;
     for (const unlisten of this.#unlisten) unlisten();
   }
@@ -123,16 +155,30 @@ export class Sync {
     this.isStopping = false;
     this.outcome = null;
     this.#isOwn = true;
+    const branch = this.look?.branch;
     let mustAsk = false;
     try {
-      this.outcome = await work();
+      this.#report(doing, branch, await work());
     } catch (error) {
       mustAsk = kindOf(error) === toAsk;
-      if (!mustAsk) this.outcome = { ...problemOf(error), isPull: doing === "pull" };
+      if (!mustAsk) this.#report(doing, branch, problemOf(error));
     }
     this.#isOwn = false;
     await this.refresh();
-    return mustAsk;
+    if (mustAsk && this.#isClosed) this.#report(doing, branch, UNASKED);
+    return mustAsk && !this.#isClosed;
+  }
+
+  /**
+   * Keeps what came of an action. After `close()` the next control shows it, so
+   * it names its branch: another one can be checked out by then.
+   */
+  #report(doing: Doing, branch: Name | null | undefined, outcome: Outcome | null): void {
+    if (!this.#isClosed) this.outcome = outcome && { ...outcome, doing };
+    else if (outcome) {
+      const about = branch && doing !== "fetch" ? `On branch ${nameOf(branch)}: ` : "";
+      this.outcome = { ...outcome, doing, text: about + outcome.text };
+    }
   }
 
   /** The branch and commit of the look that the buttons are for. */
@@ -210,8 +256,10 @@ export class Sync {
       found.push(await this.#invoke<Question>(command, { ...shown }));
       return null;
     });
+    if (!found[0]) return;
+    if (this.#isClosed) return this.#report(shown ? "pull" : "push", this.look?.branch, UNASKED);
     // Only now, so that nothing of this holds up what the answer starts.
-    if (found[0]) this.question = { ...found[0], isAgain, shown };
+    this.question = { ...found[0], isAgain, shown };
   }
 
   askForce(): Promise<void> {

@@ -17,8 +17,8 @@ export interface Outcome {
   done?: string;
   /** With a problem: how to do the rest later. It comes last. */
   later?: string;
-  /** With a problem: a pull has other ways out than a switch. */
-  isPull?: boolean;
+  /** The action of the sync control that this came of. */
+  doing?: Doing;
   /** Files that are not as on the branch. */
   differ?: Name[];
   /** What Git, a hook or the server wrote, or a command to keep. */

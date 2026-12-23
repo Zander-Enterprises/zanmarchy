@@ -586,7 +586,8 @@ impl Exchange {
         let within = Deadline::new(LOOK_LIMIT, Some(working.cancel.clone()));
         let look = tools.rule.look(&tools.git, &path, &within)?;
         self.fetch_one(tools, &working, &path, side)?;
-        if is_mirror(&look, side) {
+        // A clone that still has to be converted has no Forgejo remote yet.
+        if is_mirror(&look, side) && look.forgejo.remote.is_some() {
             self.fetch_one(tools, &working, &path, Side::Forgejo)?;
         }
         Ok(())
@@ -765,10 +766,8 @@ impl Exchange {
         let working = self.begin(repository, Task::Exchange(side, Doing::Ask))?;
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         let server = Server::find(reader, &tools.rule, side)?;
-        let place = spot(repository, side);
-        let refused = self.now().refusal(&place, &server).cloned();
-        let refused = refused.ok_or(SyncError::PushFirst)?;
-        let asked = server.ask_to_force(&self.confirmations, &refused.push)?;
+        let refused = self.refused_push(&spot(repository, side), &server)?;
+        let asked = server.ask_to_force(&self.confirmations, &refused)?;
         Ok(QuestionView::new(asked.question, asked.lost.into()))
     }
 
@@ -784,9 +783,22 @@ impl Exchange {
         let report = |line: &str| working.report(line);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         let server = Server::find(reader, &tools.rule, side)?.progress(&report);
+        let place = spot(repository, side);
+        // The remote can have been changed in a terminal since the question.
+        self.refused_push(&place, &server)?;
         let pushed = server.force_push(&self.confirmations, Some(token));
-        self.note_push(&spot(repository, side), &pushed);
+        self.note_push(&place, &pushed);
         Ok(pushed?)
+    }
+
+    /// The push that this server refused. A force-push is only for one, and only
+    /// while the remote has the name and the address it had then.
+    fn refused_push(&self, place: &Spot, server: &Server<'_>) -> Result<Rejected, SyncError> {
+        let refused = self
+            .now()
+            .refusal(place, server)
+            .map(|one| one.push.clone());
+        refused.ok_or(SyncError::PushFirst)
     }
 
     fn branches(&self, tools: &Tools, repository: &str, side: Side) -> Result<Branches, Problem> {

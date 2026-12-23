@@ -796,6 +796,8 @@ pub struct Options<'a> {
     /// Rook's one push rule, and the side of the host switcher that pushes. A
     /// push without them is refused.
     pub push_rule: Option<(&'a Rule, Side)>,
+    /// With a push: refused unless the push rule reads just these addresses.
+    pub(super) push_to: Option<&'a Urls>,
     /// Work on this copy of the index. Only `PrivateIndex` sets it.
     pub(super) index_file: Option<PathBuf>,
     /// The call is a commit, a switch, a pull or a push: it runs the owner's
@@ -837,6 +839,7 @@ impl Default for Options<'_> {
             cancel: None,
             progress: None,
             push_rule: None,
+            push_to: None,
             index_file: None,
             hooks: false,
             windows: false,
@@ -1104,9 +1107,12 @@ impl Git {
         if options.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
             return Err(GitError::Cancelled);
         }
-        let Urls(urls) = answer.map_err(GitError::PushRefused)?;
+        let urls = answer.map_err(GitError::PushRefused)?;
+        if options.push_to.is_some_and(|checked| *checked != urls) {
+            return Err(GitError::PushRefused(No::ChangedRemote));
+        }
         let mut options = within.rest(options)?;
-        options.settings = only_to(remote, &urls)?;
+        options.settings = only_to(remote, &urls.0)?;
         Ok(options)
     }
 
@@ -1347,13 +1353,37 @@ pub(super) struct Held<'a> {
 
 impl Held<'_> {
     pub(super) fn run(&self, args: &Args, options: Options<'_>) -> Result<Output, GitError> {
-        let git = self.lock.git;
+        self.run_after(args, options, || Ok::<(), GitError>(()))?
+    }
+
+    /// `run`, with a last look when the push rule has answered, which can take a
+    /// while. An error from `last_look` ends the call before Git starts. It
+    /// comes back apart from how Git ended.
+    pub(super) fn run_after<E>(
+        &self,
+        args: &Args,
+        options: Options<'_>,
+        last_look: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<Output, GitError>, E> {
+        let (argv, options) = match self.ready(args, options) {
+            Ok(ready) => ready,
+            Err(no) => return Ok(Err(no)),
+        };
+        last_look()?;
+        Ok(self.lock.git.exec(self.repo, Kind::Change, argv, options))
+    }
+
+    /// Everything that comes before Git starts.
+    fn ready<'a>(
+        &self,
+        args: &Args,
+        options: Options<'a>,
+    ) -> Result<(Vec<OsString>, Options<'a>), GitError> {
         let argv = args.to_argv()?;
         if args.forces {
             return Err(GitError::Refused(Refused::NotConfirmed));
         }
-        let options = git.check_push(self.repo, args, options)?;
-        git.exec(self.repo, Kind::Change, argv, options)
+        Ok((argv, self.lock.git.check_push(self.repo, args, options)?))
     }
 }
 

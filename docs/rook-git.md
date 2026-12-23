@@ -1345,14 +1345,12 @@ neither is the kind of the file, as `xdg-open` would do. Only a plain file in co
 opened, by its whole path. The editor starts in the home folder, because some run settings
 they find in the folder they start in. What an editor does with the file itself is up to it.
 
-### Open questions for the owner
+### Decisions of the owner
 
-The code does the first thing named in each. Neither is decided.
-
-1. When there is nothing new here, the branch only moves forward. Should there always be a
-   merge commit?
-2. A merge without conflicts gets Git's usual message. Should the owner be able to change
-   it first? After a conflict they can.
+- **A branch with nothing new of its own is only moved forward** (a fast-forward), with no
+  merge commit. This keeps the history simpler; always recording a merge was the alternative.
+- **A merge without conflicts gets Git's usual message**, which can't be edited first, so the
+  merge screen needs no message box for it. After a conflict the owner can write their own.
 
 ### For the merge screen (#115)
 
@@ -1603,9 +1601,13 @@ The event `rook://git-sync` tells of progress, and has `doing: null` at the end.
 
 **A pull and a push are for what the button showed.** The look gives the branch and its
 newest commit, and the page sends both back, also after a question. The backend compares
-them while it holds the repository's lock, before it pushes or changes a file. If the owner
-switched or committed in between, in a terminal for example, nothing is pushed or pulled
-(`SyncError::NotAsShown`) and the page shows the new step.
+them while it holds the repository's lock, before it pushes or changes a file. A push
+compares them again when the push rule has answered, because that can mean waiting for
+Forgejo. If the owner switched or committed in between, in a terminal for example, nothing is
+pushed or pulled (`SyncError::NotAsShown`) and the page shows the new step. Rook's lock does
+not stop a terminal, so one gap stays: a commit made after that second look and before Git
+has read the branch goes out with the push. A force-push has no such gap, as it names the
+commit.
 
 The control only listens to `rook://git-changes`. It never opens or closes the watch
 behind that event, because there is only one and it belongs to the Changes or the History
@@ -1622,7 +1624,9 @@ other branches, or after a push if the branch follows another one than the pushe
 `next_step` in `exchange.rs` works it out, and the page only shows it. No count is shown
 before Rook has fetched since it started, nor after a push that was refused or cut off,
 because it could be wrong. The step is then "fetch". The page fetches once by itself when
-it opens a repository or changes the host; offline it says so and waits for the owner. A
+it opens a repository or changes the host, except while it shows why a pull or push failed
+after the owner had left, which that fetch would clear; offline it says so and waits for the
+owner. A
 fetch counts only for the remote's name and address at that time.
 
 The counts compare with one branch: the one of the same name on the chosen host. That is
@@ -1638,7 +1642,8 @@ numbers don't seem to contradict each other.
   If it says yes, a normal push is a second button, with the words that the server will
   most likely refuse it. That is the way to a force-push after a pushed commit was amended.
 - **GitHub's copy of a Forgejo-first repository** is only compared: nothing is pulled from
-  it or pushed to it. A fetch there gets both hosts. The control counts the commits of
+  it or pushed to it. A fetch there gets both hosts, or only GitHub in a copy that has no
+  remote for Forgejo yet. The control counts the commits of
   the default branch that wait, and shows the `promote` command to copy, without a server
   name. It takes the repository's name, without its owner, from its address on Forgejo, and
   shows no command if that has characters a shell could read otherwise. With Forgejo chosen
@@ -1654,6 +1659,14 @@ server did not say which branch is its default, Rook asks it again before the qu
 refuses there if it still doesn't. The question starts on Cancel. If anything changed, the
 backend refuses the token and the page asks again with the new facts.
 
+A changed remote is not asked about again. A yes counts only while the remote has the name it
+had when the server refused the push, and fetches from the same address; a user name or
+password in that address is not compared. The backend checks this when the yes comes. Before
+it asks the server for its default branch, it reads the remote again and refuses if anything
+in it has changed since. Git starts only if the push rule then reads the same push addresses,
+and Git is told to use exactly those. If one of these checks fails, nothing is replaced, and
+the page says to push normally first.
+
 ### Running and stopping
 
 In a repository one fetch, pull or push runs at a time, and one action on branches. A
@@ -1662,6 +1675,16 @@ changed. The same goes for a pull once its fetch is done: `Working::begin_files`
 finds a stop that came before and ends the pull there, or takes Stop away. Closing Rook
 stops the others and waits up to 15 seconds for all of them, so that Git removes its locks
 (`Exchange::shut`). As for a commit (G13), a killed Rook can't.
+
+### What came of an action
+
+The control is made anew for each page, repository and host, and a push can fail minutes
+after the owner left it. So results are kept outside the control, for each repository and
+host (`outcomes` in `sync.svelte.ts`). What a control has shown is dropped when it closes,
+so only a result that came after that is shown the next time, and it names the branch it is
+about. An answer that needs a question then (Forgejo gave none before a pull, the server
+changed before a force-push, or the GitHub-only question) becomes a plain message: nothing
+was done, press the button again. Closing Rook loses all of this.
 
 ### Closing during a push
 
@@ -1850,7 +1873,9 @@ view looks again.
   of the sync control (#108), which counts what the branch of the same name lacks. The
   upstream is not used, because it can be another host's.
 - *A changed history starts at the top and says so.* The new commits would else be out of
-  sight. If only marks, tags or server branches have changed, it is the same history: the
+  sight. If the list had the keyboard focus, the focus goes to the first row with it; focus
+  elsewhere stays. If only marks, tags or server branches have changed, it is the same
+  history: the
   loaded pages are read again for their marks and stay, and nothing is announced.
 
 **When it looks again.** The view uses the watch of the Changes view: `git_changes_open`,

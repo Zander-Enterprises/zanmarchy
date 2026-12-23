@@ -11,9 +11,10 @@ import { Watched } from "../watched.svelte";
 import type { Commit, CommitFile, CommitsPage, ListedCommit, Look } from "./protocol";
 import { changedWords, titleOf } from "./words";
 
-/** Whether both list the same commits. Marks, and names on them, can differ. */
-const isSameHistory = (one: Look, other: Look) =>
-  one.branch?.id === other.branch?.id && one.commits[0]?.id === other.commits[0]?.id;
+/** Which commits a look lists, in one string. Marks, and names on them, can differ. */
+export const historyKey = (look: Look) => `${look.branch?.id} ${look.commits[0]?.id}`;
+
+const isSameHistory = (one: Look, other: Look) => historyKey(one) === historyKey(other);
 
 export class History extends Watched {
   /** The repository and the host, as every command takes them. */

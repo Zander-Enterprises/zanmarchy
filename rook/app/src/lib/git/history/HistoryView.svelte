@@ -13,7 +13,7 @@
   import { dropRepeat, hasNoFocus } from "../focus";
   import type { PlaceProps } from "../frame/places";
   import CommitDetail from "./CommitDetail.svelte";
-  import { History } from "./history.svelte";
+  import { History, historyKey } from "./history.svelte";
   import RowList from "./RowList.svelte";
   import { loadedWords, marksOf, noteOf, pushedWords, serverOf, titleOf, whichHistory } from "./words";
 
@@ -110,6 +110,7 @@
         items={history.commits}
         keyOf={(commit) => commit.id}
         chosen={history.chosen?.id}
+        listOf={historyKey(history.look)}
         onchoose={(commit) => history.choose(commit)}
         onend={nearEnd}
       >

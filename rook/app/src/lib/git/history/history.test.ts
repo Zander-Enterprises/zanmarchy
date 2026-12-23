@@ -73,7 +73,9 @@ async function press(key: string) {
 /** Scrolls the commits so that `below` pixels are left under what is seen. */
 async function scrollTo(below: number) {
   const sizes = { scrollHeight: 4000, clientHeight: 400, scrollTop: 3600 - below };
-  for (const [name, value] of Object.entries(sizes)) Object.defineProperty(list(), name, { value, configurable: true });
+  for (const [name, value] of Object.entries(sizes)) {
+    Object.defineProperty(list(), name, { value, configurable: true, writable: true });
+  }
   list().dispatchEvent(new Event("scroll"));
   await settle();
 }
@@ -540,6 +542,50 @@ test("a look that finds nothing new leaves the list, and a new one begins it aga
   await backend.tell(REPOSITORY);
   await vi.waitFor(() => expect($("h2")).toBeNull());
   expect(statuses()).toContain("commit 5 is closed");
+});
+
+test("another history starts at the top of the list, but more rows and new marks don't move it", async () => {
+  const commits = commitsFrom("commit", 0, 3);
+  await open(historyOf(commits, { more: true }));
+  backend.replies.git_history_page = () => ({ commits: commitsFrom("commit", 3, 3), more: false });
+  await scrollTo(0);
+  expect(list().children.length).toBe(6);
+  expect(list().scrollTop).toBe(3600);
+  const marked = commits.map((commit) => ({ ...commit, not_pushed: true }));
+  backend.replies.git_history_look = () => historyOf(marked, { number: 2, more: true });
+  await backend.tell(REPOSITORY);
+  await vi.waitFor(() => expect(textIn(list())).toContain("Not pushed"));
+  expect(list().scrollTop).toBe(3600);
+
+  // A new commit on the branch.
+  const grown = [commitOf("new"), ...commits];
+  backend.replies.git_history_look = () => historyOf(grown, { number: 3 });
+  await backend.tell(REPOSITORY);
+  await vi.waitFor(() => expect(row("id-new")).not.toBeNull());
+  expect(list().scrollTop).toBe(0);
+
+  // Another branch, at the same commit.
+  await scrollTo(0);
+  backend.replies.git_history_look = () => historyOf(grown, { number: 4, branch: named("main") });
+  await backend.tell(REPOSITORY);
+  await vi.waitFor(() => expect(list().scrollTop).toBe(0));
+});
+
+test("with a changed history the focus in the list goes to the first row, and focus elsewhere stays", async () => {
+  const commits = commitsFrom("commit", 0, 3);
+  await open(historyOf(commits, { more: true }));
+  row("id-commit 1").focus();
+  // The same commits, so the focused row stays in the list.
+  backend.replies.git_history_look = () => historyOf(commits, { number: 2, more: true, branch: named("main") });
+  await backend.tell(REPOSITORY);
+  await vi.waitFor(() => expect(focused()).toBe("id-commit 0"));
+
+  button("Show older commits").focus();
+  backend.replies.git_history_look = () => historyOf([commitOf("new"), ...commits], { number: 3, more: true });
+  await backend.tell(REPOSITORY);
+  await vi.waitFor(() => expect(row("id-new")).not.toBeNull());
+  await settle();
+  expect(document.activeElement).toBe(button("Show older commits"));
 });
 
 test("the open commit says that it is not pushed, also when the list no longer has it", async () => {
