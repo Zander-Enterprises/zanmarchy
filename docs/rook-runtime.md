@@ -218,7 +218,8 @@ doesn't change Ollama, so it must match the length Ollama itself uses
   start: the chat sends its own history along instead (rook-chat.md).
 - **Deleting them.** These folders hold OpenCode's own copies of the chats. Rook
   deletes a launch's folder with everything in it as soon as that OpenCode has
-  ended: when Rook closes, or when another model or folder needs a new start. What a crash
+  ended: when Rook closes, when another chat, model or folder needs a new start, or
+  when you delete the chat it was started for. What a crash
   left goes when Rook starts OpenCode the next time. **It can't be recovered.**
   Rook's own store isn't touched. The code is in `runtime/opencode/cleanup.rs`.
   - *Which.* Only a real folder of the owner directly in `rook/opencode/`, with a
@@ -236,7 +237,8 @@ doesn't change Ollama, so it must match the length Ollama itself uses
     100,000 files and 64 nested folders in one go; the next cleanup goes on.
   - *If it fails*, Rook goes on, deletes the rest, keeps what is left and says so in its output,
     with the folder's random name and the reason, never a file's name. The next
-    start of OpenCode tries again. Nothing shows it in the window yet.
+    start of OpenCode tries again. The window says so only when you delete a chat,
+    only for that chat's last start, and only while the same Rook still runs.
 - **Permissions.** Every tool is denied except the one the adapter lists, which
   asks. A path outside the session's folder and the Git worktree around it asks
   as `external_directory` too, which Rook refuses without a card. In the sandbox

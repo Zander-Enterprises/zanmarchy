@@ -26,7 +26,8 @@ answer is written, and Send.
 |---|---|
 | Sidebar item, button | Enter or Space activates |
 | Composer | Enter sends, Shift+Enter makes a new line. Enter that ends an input method's word doesn't send, and Enter held down sends once. While nothing can be sent, Enter does nothing and the text stays; the hint under the box, read out with it, says why. After text from `rook --ask` came, Enter doesn't send until you press Send or empty the box, and Send does nothing for the first second. Both do nothing for a second after another session came on the screen, if the box holds text or you were typing; if you type on, until you pause for a second. |
-| List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions |
+| List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions. Right goes from a session to its "Delete chat: …" button and Left back; Up and Down pass those buttons by. Enter or Space on one asks. The button (×) is seen on the open chat, and on a row under the pointer or with the focus, so that choosing a chat doesn't hit it |
+| The question about deleting a chat | Tab moves between Cancel and Delete chat. Enter never says yes, also on Delete chat: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Git page | Host: the keys of a native select. Repository: Enter or Space opens the list, typing in its search narrows it, Tab goes to the repositories, Enter or Space chooses one |
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |
 | Clone dialog | It opens from the repository list or the page with no repository. Host: the keys of a native select. Typing in the search narrows the list, Tab goes to the repositories, Enter or Space chooses one. Enter held down and the second click of a double click do nothing |
@@ -41,7 +42,7 @@ answer is written, and Send.
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
 | Card for a change | Its buttons are Review changes and Refuse; no key and no button allows the change yet. A change with no lines to review, because nothing would change or Rook can't show it, has only Refuse. Review changes is off for the first second. In the review, Shift+Tab from the text box leads to Refuse, then to Show more lines if it is there, then to the lines, then to Back, then to the summary. The lines are one stop, which the arrow keys, Page Up and Page Down scroll. Enter on them does nothing |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
-| Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu and the questions about Git: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. Elsewhere it does nothing |
+| Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu, the questions about Git and the one about deleting a chat: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. Elsewhere it does nothing |
 
 ## Where focus goes
 
@@ -64,6 +65,8 @@ answer is written, and Send.
   has the focus:** to the text box. So no press meant for one card reaches the
   next.
 - **Opening a session from the list:** focus stays on it.
+- **Deleting a chat:** to Cancel. Cancel and Escape lead back to the Delete button,
+  and a delete to the session that took the chat's place in the list.
 - **New session:** to the folder choice. Cancel and Escape lead back to the button,
   and Start session to the text box once the session is open.
 - **New session in a folder of the list:** to the text box once the session is open.
@@ -120,8 +123,10 @@ don't show, the warning if there is one, and that the change can only be refused
 are a group named "What would change in" and the file's name; each says whether it is added
 or removed and its number, and a marked character is read as what it is, such as "hidden
 character U+202E". After a session is opened: its title, its folder or Home
-with broad access, and whether it is answering. An answer's text isn't read out while it is written; it
-is in the conversation to be read.
+with broad access, and whether it is answering. After a chat is deleted: its title, and the
+session that opened in its place, if it was the open one. The question about deleting is read
+out with the chat's title, its folder and what goes. An answer's text isn't read out while it is
+written; it is in the conversation to be read.
 
 On the Git page: the chosen repository and host after each change, how many
 repositories or branches a search leaves, what is wrong with a host, the next step, what

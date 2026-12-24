@@ -440,6 +440,63 @@ test("a folder that is refused when a message goes out is looked at again", asyn
   expect(conversation.isReady).toBe(false);
 });
 
+test("a deleted chat leaves no refused calls, and deleting another changes nothing", async () => {
+  const messages = [question(1, "hi"), answer(2)];
+  const backend = await opened({ messages, refused: [{ tool: "a", why: "no" }] });
+  await conversation.drop(OTHER);
+  expect(conversation.session).toBe(SESSION);
+  expect(conversation.refused[2]).toHaveLength(1);
+  expect(backend.count("chat_open")).toBe(1);
+  backend.replies.chat_open = () => viewOf({ session: OTHER });
+  await conversation.drop(SESSION);
+  expect(conversation.refused[2]).toBeUndefined();
+  expect(conversation.session).toBe(OTHER);
+  expect(conversation.messages).toEqual([]);
+  expect(backend.calls[backend.calls.length - 1]).toEqual({ command: "chat_open", args: { session: null } });
+});
+
+test("a deleted chat leaves no problem, also not from a send that was on its way", async () => {
+  const backend = await opened();
+  backend.replies.chat_send = () => Promise.reject({ kind: "too_long", message: "too long" });
+  await conversation.send("hi");
+  await conversation.drop(SESSION);
+  expect(conversation.problem).toBeNull();
+  const reply = later<number>();
+  backend.replies.chat_send = () => reply.promise;
+  const sending = conversation.send("hi");
+  await vi.waitFor(() => expect(backend.count("chat_send")).toBe(2));
+  backend.replies.chat_open = () => viewOf({ session: OTHER });
+  await conversation.drop(SESSION);
+  reply.reject({ kind: "no_session", message: "gone" });
+  expect(await sending).toBe(false);
+  expect(conversation.problem).toBeNull();
+  expect(conversation.asking).toBe(false);
+});
+
+test("deleting a chat while another is on its way keeps that one coming", async () => {
+  const backend = await opened({ messages: [question(1, "hi")] });
+  const view = later<ChatView>();
+  backend.replies.chat_open = () => view.promise;
+  const opening = conversation.open(OTHER);
+  await conversation.drop(SESSION);
+  expect(conversation.session).toBeNull();
+  expect(texts()).toEqual([]);
+  await vi.waitFor(() => expect(backend.count("chat_open")).toBe(2));
+  view.resolve(viewOf({ session: OTHER }));
+  await opening;
+  expect(conversation.session).toBe(OTHER);
+});
+
+test("deleting a chat that didn't open goes to the one used last", async () => {
+  const backend = await opened();
+  backend.replies.chat_open = () => Promise.reject({ kind: "store", message: "the disk is full" });
+  await conversation.open(OTHER);
+  backend.replies.chat_open = () => viewOf();
+  await conversation.drop(OTHER);
+  expect(conversation.openProblem).toBe("");
+  expect(conversation.session).toBe(SESSION);
+});
+
 test("a newer list says how the open session's folder is", async () => {
   await opened({ folder: project("app") });
   conversation.see([entryOf(OTHER, { folder: project("b", { missing: true }) })]);

@@ -38,6 +38,81 @@ test("text from rook --ask waits for Send only in the session it came to", () =>
   expect(drafts.hasAsked).toBe(false);
 });
 
+test("of a deleted chat only what rook --ask added after the question opened moves on", () => {
+  const { at, drafts } = made();
+  drafts.text = "mine";
+  drafts.add(["before"]);
+  drafts.asking(1);
+  drafts.add(["after"]);
+  drafts.drop(1);
+  expect(drafts.has(1)).toBe(false);
+  at.open = 2;
+  drafts.arrive();
+  expect(drafts.text).toBe("after");
+  expect(drafts.hasAsked).toBe(true);
+});
+
+test("a chat that has its own text gets what moves on below it", () => {
+  const { at, drafts } = made(2);
+  drafts.text = "next";
+  at.open = 1;
+  drafts.asking(1);
+  drafts.add(["after"]);
+  drafts.drop(1);
+  at.open = 2;
+  drafts.arrive();
+  expect(drafts.text).toBe("next\n\nafter");
+  expect(drafts.hasAsked).toBe(true);
+});
+
+test("a delete with nothing added since the question leaves the other boxes as they are", () => {
+  // Text that came before any chat was open.
+  const { at, drafts } = made(null);
+  drafts.add(["loose"]);
+  at.open = 2;
+  drafts.text = "next";
+  drafts.asking(1);
+  drafts.drop(1);
+  expect(drafts.text).toBe("next");
+  at.open = null;
+  expect(drafts.text).toBe("loose");
+});
+
+test("a question closed with the chat kept leaves the box whole and forgets what came", () => {
+  const { at, drafts } = made();
+  drafts.text = "mine";
+  drafts.asking(1);
+  drafts.add(["first"]);
+  drafts.asking(null);
+  expect(drafts.text).toBe("mine\n\nfirst");
+  drafts.drop(1);
+  at.open = null;
+  expect(drafts.text).toBe("");
+});
+
+test("after a question that was closed only what comes after the next one moves on", () => {
+  const { at, drafts } = made();
+  drafts.asking(1);
+  drafts.add(["first"]);
+  drafts.asking(null);
+  drafts.add(["between"]);
+  drafts.asking(1);
+  drafts.add(["second"]);
+  drafts.drop(1);
+  at.open = null;
+  expect(drafts.text).toBe("second");
+});
+
+test("what comes into another chat's box than the one asked about does not move", () => {
+  const { at, drafts } = made(2);
+  drafts.asking(1);
+  drafts.add(["theirs"]);
+  drafts.drop(1);
+  expect(drafts.text).toBe("theirs");
+  at.open = null;
+  expect(drafts.text).toBe("");
+});
+
 test("what went out leaves its own session's box, also after a switch", () => {
   const { at, drafts } = made();
   drafts.text = "same";

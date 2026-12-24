@@ -12,7 +12,7 @@ import {
   type SessionView,
 } from "../chat/protocol";
 import { visible } from "../chat/text";
-import { folderName } from "../shell/location";
+import { folderLabel } from "../shell/location";
 
 const report = (error: unknown) => console.error("the list of sessions can't follow the chat:", error);
 
@@ -76,6 +76,15 @@ export class Sessions {
     return invoke<number>("session_new", { folder, drafts: this.#drafts() });
   }
 
+  /** Deletes a chat, and takes it off the list at once. Says what of it stays. */
+  async delete(session: number): Promise<string | null> {
+    const stays = await invoke<string | null>("session_delete", { session });
+    // A list that is on its way may still have it.
+    this.#turn++;
+    this.list = this.list.filter((entry) => entry.session !== session);
+    return stays;
+  }
+
   /** Binds a session whose folder has gone from there to the project `name`. */
   relink(session: number, from: string, name: string): Promise<void> {
     return invoke<void>("session_relink", { session, from, name });
@@ -106,7 +115,7 @@ export function groupsOf(list: readonly SessionView[]): Group[] {
     let group = groups.get(key);
     if (!group) {
       const pick: FolderPick = kind === "home" ? { kind } : { kind, name: path.slice(path.lastIndexOf("/") + 1) };
-      const name = kind === "home" ? "Home" : folderName(path);
+      const name = folderLabel(entry.folder);
       // A new Home session is in today's home folder, also if an old one's is gone.
       group = { key, name, pick, missing: kind === "project" && missing, entries: [] };
       groups.set(key, group);

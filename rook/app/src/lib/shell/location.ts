@@ -36,7 +36,12 @@ export function breadcrumb(
 ): string[] {
   if (section) return [section.label];
   if (folder === null) return [sessionTitle];
-  return [folder.kind === "home" ? "Home" : folderName(folder.path), sessionTitle];
+  return [folderLabel(folder), sessionTitle];
+}
+
+/** A session's folder as it is named on the screen. */
+export function folderLabel(folder: SessionFolder): string {
+  return folder.kind === "home" ? "Home" : folderName(folder.path);
 }
 
 /** The folder notice in two parts: the path (empty without a folder) and the rest. */

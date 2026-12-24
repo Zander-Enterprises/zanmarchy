@@ -1,7 +1,7 @@
 <!--
-  The dialog of every question on the Git page. It starts on the safe choice, and
-  Escape means the same. Make a new one for each question. It is no approval card
-  of an engine.
+  The dialog of every question on the Git page, and of deleting a chat. It starts
+  on the safe choice, and Escape means the same. Make a new one for each question.
+  It is no approval card of an engine.
 -->
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";

@@ -172,6 +172,15 @@ pub async fn session_relink(
     off_main(chats, move |chats| chats.relink(session, &from, &name)).await
 }
 
+/// `Chats::delete`.
+#[tauri::command]
+pub async fn session_delete(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+) -> Result<Option<String>, ChatError> {
+    off_main(chats, move |chats| chats.delete(session)).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -318,7 +327,7 @@ mod tests {
     /// The commands for sessions and their folders, with the window's names for
     /// everything, as docs/rook-chat.md has them.
     #[test]
-    fn the_window_can_list_start_and_relink_sessions() {
+    fn the_window_can_list_start_relink_and_delete_sessions() {
         let room = Room::new("sessioncommands");
         let gone = room.home().join("Documents/Projects/gone");
         let moved = room.session_in(gone.clone());
@@ -330,6 +339,7 @@ mod tests {
                 crate::chat::app::project_list,
                 crate::chat::app::session_new,
                 crate::chat::app::session_relink,
+                crate::chat::app::session_delete,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -360,6 +370,15 @@ mod tests {
         // Without a folder there is no session, least of all in Home.
         let error = call(&window, "session_new", json!({ "drafts": [] })).unwrap_err();
         assert!(error.to_string().contains("invalid args"), "{error}");
+        // A second time it is gone already, which is no error.
+        for _ in 0..2 {
+            let delete = json!({ "session": moved });
+            assert_eq!(call(&window, "session_delete", delete), Ok(Value::Null));
+        }
+        assert_eq!(
+            call(&window, "session_list", json!({})),
+            Ok(json!([view(&new, "home", room.home())]))
+        );
     }
 
     /// Runs an app until its window closes in the middle of an answer.

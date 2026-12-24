@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use super::*;
-use crate::chat::view::{Card, Message, State};
+use crate::chat::view::{Card, ErrorKind, Message, State};
 use crate::chat::{self, Chats};
 use crate::engines::chosen;
 use crate::engines::confinement;
@@ -917,27 +917,89 @@ fn the_pause_grows_with_the_time_a_look_takes_and_a_stop_ends_it() {
 /// The chat as the app has it, with this adapter, and a new session in the
 /// project with `pinned` as its model.
 fn chat_of(desk: &Desk, pinned: Option<&str>) -> (Chats, i64) {
-    let db = desk.scratch.data().join(store::file::FILE_NAME);
+    chat_on(Arc::clone(&desk.bench.runtime), &desk.scratch, pinned)
+}
+
+/// The same, on any runtime that keeps its folders in `scratch`.
+fn chat_on(runtime: Arc<Runtime>, scratch: &Scratch, pinned: Option<&str>) -> (Chats, i64) {
+    let db = scratch.data().join(store::file::FILE_NAME);
     // The scratch folder removes only what it made itself.
     if !db.exists() {
-        desk.scratch.file(&db, "");
+        scratch.file(&db, "");
         let private = fs::Permissions::from_mode(0o700);
-        fs::set_permissions(desk.scratch.data(), private).unwrap();
+        fs::set_permissions(scratch.data(), private).unwrap();
     }
     let mut saved = Store::open(&db).unwrap();
-    let folder = Folder::Project(desk.scratch.project());
+    let folder = Folder::Project(scratch.project());
     let id = saved.create_session(&folder, "").unwrap();
     saved.pin_model(id, pinned).unwrap();
-    let runtime = Arc::clone(&desk.bench.runtime);
     let chats = Chats::new(chat::Desk {
         open_store: Box::new(move || Store::open(&db)),
         engine: Box::new(move |pinned| chosen::for_chat(&runtime, pinned)),
-        var: Box::new(desk.scratch.var(&[])),
+        var: Box::new(scratch.var(&[])),
         tell: Box::new(|_| {}),
         save_every: Duration::ZERO,
     })
     .unwrap();
     (chats, id.0)
+}
+
+/// Deletes the chat once the thread of its last answer is over.
+fn deleted(chats: &Chats, id: i64) -> Option<String> {
+    let began = Instant::now();
+    loop {
+        match chats.delete(id) {
+            Ok(said) => return said,
+            Err(error) => assert_eq!(error.kind, ErrorKind::Busy),
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "it never ended");
+        thread::sleep(TICK);
+    }
+}
+
+#[test]
+fn deleting_a_chat_says_when_the_folder_of_its_opencode_stays() {
+    let desk = Desk::new("delete-stays", "");
+    let (chats, id) = chat_of(&desk, None);
+    chats.send(id, json!({ "calls": [] }).to_string()).unwrap();
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    // A folder that can't be opened stops the removal.
+    let data = desk.bench.launches()[0]["env"]["XDG_DATA_HOME"].clone();
+    let closed = Path::new(data.as_str().unwrap()).join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::write(closed.join("chat"), "a chat").unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let said = deleted(&chats, id).unwrap();
+
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(said.contains("its folder could not be removed"), "{said}");
+    assert!(chats.sessions().unwrap().is_empty());
+}
+
+// Each chat has its own OpenCode, so deleting one ends its own and no other.
+#[test]
+fn deleting_a_chat_removes_the_folder_of_its_opencode_and_no_other() {
+    let desk = Desk::new("deleted", "");
+    let (chats, first) = chat_of(&desk, None);
+    let db = desk.scratch.data().join(store::file::FILE_NAME);
+    let folder = Folder::Project(desk.scratch.project());
+    let second = Store::open(&db).unwrap().create_session(&folder, "");
+    let second = second.unwrap().0;
+    for id in [first, second] {
+        let script = json!({ "calls": [] }).to_string();
+        chats.send(id, script).unwrap();
+        assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    }
+
+    // The second chat has OpenCode now.
+    assert_eq!(deleted(&chats, first), None);
+    assert!(desk.bench.is_running());
+    assert_eq!(desk.bench.launch_folders(), 1);
+
+    assert_eq!(deleted(&chats, second), None);
+    assert!(!desk.bench.is_running());
+    assert_eq!(desk.bench.launch_folders(), 0);
 }
 
 /// The last answer of the session, once it has ended.

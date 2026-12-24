@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use crate::engines::chosen::Chosen;
 use crate::engines::fake::TOOLS;
-use crate::engines::{self, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper};
+use crate::engines::{
+    self, Discarder, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper,
+};
 use crate::policy::{Refusal, Tool};
 
 /// The model a session gets that has none pinned.
@@ -55,6 +57,8 @@ struct Script {
     slow_start: bool,
     /// Sending waits for `go`, as for the GPU's turn.
     slow_send: bool,
+    /// The next prompt does not arrive.
+    fails_send: bool,
     /// Getting ready for a yes waits for `go`, as for the GPU's turn.
     slow_yes: bool,
     /// What the engine finds wrong with a call once it gets a yes for it.
@@ -65,6 +69,10 @@ struct Script {
     brings_refused: Option<&'static str>,
     /// Every session that runs has ended, as when the engine was started again.
     lost: bool,
+    /// Removing what the engine keeps of a chat waits for `go`.
+    slow_discard: bool,
+    /// Why the engine can't remove what it keeps of a chat.
+    stays: Option<&'static str>,
     /// The prompts that were stopped, by number.
     stopped: Vec<usize>,
     go: usize,
@@ -84,6 +92,8 @@ pub struct Log {
     pub answers: Vec<bool>,
     /// Sessions that were ended.
     pub ended: usize,
+    /// The starts whose copy of a chat was to be removed, counted from 1.
+    pub discarded: Vec<usize>,
 }
 
 /// Shared by the test and the engine.
@@ -139,6 +149,18 @@ impl Stage {
 
     pub fn loses_its_sessions(&self) {
         self.lock().lost = true;
+    }
+
+    pub fn fails_next_send(&self) {
+        self.lock().fails_send = true;
+    }
+
+    pub fn discards_slowly(&self) {
+        self.lock().slow_discard = true;
+    }
+
+    pub fn keeps_its_copies(&self, why: &'static str) {
+        self.lock().stays = Some(why);
     }
 
     /// Ends one wait.
@@ -239,6 +261,22 @@ impl EngineSession for Acting {
         Ok(self.folder.clone())
     }
 
+    fn discarder(&self) -> Discarder {
+        let (stage, number) = (self.stage.clone(), self.number);
+        Arc::new(move || {
+            let slow = stage.lock().slow_discard;
+            if slow {
+                stage.wait(|_| false);
+            }
+            let mut script = stage.lock();
+            script.log.discarded.push(number);
+            match script.stays {
+                Some(why) => Err(why.into()),
+                None => Ok(()),
+            }
+        })
+    }
+
     fn send(
         &mut self,
         model: &str,
@@ -256,6 +294,9 @@ impl EngineSession for Acting {
         let mut script = self.stage.lock();
         if script.lost {
             return Err(EngineError::Failed("this session has ended".into()));
+        }
+        if std::mem::take(&mut script.fails_send) {
+            return Err(EngineError::Failed("the prompt did not arrive".into()));
         }
         script
             .log

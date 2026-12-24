@@ -495,6 +495,40 @@ fn a_launch_reads_nothing_an_earlier_one_left() {
     assert!(!root.parent().unwrap().exists());
 }
 
+/// Puts a program that ignores SIGTERM in the place of the running server, so
+/// that stopping it takes the whole grace time. A sandbox ends at once.
+fn puts_a_stubborn_program_in_its_place(bench: &Bench) -> u32 {
+    let children = &bench.runtime.children;
+    assert!(children.stop(Name::OpenCode));
+    let stubborn = testing::fake_program(free_port(), None, true);
+    assert_eq!(children.start(Name::OpenCode, &stubborn), Ok(Started::Now));
+    children.pid(Name::OpenCode).unwrap()
+}
+
+/// Waits until another thread has taken the server to stop it.
+fn waits_until_being_stopped(bench: &Bench) {
+    let began = Instant::now();
+    while bench.runtime.children.pid(Name::OpenCode).is_some() {
+        assert!(began.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_discard_says_when_opencode_has_not_ended() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let launch = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    let pid = puts_a_stubborn_program_in_its_place(&bench);
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| bench.runtime.stop_opencode());
+        waits_until_being_stopped(&bench);
+        assert!(!bench.runtime.discard_opencode(&launch));
+        other.join().unwrap();
+    });
+    assert!(wait_gone(pid));
+}
+
 #[test]
 fn rook_exiting_keeps_the_config_of_an_opencode_still_being_stopped() {
     crate::test_wall::require();
@@ -502,20 +536,10 @@ fn rook_exiting_keeps_the_config_of_an_opencode_still_being_stopped() {
     assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let home = folder(&bench.launches()[0], "XDG_CONFIG_HOME");
     let config = home.join("opencode").join(CONFIG_FILE);
-    // A sandbox ends at once when it is stopped, so a program that ignores
-    // SIGTERM takes the server's place: stopping it takes the whole grace time.
-    let children = &bench.runtime.children;
-    assert!(children.stop(Name::OpenCode));
-    let stubborn = testing::fake_program(free_port(), None, true);
-    assert_eq!(children.start(Name::OpenCode, &stubborn), Ok(Started::Now));
-    let pid = children.pid(Name::OpenCode).unwrap();
+    let pid = puts_a_stubborn_program_in_its_place(&bench);
     std::thread::scope(|scope| {
         let other = scope.spawn(|| bench.runtime.stop_opencode());
-        let began = Instant::now();
-        while children.pid(Name::OpenCode).is_some() {
-            assert!(began.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        waits_until_being_stopped(&bench);
         bench.runtime.stop_all();
         let kept = config.exists();
         assert!(!is_gone(pid), "it ended too soon to prove anything");

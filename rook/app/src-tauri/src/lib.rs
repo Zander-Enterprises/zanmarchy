@@ -59,6 +59,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::project_list,
             chat::app::session_new,
             chat::app::session_relink,
+            chat::app::session_delete,
             git::screen::git_look,
             git::screen::git_ask_forgejo,
             git::screen::git_remember,
@@ -228,6 +229,7 @@ mod tests {
             "chat_set_mode",
             "session_new",
             "session_relink",
+            "session_delete",
         ] {
             let error = call(&window, command, json!({ "session": "x" })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");

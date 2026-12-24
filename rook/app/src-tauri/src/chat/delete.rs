@@ -1,0 +1,57 @@
+//! Deleting a chat: when it is refused, and what goes with its rows in the store.
+
+use super::view::{ChatError, ErrorKind};
+use super::{Chats, Now};
+use crate::store::SessionId;
+
+impl Chats {
+    /// Deletes a chat with its messages, and forgets what Rook holds of it. Not
+    /// while it answers. One that is gone already is no error. The chat is
+    /// deleted also if the engine's copy of it stays; then this says so.
+    pub fn delete(&self, id: i64) -> Result<Option<String>, ChatError> {
+        let (inner, id) = (&self.inner, SessionId(id));
+        let mut now = inner.lock();
+        now.may_delete(id)?;
+        // First, so that a store that fails leaves everything as it was.
+        now.store(&inner.desk)?.delete_session(id)?;
+        let live = now.live.remove(&id);
+        // What the window hasn't had yet holds the chat's words.
+        now.events.retain(|event| event.session != id.0);
+        let kept = now.kept.take_if(|kept| kept.session == id);
+        drop(now);
+        // Ending a conversation or an engine may take a while, so not under
+        // the lock. The conversation first, which may still use its engine.
+        drop(kept);
+        let discarder = live.and_then(|live| live.discarder);
+        let why = discarder.and_then(|discard| discard().err());
+        Ok(why.map(copy_stays))
+    }
+}
+
+/// What the owner is told when a chat is deleted and the engine's copy may not
+/// be: another start may be removing it just then. Rook clears old folders when
+/// it starts OpenCode. That of one that did not end stays locked until Rook closes.
+fn copy_stays(why: String) -> String {
+    format!(
+        "The chat is deleted, but a copy of it that OpenCode kept may still be on this PC: {why}. \
+         Rook tries again when it next starts OpenCode; if OpenCode did not end, only after \
+         you close and reopen Rook."
+    )
+}
+
+impl Now {
+    /// Refuses while the chat answers or waits for a permission, and while its
+    /// thread still ends an answer: that thread holds the chat's words, and may
+    /// yet keep its conversation.
+    fn may_delete(&self, id: SessionId) -> Result<(), ChatError> {
+        let live = self.live.get(&id);
+        let busy = |why: &str| Err(ChatError::new(ErrorKind::Busy, why));
+        if live.is_some_and(|live| live.writing.is_some()) {
+            return busy("stop the answer first");
+        }
+        if live.is_some_and(|live| live.has_thread) {
+            return busy("Rook is still ending the last answer here; try again in a moment");
+        }
+        Ok(())
+    }
+}

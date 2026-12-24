@@ -848,13 +848,15 @@ await call("Page.enable");
 await call("Log.enable");
 await call("Runtime.enable");
 
+const KEY_CODES = { Tab: 9, ArrowRight: 39 };
+
 /**
  * Opens a page at a window size, as for the color `scheme` if one is given,
  * waits `held` ms, scrolls the element of `first` to its foot, clicks the button
  * named `click` (or several, in order), then the first element of each CSS
  * selector in `press`, scrolls the element of `end` to its end, searches the
  * changed files for `search`, commits with the title `commit`, and chooses `choose` in the first select, if they are given,
- * presses Tab `tabs` times, types `typed` in the text box with an Enter after it,
+ * presses Tab `tabs` times and then each of `keys`, types `typed` in the text box with an Enter after it,
  * if there is any, scrolls the content to `top`, if it is given, or the end of
  * the element `into` into view, closes the window
  * during a push, if `closes` is true, waits `wait` ms more and saves a picture.
@@ -862,7 +864,7 @@ await call("Runtime.enable");
 async function shot(name, path, width, height, options = {}) {
   const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false, wait = 0 } =
     options;
-  const { scheme = "", held = 0, first = "", end = "", into = "" } = options;
+  const { scheme = "", held = 0, first = "", end = "", into = "", keys = [] } = options;
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   const features = scheme ? [{ name: "prefers-color-scheme", value: scheme }] : [];
@@ -909,9 +911,9 @@ async function shot(name, path, width, height, options = {}) {
     }`);
     await pause(200);
   }
-  for (let pressed = 0; pressed < tabs; pressed++) {
+  for (const key of [...Array(tabs).fill("Tab"), ...keys]) {
     for (const type of ["keyDown", "keyUp"]) {
-      await call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: KEY_CODES[key] });
     }
   }
   if (typed) {
@@ -979,6 +981,11 @@ try {
   await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 2 });
   // Past New session, the list, Chat, Git, the conversation and Ask again.
   await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 7 });
+  // A chat's Delete button, reached by key, and the question it asks.
+  for (const width of [1280, 600]) {
+    await shot(`app-${width}-delete-button`, "/", width, 700, { tabs: 2, keys: ["ArrowRight"] });
+    await shot(`app-${width}-delete-question`, "/", width, 700, { press: ["[aria-label='Delete chat: Rename the module']"] });
+  }
   await shot("app-1000-new-session", "/", 1000, 700, { click: "New session" });
   await shot("app-1000-relink", "/?missing", 1000, 700, { click: "Relink…" });
   await shot("app-600-relink", "/?missing", 600, 700, { click: "Relink…" });

@@ -9,6 +9,7 @@
   import ModeControl from "./lib/chat/ModeControl.svelte";
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
+  import type { SessionView } from "./lib/chat/protocol";
   import { ASKED, hintFor, opened } from "./lib/chat/words";
   import ClosingQuestion from "./lib/git/sync/ClosingQuestion.svelte";
   import type { Location } from "./lib/shell/location";
@@ -99,6 +100,16 @@
     if (now === before || now === document.body) toTextBox();
   }
 
+  /** Nothing of a deleted chat stays in the window. */
+  async function deleted(entry: SessionView) {
+    const wasOpen = conversation.place === entry.session;
+    drafts.drop(entry.session);
+    await conversation.drop(entry.session);
+    await all.refresh();
+    const said = `Deleted the chat ${titleOf(entry)}.`;
+    conversation.news = wasOpen && conversation.session !== null ? `${said} ${opened(title, conversation)}` : said;
+  }
+
   function relinked(session: number) {
     void all.refresh();
     if (conversation.session === session) void conversation.open();
@@ -126,6 +137,8 @@
       hasDraft={(id) => drafts.has(id)}
       onopen={openSession}
       onstart={startSession}
+      onasking={(session) => drafts.asking(session)}
+      ondeleted={deleted}
     />
   {/snippet}
   {#snippet chat()}

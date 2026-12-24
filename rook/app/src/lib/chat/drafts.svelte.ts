@@ -35,6 +35,8 @@ export class Drafts {
   #isTypingOn = false;
   /** Until when nothing may be sent. */
   #heldUntil = -Infinity;
+  /** The chat last asked about deleting, and what `add` put in its box since. */
+  #asking: { session: number; since: string[] } | null = null;
 
   /** `place` gives the session that the text box belongs to. */
   constructor(place: () => number | null) {
@@ -75,8 +77,25 @@ export class Drafts {
     return [...this.#all.keys()].filter((session) => session !== null);
   }
 
+  /** The question about deleting a chat opened; null once it closed and the chat is kept. */
+  asking(session: number | null): void {
+    this.#asking = session === null ? null : { session, since: [] };
+  }
+
+  /**
+   * Forgets the text of a deleted chat, as the question said. What `rook --ask`
+   * added to its box after the question opened came unseen, so that moves on to
+   * the chat that opens next.
+   */
+  drop(session: number): void {
+    const since = this.#asking?.since ?? [];
+    this.#all.delete(session);
+    if (since.length > 0) this.#put(null, { text: addToDraft("", since), hasAsked: true });
+  }
+
   /** Adds texts from `rook --ask` below what is in the box. */
   add(texts: readonly string[]): void {
+    if (this.#asking && this.#asking.session === this.#place()) this.#asking.since.push(...texts);
     const text = addToDraft(this.text, texts);
     this.#put(this.#place(), { text, hasAsked: true });
     this.#heldUntil = performance.now() + PAUSE;

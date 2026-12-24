@@ -119,7 +119,9 @@ export class Backend {
       (command, args) => {
         const given = (args ?? {}) as Record<string, unknown>;
         if (command.startsWith("chat_")) this.calls.push({ command, args: given });
-        if (["session_new", "session_relink"].includes(command)) this.changes.push({ command, args: given });
+        if (["session_new", "session_relink", "session_delete"].includes(command)) {
+          this.changes.push({ command, args: given });
+        }
         return this.replies[command]?.(given);
       },
       { shouldMockEvents: true },

@@ -155,12 +155,19 @@ impl OpenCode<'_> {
 pub struct Launch {
     setup: Setup,
     client: Client,
+    /// The folder of this start, with OpenCode's copy of the chat.
+    root: PathBuf,
 }
 
 impl Launch {
     /// Whether both are the same start. The password is new for each one.
     fn is(&self, other: &Launch) -> bool {
         self.client.authorization == other.client.authorization
+    }
+
+    /// Only looks. A folder that can't be looked at is not gone.
+    fn is_folder_gone(&self) -> bool {
+        matches!(self.root.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
     }
 
     /// Refused once another folder stands at the path of the one the server
@@ -506,7 +513,9 @@ impl Runtime {
             Ok(launch)
         };
         let started = self.launch_opencode(ready, request).and_then(checked);
-        started.inspect_err(|_| self.stop_opencode())
+        started.inspect_err(|_| {
+            self.stop_opencode();
+        })
     }
 
     /// Numbers the requests for OpenCode in the order they were made.
@@ -664,6 +673,28 @@ impl Runtime {
         answer.map(drop)
     }
 
+    /// Ends the server of `launch`, if it is still the one, and removes its
+    /// folder, with its copy of the conversation. False if the folder stays.
+    pub fn discard_opencode(&self, launch: &Launch) -> bool {
+        // A server is stopped only with the turn. One that was replaced needs
+        // none, and no turn is waited for.
+        let Ok(turn) = self.turn_unless(&|| !self.is_current(launch)) else {
+            // The replacement removed its folder, unless that failed.
+            return launch.is_folder_gone();
+        };
+        self.discard_held(launch, turn)
+    }
+
+    /// The rest of `discard_opencode`. Another chat's start may have landed just
+    /// before the turn was taken, so `launch` is looked at again. With the turn
+    /// held, nothing replaces it any more.
+    fn discard_held(&self, launch: &Launch, _turn: Turn) -> bool {
+        if !self.is_current(launch) {
+            return launch.is_folder_gone();
+        }
+        self.stop_opencode()
+    }
+
     /// Whether OpenCode starts with exactly `env` of Rook's own environment.
     pub fn opencode_gets(&self, env: &[(OsString, OsString)]) -> bool {
         let given = self.config.opencode.env.iter();
@@ -731,6 +762,7 @@ impl Runtime {
             launch: Launch {
                 setup,
                 client: Client::new(program.addr, &password),
+                root: own,
             },
             sandbox,
             folder,
@@ -768,25 +800,26 @@ impl Runtime {
         }
     }
 
-    fn stop_opencode(&self) {
+    /// False if the server's folder stays.
+    fn stop_opencode(&self) -> bool {
         let ended = self.children.stop(Name::OpenCode);
-        self.forget_opencode(ended);
+        self.forget_opencode(ended)
     }
 
     /// Forgets the server Rook stopped, and removes its folder if it `ended`.
     /// If not, for example because another thread is still stopping it, the
     /// folder stays, locked until Rook exits: OpenCode must not run on without
-    /// its config.
-    pub(super) fn forget_opencode(&self, ended: bool) {
+    /// its config. False if it stays.
+    pub(super) fn forget_opencode(&self, ended: bool) -> bool {
         let Some(launched) = lock(&self.opencode).take() else {
-            return;
+            return true;
         };
-        if ended {
-            launched.folder.remove();
-        } else {
+        if !ended {
             // Never closed, so the lock ends with Rook's process.
             std::mem::forget(launched.folder.lock);
+            return false;
         }
+        launched.folder.remove()
     }
 
     /// Repeats the check of a new server while it only lacks an answer: it
@@ -905,21 +938,22 @@ impl LaunchFolder {
 
     /// Deletes the folder and all that OpenCode wrote there, chat copies
     /// included. Call it only once OpenCode has ended. If it fails, the folder
-    /// stays, and the next launch tries again.
-    fn remove(self) {
+    /// stays, the next launch tries again, and this is false.
+    fn remove(self) -> bool {
         let root = self.root.clone();
         self.release();
         let (Some(all), Some(name)) = (root.parent(), root.file_name().and_then(OsStr::to_str))
         else {
-            return;
+            return false;
         };
         let mut left = cleanup::MAX_ENTRIES;
         let done = cleanup::open_all(all)
             .map_err(cleanup::Kept::from)
             .and_then(|all| cleanup::clear(&all, name, &mut left));
-        if let Err(why) = done {
+        if let Err(why) = &done {
             say_kept(&format!("{name}: {why}"));
         }
+        done.is_ok()
     }
 }
 

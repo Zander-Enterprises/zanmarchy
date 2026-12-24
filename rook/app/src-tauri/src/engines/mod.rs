@@ -141,6 +141,11 @@ impl fmt::Debug for Event {
 /// call it off the main thread.
 pub type Stopper = Arc<dyn Fn() + Send + Sync>;
 
+/// Removes what an engine keeps of one session, from any thread, also once the
+/// session is gone. It says why if something stays. Like a `Stopper`, it may
+/// take long.
+pub type Discarder = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 /// Rook's answer to one tool call. An adapter sends "yes" for this one call,
 /// never the engine's "always".
 #[derive(Debug)]
@@ -248,6 +253,13 @@ pub trait EngineSession: Send {
     /// server for several chats and numbers messages to say which is later.
     fn latest_request(&self) -> Option<u64> {
         None
+    }
+
+    /// For a chat that the owner deletes. An engine that runs only for this
+    /// session is ended, with the copy it keeps. One that another session has
+    /// by now is left alone.
+    fn discarder(&self) -> Discarder {
+        Arc::new(|| Ok(()))
     }
 
     /// Waits for the next event. If the engine asks for several tool calls at
@@ -406,6 +418,11 @@ impl Conversation {
     /// See `EngineSession::latest_request`.
     pub fn latest_request(&self) -> Option<u64> {
         self.engine.latest_request()
+    }
+
+    /// See `EngineSession::discarder`.
+    pub fn discarder(&self) -> Discarder {
+        self.engine.discarder()
     }
 
     /// The model that writes the answer, if the engine has said it yet.

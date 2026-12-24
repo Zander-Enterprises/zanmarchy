@@ -12,7 +12,7 @@ pinned model, or `qwen3.5:4b-q4_K_M` (#8).
 
 ## For the window
 
-Six commands, and four more about [sessions and folders](#sessions-and-folders).
+Six commands, and five more about [sessions and folders](#sessions-and-folders).
 Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
@@ -401,6 +401,7 @@ and `rook/app/src/lib/sidebar/`.
 | `project_list` | none | a `Projects` |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
+| `session_delete` | `session: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
 
 ```ts
 interface SessionView {
@@ -456,7 +457,49 @@ type FolderPick = { kind: "home" } | { kind: "project"; name: string };
 - **A title** is the start of the first question. No model makes it.
 
 Not covered: a folder in Projects onto which another one is mounted looks like a real
-folder. Sessions can't be searched or deleted yet.
+folder. Sessions can't be searched yet.
+
+### Deleting a chat
+
+Each chat in the list has a Delete button (×), seen on the open chat and on a row
+under the pointer or with the focus. It always asks, with the chat's title and
+folder. Cancel has the focus, and Enter never says yes. The code is in
+`chat/delete.rs` and `lib/sidebar/DeleteChat.svelte`.
+
+- **Refused while the chat answers or waits for a permission** ("stop the answer
+  first"), and for the moment after, while Rook still ends that answer. Rust decides
+  this under the lock that starts answers, so a message sent meanwhile is either
+  answered and the delete refused, or finds no chat.
+- **What goes:** the chat and its messages in the store, the mode it was in, what
+  was read without asking, the engine's conversation, which is never used again, and
+  the unsent text in its box. Files in its folder stay. Text that `rook --ask` adds
+  after the question opened moves to the next chat's box, unsent, since it may have
+  come unseen.
+- **The engine's own copy goes too.** OpenCode keeps one of the chat it was started
+  for, in that start's private folder. Deleting that chat ends that OpenCode and
+  removes the folder. If another chat has asked since, that OpenCode has ended
+  already and its folder with it, unless removing it failed then, and the other
+  chat's answer isn't touched. The question says "Deleting…" until this is done. If
+  the folder can't be removed or OpenCode does not end, the chat is deleted all the
+  same and the list says that the copy may still be there. Another start of OpenCode
+  may be removing it at that very moment. Rook tries again when it next starts
+  OpenCode; after an OpenCode that did not end, only once you have closed and
+  reopened Rook.
+- **If the store fails**, for example because the disk is full, the whole chat stays
+  and the question says why.
+- **A chat that is gone already** is no error.
+- **The open chat** makes room for the one used last, or for a new one in Home if it
+  was the only one.
+
+**What stays elsewhere.** Rook can't take a deleted chat back from:
+
+- backups and snapshots made before, and any copy of `rook.db`;
+- free blocks of the disk. SQLite overwrites the deleted text in `rook.db`, but the
+  journal it keeps during the write is removed, not overwritten, and a copy-on-write
+  file system such as btrfs keeps older blocks (`store/mod.rs`);
+- OpenCode's own copy, if Rook died, could not remove its folder or could not end
+  OpenCode. Rook tries again at a later start of OpenCode, after one that did not
+  end only once Rook was closed and reopened. See "What the engine keeps" below.
 
 ## What is saved
 
@@ -479,9 +522,9 @@ backup first. To be able to go back, close Rook and copy
 
 **What the engine keeps.** While you chat, OpenCode keeps its own copy of the
 conversation on this PC, in a folder only you can open. Rook deletes that copy for
-good when OpenCode stops, for example when you close Rook. After a crash it does so
-the next time it starts OpenCode. Deleting a conversation in Rook doesn't reach the
-copy before that. Copies from before this was added stay until you delete them. See
+good when OpenCode stops, for example when you close Rook or delete the chat. After a
+crash it does so the next time it starts OpenCode. Copies from before this was added
+stay until you delete them. See
 "Deleting them" in [rook-runtime.md](rook-runtime.md).
 
 Words of a conversation go into the store and to the window, and nowhere else.
@@ -585,6 +628,27 @@ For the mode (#59), the tests are in `policy/tests.rs`, `chat/tests/modes.rs` an
 or anywhere else; a real window as the listener; a full disk while an answer is
 saved; and the time a very long history takes to open.
 
+For deleting a chat (#59), on 2026-12-24, the tests are in `chat/tests/delete.rs`,
+`engines/opencode/tests.rs`, `runtime/opencode/tests.rs` with `tests/folders.rs`,
+`lib/sidebar/sidebar.test.ts`, `lib/chat/conversation.test.ts` and
+`lib/chat/drafts.test.ts`. One test with OpenCode 2.6.6 saw its folder gone after a
+delete. Each of these was broken on purpose, and a test failed: the two refusals,
+the store being changed first, the events the window hasn't had, that only the
+deleted chat's conversation is ended, the engine's copy being remembered before the
+first message goes, that of the newest start, its failure reported, the lock being
+let go before the engine is stopped, that only the chat's own OpenCode is stopped
+and only with the engine's turn, that a replaced one is waited for no turn and only
+looked at, that a folder or a process that stays is said, and the command's
+permission. In the window: no yes while the chat answers or waits, Enter, a double
+click and a held Enter in the question, the words for a failed delete and for a copy
+that stays, what the window forgets, where `rook --ask` text goes, an old list, the
+arrow keys and where the focus goes.
+
+**Not tested for deleting:** a real window, with the Delete button under a real
+pointer and the question in WebKit; a screen reader; a chat of a real model; a disk
+that is really full, for which a database trigger stands in; and another start of
+OpenCode landing exactly between the wait for the engine's turn and taking it.
+
 ## The screen
 
 `conversation.svelte.ts` holds the open session and catches up as described
@@ -623,7 +687,8 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
   used last, and in each the session used last. Each folder that can be used has a
   button that starts a session in it at once; "New session" offers all of them. A
   closed folder opens when one of its sessions comes on the screen. Which ones are
-  closed is forgotten with the window.
+  closed is forgotten with the window. Each session has a button to delete it (see
+  [Deleting a chat](#deleting-a-chat)).
 - **Going to another session** stops nothing. The list shows where an answer is
   written or waits, and Stop is for the session on the screen. A message that fails
   after the switch is reported as one of another session. Until the other one is

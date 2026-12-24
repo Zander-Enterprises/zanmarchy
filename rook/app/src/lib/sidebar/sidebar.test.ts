@@ -1,10 +1,12 @@
 // Tests for the sessions in the sidebar, in the whole app: starting one in a
-// folder, going from one to another, and relinking one whose folder has gone.
+// folder, going from one to another, relinking one whose folder has gone, and
+// deleting one.
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import App from "../../App.svelte";
+import { Drafts } from "../chat/drafts.svelte";
 import {
   answer,
   Backend,
@@ -18,6 +20,7 @@ import {
   viewOf,
 } from "../chat/fixtures/backend";
 import type { ChatView, SessionView } from "../chat/protocol";
+import { Sessions } from "./sessions.svelte";
 
 const OTHER = SESSION + 1;
 
@@ -34,7 +37,7 @@ afterEach(async () => {
 const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector);
 const box = () => $<HTMLTextAreaElement>("textarea") as HTMLTextAreaElement;
 const select = () => $<HTMLSelectElement>("select") as HTMLSelectElement;
-const rows = () => [...document.querySelectorAll<HTMLButtonElement>("[aria-label=Sessions] li button")];
+const rows = () => [...document.querySelectorAll<HTMLButtonElement>("[aria-label=Sessions] [data-session]")];
 const row = (at: number) => rows()[at] as HTMLButtonElement;
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith(label));
@@ -572,4 +575,306 @@ test("a folder that goes away or comes back is noticed when the owner is back in
   await vi.waitFor(() => expect($("[role=alert]")).toBeNull());
   expect(button("Send")?.disabled).toBe(false);
   expect(document.activeElement).toBe(box());
+});
+
+/** The two sessions, with a backend that takes a deleted one off its list. */
+async function showDeletable(views: Record<number, Partial<ChatView>> = {}) {
+  const list = twoSessions();
+  const backend = await show(list, views);
+  backend.replies.session_delete = ({ session }) => {
+    const at = list.findIndex((entry) => entry.session === session);
+    if (at >= 0) list.splice(at, 1);
+    return null;
+  };
+  return { list, backend };
+}
+
+/** Presses the Delete button of the chat with this title. */
+function askToDelete(title: string) {
+  // A backslash in a written-out title would be an escape in the selector.
+  const found = named(`Delete chat: ${title.replace(/\\/g, "\\\\")}`);
+  if (!found) throw new Error(`no chat "${title}"`);
+  found.focus();
+  found.click();
+  flushSync();
+}
+
+test("deleting a chat asks first, and only a meant yes deletes", async () => {
+  const backend = await show([
+    entryOf(SESSION, { title: "a\u202eb" }),
+    entryOf(OTHER, { title: "Read this", folder: project("a\u202epp") }),
+  ]);
+  askToDelete("Read this");
+  expect($("dialog h2")?.textContent).toBe("Delete this chat?");
+  expect($("dialog p")?.textContent).toBe("“Read this” in a\\u{202e}pp");
+  expect([...document.querySelectorAll("dialog p bdi")].map((part) => part.textContent)).toEqual([
+    "Read this",
+    "a\\u{202e}pp",
+  ]);
+  expect($("dialog")?.textContent).toContain("Rook can't bring them back. Files in its folder stay.");
+  expect($("dialog")?.textContent).not.toContain("unsent text");
+  expect(document.activeElement).toBe(button("Cancel"));
+  // Enter on the yes button, the rest of a double click and a held Enter do nothing.
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  button("Delete chat")?.dispatchEvent(enter);
+  expect(enter.defaultPrevented).toBe(true);
+  button("Delete chat")?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  button("Cancel")?.dispatchEvent(held);
+  expect(held.defaultPrevented).toBe(true);
+  flushSync();
+  expect(backend.changes).toEqual([]);
+  click("Cancel");
+  expect($("dialog")).toBeNull();
+  askToDelete("a\\u{202e}b");
+  expect($("dialog bdi")?.textContent).toBe("a\\u{202e}b");
+  press($("dialog"), "Escape");
+  expect($("dialog")).toBeNull();
+  expect(backend.changes).toEqual([]);
+  expect(rows().length).toBe(2);
+});
+
+test("a yes deletes that chat and its unsent text, and leaves the open one alone", async () => {
+  const pass = heldClock();
+  const { backend } = await showDeletable();
+  await goTo(1);
+  type("of the second");
+  pass(2000);
+  await goTo(0);
+  type("of the first");
+  const opens = backend.count("chat_open");
+  askToDelete("Read this");
+  expect($("dialog")?.textContent).toContain("The unsent text in its box is lost too.");
+  click("Delete chat");
+  await vi.waitFor(() => expect(news()).toBe("Deleted the chat Read this."));
+  flushSync();
+  expect(backend.changes).toEqual([{ command: "session_delete", args: { session: OTHER } }]);
+  expect($("dialog")).toBeNull();
+  expect(rows().map((entry) => entry.querySelector(".name")?.textContent)).toEqual(["Fix the bar"]);
+  expect(backend.count("chat_open")).toBe(opens);
+  expect(box().value).toBe("of the first");
+  await vi.waitFor(() => expect(document.activeElement).toBe(row(0)));
+  // A new session names the chats with unsent text: the deleted one isn't one.
+  backend.replies.session_new = () => SESSION;
+  named("New session in Home")?.click();
+  await vi.waitFor(() => expect(backend.changes.length).toBe(2));
+  expect(backend.changes[1]?.args).toMatchObject({ drafts: [SESSION] });
+});
+
+test("deleting the open chat shows the one used last, with nothing of the deleted one", async () => {
+  const messages = [question(1, "a secret"), answer(2, { state: "complete", text: "kept quiet" })];
+  const { backend } = await showDeletable({ [SESSION]: { messages } });
+  expect($("main")?.textContent).toContain("a secret");
+  type("typed");
+  askToDelete("Fix the bar");
+  click("Delete chat");
+  await vi.waitFor(() => expect(news()).toContain("Deleted the chat Fix the bar. Opened Read this"));
+  flushSync();
+  expect(backend.calls[backend.calls.length - 1]).toEqual({ command: "chat_open", args: { session: null } });
+  expect(rows().length).toBe(1);
+  expect(row(0).getAttribute("aria-current")).toBe("true");
+  expect(row(0).textContent).not.toContain("Unsent text");
+  expect($("main")?.textContent).not.toContain("a secret");
+  expect(box().value).toBe("");
+});
+
+test("a delete that fails or is refused says why and leaves the chat", async () => {
+  const { backend } = await showDeletable();
+  type("typed");
+  backend.replies.session_delete = () => Promise.reject({ kind: "store", message: "the disk is \u202efull" });
+  const asking = vi.spyOn(Drafts.prototype, "asking");
+  askToDelete("Fix the bar");
+  click("Delete chat");
+  const alert = () => $("dialog [role=alert]")?.textContent;
+  await vi.waitFor(() => expect(alert()).toContain("Nothing was deleted: the disk is \\u{202e}full"));
+  backend.replies.session_delete = () => Promise.reject({ kind: "busy", message: "stop the answer first" });
+  click("Delete chat");
+  await vi.waitFor(() => expect(alert()).toContain("Nothing was deleted: stop the answer first"));
+  // The question is still open, so another try would move what came since.
+  expect(asking.mock.calls).toEqual([[SESSION]]);
+  click("Cancel");
+  expect(asking.mock.calls).toEqual([[SESSION], [null]]);
+  expect($("dialog")).toBeNull();
+  expect(rows().length).toBe(2);
+  expect(row(0).getAttribute("aria-current")).toBe("true");
+  expect(box().value).toBe("typed");
+});
+
+test("what a delete leaves on this PC is said until the next question", async () => {
+  const { backend } = await showDeletable();
+  const drop = backend.replies.session_delete;
+  backend.replies.session_delete = (args) => {
+    drop?.(args);
+    return "The chat is deleted, but a copy stays \u202ehere";
+  };
+  const said = () => $("p.failed[role=alert]")?.textContent;
+  askToDelete("Read this");
+  click("Delete chat");
+  await vi.waitFor(() => expect(said()).toContain("The chat is deleted, but a copy stays \\u{202e}here"));
+  expect($("dialog")).toBeNull();
+  expect(rows().length).toBe(1);
+  askToDelete("Fix the bar");
+  expect(said()).toBeUndefined();
+});
+
+test("a chat that answers or waits for a permission can't be confirmed", async () => {
+  const list = [
+    entryOf(SESSION, { title: "a", doing: "answering" }),
+    entryOf(OTHER, { title: "b", doing: "asking" }),
+  ];
+  await show(list);
+  for (const [title, why] of [
+    ["b", "this chat is waiting for your answer. Open it to answer or to press Stop."],
+    ["a", "this chat is still answering. Open it to press Stop."],
+  ] as const) {
+    askToDelete(title);
+    expect($("dialog p")?.textContent).toBe(`“${title}” in Home`);
+    expect($("dialog")?.textContent).toContain(`Stop the answer first: ${why}`);
+    expect(button("Delete chat")).toBeUndefined();
+    click("Cancel");
+  }
+  // The answer ends while the question is open.
+  askToDelete("a");
+  list[0] = entryOf(SESSION, { title: "a" });
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(button("Delete chat")).toBeDefined());
+  expect($("dialog")?.textContent).not.toContain("Stop the answer first");
+});
+
+test.each([
+  ["goes on to the chat that opens next", true],
+  ["stays in the box when no chat opens", false],
+])("text from rook --ask that came while the open chat was deleted %s", async (_, opens) => {
+  const pass = heldClock();
+  const { backend } = await showDeletable();
+  if (!opens) backend.replies.chat_open = () => Promise.reject({ kind: "store", message: "no" });
+  const drop = backend.replies.session_delete;
+  const removed = later<null>();
+  backend.replies.session_delete = (args) => {
+    drop?.(args);
+    return removed.promise;
+  };
+  const waiting: string[][] = [];
+  backend.replies.take_asks = () => waiting.shift() ?? [];
+  /** Has `rook --ask` add a text, and waits until the box holds `all`. */
+  const arrives = async (text: string, all: string) => {
+    waiting.push([text]);
+    await emit("rook://ask");
+    await vi.waitFor(() => expect(box().value).toBe(all));
+  };
+  type("mine");
+  await arrives("before", "mine\n\nbefore");
+  askToDelete("Fix the bar");
+  await arrives("asked", "mine\n\nbefore\n\nasked");
+  click("Delete chat");
+  await arrives("deleting", "mine\n\nbefore\n\nasked\n\ndeleting");
+
+  removed.resolve(null);
+
+  await vi.waitFor(() => expect(news()).toContain("Deleted the chat Fix the bar."));
+  flushSync();
+  expect(rows().length).toBe(1);
+  expect(box().value).toBe("asked\n\ndeleting");
+  pass(2000);
+  press(box(), "Enter");
+  expect(backend.count("chat_send")).toBe(0);
+});
+
+test("the question doesn't call text that rook --ask adds after it opened lost", async () => {
+  const { backend } = await showDeletable();
+  askToDelete("Fix the bar");
+  const waiting = [["theirs"]];
+  backend.replies.take_asks = () => waiting.shift() ?? [];
+  await emit("rook://ask");
+  await vi.waitFor(() => expect(box().value).toBe("theirs"));
+  flushSync();
+  expect($("dialog")?.textContent).toContain("Its messages are deleted");
+  expect($("dialog")?.textContent).not.toContain("The unsent text");
+});
+
+test.each([
+  ["first", "second"],
+  ["second", "third"],
+])("after deleting the %s of three chats the focus goes to the %s", async (deleted, next) => {
+  const list = ["first", "second", "third"].map((title, at) => entryOf(SESSION + at, { title }));
+  const backend = await show(list);
+  backend.replies.session_delete = ({ session }) => {
+    list.splice(
+      list.findIndex((entry) => entry.session === session),
+      1,
+    );
+    return null;
+  };
+  askToDelete(deleted);
+  click("Delete chat");
+  await vi.waitFor(() => expect(rows().length).toBe(2));
+  await vi.waitFor(() => expect(document.activeElement?.querySelector(".name")?.textContent).toBe(next));
+});
+
+test("a focus the owner has moved meanwhile stays where it is after a delete", async () => {
+  const { list, backend } = await showDeletable();
+  const read = later<SessionView[]>();
+  askToDelete("Read this");
+  backend.replies.session_list = () => read.promise;
+  click("Delete chat");
+  await vi.waitFor(() => expect($("dialog")).toBeNull());
+  box().focus();
+
+  read.resolve([...list]);
+
+  await vi.waitFor(() => expect(news()).toBe("Deleted the chat Read this."));
+  await new Promise((done) => setTimeout(done));
+  expect(document.activeElement).toBe(box());
+});
+
+test("a chat that went meanwhile is no error", async () => {
+  const { list, backend } = await showDeletable();
+  askToDelete("Read this");
+  list.splice(1, 1);
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(rows().length).toBe(1));
+  click("Delete chat");
+  await vi.waitFor(() => expect(news()).toBe("Deleted the chat Read this."));
+  expect($("dialog")).toBeNull();
+  expect(backend.changes.length).toBe(1);
+});
+
+test("a list that was on its way doesn't bring a deleted chat back", async () => {
+  const backend = new Backend();
+  backend.replies.session_list = twoSessions;
+  const sessions = new Sessions(
+    () => {},
+    () => [],
+  );
+  await sessions.refresh();
+  const old = later<SessionView[]>();
+  backend.replies.session_list = () => old.promise;
+  const reading = sessions.refresh();
+  await sessions.delete(OTHER);
+  old.resolve(twoSessions());
+  await reading;
+  expect(sessions.list.map((entry) => entry.session)).toEqual([SESSION]);
+});
+
+test("Right leads to a chat's Delete button and Left back; Up and Down pass it by", async () => {
+  await show(twoSessions());
+  const toDelete = named("Delete chat: Fix the bar");
+  const stops = () => [...document.querySelectorAll("[aria-label=Sessions] [role=group] [tabindex='0']")];
+  row(0).focus();
+  press(document.activeElement, "ArrowLeft");
+  expect(document.activeElement).toBe(row(0));
+  press(document.activeElement, "ArrowRight");
+  expect(document.activeElement).toBe(toDelete);
+  // The list is still one stop for Tab.
+  expect(stops()).toEqual([toDelete]);
+  press(document.activeElement, "ArrowLeft");
+  expect(document.activeElement).toBe(row(0));
+  press(document.activeElement, "ArrowRight");
+  press(document.activeElement, "ArrowDown");
+  expect(document.activeElement).toBe(heads()[1]);
+  press(document.activeElement, "ArrowUp");
+  expect(document.activeElement).toBe(row(0));
+  press(document.activeElement, "ArrowRight");
+  press(document.activeElement, "ArrowUp");
+  expect(document.activeElement).toBe(named("New session in Home"));
 });

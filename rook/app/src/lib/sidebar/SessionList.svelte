@@ -1,16 +1,19 @@
 <!--
   The sessions under their folders: Home first, then the project used last, and in
   each the session used last first. The list is one stop for Tab, however long it
-  is: the arrow keys, Home and End move within it.
+  is: the arrow keys, Home and End move within it, and Right leads from a session
+  to its Delete button.
 -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { reasonOf } from "../chat/protocol";
+  import { reasonOf, type SessionView } from "../chat/protocol";
   import { visible } from "../chat/text";
   import Button from "../components/Button.svelte";
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Icon from "../components/Icon.svelte";
+  import { hasNoFocus } from "../git/focus";
+  import DeleteChat from "./DeleteChat.svelte";
   import { type Group, groupsOf, noteOf, type Sessions, titleOf } from "./sessions.svelte";
 
   interface Props {
@@ -22,9 +25,13 @@
     onopen: (session: number) => void;
     /** Shows the session that was started. */
     onstart: (session: number) => void;
+    /** The question about deleting a chat opened; null once the chat is kept. */
+    onasking: (session: number | null) => void;
+    /** Takes a deleted chat out of the rest of the window. */
+    ondeleted: (entry: SessionView) => Promise<void>;
   }
 
-  let { sessions, open, hasDraft, onopen, onstart }: Props = $props();
+  let { sessions, open, hasDraft, onopen, onstart, onasking, ondeleted }: Props = $props();
 
   /** How many sessions are shown at first, and added by "Show more". */
   const PAGE = 50;
@@ -38,6 +45,13 @@
   /** Why no session was started. */
   let failed = $state("");
   let isStarting = false;
+  /** What the last delete left on this PC. */
+  let leftover = $state("");
+  /**
+   * The chat the owner is asked about, its place among the sessions, and whether
+   * it had unsent text when asked: what comes later is not lost.
+   */
+  let asked = $state.raw<{ entry: SessionView; at: number; hadDraft: boolean } | null>(null);
 
   const shown = $derived(sessions.list.slice(0, limit));
   const rest = $derived(sessions.list.length - shown.length);
@@ -47,13 +61,16 @@
   const headKey = (group: Group) => `head ${group.key}`;
   const newKey = (group: Group) => `new ${group.key}`;
   const rowKey = (session: number | null) => `session ${session}`;
+  const deleteKey = (session: number) => `delete ${session}`;
 
   /** The buttons there are, from top to bottom. */
   const keys = $derived(
     groups.flatMap((group) => [
       headKey(group),
       ...(group.missing ? [] : [newKey(group)]),
-      ...(closed.has(group.key) ? [] : group.entries.map((entry) => rowKey(entry.session))),
+      ...(closed.has(group.key)
+        ? []
+        : group.entries.flatMap((entry) => [rowKey(entry.session), deleteKey(entry.session)])),
     ]),
   );
   /** The one that Tab goes to. */
@@ -62,18 +79,43 @@
 
   function pressed(event: KeyboardEvent) {
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-    const all = [...(list?.querySelectorAll<HTMLElement>("button") ?? [])];
-    const at = all.findIndex((button) => button === document.activeElement);
-    const targets: Record<string, number | undefined> = {
-      ArrowDown: at + 1,
-      ArrowUp: at - 1,
-      Home: 0,
-      End: all.length - 1,
+    // Up and Down pass the Delete buttons, which count as their session's row.
+    const all = [...(list?.querySelectorAll<HTMLElement>("button:not([data-delete])") ?? [])];
+    const row = document.activeElement?.closest("li");
+    const main = row ? row.querySelector("button") : document.activeElement;
+    const at = all.findIndex((button) => button === main);
+    const targets: Record<string, HTMLElement | null | undefined> = {
+      ArrowDown: all[at + 1],
+      ArrowUp: all[at - 1],
+      ArrowRight: row?.querySelector<HTMLElement>("[data-delete]"),
+      ArrowLeft: row?.querySelector<HTMLElement>("button"),
+      Home: all[0],
+      End: all[all.length - 1],
     };
-    const to = targets[event.key];
-    if (to === undefined || at < 0) return;
+    if (!(event.key in targets) || at < 0) return;
     event.preventDefault();
-    all[to]?.focus();
+    targets[event.key]?.focus();
+  }
+
+  const sessionRows = () => [...(list?.querySelectorAll<HTMLElement>("[data-session]") ?? [])];
+
+  function askToDelete(entry: SessionView) {
+    const at = sessionRows().findIndex((row) => row.dataset.session === String(entry.session));
+    asked = { entry, at, hadDraft: hasDraft(entry.session) };
+    leftover = "";
+    onasking(entry.session);
+  }
+
+  async function answered(isDeleted: boolean, stays: string | null) {
+    const question = asked;
+    asked = null;
+    leftover = stays ?? "";
+    if (!question || !isDeleted) return onasking(null);
+    await ondeleted(question.entry);
+    await tick();
+    // To the one that took its place, unless the owner has gone elsewhere.
+    const rows = sessionRows();
+    if (hasNoFocus()) rows[Math.min(question.at, rows.length - 1)]?.focus();
   }
 
   /** Once the focus has left the list, Tab comes back to the open session. */
@@ -139,13 +181,16 @@
 {#if failed}
   <p class="failed" role="alert"><span aria-hidden="true">{"! "}</span>No session was started: {visible(failed)}</p>
 {/if}
+{#if leftover}
+  <p class="failed" role="alert"><span aria-hidden="true">{"! "}</span>{visible(leftover)}</p>
+{/if}
 {#if shown.length > 0}
   <!-- The keys come from the buttons inside. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={list}
     role="group"
-    aria-label="All sessions; the arrow keys move between them"
+    aria-label="All sessions; the arrow keys move between them, Right to a chat's Delete button"
     onkeydown={pressed}
     onfocusout={left}
   >
@@ -198,6 +243,18 @@
                   <span class="name">{titleOf(entry)}</span>
                   {#if note}<span class="note">{note}</span>{/if}
                 </button>
+                <button
+                  type="button"
+                  class="delete"
+                  data-delete
+                  tabindex={tabindexOf(deleteKey(entry.session))}
+                  aria-label="Delete chat: {titleOf(entry)}"
+                  title="Delete chat"
+                  onfocus={() => (visited = deleteKey(entry.session))}
+                  onclick={() => askToDelete(entry)}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
               </li>
             {/each}
           </ul>
@@ -209,13 +266,22 @@
 {#if rest > 0}
   <Button form="ghost" onclick={showMore}>Show more sessions ({rest} more)</Button>
 {/if}
+{#if asked}
+  <DeleteChat
+    {sessions}
+    entry={sessions.find(asked.entry.session) ?? asked.entry}
+    hasDraft={asked.hadDraft}
+    onanswer={answered}
+  />
+{/if}
 
 <style>
   ul {
     padding: 0;
     list-style: none;
   }
-  .head {
+  .head,
+  li {
     display: flex;
   }
   button {
@@ -246,11 +312,27 @@
     color: var(--secondary);
     font-size: var(--sm);
   }
-  .new {
+  .new,
+  .delete {
     display: grid;
+    flex: none;
     place-items: center;
     width: var(--hit);
     color: var(--secondary);
+  }
+  /* Seen on the open chat, and on a row under the pointer or with the focus. */
+  .delete {
+    opacity: 0;
+  }
+  li:hover .delete,
+  li:focus-within .delete,
+  .session[aria-current] + .delete {
+    opacity: 1;
+  }
+  /* A × this large matches the drawn "+" above it. */
+  .delete span {
+    font-size: calc(var(--icon) * 4 / 3);
+    line-height: var(--icon);
   }
   .words,
   .session {
@@ -263,7 +345,8 @@
     min-width: 0;
   }
   .session {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     padding-left: var(--f);
   }
   .name {

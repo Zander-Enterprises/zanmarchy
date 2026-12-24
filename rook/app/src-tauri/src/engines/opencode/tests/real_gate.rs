@@ -51,6 +51,26 @@ fn a_session_with_a_real_opencode_cannot_read_next_door() {
     is_confined(&lab, &runtime);
 }
 
+#[test]
+#[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
+fn deleting_a_chat_removes_a_real_opencodes_folder() {
+    test_wall::require();
+    let _turn = my_turn();
+    let s = Scratch::new("opencode-real-deleted");
+    s.file(&s.project().join("note.txt"), NOTE);
+    let model = scripted_model(Arc::default());
+    let runtime = real_opencode(&model, s.var(&[]), |_| {});
+    let (chats, id) = chat_on(runtime, &s, None);
+    chats.send(id, json!({ "calls": [] }).to_string()).unwrap();
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    let folders = || s.data().join("opencode").read_dir().unwrap().count();
+    assert_eq!(folders(), 1);
+
+    assert_eq!(deleted(&chats, id), None);
+
+    assert_eq!(folders(), 0);
+}
+
 /// The counter-check: the same settings do count without Rook's switch, or the
 /// missing file above would prove nothing.
 #[test]

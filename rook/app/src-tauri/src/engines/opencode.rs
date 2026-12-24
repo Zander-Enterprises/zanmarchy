@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use self::reply::{Asked, Reply};
-use super::{Answer, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper};
+use super::{
+    Answer, Discarder, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper,
+};
 use crate::policy::{Action, Field, Refusal, Tool, plain};
 use crate::runtime::opencode::{Launch, OpenCode, refuse_mercurial};
 use crate::runtime::{Runtime, RuntimeError, Turn};
@@ -277,6 +279,16 @@ impl EngineSession for Session {
 
     fn latest_request(&self) -> Option<u64> {
         self.latest_request
+    }
+
+    /// Each conversation gets an OpenCode of its own, so ending it ends no
+    /// other chat's.
+    fn discarder(&self) -> Discarder {
+        let (runtime, launch) = (Arc::clone(&self.runtime), self.launch.clone());
+        Arc::new(move || match runtime.discard_opencode(&launch) {
+            true => Ok(()),
+            false => Err("OpenCode did not end, or its folder could not be removed".into()),
+        })
     }
 
     fn next_event(&mut self) -> Result<Event, EngineError> {

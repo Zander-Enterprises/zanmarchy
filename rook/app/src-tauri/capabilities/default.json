@@ -18,6 +18,7 @@
     "allow-project-list",
     "allow-session-new",
     "allow-session-relink",
+    "allow-session-delete",
     "allow-git-look",
     "allow-git-ask-forgejo",
     "allow-git-remember",

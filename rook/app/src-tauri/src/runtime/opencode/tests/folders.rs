@@ -188,3 +188,119 @@ fn the_next_launch_deletes_what_a_crash_left() {
     assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     assert!(!root.exists());
 }
+
+#[test]
+fn a_discard_waits_for_the_turn_and_then_ends_opencode() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let launch = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    let turn = bench.runtime.free_turn().unwrap();
+    std::thread::scope(|scope| {
+        let discard = scope.spawn(|| bench.runtime.discard_opencode(&launch));
+        let began = Instant::now();
+        while bench
+            .runtime
+            .waited
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 0
+        {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(bench.is_running());
+        drop(turn);
+        assert!(discard.join().unwrap());
+    });
+    assert!(!bench.is_running());
+    assert_eq!(bench.launch_folders(), 0);
+}
+
+#[test]
+fn a_discard_of_a_replaced_launch_waits_for_no_turn_and_leaves_the_new_one() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let first = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    bench.opencode(OTHER, CONTEXT).unwrap();
+    let turn = bench.runtime.free_turn().unwrap();
+
+    let discarded = std::thread::scope(|scope| {
+        let discard = scope.spawn(|| bench.runtime.discard_opencode(&first));
+        let began = Instant::now();
+        while !discard.is_finished() && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let is_finished = discard.is_finished();
+        // Before the thread is joined, so that one that waits for it fails the
+        // test and does not hang it.
+        drop(turn);
+        assert!(is_finished, "it waited for the turn");
+        discard.join().unwrap()
+    });
+
+    assert!(discarded);
+    assert!(bench.is_running());
+    assert_eq!(bench.launch_folders(), 1);
+
+    // Its folder is gone, but one that can't be looked at counts as there.
+    let all = bench.data.join("opencode");
+    fs::set_permissions(&all, Permissions::from_mode(0o000)).unwrap();
+    let unseen = bench.runtime.discard_opencode(&first);
+    fs::set_permissions(&all, Permissions::from_mode(0o700)).unwrap();
+    assert!(!unseen);
+}
+
+#[test]
+fn a_discard_leaves_a_server_that_started_before_it_got_the_turn() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let first = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    bench.opencode(OTHER, CONTEXT).unwrap();
+    // The discard of the first gets the turn only now, after that start.
+    let turn = bench.runtime.free_turn().unwrap();
+
+    assert!(bench.runtime.discard_held(&first, turn));
+
+    assert!(bench.is_running());
+    assert_eq!(bench.launch_folders(), 1);
+}
+
+#[test]
+fn a_discard_says_when_a_replaced_launch_left_its_folder() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let first = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    let data = folder(&bench.launches()[0], "XDG_DATA_HOME");
+    let closed = data.join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::write(closed.join("chat"), "a chat").unwrap();
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+    bench.opencode(OTHER, CONTEXT).unwrap();
+    // Now it could be removed, but a discard only looks.
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+
+    assert!(!bench.runtime.discard_opencode(&first));
+
+    assert!(closed.exists());
+    assert!(bench.is_running());
+    finish(&bench.data.join("opencode"), data.parent().unwrap());
+}
+
+#[test]
+fn a_discard_says_when_the_folder_stays() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let launch = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    let data = folder(&bench.launches()[0], "XDG_DATA_HOME");
+    // A folder that can't be opened stops the removal.
+    let closed = data.join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::write(closed.join("chat"), "a chat").unwrap();
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+
+    assert!(!bench.runtime.discard_opencode(&launch));
+
+    assert!(!bench.is_running());
+    assert!(closed.exists());
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+    finish(&bench.data.join("opencode"), data.parent().unwrap());
+}

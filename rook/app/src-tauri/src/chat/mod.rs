@@ -8,6 +8,7 @@
 //! no listener is ever called with it held.
 
 pub mod app;
+mod delete;
 pub mod folders;
 mod mode;
 mod prompt;
@@ -26,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::engines::chosen::Chosen;
-use crate::engines::{Conversation, Decision, EngineError, Step, Stopper};
+use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::policy::{Mode, Policy, Refusal};
 use crate::store::{Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError};
 pub use mode::NEW_CHAT_MODE;
@@ -102,6 +103,8 @@ struct Live {
     mode: Option<Mode>,
     /// What was read without a card, by answer.
     unasked: BTreeMap<i64, Vec<ReadFile>>,
+    /// Removes what the engine of its last new conversation keeps of the chat.
+    discarder: Option<Discarder>,
 }
 
 /// The answer that is being written.
@@ -631,6 +634,8 @@ impl Inner {
             &ended,
         )
         .map_err(because)?;
+        // Before the engine gets a word of the chat.
+        self.lock().live.entry(id).or_default().discarder = Some(conversation.discarder());
         // Starting can take long.
         if ended() {
             return Err(because(EngineError::Stopped));

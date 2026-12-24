@@ -2,6 +2,7 @@
 //! Nothing here starts a process.
 
 mod cards;
+mod delete;
 pub mod engine;
 mod folders;
 mod modes;

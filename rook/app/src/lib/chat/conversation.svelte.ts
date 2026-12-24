@@ -53,6 +53,8 @@ export class Conversation {
   card = $state<Card | null>(null);
   /** Refused calls by answer. The backend forgets them when the answer ends. */
   refused = $state<Record<number, Refused[]>>({});
+  /** The session of each answer in `refused`, so that they go with their chat. */
+  #refusedIn = new Map<number, number>();
   /** Which calls ask first, as the backend has it. */
   mode = $state<Mode>("ask_always");
   canReadUnasked = $state(false);
@@ -144,6 +146,23 @@ export class Conversation {
       this.openProblem = reasonOf(error);
       this.opening = false;
     }
+  }
+
+  /**
+   * Lets go of a deleted chat. One that is on the screen, or on its way there,
+   * makes room for the one used last, as when none was chosen.
+   */
+  async drop(session: number): Promise<void> {
+    this.#asked.delete(session);
+    this.#forget(session);
+    for (const [answer, of] of this.#refusedIn) {
+      if (of !== session) continue;
+      delete this.refused[answer];
+      this.#refusedIn.delete(answer);
+    }
+    const wasWanted = this.#wanted === session;
+    if (this.session === session) this.#clear();
+    if (wasWanted) await this.open(null);
   }
 
   /** Takes over from a newer list how the open session's folder is. */
@@ -293,7 +312,8 @@ export class Conversation {
       const answer = await invoke<number>(command, { session, ...args });
       this.#asked.set(session, answer);
     } catch (error) {
-      this.#asked.delete(session);
+      // Deleted while this was on its way: there is nothing left to say.
+      if (!this.#asked.delete(session)) return false;
       const kind = kindOf(error);
       // On the screen, and not being left.
       const isHere = () => this.session === session && this.#wanted === session;
@@ -337,7 +357,7 @@ export class Conversation {
     this.unasked = view.unasked;
     this.opening = false;
     if (this.running) {
-      this.refused[this.running.id] = view.refused;
+      this.#keepRefused(this.running.id, view.refused);
       this.news = this.card ? ASKING : ANSWERING;
     } else if (before !== undefined) {
       const answer = this.messages.find((message) => message.id === before);
@@ -348,6 +368,13 @@ export class Conversation {
     const kept = this.#kept;
     this.#kept = [];
     for (const event of kept) this.#receive(event);
+  }
+
+  /** Keeps the refused calls of an answer in the session on the screen. */
+  #keepRefused(answer: number, calls: Refused[]): void {
+    if (this.session === null) return;
+    this.refused[answer] = calls;
+    this.#refusedIn.set(answer, this.session);
   }
 
   #receive(event: ChatEvent): void {
@@ -381,7 +408,7 @@ export class Conversation {
         answer.text += event.text;
         break;
       case "refused":
-        this.refused[answer.id] = [...(this.refused[answer.id] ?? []), event.call];
+        this.#keepRefused(answer.id, [...(this.refused[answer.id] ?? []), event.call]);
         break;
       case "ask":
         this.card = event.card;
