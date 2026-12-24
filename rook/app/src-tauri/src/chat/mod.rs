@@ -540,7 +540,7 @@ impl Inner {
             match step? {
                 Step::Text(text) => self.add_text(id, job.answer, &text)?,
                 Step::Refused { tool, why, .. } => {
-                    self.add_refused(id, job.answer, &tool, &why.to_string())?;
+                    self.add_refused(id, job.answer, &tool, &why.for_owner())?;
                 }
                 Step::Ask => {
                     let asked = conversation.card().ok_or(EngineError::NothingToAnswer)?;

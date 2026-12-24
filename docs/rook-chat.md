@@ -145,7 +145,7 @@ The card is where the owner decides, so what a yes reaches is narrow.
   [mode](#reading-without-asking), which the owner sets, lets a read go without a
   card.
 - **A yes does not** widen what the engine can see or do. The deny list and the
-  sandbox hold as before. A read of anything outside the session's folder gets no
+  sandbox hold as before. A call for anything outside the session's folder gets no
   card at all, and neither does a private place: Rook refuses it, and the answer
   lists it with its refused calls
   ([what is refused](rook-engines.md#what-is-refused)). The card shows the path,
@@ -166,7 +166,12 @@ The card is where the owner decides, so what a yes reaches is narrow.
 - **Only a read can be allowed.** No card can show yet what a change or a command
   would do, so for those `"approve"` returns `false`. A search only reads, and
   changes and runs nothing, but its card can't show yet which files it would go
-  through, so it gets no yes from a card either. `write` comes with #34.
+  through, so it gets no yes from a card either.
+- **No engine can change files yet** (#59): none is offered a tool for it. The
+  rules for changes are in place ahead of that. Some changes are refused without
+  a card, among them every change from a Home chat, to `AGENTS.md`, to a name
+  such as `.env`, and to a file that could stop the desktop from logging in
+  ([what is refused](rook-engines.md#what-is-refused)).
 - **Everything else is a "no":** Refuse, Stop, closing Rook, a window that loads
   its page again while the card is open, and an engine that crashed or was
   replaced. A refusal lets the answer go on; the others end it. A stop that comes
@@ -190,8 +195,9 @@ asks for another.
 - **A chat in the home folder, or in a folder that holds it, always asks.** There
   `read_in_folder` is `refused`: everything the owner has would be one question
   away from a chat.
-- **Only reading.** A change or a command gets its card in both modes. So far
-  OpenCode reads files and lists folders; it has no search tool yet.
+- **Only reading.** The mode never says yes to a change or a command: either gets
+  its card in both modes, unless it is refused. No engine can change files yet. So
+  far OpenCode reads files and lists folders; it has no search tool yet.
 - **What still gets a card:** a file whose name says it may hold a sign-in, such
   as `.env` or `.npmrc`, or personal data, such as a database file; a backup
   whose name doesn't say what it holds, which is `.bak` or `.backup` on a name

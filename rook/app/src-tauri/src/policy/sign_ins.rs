@@ -192,8 +192,8 @@ fn is_unnamed_backup(name: &str) -> bool {
     let Some((rest, mark)) = one_copy_less(name) else {
         return false;
     };
-    // A leading dot hides a file; it starts no ending.
-    let has_ending = original_of(rest).trim_start_matches('.').contains('.');
+    // A dot at either end starts no ending: `.bashrc.bak`, `shop..bak`.
+    let has_ending = original_of(rest).trim_matches('.').contains('.');
     (BACKUP_ENDINGS.contains(&mark) && !has_ending) || is_unnamed_backup(rest)
 }
 

@@ -26,10 +26,12 @@ off. No shell tool is offered until #34. Then, in this order:
    `gh auth token` included, in every mode. No card can approve one.
 3. **A private place, the Git side or an engine's settings: refused.** No mode
    and no approval changes that.
-4. **A read or a search outside the session's folder: refused.** See
+4. **A path outside the session's folder: refused.** See
    [what is refused](#what-is-refused).
 5. **Anything Rook can't tell: refused.**
-6. Otherwise the call needs a yes. In the mode `AskAlways` the owner gives it on
+6. **A change that no card may allow: refused.** See
+   [changes no card may allow](#what-is-refused).
+7. Otherwise the call needs a yes. In the mode `AskAlways` the owner gives it on
    a card, for reads too. In the mode `ReadInFolder` some reads need
    [no card](#reading-without-a-card).
 
@@ -38,6 +40,10 @@ Some of this is still to come:
 - **#34** takes over "shell calls ask", which needs its sandbox, and the check of
   a command's text as a second layer behind it. Today every shell call is
   refused.
+- **#59** lets engines change files, one approved card per change, and the owner
+  decided to start strict. So far only the refusals are built: **no engine can
+  change a file yet**. None is offered a tool for it, and no card can show a
+  change, so no card can allow one.
 - **#59** also wants "Review changes" as a card's default choice, never "Allow".
   That stays open there: it is for a card with a diff, and no card has one yet.
 
@@ -135,7 +141,8 @@ before it looks. Letters' case doesn't matter. `.sql` files are not on the list
 
 **A backup that doesn't say what it holds** gets a card too (#59): `.bak` or
 `.backup` on a name with no other ending, such as `shop.bak`, or on nothing at
-all. A leading dot is no ending, so `.profile.bak` asks. Further copy endings
+all. A dot at either end of what is left starts no ending, so `.profile.bak` and
+`shop..bak` ask. Further copy endings
 change nothing: `shop.bak.bak`, `shop.bak~` and `shop.old.bak` ask. A backup
 that keeps its ending is read, such as `main.rs.bak`, unless the name under it is
 on the list, as with `app.db.bak`. The price is that a backup of a file without
@@ -274,20 +281,22 @@ recognize:**
 - a link inside such a profile: what it leads to can be read by its own path. The
   links directly inside the places on the list are followed.
 
-**Reading or searching outside the session's folder** is refused without a card
-(#59): a sibling project, `..`, a link that leads out, the Git directory of a
-worktree's main repository, and system files such as `/etc/hosts`. Rook follows
-only the links inside the folder and looks at nothing outside it to decide, so the
+**Anything outside the session's folder** is refused without a card (#59): a
+sibling project, `..`, a link that leads out, the Git directory of a worktree's
+main repository, and system files such as `/etc/hosts`. Rook follows only the
+links inside the folder and looks at nothing outside it to decide, so the
 message is the same whether anything is there. A path into the folder by way of a
-link outside it is refused as well. So the message says to name a file that is
-already in the folder by its path inside it, and that a file which holds no
-password, key, token or other sign-in can be copied there. For a path through a
-link in the folder that leads out, it says that the link leads outside, and only
-that such a file can be copied into the folder. It gives no advice for a path
-that holds the session's folder, such as `..`, or the home folder if the
-session's folder lies in it. A path that is private by name gets the message of
-the deny list instead. A write outside the folder still gets a card, which
-nothing can allow yet. A Home session's folder is the home folder.
+link outside it is refused as well. So for a read or a search the message says to
+name a file that is already in the folder by its path inside it, and that a file
+which holds no password, key, token or other sign-in can be copied there. For a
+path through a link in the folder that leads out, it says that the link leads
+outside, and only that such a file can be copied into the folder. It gives no
+such advice for a path that holds the session's folder, such as `..`, or the home
+folder if the session's folder lies in it. For a change it says that the file
+can't be changed here, to open a chat in that project if it is in another one,
+and otherwise to change it by hand: a chat opens only in Home or in a folder
+directly in the projects folder. A path that is private by name gets the message
+of the deny list instead. A Home session's folder is the home folder.
 
 **Writing only**:
 
@@ -305,6 +314,110 @@ nothing can allow yet. A Home session's folder is the home folder.
 
   So in a session whose folder is a checkout below `.claude`, such as
   `.claude/worktrees/<name>`, an engine can read but every write is refused.
+
+**Changes no card may allow** (#59). Besides what is above, the owner decided
+that engines start with strict rules, to be loosened later one at a time. In
+both modes a change is refused if it is outside the session's folder, from a
+Home chat, through a link, to a name that may hold a sign-in or personal data,
+to an instruction file or to a login file. While a login place can't be checked,
+every change is refused.
+
+Price:
+
+- A file that is in no project is changed by hand.
+- Nothing below a folder named `secrets` can be changed, nor a project under
+  `/usr`.
+- One login link into a repository closes all of it: a dotfiles repository, a
+  project with a linked service file, an Omarchy theme or plugin.
+- A project's own `.config/systemd` and the like can't be changed.
+- One login place that can't be checked stops every change.
+- Large login places make each change slower to judge.
+
+The rules in detail:
+
+- **outside the session's folder**, as above. A card there was rejected: one
+  wrong click could damage another project or this PC's settings;
+- **from a Home chat**, or any chat whose folder holds the home folder. For a
+  file in a project the owner opens a chat there, and any other they change by
+  hand. This reason is given only if no other one applies, since another chat
+  wouldn't lift that one;
+- **through a link**: the file is one, or a folder on the way to it is, also one
+  that a `..` takes out again. A change must go to the file it names;
+- **to a name that [may hold a sign-in or personal
+  data](#reading-without-a-card)**, such as `.env` or a database. It is the same
+  list, and a name without `*` counts anywhere in the path: below a folder named
+  `secrets`, nothing can be changed;
+- **to instructions that agents follow**: `AGENTS.md`, `AGENTS.override.md`,
+  `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `QWEN.md`, `.cursorrules`,
+  `.windsurfrules`, `.github/copilot-instructions.md` and anything below a
+  `.cursor/rules` folder, wherever it lies and in any letter case. One changed
+  file would steer every later chat. `CONTEXT.md` and the files that
+  instructions point to stay open
+  ([what this can't stop](#what-this-cant-stop));
+- **where a mistake could stop the desktop from logging in**, until both login
+  checks of #59 exist. `policy/login.rs` has the lists:
+  - everything in `/boot`, `/efi`, `/etc` and `/usr`, which hold SDDM, PAM, the
+    kernel, what starts it and the graphics driver;
+  - everything in `~/.config` and `~/.local`, and in the config, data and state
+    folders that `XDG_CONFIG_HOME`, `XDG_DATA_HOME` or `XDG_STATE_HOME` move
+    elsewhere, each as a whole. A list of the login files in them would never be
+    complete, and no chat opens there, so this costs nothing today;
+  - `.profile`, `.bash_profile`, `.bash_login`, `.bashrc`, `.bash_logout`,
+    `.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`, `.zlogout`, `.xprofile` and
+    `.pam_environment` in the home folder;
+  - for a copy in a dotfiles folder, anywhere below the session's folder: those
+    twelve names, and a `.config`, `.local/share`, `.local/state` or
+    `.local/lib` part followed by the name of a login folder (`bash`,
+    `environment.d`, `fish`, `hypr`, `omarchy`, `systemd`, `uwsm`,
+    `wayland-sessions` or `zanmarchy`). A project's other files there, such as
+    `.config/nextest.toml` or `.config/dotnet-tools.json`, stay open;
+  - and **what links lead to** from the login places, followed anew for every
+    change. Those places are the twelve files, `~/.local/lib/zanmarchy`,
+    `bash`, `environment.d`, `fish`, `hypr`, `omarchy`, `systemd` and `uwsm` in
+    a config folder, and `omarchy`, `systemd`, `uwsm` and `wayland-sessions` in
+    a data or state folder. `omarchy/hooks`, `omarchy/themes`, `systemd/user`
+    and `uwsm/env.d` in those folders are often links of their own, so they are
+    places too. A place that is a link is looked through, and links are found at
+    every depth below it. A folder that such a link leads to isn't looked into,
+    since all of it counts already, and nor is `.git`. A login file that leads
+    to the null device, as one that is switched off does, counts as nothing.
+
+    If a link leads into a Git repository that doesn't hold the home folder,
+    **all of that repository** counts. The common cases are:
+
+    - a dotfiles repository that settings are linked from;
+    - a project whose service file is linked into `~/.config/systemd/user`;
+    - an Omarchy theme or plugin that is developed in a project and linked into
+      `~/.config/omarchy`.
+
+    The owner can tell that this is why from the refusal, which says the file
+    "is in a repository that a login file or folder links into". No engine can
+    change anything in such a project, so the owner makes the change by hand.
+    Without a repository, only the linked files and folders count.
+
+A dotfiles folder is thus closed **by name** where a path in it has one of the
+home names, or a login folder's name below one of those four parts. Files laid out
+any other way, such as `hypr/hyprland.conf`, are closed **only through a link**
+that leads to them or to their repository.
+
+**A login folder that Rook can't check stops every change to every file**, since
+Rook then can't tell which files could stop a login: one it can't read, one with
+a link it can't follow, one with a link to the home folder or a folder around it
+(which would otherwise count all of it), or login places that hold more than
+50,000 entries together, at every depth (a theme cloned into a settings folder is
+what can bring thousands). The model is told only the folder's usual name, such as
+`~/.config/uwsm`; what is wrong, which may name files, is shown to the owner
+alone. A login folder that isn't there stops nothing. **The cost of the look:**
+for each change, at most those 50,000 entries are read, and each link is
+followed, through 40 more at most. In an unoptimized test build, one change took
+about 0.25 seconds to judge with 5,000 links in a login folder. Just below the
+limit it took about 0.2 seconds when the entries were plain files and 2.3
+seconds when they were all links. Reads don't pay it.
+
+Each refusal says why and what the owner can do, and it says nothing about what
+is at a private place. Files that can start programs later, such as
+`package.json` or a `Makefile`, are not refused: coding needs them. A warning on
+their card is still to come.
 
 **Searching or listing** a folder that holds a private place at any depth, or a
 link to one inside the session's folder. So an engine can't search the home
@@ -338,10 +451,10 @@ limits. That folder was on the list before #59.
 
 These are refused because they can't be told for sure: `~`, characters
 that can't be shown, names that aren't UTF-8, a `..` that means two different
-files, a link to nothing, and writing a file with several names. A call may list
-at most 64 paths. To judge it, Rook walks through at most 200,000 files in the
-folders it names, and as many in the private folders if it meets a file with
-several names. If that isn't enough, or a private folder can't be opened then,
+files, a link to nothing, and writing a folder or a file with several names. A
+call may list at most 64 paths. To judge it, Rook walks through at most 200,000
+files in the folders it names, and as many in the private folders if it meets a
+file with several names. If that isn't enough, or a private folder can't be opened then,
 the call is refused. Git settings Rook can't read, or a link in a hooks folder it
 can't follow, refuse every call that they could matter for, reads too. A link in
 an engine's settings folder that it can't follow refuses the writes. If settings
@@ -396,9 +509,23 @@ and the sandbox closes only some of them:
   exists and Rook can follow the link.
 - **A network mount.** Its server decides what a file's identity is and what is
   behind a name, and can change both. A slow one also makes Rook wait.
-- **Files that other programs run later**, such as `~/.bashrc`, autostart
-  entries, `.envrc` or a project's build script. They can be written after a
-  card, so the owner must read it.
+- **Files that other programs run later**, such as `.envrc` or a project's build
+  script. They can be written after a card, so the owner must read it.
+- **Login files Rook doesn't find.** A dotfiles folder that isn't a Git
+  repository has only its linked files and folders closed, and what its names
+  close. So a file beside them, which a Hyprland or uwsm setting reads from
+  there, can be changed after a card. So can one that a setting reads from
+  anywhere else outside a linked dotfiles repository. A link in a config or data
+  folder that isn't below one of the login places isn't followed, and nor is one
+  below a linked folder or in `.git`.
+- **Part of a login folder under another name.** The closed folders, the login
+  places and what their links lead to are also known by their identity, so a bind
+  mount of one of them is refused. A bind mount of something deeper inside one
+  isn't recognised. A file with a second name can't be changed at all.
+- **Instructions under another name.** A file that `AGENTS.md` or `CLAUDE.md`
+  points to, such as a rules file below `docs/`, can be changed after a card. So
+  can `CONTEXT.md`, which some agents read too, and the instruction file of an
+  agent that isn't on the list.
 - **Programs a Git setting names inside a project** (`core.fsmonitor = ./watch`).
   The setting can't be written, but the program it names can, after a card.
 - **A repository whose Git directory lies elsewhere without a `.git` here.** Rook

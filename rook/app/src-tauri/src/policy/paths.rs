@@ -351,7 +351,7 @@ pub struct Entries {
 }
 
 impl Entries {
-    fn new(limit: usize, way_out: Option<&'static str>) -> Entries {
+    pub fn new(limit: usize, way_out: Option<&'static str>) -> Entries {
         Entries {
             left: Cell::new(limit),
             limit,

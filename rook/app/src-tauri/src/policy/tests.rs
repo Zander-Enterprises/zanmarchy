@@ -11,6 +11,9 @@ use serde_json::json;
 use super::testing::Scratch;
 use super::*;
 
+/// What no card may allow to be changed.
+mod changes;
+
 const TOOLS: [Tool; 4] = [
     Tool {
         name: "read",
@@ -1044,14 +1047,16 @@ fn an_engines_settings_in_a_project_can_be_read_but_not_written() {
         ".mcp.json",
         ".codex/config.toml",
     ] {
+        // Named, since other rules refuse some of these too.
+        let by_this_rule = |path: &str| {
+            let why = why(&policy, &project, "write", path);
+            assert!(why.contains("holds an engine's settings"), "{path}: {why}");
+        };
         for path in [name.to_string(), format!("sub/{name}"), name.to_uppercase()] {
-            assert!(
-                refused(&policy, &project, "write", &path),
-                "{path}, missing"
-            );
+            by_this_rule(&path);
         }
         s.file(&project.join(name), "x");
-        assert!(refused(&policy, &project, "write", name), "{name}");
+        by_this_rule(name);
         assert!(!refused(&policy, &project, "read", name), "{name}");
     }
     assert!(!refused(&policy, &project, "write", "skills/a.md"));
@@ -1124,7 +1129,7 @@ fn engine_settings_that_lead_to_nothing_yet_close_only_what_they_name() {
     s.link(Path::new("live/gone/../later"), &project.join(".codex"));
     // Two up, so past the folder that `live` leads to.
     s.link(Path::new("live/gone/../../up"), &project.join(".opencode"));
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     let writes = |path: &Path| !refused(&policy, &project, "write", path.to_str().unwrap());
     for path in [
         home.join("dots/claude/settings.json"),
@@ -1428,7 +1433,8 @@ fn a_repository_can_be_read_but_its_git_side_not_written() {
         "[core]\nhooksPath = ~/all-hooks\n",
     );
 
-    let policy = s.policy();
+    // Also outside the folder, where the rule for that would hide these.
+    let policy = s.policy().asking_outside();
     assert!(!refused(&policy, &project, "read", ".git/config"));
     let at_home = |name: &str| s.home().join(name).to_str().unwrap().to_string();
     for path in [
@@ -1452,6 +1458,8 @@ fn a_repository_can_be_read_but_its_git_side_not_written() {
         at_home(".hgrc"),
         at_home(".config/hg/hgrc"),
         at_home("bare/config"),
+        // No name list holds this one: only the bare repository closes it.
+        at_home("bare/hooks/pre-receive"),
         at_home("all-hooks/new"),
         at_home(".gitconfig"),
         at_home(".config/git/config"),
@@ -1521,7 +1529,7 @@ fn a_git_config_that_doesnt_exist_yet_is_closed_where_its_link_leads() {
     s.link(&dots.join("user"), &s.home().join(".gitconfig"));
     s.link(&dots, &s.home().join("team"));
     s.repository(&project, "[include]\n\tpath = ~/team/extra\n");
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     let writes = |name: &str| {
         let path = dots.join(name);
         !refused(&policy, &project, "write", path.to_str().unwrap())
@@ -1554,7 +1562,7 @@ fn a_worktrees_git_side_is_closed_where_it_really_is() {
         &s.project().join(".git"),
         &format!("gitdir: {}\n", own.display()),
     );
-    let policy = s.policy();
+    let policy = s.policy().asking_outside();
     for path in [
         own.join("config.worktree"),
         main.join(".git/config"),
@@ -1735,8 +1743,10 @@ fn a_read_outside_the_sessions_folder_gets_no_card() {
         let why = why(&policy, &project, "read", &path);
         assert!(why.ends_with("can be read."), "{path}: {why}");
     }
-    // A write is not this rule's: it gets a card, which nothing can allow yet.
-    ask(&policy, &project, "write", "../beside/a.txt");
+    // A change there is refused too, and told what changing elsewhere takes.
+    let changed = why(&policy, &project, "write", "../beside/a.txt");
+    assert!(changed.contains(OUTSIDE), "{changed}");
+    assert!(changed.contains("can't be changed here"), "{changed}");
     // A loop that stays inside is refused for what it is.
     s.link(&project.join("loop"), &project.join("loop"));
     assert!(!why(&policy, &project, "read", "loop").contains(OUTSIDE));
@@ -2248,6 +2258,8 @@ const STILL_ASKS: &[&str] = &[
     ".bak",
     ".backup",
     ".bak~",
+    // A dot just before the ending starts no ending either.
+    "shop..bak",
     // Git's settings, where a remote's address can hold a token.
     ".git/config",
     ".git/config.worktree",

@@ -497,6 +497,35 @@ impl Places {
         &self.home
     }
 
+    /// Whether `folder`, a real path, is the home folder or holds it, as HOME
+    /// names it or where that leads.
+    pub fn holds_home(&self, folder: &Path) -> bool {
+        let real = fs::canonicalize(&self.home).unwrap_or_else(|_| self.home.clone());
+        if self.home.starts_with(folder) || real.starts_with(folder) {
+            return true;
+        }
+        // The same folder under another name, as a bind mount gives it.
+        paths::identity(folder).is_some_and(|id| {
+            real.ancestors()
+                .any(|above| paths::identity(above) == Some(id))
+        })
+    }
+
+    /// The config folders, the usual one first.
+    pub fn config_folders(&self) -> &[PathBuf] {
+        &self.config
+    }
+
+    /// The data folders, the usual one first.
+    pub fn data_folders(&self) -> &[PathBuf] {
+        &self.data
+    }
+
+    /// The state folders, the usual one first.
+    pub fn state_folders(&self) -> &[PathBuf] {
+        &self.state
+    }
+
     /// The folders Git's user-wide settings may be in, and the files.
     pub fn git_folders(&self) -> Vec<PathBuf> {
         self.config.iter().map(|dir| dir.join("git")).collect()
@@ -931,8 +960,8 @@ impl EngineSettings {
     }
 }
 
-/// What a link in an engine's settings leads to. A loop closes nothing: the
-/// engine can't open it either, and its own name stays refused.
+/// What a link in settings leads to. A loop closes nothing: no program can
+/// open it either, and its own name stays refused.
 pub fn settings_link(link: &Path) -> Result<Vec<PathBuf>, Refusal> {
     if paths::is_loop(link) {
         return Ok(Vec::new());

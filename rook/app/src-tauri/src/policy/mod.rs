@@ -4,7 +4,9 @@
 //! See docs/rook-engines.md, also for what only the sandbox (#34) can stop.
 
 pub mod call;
+mod changes;
 mod git_side;
+mod login;
 mod paths;
 mod secrets;
 mod sign_ins;
@@ -17,7 +19,6 @@ mod view;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,7 @@ pub(crate) use paths::{plain, vet};
 pub use secrets::SignIn;
 pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};
 
+use changes::Changes;
 use git_side::GitSide;
 use paths::{Budget, Found, Id, Lost, Node};
 use secrets::{EngineSettings, Places, Secrets};
@@ -35,17 +37,36 @@ use sign_ins::needs_card_by_name;
 
 /// Why something is refused, for the owner and the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal(String);
+pub struct Refusal {
+    why: String,
+    /// What only the owner reads, since it names files a model mustn't learn of.
+    detail: Option<String>,
+}
 
 impl Refusal {
     pub(crate) fn new(why: String) -> Refusal {
-        Refusal(why)
+        Refusal { why, detail: None }
+    }
+
+    fn with_detail(why: String, detail: String) -> Refusal {
+        Refusal {
+            why,
+            detail: Some(detail),
+        }
+    }
+
+    /// All of it, for the owner alone. An engine is told `to_string`.
+    pub fn for_owner(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!("{} {detail}", self.why),
+            None => self.why.clone(),
+        }
     }
 }
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.why)
     }
 }
 
@@ -261,20 +282,16 @@ impl Policy {
     }
 
     /// Whether `folder`, a real path, is the home folder or holds it. A chat
-    /// there always asks.
+    /// there always asks, and changes nothing.
     pub(crate) fn holds_home(&self, folder: &Path) -> bool {
-        let home = self.places.home();
-        let real = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-        home.starts_with(folder) || real.starts_with(folder)
+        self.places.holds_home(folder)
     }
 
     /// Everything a call names, or why it is refused.
     fn targets(&self, session: &Session, call: &Call, budget: Budget) -> Result<Judged, Refusal> {
-        // A read goes no further than the session's folder. Refused first,
+        // A call goes no further than the session's folder. Refused first,
         // before anything outside is looked at.
-        if call.action != Action::Write {
-            self.refuse_outside(&session.folder, call)?;
-        }
+        self.refuse_outside(&session.folder, call)?;
         let named = call
             .paths()
             .iter()
@@ -296,12 +313,14 @@ impl Policy {
         let mut needs_card = session.reads_unasked() && named.iter().any(Named::may_leak);
         if call.action == Action::Write {
             let settings = EngineSettings::around(&around)?;
-            for Named { plain, found } in &named {
+            let changes = Changes::in_folder(&self.places, &session.folder)?;
+            for (Named { plain, found }, written) in named.iter().zip(call.paths()) {
                 for path in [plain, &found.real] {
                     git.refuse_write(path)?;
                     settings.refuse_write(path)?;
                 }
                 refuse_unclear_write(found)?;
+                changes.refuse(written, &found.real)?;
             }
         } else {
             // A read of a folder lists it; a search reads what it finds.
@@ -348,7 +367,8 @@ impl Policy {
             }
             // The name as written is in the folder, and a link takes it out.
             let linked = plain.starts_with(folder) && self.leaving(folder, plain).is_some();
-            return Err(outside_refusal(text, folder, [plain, &outside], linked));
+            let ends = [plain.as_path(), &outside];
+            return Err(outside_refusal(call.action, text, folder, ends, linked));
         }
         Ok(())
     }
@@ -432,7 +452,13 @@ fn may_leak(path: &Path, links: u64) -> bool {
 /// way of a link in the folder if `linked`. `ends` are the path without `.` and
 /// `..` and where it leaves the folder. The advice goes by those names alone:
 /// nothing outside is looked at.
-fn outside_refusal(text: &str, folder: &Path, ends: [&Path; 2], linked: bool) -> Refusal {
+fn outside_refusal(
+    action: Action,
+    text: &str,
+    folder: &Path,
+    ends: [&Path; 2],
+    linked: bool,
+) -> Refusal {
     let (what, advice) = match linked {
         true => (
             "is or goes through a link that leads outside this chat's folder",
@@ -446,6 +472,14 @@ fn outside_refusal(text: &str, folder: &Path, ends: [&Path; 2], linked: bool) ->
              there.",
         ),
     };
+    // A copy would not help a change, which would not reach the file. And chats
+    // open only in Home or in a folder directly in the projects folder.
+    if action == Action::Write {
+        return Refusal::new(format!(
+            "{text:?} {what}, so it can't be changed here; if it is in another project, open a \
+             chat there, and otherwise change it by hand."
+        ));
+    }
     // What holds the chat's folder can't be copied into it.
     let holds_it = ends.iter().any(|end| folder.starts_with(end));
     let advice = if holds_it { "" } else { advice };

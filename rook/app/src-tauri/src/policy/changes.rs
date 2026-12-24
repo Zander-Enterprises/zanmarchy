@@ -1,0 +1,79 @@
+//! Which changes no card may allow (#59), besides those the deny list, Git and
+//! the engines' settings already refuse. See docs/rook-engines.md.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use super::Refusal;
+use super::login::LoginFiles;
+use super::secrets::{Places, Runs};
+use super::sign_ins::needs_card_by_name;
+
+/// The files agents take their instructions from, by name or by folder,
+/// anywhere in a path and whatever the letters' case.
+static INSTRUCTIONS: LazyLock<Runs> = LazyLock::new(|| {
+    Runs::new([
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "GEMINI.md",
+        "QWEN.md",
+        ".cursorrules",
+        ".windsurfrules",
+        ".cursor/rules",
+        ".github/copilot-instructions.md",
+    ])
+});
+
+/// What the changes of one call are held to.
+pub struct Changes<'a> {
+    /// The chat's folder, a real path.
+    folder: &'a Path,
+    /// That folder is the home folder, or holds it.
+    home_chat: bool,
+    login: LoginFiles,
+}
+
+impl<'a> Changes<'a> {
+    pub fn in_folder(places: &Places, folder: &'a Path) -> Result<Changes<'a>, Refusal> {
+        Ok(Changes {
+            folder,
+            home_chat: places.holds_home(folder),
+            login: LoginFiles::now(places)?,
+        })
+    }
+
+    /// Refuses a change to `written`, a path as the engine named it, which
+    /// leads to `real`. A reason that holds in every chat comes before the one
+    /// that another chat would lift.
+    pub fn refuse(&self, written: &str, real: &Path) -> Result<(), Refusal> {
+        let why = if goes_through_a_link(&self.folder.join(written)) {
+            "is or goes through a link, so no engine may change it; name the file itself, \
+             without the link"
+        } else if INSTRUCTIONS.holds(real) {
+            // Before the names: `.cursor` is on that list too.
+            "is a file agents take instructions from, so no engine may change it; the owner can \
+             make that change by hand"
+        } else if needs_card_by_name(real) {
+            "may hold a sign-in, a key or personal data, going by its name, so no engine may \
+             change it; the owner can make that change by hand"
+        } else if self.login.holds(self.folder, real)? {
+            "is where a mistake could stop the desktop from logging in, or is in a repository \
+             that a login file or folder links into, so no engine may change it yet; the owner \
+             can make that change by hand"
+        } else if self.home_chat {
+            "can't be changed from a Home chat, whose folder holds the whole home folder; if it \
+             is in a project, open a chat there, and otherwise change it by hand"
+        } else {
+            return Ok(());
+        };
+        Err(Refusal::new(format!("{written:?} {why}.")))
+    }
+}
+
+/// Whether `named` is a link or goes through one, also one that a `..` after it
+/// takes out again. No folder above a chat's real folder is a link.
+fn goes_through_a_link(named: &Path) -> bool {
+    named.ancestors().any(Path::is_symlink)
+}

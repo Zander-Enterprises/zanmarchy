@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::policy::{Action, testing};
@@ -176,6 +177,27 @@ fn a_denied_path_gets_no_card() {
     assert!(cards(&room.events(|_| true)).is_empty());
     assert!(!chats.decide(id, answer, 1, Decision::Approve));
     assert_eq!(room.stage.log().answers, [false]);
+}
+
+#[test]
+fn the_owner_reads_what_is_wrong_with_a_login_folder() {
+    let room = Room::new("login-closed");
+    let uwsm = room.home().join(".config/uwsm");
+    room.scratch.dir(&uwsm);
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Write(5), Does::Done(None)]);
+    let closed = |mode| fs::set_permissions(&uwsm, fs::Permissions::from_mode(mode)).unwrap();
+    closed(0o000);
+    let answer = chats.send(id, "go".into()).unwrap();
+    let state = room.end_of(answer).0;
+    closed(0o755);
+    assert_eq!(state, State::Complete);
+    // The model's sentence, and after it what it isn't told.
+    let refused = refusals(&room.events(|_| true));
+    let said = "until the owner has mended that. What is wrong: ";
+    assert!(refused[0].contains(said), "{refused:?}");
+    assert!(refused[0].contains("denied"), "{refused:?}");
 }
 
 #[test]
