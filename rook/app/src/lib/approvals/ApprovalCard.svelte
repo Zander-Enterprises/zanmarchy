@@ -51,8 +51,11 @@
   /** The number of the card whose whole change is open. */
   let reviewed = $state<number>();
   const isReviewing = $derived(number !== undefined && reviewed === number);
+  // A change as Rook can show it, or why it can't.
+  const shown = $derived(card?.change && "hunks" in card.change ? card.change : null);
+  const whyUnshown = $derived(card?.change && "why_unshown" in card.change ? card.change.why_unshown : null);
   // A change with something to review.
-  const hasLines = $derived(Boolean(card?.change && !isUnchanged(card.change)));
+  const hasLines = $derived(Boolean(shown && !isUnchanged(shown)));
 
   // Before the card is taken away or replaced, so that the focus isn't lost, and
   // so that the next card's buttons don't get it.
@@ -71,6 +74,7 @@
   });
 
   function titleOf({ action, files, change }: Card): string {
+    if (change && "why_unshown" in change) return "Rook asks to write a file but can't show the change";
     if (change && isUnchanged(change)) return "Rook asks to write a file without changing it";
     if (change) return change.before ? "Rook asks to change a file" : "Rook asks to create a file";
     if (action !== "read") return "Rook asks to use a tool";
@@ -135,10 +139,10 @@
           {#each card.files as file, index (index)}
             <li>
               {@render path(file.path)}
-              {#if !card.change}
+              {#if !card.change || (whyUnshown && file.kind === "missing")}
                 <span class="note">{WHAT[file.kind]}</span>
-              {:else if hasLines}
-                <span class="note">{card.change.before ? "It would be changed." : "It would be created."}</span>
+              {:else if shown && hasLines}
+                <span class="note">{shown.before ? "It would be changed." : "It would be created."}</span>
               {/if}
             </li>
           {/each}
@@ -151,12 +155,14 @@
             {/each}
           </ul>
         {/if}
-        {#if card.change && !hasLines}
+        {#if whyUnshown}
+          <p>Why: <Apart text={judgedLine(whyUnshown)} between={/(["\/])/} /></p>
+        {:else if shown && !hasLines}
           <p>The file already holds exactly what would be written, so nothing would change.</p>
-        {:else if card.change}
+        {:else if shown}
           <div id="{id}-change">
-            <p>{countOf(card.change)}</p>
-            {#each notesOn(card.change) as note (note)}<p>{note}</p>{/each}
+            <p>{countOf(shown)}</p>
+            {#each notesOn(shown) as note (note)}<p>{note}</p>{/each}
           </div>
         {:else}
           <p>Tool <code dir="auto">{visibleLine(card.tool)}</code>, called with:</p>
@@ -165,25 +171,27 @@
           >
         {/if}
       </div>
-      {#if card.change && isReviewing}
+      {#if shown && isReviewing}
         <!-- Up here: nothing may take the place of "Review changes" in the row below. -->
         <div><Button form="ghost" onclick={closeReview}>Back</Button></div>
-        <ChangeLines change={card.change} name={nameOf(card.files[0]?.path ?? "")} />
+        <ChangeLines change={shown} name={nameOf(card.files[0]?.path ?? "")} />
       {/if}
       <!-- Outside what scrolls, so that it is never out of sight. -->
       <!-- In a few words beside the lines, which a short window would else have no room for. -->
-      {#if card.change?.starts_programs}
+      {#if shown?.starts_programs}
         <p id="{id}-warning" class="warning">
           Warning: this file can start programs later{#if isReviewing}.{:else}, for example when you build,
             commit or open the folder. Rook warns about the files it knows, and that list is not complete.{/if}
         </p>
       {/if}
       <p id="{id}-effect">
-        {#if card.change && !hasLines}
+        {#if whyUnshown}
+          Nothing has been changed. Rook only lets you refuse a change it can't show. The model isn't told the reason.
+        {:else if shown && !hasLines}
           Nothing has been changed. Rook can't write files yet, so this can only be refused.
-        {:else if card.change && isReviewing}
+        {:else if shown && isReviewing}
           Rook can't make this change yet.
-        {:else if card.change}
+        {:else if shown}
           Nothing has been changed. Rook can't make this change yet, so it can only be refused.
         {:else if card.action === "read"}
           Allowing lets this one call run{readAlong(card.also.length)}. {after}
@@ -202,13 +210,13 @@
         {#if card.action === "read"}
           <Button describedBy="{id}-effect" disabled={isNew} onclick={() => answer("approve")}>Allow this once</Button>
         {/if}
-        {#if card.change && hasLines}
+        {#if shown && hasLines}
           <!-- Hidden in the review but still in its place, so that Refuse stays where it is and no
             other button comes under a pointer that has just pressed this one. -->
           <span style:visibility={isReviewing ? "hidden" : null}>
             <Button
               form="primary"
-              describedBy="{id}-change{card.change.starts_programs ? ` ${id}-warning` : ''} {id}-effect"
+              describedBy="{id}-change{shown.starts_programs ? ` ${id}-warning` : ''} {id}-effect"
               disabled={isNew}
               onclick={() => keepingRow(() => (reviewed = card.number))}>Review changes</Button
             >

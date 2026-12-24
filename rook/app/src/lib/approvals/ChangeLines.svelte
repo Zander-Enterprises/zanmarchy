@@ -4,10 +4,10 @@
   import { tick } from "svelte";
   import Button from "../components/Button.svelte";
   import DiffLines from "../git/changes/DiffLines.svelte";
-  import type { CardChange } from "../chat/protocol";
+  import type { CardLines } from "../chat/protocol";
   import { type Block, blocksOf, isMixed, LINES_AT_ONCE, linesOf } from "../git/changes/rows";
 
-  let { change, name }: { change: CardChange; name: string } = $props();
+  let { change, name }: { change: CardLines; name: string } = $props();
 
   const hunks = $derived(change.hunks);
   // Also when only lines that aren't shown end otherwise.

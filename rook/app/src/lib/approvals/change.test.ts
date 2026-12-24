@@ -1,12 +1,12 @@
 // Tests for what a card says of a change besides its lines.
 import { expect, test } from "vitest";
-import type { CardChange, Form } from "../chat/protocol";
+import type { CardLines, Form } from "../chat/protocol";
 import { countOf, notesOn } from "./change";
 
 const PLAIN: Form = { bom: false, ending: "unix", final_newline: true };
 const EMPTY: Form = { bom: false, ending: "none", final_newline: null };
 
-const change = (before: Form | null, after: Partial<Form>, added = 1, removed = 1): CardChange => ({
+const change = (before: Form | null, after: Partial<Form>, added = 1, removed = 1): CardLines => ({
   added,
   removed,
   before,

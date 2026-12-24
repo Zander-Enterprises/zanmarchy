@@ -553,13 +553,16 @@ fn open_path(path: &Path) -> io::Result<File> {
     open_how(path, libc::O_PATH, libc::RESOLVE_NO_MAGICLINKS)
 }
 
+/// What whoever asked can do about a file that changed meanwhile.
+pub const ASK_AGAIN: &str = " Ask for it again";
+
 /// Opens the file at the real path `real` to read it, if it is still the one in
 /// `node`, or None if nothing was there and still nothing is. A real path holds
 /// no link, so the kernel is told to follow none.
 pub fn open_judged(real: &Path, node: Option<&Node>) -> Result<Option<File>, Refusal> {
     let changed = || {
         Refusal::new(format!(
-            "{real:?} changed while Rook looked at it. Ask for it again"
+            "{real:?} changed while Rook looked at it.{ASK_AGAIN}"
         ))
     };
     // A pipe put there meanwhile must not keep Rook waiting.

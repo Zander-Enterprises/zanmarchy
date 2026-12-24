@@ -52,7 +52,11 @@ interface Card {
   also: string[];           // files the engine reads with the call, which it doesn't name
   change: CardChange | null; // only for a change: see "A card for a change"
 }
-interface CardChange {
+type CardChange = CardLines | UnshownChange;
+interface UnshownChange {   // Rook can't show the lines: the card can only be refused
+  why_unshown: string;      // why, for the owner; the model isn't told
+}
+interface CardLines {
   added: number;            // lines
   removed: number;
   before: Form | null;      // null: the file would be created
@@ -236,16 +240,33 @@ it. Rook reads the file itself and compares it with the new text the call holds
   told so at once would confirm a guess about the file without the owner seeing
   anything. A chat that reads without asking tells the model at once. A new file
   with nothing in it is a change.
-- **No card at all** if Rook's rules refuse the change, or if Rook can't show it
-  whole. The model is told why and goes on: the old or new text is over 1 MiB;
-  more than 2,000 lines would be added and removed together; either is no plain
-  UTF-8 text; a folder is in the way; comparing them would take too long; or the
-  lines of the change hold more than 10,000 characters that can't be seen or only
-  look like a space, as each gets a box.
-- **What those sentences tell the model.** They reach it without the owner being
-  asked, also where each read asks. It can learn that a file is over 1 MiB or is
-  no plain UTF-8 text, and, by guessing at its text, something of what it holds
-  from whether a change to it is too large to show.
+- **A change Rook can't show whole.** The old text is over 1 MiB or is no plain
+  UTF-8 text; more than 2,000 lines would be added and removed together;
+  comparing the two would take too long; the lines of the change hold more than
+  10,000 characters that can't be seen or only look like a space, as each gets a
+  box; or the file changed or couldn't be read while Rook looked. Each of these
+  can depend on what the file holds, so a chat that asks before each read gets a
+  card that says why in place of the lines, with only **Refuse**. Its title says
+  that the change can't be shown, and nothing on it can allow the change: Rook
+  takes no yes for it. The model hears nothing until the owner refuses, and then
+  the same words as for any refused card, whatever the file holds. So it can't
+  confirm a guess about the text by watching which changes Rook shows. A chat
+  that reads without asking tells the model at once, and what to do instead.
+- **No card at all** if Rook's rules refuse the change, or if the call alone
+  shows that Rook can't show it: the new text is over 1 MiB or holds a NUL byte,
+  it lacks the whole new text, or it names more than one file. The model is told
+  why and goes on.
+- **What a model learns without a card.** Those last answers come from the call
+  alone. The rules' answers also reach it without the owner being asked, where
+  each read asks too. It may learn from them what kind of thing stands at a path:
+  a folder, a link, a file with more than one name, or a file where a folder
+  should be. A few rules answer from Git's settings, such as which folder they
+  name for hooks, and the login rule says whether a login file or folder links
+  into the repository. It doesn't learn the text of the file it asks to change.
+  The rules [refuse these writes outright](rook-engines.md#what-is-refused), so
+  no card could allow them. In a Home chat every write is refused at once,
+  without a card. Elsewhere, a plain file and nothing at all both get a card, so
+  the model can't tell them apart.
 - **What it costs.** Rook compares on the answer's own thread, holding no lock,
   and passes at most 100 million lines in doing so, so Stop and other chats go on
   and one call can't keep a processor busy for long. In the window, opening the
@@ -471,6 +492,14 @@ files read along (on the card, and again at the yes), right-to-left names, the
 confinement test's count of yeses that reached the engine, and the word a search
 card and a refusal give.
 
+For the card without lines (#59), on 2026-12-24, `engines/opencode/tests/writes.rs`
+was seen to fail on the code before it: a right and a wrong guess at a file now
+reach the model alike, at the limits of lines, of characters that can't be seen,
+of size and of plain text, and for a file that is or isn't there. The limit of the
+time a comparison takes got its case later, with a text from `change/testing.rs`,
+and that case was seen to fail when this limit alone answered at once. Counting
+only added lines' unseen characters was tried too, and a test failed.
+
 For the mode (#59), the tests are in `policy/tests.rs`, `chat/tests/modes.rs` and
 `lib/chat/mode.test.ts`.
 
@@ -534,11 +563,15 @@ The tests use Tauri's `mockIPC` and a browser stand-in that lays nothing out. Th
 layout was looked at in the pictures of `rook/shots.mjs`, from Chromium with made-up
 conversations, from 1440x900 down to 1000x500 and 600x700. They show the card for an
 ordinary read, a long path, hidden characters, and right-to-left folders with files
-read along, and the line for a read outside the project. No test lays a window out, so the
-script also says of each picture whether the text box or Stop is out of sight: in
-none of the card's is it, also 500 high. In a window too short for a notice and a
-long text at once, the part with the text box scrolls, and the status line with the
-folder stays in view.
+read along, the line for a read outside the project, and the cards of changes, those
+also at 600x500. No test lays a window out, so the script also says of each picture
+whether the text box or Stop is out of sight. Of the cards' pictures, only some at
+600x500 have one out of sight, reached by scrolling. Below a card without lines that
+has a long reason, Stop is out of sight and the text box is in view. Below a change
+card with a warning, and below the review of a short file with one, both are out of
+sight. Below the review of a long file with a warning, only Stop is. In a window too
+short for a notice and a long text at once, the part with the text box scrolls, and
+the status line with the folder stays in view.
 
 For sessions and folders (#68), each of these was taken out on purpose to see a test
 fail: the check for exactly the bound folder and for today's home, what keeps a used

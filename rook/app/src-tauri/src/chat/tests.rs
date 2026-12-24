@@ -13,9 +13,9 @@ use std::sync::Barrier;
 use serde_json::json;
 
 use super::folders::Doing;
-use super::view::{CardChange, CardFile, FolderView};
+use super::view::{CardChange, CardFile, CardLines, FolderView};
 use super::*;
-use crate::change::{Ending, Form};
+use crate::change::{Ending, Form, Unshown};
 use crate::git::patch::{Hunk, Line, LineKind};
 use crate::policy::Action;
 use crate::policy::testing::Scratch;
@@ -1022,7 +1022,7 @@ fn a_store_that_cant_be_opened_is_an_error_and_is_tried_again() {
 }
 
 /// A card's change that adds the line "secret" to a new file.
-fn secret_change() -> CardChange {
+fn secret_change() -> CardLines {
     let line = Line {
         kind: LineKind::Added,
         old: None,
@@ -1030,7 +1030,7 @@ fn secret_change() -> CardChange {
         bytes: b"secret".to_vec(),
         no_newline: false,
     };
-    CardChange {
+    CardLines {
         added: 1,
         removed: 0,
         before: None,
@@ -1097,7 +1097,7 @@ fn a_debug_print_holds_no_words_of_the_conversation() {
         input: Private(json!("secret")),
         files: Private(vec![file]),
         also: Private(vec!["secret".into()]),
-        change: Some(Private(secret_change())),
+        change: Some(Private(CardChange::Lines(secret_change()))),
     };
     let shown = format!("{refused:?} {card:?}");
     assert!(!shown.contains("secret"), "{shown}");
@@ -1178,7 +1178,13 @@ fn the_json_is_as_documented() {
             }],
         }],
     });
-    assert_eq!(serde_json::to_value(secret_change()).unwrap(), change_json);
+    let lines = CardChange::Lines(secret_change());
+    assert_eq!(serde_json::to_value(lines).unwrap(), change_json);
+    let unshown = CardChange::Unshown(Unshown {
+        why_unshown: "no".into(),
+    });
+    let unshown_json = json!({ "why_unshown": "no" });
+    assert_eq!(serde_json::to_value(unshown).unwrap(), unshown_json);
     let call = Refused {
         tool: Private("bash".into()),
         why: Private("no".into()),

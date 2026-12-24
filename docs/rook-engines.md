@@ -75,9 +75,11 @@ can reach it.
 **A change that gets a card** was first read by Rook itself (`change/mod.rs`),
 without following a link and only while the file is still the judged one. The new
 text is the call's own, never the engine's patch. The card shows Rook's diff of
-the two. Besides what the policy refuses, Rook refuses without a card a change it
-can't show whole, and tells the model what to do instead
-([which changes, and what that tells the model](rook-chat.md#a-card-for-a-change)).
+the two. A change it can't show whole gets no yes. Where each read asks and the
+reason can depend on what the file holds, the card says why in place of the
+lines, and the model hears only that it was refused. Otherwise the model is told
+why at once
+([which changes, and what a model learns](rook-chat.md#a-card-for-a-change)).
 
 Each request names its model, and its end reports the model that answered, if the
 engine says. Sending one returns a way to stop it, and only it, from another
@@ -381,8 +383,9 @@ The rules in detail:
     change. Those places are the twelve files, `~/.local/lib/zanmarchy`,
     `bash`, `environment.d`, `fish`, `hypr`, `omarchy`, `systemd`, `uwsm` and
     `zsh` in a config folder, and `omarchy`, `systemd`, `uwsm` and
-    `wayland-sessions` in a data or state folder. `omarchy/agents`, a private
-    place with many files, is not looked through. `omarchy/hooks`, `omarchy/themes`, `systemd/user`
+    `wayland-sessions` in a data or state folder. `omarchy/agents` in a config or
+    state folder, a private place with many files, is not looked through; in a
+    data folder it is. `omarchy/hooks`, `omarchy/themes`, `systemd/user`
     and `uwsm/env.d` in those folders are often links of their own, so they are
     places too. A place that is a link is looked through, and links are found at
     every depth below it. A folder that such a link leads to isn't looked into,

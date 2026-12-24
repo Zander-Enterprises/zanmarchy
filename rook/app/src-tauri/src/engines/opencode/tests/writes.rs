@@ -4,6 +4,8 @@
 
 use super::super::reply::{Asked, Reply};
 use super::*;
+use crate::change::testing::spread;
+use crate::change::{Change, LINE_LIMIT, Proposal, SIZE_LIMIT, UNSEEN_LIMIT};
 use crate::engines::{Answer, Engine, Event, Start};
 use crate::policy::{Action, Call, Pass, Session, Verdict};
 
@@ -36,13 +38,21 @@ fn note(desk: &Desk) -> String {
     fs::read_to_string(desk.scratch.project().join("note.txt")).unwrap()
 }
 
+/// The change on the open card, which shows its lines.
+fn shown(talk: &Conversation) -> &Proposal {
+    match talk.change() {
+        Some(Change::Shown(proposal)) => proposal,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_change_gets_a_card_and_no_yes() {
     let desk = Desk::new("write-card", "");
     let mut talk = sent(&desk, &[write("note.txt", "new text")]);
     while !matches!(talk.step().unwrap(), Step::Ask) {}
     assert_eq!(talk.card().unwrap().call.action, Action::Write);
-    let change = talk.change().unwrap();
+    let change = shown(&talk);
     assert_eq!((change.diff.added, change.diff.removed), (1, 1));
     assert!(desk.decisions().is_empty(), "nobody has answered");
 
@@ -65,8 +75,126 @@ fn a_change_is_read_from_the_calls_input_never_from_opencodes_patch() {
     }]);
     let mut talk = sent(&desk, &[call]);
     while !matches!(talk.step().unwrap(), Step::Ask) {}
-    assert_eq!(talk.change().unwrap().after, b"this\n");
+    assert_eq!(shown(&talk).after, b"this\n");
     assert_eq!(talk.card().unwrap().call.content(), Some("this\n"));
+}
+
+/// All the model is sent when the owner refuses a card.
+fn refused_on_the_card() -> Value {
+    json!({ "decision": "reject", "message": "refused on the card" })
+}
+
+/// What a chat that asks makes of writing `content` to a note that holds `old`,
+/// or that isn't there: how many cards opened, and all the model was sent. Each
+/// card is refused, and nothing may be sent before that.
+fn heard(name: &str, old: Option<&[u8]>, content: &str) -> (usize, Vec<Value>) {
+    let desk = Desk::new(name, "");
+    let path = desk.scratch.project().join("note.txt");
+    match old {
+        Some(old) => fs::write(&path, old).unwrap(),
+        None => fs::remove_file(&path).unwrap(),
+    }
+    let mut talk = sent(&desk, &[write("note.txt", content)]);
+    let mut cards = 0;
+    loop {
+        match talk.step().unwrap() {
+            Step::Ask => {
+                assert!(desk.decisions().is_empty(), "{name}");
+                cards += 1;
+                talk.decide_unless(Decision::Deny, &|| false).unwrap();
+            }
+            Step::Done { .. } => return (cards, desk.bench.posted("/reply")),
+            Step::Text(_) | Step::Refused { .. } | Step::Allowed { .. } => {}
+        }
+    }
+}
+
+/// Two guesses at a file, each as what the file holds and what the model
+/// writes: one passes a limit of what Rook shows, or neither would.
+type Guesses<'a> = [(Option<&'a [u8]>, &'a str); 2];
+
+/// Where each read asks, the model must not learn what a file holds without the
+/// owner seeing a card: a right and a wrong guess sound the same to it.
+#[test]
+fn a_right_and_a_wrong_guess_sound_alike_to_the_model() {
+    let marks = "\u{200b}".repeat(UNSEEN_LIMIT + 1);
+    let fillers = "x\n".repeat(LINE_LIMIT);
+    let (kept, lost) = (format!("{fillers}secret\n"), format!("{fillers}guess\n"));
+    let marked = format!("{marks}\nsecret\n");
+    let misread = format!("{marks}\nguess\n");
+    let full = "x".repeat(SIZE_LIMIT);
+    let over = "x".repeat(SIZE_LIMIT + 1);
+    // Two limits: the right guess passes the one of what can't be seen, the
+    // wrong one that of lines.
+    let both = |guess: &str| format!("{marks}\n{}{guess}\n", "x\n".repeat(LINE_LIMIT - 2));
+    let (right, wrong) = (both("secret"), both("guess"));
+    let secret: Option<&[u8]> = Some(b"secret\n");
+    // A guess that takes too long to compare, against one with too many lines.
+    let (spread_old, spread_new) = spread();
+    let cases: [(&str, Guesses); 10] = [
+        ("lines", [(secret, &kept), (secret, &lost)]),
+        ("two-limits", [(secret, &right), (secret, &wrong)]),
+        (
+            "work",
+            [
+                (Some(spread_old.as_bytes()), &spread_new),
+                (secret, &spread_new),
+            ],
+        ),
+        // Whether the file is there at all must not show either.
+        ("missing", [(None, &kept), (secret, &kept)]),
+        (
+            "unseen",
+            [
+                (Some(marked.as_bytes()), &marked),
+                (Some(marked.as_bytes()), &misread),
+            ],
+        ),
+        (
+            "size",
+            [
+                (Some(full.as_bytes()), "new"),
+                (Some(over.as_bytes()), "new"),
+            ],
+        ),
+        (
+            "utf8",
+            [
+                (Some("café\n".as_bytes()), "new"),
+                (Some(b"caf\xe9\n"), "new"),
+            ],
+        ),
+        ("nul", [(Some(b"a b"), "new"), (Some(b"a\0b"), "new")]),
+        ("same", [(secret, "secret\n"), (secret, "guess\n")]),
+        ("empty", [(Some(b""), ""), (secret, "")]),
+    ];
+    let quiet = (1, vec![refused_on_the_card()]);
+    let mut told = Vec::new();
+    for (case, guesses) in cases {
+        for (at, (old, content)) in guesses.into_iter().enumerate() {
+            let got = heard(&format!("write-guess-{case}-{at}"), old, content);
+            if got != quiet {
+                told.push((case, at, got));
+            }
+        }
+    }
+    assert!(told.is_empty(), "{told:#?}");
+}
+
+/// A card without its lines takes no yes, and a yes to it, should one ever get
+/// that far, sounds to the model like a no.
+#[test]
+fn a_yes_to_a_change_without_lines_is_the_same_no() {
+    let desk = Desk::new("write-unshown-yes", "");
+    fs::write(desk.scratch.project().join("note.txt"), b"caf\xe9\n").unwrap();
+    let mut talk = sent(&desk, &[write("note.txt", "new")]);
+    let step = talk.step().unwrap();
+    assert!(matches!(step, Step::Ask), "{step:?}");
+    let step = talk.decide_unless(Decision::Approve, &|| false).unwrap();
+    assert!(matches!(step, Step::Refused { .. }), "{step:?}");
+    assert_eq!(desk.bench.posted("/reply"), [refused_on_the_card()]);
+    let kept = fs::read(desk.scratch.project().join("note.txt")).unwrap();
+    assert_eq!(kept, b"caf\xe9\n");
 }
 
 #[test]

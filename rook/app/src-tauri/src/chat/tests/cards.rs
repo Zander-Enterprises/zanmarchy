@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::chat::view::CardLines;
 use crate::policy::{Action, testing};
 
 /// The cards shown so far, the oldest first.
@@ -26,6 +27,14 @@ fn refusals(events: &[ChatEvent]) -> Vec<String> {
     events.iter().filter_map(why).collect()
 }
 
+/// What a change card that shows its lines holds.
+fn lines_of(card: &Card) -> &CardLines {
+    match &card.change.as_ref().unwrap().0 {
+        CardChange::Lines(lines) => lines,
+        CardChange::Unshown(_) => panic!("the card shows no lines"),
+    }
+}
+
 fn read_note() -> Does {
     Does::Read("note.txt".into())
 }
@@ -43,9 +52,14 @@ struct Waiting {
 impl Waiting {
     /// A project with `note.txt`, and an engine that plays `steps`.
     fn at_a_card(name: &str, steps: impl IntoIterator<Item = Does>) -> Waiting {
+        Waiting::at_a_card_on(name, "x", steps)
+    }
+
+    /// The same with `note` as what `note.txt` holds.
+    fn at_a_card_on(name: &str, note: &str, steps: impl IntoIterator<Item = Does>) -> Waiting {
         let room = Room::new(name);
         room.scratch
-            .file(&room.scratch.project().join("note.txt"), "x");
+            .file(&room.scratch.project().join("note.txt"), note);
         let chats = room.chats();
         let id = room.session();
         room.stage.plays(steps);
@@ -213,12 +227,12 @@ fn a_change_can_be_refused_but_not_allowed() {
 #[test]
 fn a_change_card_holds_rooks_own_diff_and_not_the_input() {
     let at = Waiting::at_a_card("diff", [Does::Write(5), Does::Done(None)]);
-    let change = at.card.change.as_ref().unwrap();
-    assert_eq!((change.0.added, change.0.removed), (1, 1));
+    let change = lines_of(&at.card);
+    assert_eq!((change.added, change.removed), (1, 1));
     let text = |line: &crate::git::patch::Line| line.bytes.clone();
-    let lines: Vec<_> = change.0.hunks[0].lines.iter().map(text).collect();
+    let lines: Vec<_> = change.hunks[0].lines.iter().map(text).collect();
     assert_eq!(lines, [b"x".to_vec(), b"xxxxx".to_vec()]);
-    assert!(change.0.before.is_some() && !change.0.starts_programs);
+    assert!(change.before.is_some() && !change.starts_programs);
     assert_eq!(at.card.input.0, serde_json::Value::Null);
     // A view that opens later finds it too.
     assert_eq!(at.open_card().as_ref(), Some(&at.card));
@@ -229,7 +243,33 @@ fn a_change_card_holds_rooks_own_diff_and_not_the_input() {
 fn a_large_change_gets_a_card() {
     let steps = [Does::Write(128 * 1024), Does::Done(None)];
     let at = Waiting::at_a_card("large-change", steps);
-    assert_eq!(at.card.change.as_ref().unwrap().0.added, 1);
+    assert_eq!(lines_of(&at.card).added, 1);
+}
+
+/// A change whose lines can't be shown waits for the owner like any other, but
+/// its card holds only why, and takes no yes.
+#[test]
+fn a_change_card_without_lines_can_only_be_refused() {
+    let note = "x".repeat((1 << 20) + 1);
+    // The new text is far more than the input on a card may be.
+    let steps = [Does::Write(128 * 1024), Does::Done(None)];
+    let at = Waiting::at_a_card_on("unshown", &note, steps);
+    assert_eq!(at.card.action, Action::Write);
+    assert_eq!(at.card.input.0, serde_json::Value::Null);
+    let why = match &at.card.change.as_ref().unwrap().0 {
+        CardChange::Unshown(unshown) => &unshown.why_unshown,
+        CardChange::Lines(_) => panic!("the card shows lines"),
+    };
+    assert!(why.ends_with("is over 1 MiB, more than Rook can show a change of."));
+    assert!(at.room.stage.log().answers.is_empty(), "the model waits");
+
+    assert!(!at.decide(Decision::Approve));
+    assert!(at.open_card().is_some(), "the card stays");
+    assert!(at.decide(Decision::Deny));
+    let (answers, refused) = at.completes();
+    assert_eq!(answers, [false]);
+    assert_eq!(refused, ["refused on the card"]);
+    assert_eq!(fs::read_to_string(at.note()).unwrap(), note);
 }
 
 /// Where each read asks, the owner sees that the file was looked at.
@@ -237,7 +277,7 @@ fn a_large_change_gets_a_card() {
 fn a_change_of_nothing_gets_a_card_where_reads_ask_and_a_sentence_where_they_dont() {
     // The engine asks to write "x", which the note holds already.
     let at = Waiting::at_a_card("same", [Does::Write(1), Does::Done(None)]);
-    let change = &at.card.change.as_ref().unwrap().0;
+    let change = lines_of(&at.card);
     assert_eq!((change.added, change.removed), (0, 0));
     assert!(change.before.is_some() && change.hunks.is_empty());
     assert!(!at.decide(Decision::Approve));

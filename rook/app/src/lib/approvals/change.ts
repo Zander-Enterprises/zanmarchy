@@ -1,12 +1,12 @@
 // What a card says of a change besides its lines.
-import type { CardChange, Form } from "../chat/protocol";
+import type { CardLines, Form } from "../chat/protocol";
 
 const counted = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "line" : "lines"}`;
 
-export const countOf = ({ added, removed }: CardChange) => `${counted(added)} added, ${counted(removed)} removed.`;
+export const countOf = ({ added, removed }: CardLines) => `${counted(added)} added, ${counted(removed)} removed.`;
 
 /** A change that would leave a file that is there as it is. */
-export const isUnchanged = ({ before, added, removed }: CardChange) => before !== null && added + removed === 0;
+export const isUnchanged = ({ before, added, removed }: CardLines) => before !== null && added + removed === 0;
 
 const ENDINGS: Record<Form["ending"], string> = {
   none: "no line breaks",
@@ -52,7 +52,7 @@ function markNotes(before: Form, after: Form): string[] {
 }
 
 /** What the lines don't plainly show about how the file would be written. */
-export function notesOn({ before, after }: CardChange): string[] {
+export function notesOn({ before, after }: CardLines): string[] {
   if (!before) return newFileNotes(after);
   return [...endingNotes(before, after), ...lastBreakNotes(before, after), ...markNotes(before, after)];
 }

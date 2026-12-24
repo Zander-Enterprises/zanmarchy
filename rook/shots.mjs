@@ -111,6 +111,11 @@ function changing(name, texts, more = {}) {
   const card = { number: 1, tool: "write", action: "write", input: null, files, also: [], change };
   return { ...view, folder, messages: running, card };
 }
+/** The same card for a change whose lines Rook can't show. */
+function unshown(name, why_unshown) {
+  const { card, ...rest } = changing(name, []);
+  return { ...rest, card: { ...card, change: { why_unshown } } };
+}
 const tides = [
   " export function tide(moon: Moon, hour: number): number {",
   "-  return moon.pull * Math.sin(hour / 6);",
@@ -148,6 +153,11 @@ const views = {
   "?change-gap": changing("run.sh", [`+echo ok${" ".repeat(100_000)}; second command`, `+echo ok${" ".repeat(100_000)}`]),
   // The text the file holds already, in a chat that asks before each read.
   "?change-same": changing("notes.txt", [], { hunks: [] }),
+  // The longest of the reasons a card gives for showing no lines.
+  "?change-unshown": unshown(
+    "notes.txt",
+    'the lines of this change to "notes.txt" hold more than 10,000 characters that can\'t be seen or only look like a space, more than Rook can mark.',
+  ),
   "?streaming": { ...view, messages: running },
   "?reading": reading(),
   // A card in such a chat, which says why this read asks.
@@ -967,11 +977,13 @@ try {
     await card("escapes", "change-hidden", review);
     await card("gap", "change-gap", review);
     await card("same", "change-same");
+    await card("unshown", "change-unshown");
   }
   // The shortest window, with the warning and with many lines read to the end.
   const short = (name, state, more = {}) => shot(`change-600x500-${name}`, `/?${state}`, 600, 500, { held: 600, ...more });
   const review = { click: "Review changes" };
   await short("warning", "change-warning");
+  await short("unshown", "change-unshown");
   await short("warning-review", "change-warning", review);
   await short("long-end", "change-long", { ...review, end: "[aria-label^='What would change']" });
   await short("warning-long-review", "change-warning-long", review);

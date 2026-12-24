@@ -23,7 +23,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::change::{self, Proposal};
+use crate::change::{self, Change};
 use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
 use crate::sandbox::{self, Need, SandboxedStart};
 use crate::store::Folder;
@@ -335,7 +335,7 @@ struct Waiting {
     approval: Box<Approval>,
     /// What it would change, as its card shows it. None for a call that
     /// changes nothing.
-    change: Option<Box<Proposal>>,
+    change: Option<Change>,
 }
 
 impl Conversation {
@@ -419,8 +419,8 @@ impl Conversation {
     }
 
     /// What the call on the open card would change, if it is a change.
-    pub fn change(&self) -> Option<&Proposal> {
-        self.waiting.as_ref()?.change.as_deref()
+    pub fn change(&self) -> Option<&Change> {
+        self.waiting.as_ref()?.change.as_ref()
     }
 
     /// Whether the engine of an open card can still take the answer.
@@ -494,12 +494,18 @@ impl Conversation {
         decision: Decision,
         ended: &dyn Fn() -> bool,
     ) -> Result<Step, EngineError> {
-        let Waiting { id, approval, .. } =
-            self.waiting.take().ok_or(EngineError::NothingToAnswer)?;
+        let Waiting {
+            id,
+            approval,
+            change,
+        } = self.waiting.take().ok_or(EngineError::NothingToAnswer)?;
         let call = approval.call.clone();
+        // A card without the lines of its change takes no yes. The model hears
+        // what it hears of a no, so that it can't tell which card there was.
+        let unshown = matches!(change, Some(Change::Unshown(_)));
         let pass = match decision {
-            Decision::Approve => self.judge_yes(*approval)?,
-            Decision::Deny => Err(Refusal::new("refused on the card".into())),
+            Decision::Approve if !unshown => self.judge_yes(*approval)?,
+            _ => Err(Refusal::new("refused on the card".into())),
         };
         if ended() {
             return Err(EngineError::Stopped);

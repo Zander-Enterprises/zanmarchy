@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use changes::starts_programs;
-pub(crate) use paths::{is_unseen, plain, vet};
+pub(crate) use paths::{ASK_AGAIN, is_unseen, plain, vet};
 pub use secrets::SignIn;
 pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};
 

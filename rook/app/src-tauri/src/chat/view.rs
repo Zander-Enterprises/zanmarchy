@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use crate::change::{Form, Proposal};
+use crate::change::{Change, Form, Proposal, Unshown};
 use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
@@ -110,9 +110,27 @@ pub struct Card {
     pub change: Option<Private<CardChange>>,
 }
 
-/// What a card shows of a change. See `change::Proposal`.
+/// What a card shows of a change: its lines, or why it shows none. See
+/// `change::Change`.
 #[derive(Clone, PartialEq, Serialize)]
-pub struct CardChange {
+#[serde(untagged)]
+pub enum CardChange {
+    Lines(CardLines),
+    Unshown(Unshown),
+}
+
+impl From<&Change> for CardChange {
+    fn from(change: &Change) -> CardChange {
+        match change {
+            Change::Shown(proposal) => CardChange::Lines(proposal.as_ref().into()),
+            Change::Unshown(unshown) => CardChange::Unshown(unshown.clone()),
+        }
+    }
+}
+
+/// The lines of a change, and what they don't show. See `change::Proposal`.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct CardLines {
     pub added: usize,
     pub removed: usize,
     /// None if the file would be created.
@@ -129,9 +147,9 @@ fn as_written<S: Serializer>(hunks: &[Hunk], serializer: S) -> Result<S::Ok, S::
     serializer.collect_seq(hunks.iter().map(|hunk| hunk.shown(str::to_string)))
 }
 
-impl From<&Proposal> for CardChange {
-    fn from(proposal: &Proposal) -> CardChange {
-        CardChange {
+impl From<&Proposal> for CardLines {
+    fn from(proposal: &Proposal) -> CardLines {
+        CardLines {
             added: proposal.diff.added,
             removed: proposal.diff.removed,
             before: proposal.before.as_ref().map(|before| before.form),
@@ -184,8 +202,9 @@ impl Card {
     /// The card for `approval`, still without a number, with what it would
     /// change. An error says why the call can't be shown whole: then nobody
     /// could judge it.
-    pub(super) fn of(approval: &Approval, change: Option<&Proposal>) -> Result<Card, &'static str> {
-        // A change is shown by its diff, which has limits of its own.
+    pub(super) fn of(approval: &Approval, change: Option<&Change>) -> Result<Card, &'static str> {
+        // A change is shown by its diff, which has limits of its own, or by why
+        // there is none.
         let input = match change {
             Some(_) => Value::Null,
             None => approval.call.input.clone(),

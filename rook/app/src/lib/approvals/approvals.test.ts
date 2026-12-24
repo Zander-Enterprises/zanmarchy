@@ -5,7 +5,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import App from "../../App.svelte";
 import { answer, Backend, cardOf, endOf, question, SESSION, viewOf } from "../chat/fixtures/backend";
-import type { Card, CardChange, Form } from "../chat/protocol";
+import type { Card, CardLines, Form } from "../chat/protocol";
 import type { Line } from "../git/changes/protocol";
 
 let app: ReturnType<typeof mount> | undefined;
@@ -120,9 +120,9 @@ const added = (text: string, at: number): Line => ({
 });
 
 /** A card for a change that adds `texts`, one line each. */
-function changeCard(texts: string[], more: Partial<CardChange> = {}, number = 1): Card {
+function changeCard(texts: string[], more: Partial<CardLines> = {}, number = 1): Card {
   const lines = texts.map((text, at) => added(text, at + 1));
-  const change: CardChange = {
+  const change: CardLines = {
     added: texts.length,
     removed: 0,
     before: PLAIN,
@@ -249,7 +249,8 @@ test("the next change card is not open, and the focus goes to the text box", asy
 test("a new file that can start programs is named and warned about", async () => {
   const backend = await running();
   const after: Form = { bom: true, ending: "windows", final_newline: false };
-  await ask(backend, changeCard(["all:"], { before: null, after, starts_programs: true }));
+  const files: Card["files"] = [{ path: "/home/user/new.sh", kind: "missing" }];
+  await ask(backend, { ...changeCard(["all:"], { before: null, after, starts_programs: true }), files });
   expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to create a file");
   expect(cards().textContent).toContain("It would be created.");
   expect(cards().querySelector(".warning")?.textContent).toContain("can start programs later");
@@ -330,7 +331,7 @@ test("a huge run of blanks within a line doesn't hold up the review", async () =
 test("in a file with both kinds of line break, each shown line says if its is Windows'", async () => {
   const backend = await running();
   const card = changeCard(["x"], { after: { ...PLAIN, ending: "mixed" } });
-  for (const line of card.change?.hunks[0]?.lines ?? []) line.windows_ending = true;
+  for (const line of (card.change as CardLines).hunks[0]?.lines ?? []) line.windows_ending = true;
   await ask(backend, card);
   await review();
   expect(diff()?.querySelector("code")?.textContent).toBe("x (Windows line break)");
@@ -379,6 +380,36 @@ test("a change of nothing says so, and can only be refused", async () => {
   expect(buttons().map((b) => b.textContent)).toEqual(["Refuse"]);
   button("Refuse").click();
   expect(decisions(backend)).toEqual([{ session: SESSION, answer: 2, number: 1, decision: "deny" }]);
+});
+
+test("a change that can't be shown says why, holds no lines and can only be refused", async () => {
+  const backend = await running();
+  const why_unshown = '"a\u00a0b.txt" is over 1 MiB, more than Rook can show a change of.';
+  await ask(backend, { ...changeCard([]), change: { why_unshown } });
+  expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to write a file but can't show the change");
+  const said = () => cards().textContent?.replace(/\s+/g, " ");
+  expect(said()).toContain('Why: "a\\u{a0}b.txt" is over 1 MiB, more than Rook can show a change of.');
+  expect(said()).toContain(
+    "Nothing has been changed. Rook only lets you refuse a change it can't show. The model isn't told the reason.",
+  );
+  // Beside the path of a file that is there, there is only the path.
+  expect(cards().querySelector("li")?.textContent?.trim()).toBe(cards().querySelector("li code")?.textContent);
+  expect(cards().textContent).not.toContain("would be changed");
+  expect(cards().textContent).not.toContain("would be created");
+  expect(cards().textContent).not.toContain("lines added");
+  expect(cards().textContent).not.toContain("nothing would change");
+  expect(cards().textContent).not.toContain("called with");
+  expect(buttons().map((b) => b.textContent)).toEqual(["Refuse"]);
+  button("Refuse").click();
+  expect(decisions(backend)).toEqual([{ session: SESSION, answer: 2, number: 1, decision: "deny" }]);
+});
+
+test("a change that can't be shown to a file that isn't there says so", async () => {
+  const backend = await running();
+  const files: Card["files"] = [{ path: "/home/user/new.txt", kind: "missing" }];
+  await ask(backend, { ...changeCard([]), files, change: { why_unshown: "too many lines." } });
+  expect(cards().querySelector("li")?.textContent).toContain("Nothing is there now.");
+  expect(cards().textContent).not.toContain("would be created");
 });
 
 test("an empty new file is said to be empty", async () => {

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::change::Form;
-use crate::chat::view::CardChange;
+use crate::chat::view::CardLines;
 
 const NO_LIMIT: usize = usize::MAX;
 
@@ -211,7 +211,7 @@ fn some_text(seed: &mut u64) -> Vec<u8> {
 /// as the owner reads it: a line without its break has no Windows break either.
 fn rebuilt(old: &[u8], diff: Diff) -> Vec<u8> {
     let after = Form::of(b"");
-    let card = serde_json::to_value(CardChange {
+    let card = serde_json::to_value(CardLines {
         added: diff.added,
         removed: diff.removed,
         before: None,

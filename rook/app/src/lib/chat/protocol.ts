@@ -36,7 +36,15 @@ export interface Card {
   change: CardChange | null;
 }
 
-export interface CardChange {
+export type CardChange = CardLines | UnshownChange;
+
+/** A change whose lines Rook can't show, so it can only be refused. */
+export interface UnshownChange {
+  /** Why not, for the owner. The model isn't told. */
+  why_unshown: string;
+}
+
+export interface CardLines {
   added: number;
   removed: number;
   /** Null if the file would be created. */

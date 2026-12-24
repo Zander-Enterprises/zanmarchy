@@ -2,10 +2,11 @@
 //! temporary folder of its own. No process is started.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use serde_json::{Value, json};
 
+use super::testing::spread;
 use super::*;
 use crate::policy::testing::Scratch;
 use crate::policy::{Call, Field, Mode, Session, Tool, Verdict};
@@ -64,13 +65,46 @@ impl Desk {
         }
     }
 
-    fn write(&self, name: &str, content: &str) -> Result<Box<Proposal>, Refusal> {
+    /// What Rook makes of a write in a chat in `mode`.
+    fn look(&self, mode: Mode, name: &str, content: &str) -> Result<Change, Refusal> {
         let input = json!({ "path": name, "content": content });
-        of(&self.approval("write", input)).map(|proposal| proposal.expect("a write is a change"))
+        of(&self.approval_in(mode, "write", input)).map(|change| change.expect("a write is one"))
     }
 
+    /// The change on the card of a chat that asks, which shows its lines.
+    fn write(&self, name: &str, content: &str) -> Box<Proposal> {
+        match self.look(Mode::AskAlways, name, content) {
+            Ok(Change::Shown(proposal)) => proposal,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Why a change isn't shown, where that can depend on the file. A chat that
+    /// asks gets a card that says it, without lines. One that reads without
+    /// asking tells the model at once, also what to do about it.
+    fn not_shown(&self, name: &str, content: &str) -> String {
+        let told = self.look(Mode::ReadInFolder, name, content).unwrap_err();
+        let told = told.to_string();
+        let card = match self.look(Mode::AskAlways, name, content) {
+            Ok(Change::Unshown(card)) => card.why_unshown,
+            other => panic!("{other:?}"),
+        };
+        let advice = told.strip_prefix(&card);
+        assert!(
+            advice.is_some_and(|advice| advice.contains("by hand")),
+            "{told:?} against {card:?}"
+        );
+        told
+    }
+
+    /// Why a write is refused at once in both modes: the call alone says it.
     fn refused(&self, name: &str, content: &str) -> String {
-        self.write(name, content).unwrap_err().to_string()
+        let [asked, unasked] = Mode::ALL.map(|mode| {
+            let why = self.look(mode, name, content).unwrap_err();
+            why.to_string()
+        });
+        assert_eq!(asked, unasked);
+        asked
     }
 }
 
@@ -80,7 +114,7 @@ fn a_change_keeps_what_was_there_and_the_bytes_asked_for() {
     let old = "\u{feff}one\r\ntwo\r\n";
     desk.put("note.txt", old.as_bytes());
     desk.set_mode("note.txt", 0o640);
-    let change = desk.write("note.txt", "one\ntwo").unwrap();
+    let change = desk.write("note.txt", "one\ntwo");
 
     let before = change.before.as_ref().unwrap();
     assert_eq!(before.hash, <[u8; 32]>::from(Sha256::digest(old)));
@@ -110,12 +144,12 @@ fn a_change_keeps_what_was_there_and_the_bytes_asked_for() {
 #[test]
 fn a_new_file_is_a_change_with_nothing_before_it() {
     let desk = Desk::new("proposal-new");
-    let change = desk.write("new/note.txt", "a\nb\n").unwrap();
+    let change = desk.write("new/note.txt", "a\nb\n");
     assert!(change.before.is_none());
     assert_eq!((change.diff.added, change.diff.removed), (2, 0));
     assert!(!desk.0.project().join("new").exists());
     // An empty new file is a change too.
-    let empty = desk.write("empty.txt", "").unwrap();
+    let empty = desk.write("empty.txt", "");
     assert!(empty.before.is_none() && empty.diff.hunks.is_empty());
 }
 
@@ -127,21 +161,22 @@ fn that_nothing_would_change_is_told_only_where_a_read_needs_no_card() {
     for (name, content) in [("note.txt", "same\n"), ("empty.txt", "")] {
         // Where each read asks, the sentence would confirm a guess about the
         // file without the owner seeing anything, so they get a card instead.
-        let card = desk.write(name, content).unwrap();
+        let card = desk.write(name, content);
         assert!(card.before.is_some() && card.diff.hunks.is_empty());
         assert_eq!((card.diff.added, card.diff.removed), (0, 0));
         // Where the model may read the file anyway, it is told at once.
-        let input = json!({ "path": name, "content": content });
-        let why = of(&desk.approval_in(Mode::ReadInFolder, "write", input)).unwrap_err();
+        let why = desk.look(Mode::ReadInFolder, name, content).unwrap_err();
         let why = why.to_string();
         assert!(why.contains("already holds exactly this text"), "{why}");
     }
     // A line break more is a change.
-    assert!(desk.write("note.txt", "same\n\n").is_ok());
-    // So is a new file with nothing in it, though its text is what nothing holds.
-    let input = json!({ "path": "new.txt", "content": "" });
-    let card = of(&desk.approval_in(Mode::ReadInFolder, "write", input)).unwrap();
-    assert!(card.unwrap().before.is_none());
+    desk.write("note.txt", "same\n\n");
+    // So it is where reads don't ask, and so is a new file with nothing in it,
+    // though its text is what nothing holds.
+    for (name, content) in [("note.txt", "same\n\n"), ("new.txt", "")] {
+        let change = desk.look(Mode::ReadInFolder, name, content);
+        assert!(matches!(change, Ok(Change::Shown(_))), "{name}: {change:?}");
+    }
 }
 
 #[test]
@@ -149,30 +184,40 @@ fn what_is_over_a_mebibyte_is_not_shown() {
     let desk = Desk::new("proposal-large");
     let full = "x".repeat(SIZE_LIMIT);
     let over = "x".repeat(SIZE_LIMIT + 1);
-    assert!(desk.write("new.txt", &full).is_ok());
+    desk.write("new.txt", &full);
     let why = desk.refused("new.txt", &over);
     assert!(
         why.contains("the new text") && why.contains("1 MiB"),
         "{why}"
     );
     desk.put("old.txt", full.as_bytes());
-    assert!(desk.write("old.txt", "short").is_ok());
+    desk.write("old.txt", "short");
     desk.put("old.txt", over.as_bytes());
-    let why = desk.refused("old.txt", "short");
-    assert!(why.contains("1 MiB") && why.contains("by hand"), "{why}");
+    let why = desk.not_shown("old.txt", "short");
+    assert!(why.contains("1 MiB"), "{why}");
 }
 
 #[test]
 fn more_than_two_thousand_changed_lines_are_not_shown() {
     let desk = Desk::new("proposal-lines");
-    assert!(desk.write("new.txt", &"x\n".repeat(LINE_LIMIT)).is_ok());
-    let why = desk.refused("new.txt", &"x\n".repeat(LINE_LIMIT + 1));
+    desk.write("new.txt", &"x\n".repeat(LINE_LIMIT));
+    // Also for a new file: that nothing is there is not told either.
+    let why = desk.not_shown("new.txt", &"x\n".repeat(LINE_LIMIT + 1));
     assert!(why.contains("more than 2,000 lines"), "{why}");
     // Removed and added lines count together.
     desk.put("old.txt", "a\n".repeat(1000).as_bytes());
-    assert!(desk.write("old.txt", &"b\n".repeat(1000)).is_ok());
-    let why = desk.refused("old.txt", &"b\n".repeat(1001));
+    desk.write("old.txt", &"b\n".repeat(1000));
+    let why = desk.not_shown("old.txt", &"b\n".repeat(1001));
     assert!(why.contains("more than 2,000 lines"), "{why}");
+}
+
+#[test]
+fn a_change_that_takes_too_long_to_compare_is_not_shown() {
+    let desk = Desk::new("proposal-work");
+    let (old, new) = spread();
+    desk.put("note.txt", old.as_bytes());
+    let why = desk.not_shown("note.txt", &new);
+    assert!(why.contains("takes too long"), "{why}");
 }
 
 #[test]
@@ -183,22 +228,37 @@ fn more_than_ten_thousand_unseen_characters_are_not_shown() {
         let first = "\u{200b}".repeat(UNSEEN_LIMIT / 2);
         format!("{first}\t\r\n{}\t\r\n", "\u{1b}".repeat(second))
     };
-    desk.write("new.txt", &text(UNSEEN_LIMIT / 2)).unwrap();
-    let why = desk.refused("new.txt", &text(UNSEEN_LIMIT / 2 + 1));
+    desk.write("new.txt", &text(UNSEEN_LIMIT / 2));
+    let why = desk.not_shown("new.txt", &text(UNSEEN_LIMIT / 2 + 1));
     let said = "more than 10,000 characters that can't be seen";
     assert!(why.contains(said), "{why}");
     // Spaces and blanks that look like others are marked too.
     for blank in ['\u{a0}', '\u{3000}', '\u{2800}', '\u{fe0f}', '\u{fffb}'] {
         let text = blank.to_string().repeat(UNSEEN_LIMIT + 1);
-        let why = desk.refused("new.txt", &text);
+        let why = desk.not_shown("new.txt", &text);
         assert!(why.contains("can't be seen"), "{blank:?}: {why}");
     }
     let spaces = " ".repeat(UNSEEN_LIMIT + 1);
-    desk.write("new.txt", &spaces).unwrap();
+    desk.write("new.txt", &spaces);
     // A `\r` with no line break after it is no Windows ending, so it counts.
     let lone = format!("{}\r", "\u{1b}".repeat(UNSEEN_LIMIT));
-    let why = desk.refused("new.txt", &lone);
+    let why = desk.not_shown("new.txt", &lone);
     assert!(why.contains("characters that can't be seen"), "{why}");
+}
+
+/// The card marks them in every line it shows, not only in the new ones.
+#[test]
+fn unseen_characters_in_removed_and_unchanged_lines_count_too() {
+    let desk = Desk::new("proposal-unseen-old");
+    let marks = |count| "\u{200b}".repeat(count);
+    for (count, shown) in [(UNSEEN_LIMIT, true), (UNSEEN_LIMIT + 1, false)] {
+        desk.put("note.txt", format!("{}\nb\n", marks(count)).as_bytes());
+        // The marked line goes, or stays beside the one that changes.
+        for content in ["b\n".to_string(), format!("{}\nc\n", marks(count))] {
+            let change = desk.look(Mode::AskAlways, "note.txt", &content);
+            assert_eq!(matches!(change, Ok(Change::Shown(_))), shown, "{count}");
+        }
+    }
 }
 
 #[test]
@@ -207,11 +267,14 @@ fn only_plain_utf8_text_is_shown() {
     desk.put("nul.bin", b"a\0b");
     desk.put("latin1.txt", b"caf\xe9\n");
     for name in ["nul.bin", "latin1.txt"] {
-        let why = desk.refused(name, "text");
+        let why = desk.not_shown(name, "text");
         assert!(why.contains("not a UTF-8 text file"), "{name}: {why}");
     }
     let why = desk.refused("new.txt", "a\0b");
     assert!(why.contains("NUL byte"), "{why}");
+    // A debug print names no file.
+    let change = desk.look(Mode::AskAlways, "latin1.txt", "text").unwrap();
+    assert_eq!(format!("{change:?}"), "Unshown(Unshown(private))");
 }
 
 #[test]
@@ -231,14 +294,46 @@ fn a_call_that_cant_be_shown_as_one_files_change_is_refused() {
 #[test]
 fn a_file_that_changed_place_since_it_was_judged_is_not_read() {
     let desk = Desk::new("proposal-swapped");
-    desk.put("note.txt", b"judged");
-    let input = json!({ "path": "note.txt", "content": "new" });
-    let approval = desk.approval("write", input);
-    desk.put("other.txt", b"another file");
-    let project = desk.0.project();
-    fs::rename(project.join("other.txt"), project.join("note.txt")).unwrap();
-    let why = of(&approval).unwrap_err().to_string();
-    assert!(why.contains("changed while Rook looked"), "{why}");
+    let note = desk.0.project().join("note.txt");
+    let other = desk.0.project().join("other.txt");
+    // Another file takes the judged one's place, or a link does.
+    let another = || fs::rename(&other, &note).unwrap();
+    let a_link = || {
+        fs::remove_file(&note).unwrap();
+        symlink(&other, &note).unwrap();
+    };
+    let cases: [(&dyn Fn(), &str, &str); 2] = [
+        (
+            &another,
+            "changed while Rook looked at it.",
+            " Ask for it again",
+        ),
+        // What the kernel says of a link it was told not to follow.
+        (&a_link, "(os error 40).", ""),
+    ];
+    for (swap, said, advice) in cases {
+        // Where each read asks, this too waits for the owner: a card without
+        // lines, which says what is so and not what a model should do.
+        for mode in Mode::ALL {
+            let _ = fs::remove_file(&note);
+            desk.put("note.txt", b"judged");
+            desk.put("other.txt", b"another file");
+            let input = json!({ "path": "note.txt", "content": "new" });
+            let approval = desk.approval_in(mode, "write", input);
+            swap();
+            match of(&approval) {
+                Ok(Some(Change::Unshown(card))) if mode == Mode::AskAlways => {
+                    let why = card.why_unshown;
+                    assert!(why.ends_with(said), "{why}");
+                }
+                Err(why) if mode == Mode::ReadInFolder => {
+                    let why = why.to_string();
+                    assert!(why.ends_with(&format!("{said}{advice}")), "{why}");
+                }
+                other => panic!("{mode:?}: {other:?}"),
+            }
+        }
+    }
 }
 
 #[test]
@@ -246,13 +341,13 @@ fn a_file_that_can_start_programs_is_marked() {
     let desk = Desk::new("proposal-starts");
     desk.put("tool", b"plain\n");
     desk.set_mode("tool", 0o755);
-    assert!(desk.write("tool", "changed\n").unwrap().starts_programs);
-    assert!(desk.write("Makefile", "all:\n").unwrap().starts_programs);
-    assert!(desk.write("new", "#!/bin/sh\n").unwrap().starts_programs);
+    assert!(desk.write("tool", "changed\n").starts_programs);
+    assert!(desk.write("Makefile", "all:\n").starts_programs);
+    assert!(desk.write("new", "#!/bin/sh\n").starts_programs);
     // A script now, whatever it would hold afterwards.
     desk.put("old", b"#!/bin/sh\n");
-    assert!(desk.write("old", "plain\n").unwrap().starts_programs);
-    assert!(!desk.write("new.txt", "plain\n").unwrap().starts_programs);
+    assert!(desk.write("old", "plain\n").starts_programs);
+    assert!(!desk.write("new.txt", "plain\n").starts_programs);
 }
 
 #[test]
