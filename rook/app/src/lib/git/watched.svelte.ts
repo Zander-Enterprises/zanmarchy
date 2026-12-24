@@ -1,5 +1,5 @@
-// What the Changes and the History view share: the backend watches their repository
-// while they are open, and they look again when it says that something changed.
+// What the Changes, History and Pull requests views share: the backend watches their
+// repository while they are open, and they look again when it says that something changed.
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { reasonOf } from "../chat/protocol";

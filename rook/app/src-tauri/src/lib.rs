@@ -103,6 +103,11 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::forge::commands::git_pull_open,
             git::forge::commands::git_pull_merge_ask,
             git::forge::commands::git_pull_merge,
+            git::forge::commands::git_pull_sending,
+            git::forge::view::git_pull_list,
+            git::forge::view::git_pull_show,
+            git::forge::view::git_pull_checks,
+            git::forge::browser::git_pull_browse,
             //
         ])
 }
@@ -253,10 +258,17 @@ mod tests {
             "git_pull_open",
             "git_pull_merge_ask",
             "git_pull_merge",
+            "git_pull_list",
+            "git_pull_show",
+            "git_pull_checks",
+            // It takes a `url`, which this leaves out, so no browser starts.
+            "git_pull_browse",
         ] {
             let error = call(&window, command, json!({ "repository": 1 })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");
         }
+        let sending = call(&window, "git_pull_sending", json!({}));
+        assert_eq!(sending, Ok(json!(null)));
         let nothing = call(&window, "git_commit_stop", json!({ "repository": "x" }));
         assert_eq!(nothing, Ok(json!(false)));
         let is_pushing = call(&window, "git_is_pushing", json!({}));

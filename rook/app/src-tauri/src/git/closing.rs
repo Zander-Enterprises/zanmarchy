@@ -1,12 +1,14 @@
-//! Asks the owner before Rook closes during a push, because a push that is
-//! stopped may have arrived or not. Its tests are in `exchange/tests.rs`.
+//! Asks the owner before Rook closes during a push, a merge or the opening of a
+//! pull request: cut off, each may have arrived or not. Its tests are in
+//! `exchange/tests.rs` and `forge/commands/tests.rs`.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Runtime, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, WindowEvent};
 
 use super::exchange::{Exchange, Held};
+use super::forge::commands::Pulls;
 
 /// Tells the page to ask. The window stays open until the owner answers.
 pub const CLOSING_EVENT: &str = "rook://git-closing";
@@ -55,13 +57,22 @@ pub(super) fn ask_first<R: Runtime>(app: &AppHandle<R>, exchange: &Exchange, eve
     let WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
-    // Without a page nobody can ask, so the window closes as if there were no push.
-    if !exchange.is_pushing() || exchange.closing.is_page_dead() {
+    // Without a page nobody can ask, so the window closes as if nothing ran.
+    if !is_sending(app, exchange) || exchange.closing.is_page_dead() {
         return;
     }
     if app.emit(CLOSING_EVENT, ()).is_ok() {
         api.prevent_close();
     }
+}
+
+/// Whether something is on its way to a host.
+fn is_sending<R: Runtime>(app: &AppHandle<R>, exchange: &Exchange) -> bool {
+    let is_writing_pulls = || {
+        app.try_state::<Arc<Pulls>>()
+            .is_some_and(|pulls| pulls.sending().is_some())
+    };
+    exchange.is_pushing() || is_writing_pulls()
 }
 
 /// Whether a push still runs, for a question that is open. The page calls it on

@@ -1390,8 +1390,8 @@ stored, whatever `refs/replace` says. More than one means a merge, which #111 re
 
 The frame is the page behind "Git" in the sidebar: a host switcher, a repository
 switcher, what the chosen repository may do on the chosen host, and places for the
-changes (G13, below), the history (G15, below) and the pull requests (#113). The last
-one says that it is not built yet. The page is in `rook/app/src/lib/git/frame/`, its
+changes (G13, below), the history (G15, below) and the pull requests (G11, below). The
+page is in `rook/app/src/lib/git/frame/`, its
 commands in `src-tauri/src/git/screen.rs`. It has no design of its own; #117 applies
 that.
 
@@ -1458,12 +1458,12 @@ itself, but for drafts, which may live outside if they are kept by repository ID
 
 - A view goes into its line in `places.ts` and gets `frame`, `id`, `name` and `host`.
 - `GitHubOnlyQuestion.svelte` is the question before the first push or pull request
-  of a GitHub-only repository. The sync control (G14, below) opens it, and #113 will,
-  when a side's access is `asks_first`; the frame doesn't.
+  of a GitHub-only repository. The sync control (G14, below) and the pull requests (G11)
+  open it, when the backend answers `confirm_github_only`; the frame doesn't.
 - `HostProblem.svelte` has the words for a host whose program is not installed, that is
   not set up, not signed in, not reached, that gave an answer Rook can't use, or whose
-  first question the owner stopped. The frame uses it for Forgejo. Nothing contacts GitHub yet, so its
-  texts for GitHub show once #113 uses them.
+  first question the owner stopped. The frame uses it for Forgejo, and the pull requests
+  (G11) for both hosts.
 
 **Not tested:** the page in a real window or with a screen reader; a real Forgejo;
 whether a Rook started from the desktop finds `forgejo-api`; a very long list of
@@ -1596,7 +1596,8 @@ an address, a path or the name of a remote.
 | `git_is_pushing`, `git_close_rook` | whether a push runs in any repository; closes the window without asking (`closing.rs`) | nothing |
 
 The event `rook://git-sync` tells of progress, and has `doing: null` at the end.
-`rook://git-closing` tells the page to ask before Rook closes.
+`rook://git-closing` tells the page to ask before Rook closes, during a push or while the
+pull requests (G11) send something.
 
 **A pull and a push are for what the button showed.** The look gives the branch and its
 newest commit, and the page sends both back, also after a question. The backend compares
@@ -1691,21 +1692,24 @@ was done, press the button again. Closing Rook loses all of this.
 ### Closing during a push
 
 The owner decided that this always asks, every time. A push that is stopped may have
-arrived or not, and only a later fetch shows which.
+arrived or not, and only a later fetch shows which. The same question comes while a pull
+request is being merged or opened (G11), where closing loses the host's answer.
 
 - `closing::ask_first` holds back the window's own close request while a push runs in any
-  repository, and `ClosingQuestion.svelte` asks. It starts on "Keep Rook open". A yes
-  closes the window, and `Exchange::shut` then stops the push as always.
-- If the push ends while the question is open, the question says so and stays. Rook never
-  closes by itself.
+  repository, or a merge or an opening is being sent, and `ClosingQuestion.svelte` asks.
+  It starts on "Keep Rook open". A yes closes the window, and `Exchange::shut` then stops
+  the push as always. A merge or an opening is not called back: the host may still do it.
+- If what it asked about ends while the question is open, the question says so and stays.
+  Rook never closes by itself.
 - A signal still ends Rook at once, with no question. A logout that first asks windows to
   close gets the question on the screen instead of a closed window, and then goes on when
   its own wait is over. Rook adds nothing to that wait.
 - A page that has crashed can't ask, and must not keep the window open until the push ends.
-  The page calls `git_is_pushing` on every closing event, which shows that it works. If it
-  has not done so, a close request that comes at least 2 seconds after the first unanswered
-  one closes the window, and the push is stopped as always. So with a dead page the owner
-  presses the close button a second time. A page that works still asks every time.
+  The page calls `git_is_pushing` and `git_pull_sending` on every closing event; the first
+  shows that it works. If it has not done so, a close request that comes at least 2 seconds
+  after the first unanswered one closes the window, and a push is stopped as always. So
+  with a dead page the owner presses the close button a second time. A page that works
+  still asks every time.
 
 ### Other decisions of the owner
 
@@ -1723,8 +1727,8 @@ arrived or not, and only a later fetch shows which.
 ### For the next issues
 
 - **#112** adds putting changes aside to `SwitchRefused.svelte`, for a switch and a pull.
-- **#113** can use `git/Question.svelte`, the dialog of every question here; make a new one
-  for each question.
+- The pull requests (G11) use `git/Question.svelte`, the dialog of every question here, too;
+  make a new one for each question.
 - `git/focus.ts` has what the views share for buttons that change when pressed.
 
 **Not tested:** a real server; the page in a real window or with a screen reader; copying
@@ -1748,7 +1752,7 @@ cancel:
 | `repositories` | every repository the host lists for this account, with its clone addresses |
 | `pulls` | the open pull requests, or the newest closed ones |
 | `pull` | one pull request; only here does GitHub say whether it can be merged |
-| `commits` | its commits, the newest first; nothing uses it yet, it is here for the page of a pull request (#113) |
+| `commits` | its commits, the newest first; the page of a pull request (G11) shows them |
 | `checks` | the checks of exactly one commit, and all of them in one word |
 | `merging` | which merge methods the repository allows, and its default branch |
 
@@ -1815,14 +1819,13 @@ escapes. So a branch in a `Text` is for showing. It must not become an argument.
 - **Cloning (G7, below):** `Repository::ssh` and `https` are only there if they lead to that
   very repository on that side of the switcher. For Forgejo, "that side" only means "not
   GitHub". `RepoName::name` is the name without the owner.
-- **#113 (the page):** give the first fetch address of the side's remote to `RepoName::of`.
-  `Rule::remote_of` (`rule.rs`) finds that remote. The checks of each pull
-  request are a call of their own, and on GitHub that is two to four runs of `gh`; load
-  them after the list. `Pull::page` is safe to open in the browser. `Failure::why` already
-  says what to do next, and `HostProblem.svelte` adds advice of its own: show one of them.
+- **The pull request page (G11):** `git/forge/view.rs` gives the first fetch address of
+  the side's remote to `RepoName::of`. The checks of each pull request are a call of their
+  own, and on GitHub that is two to four runs of `gh`; the page loads them after the list.
   "The pull request changed meanwhile" and "does not hold the newest one yet", from
   `commits`, mean "load the pull request again". They are no problem of the host, although
-  their kind is `BadAnswer`, so don't show them in `HostProblem.svelte`.
+  their kind is `BadAnswer`, so the page shows them in words and not in
+  `HostProblem.svelte`.
 
 **Not tested:** the real `gh` against the real GitHub. `gh`'s options and exit codes are
 from its own help. In review, the forms of the answers were compared with public answers
@@ -2078,7 +2081,8 @@ the dialog in a real window, in WebKitGTK, in a narrow one or with a screen read
 
 A merge changes the target branch for everyone, and on a default branch it may start a
 deployment. So Rook merges only what the owner was just shown, and never tries a change
-on a host twice. `git/forge/commands.rs` decides, `git/forge/write.rs` sends.
+on a host twice. `git/forge/commands.rs` decides, `git/forge/write.rs` sends. What the
+page only reads is in `git/forge/view.rs`, and `git/forge/browser.rs` opens a link.
 
 ### Commands
 
@@ -2099,17 +2103,79 @@ the repository allows are offered. Without one, the question takes the only allo
 or squash on Forgejo. Otherwise `method` and `token` come back null: let the owner choose
 and ask again.
 
-For the page (#113):
+These only read a host, or nothing at all:
 
-- Only the newest merge question of a repository counts. A new one, for any pull request
-  or method, ends the one before it.
+| Command | Takes | Gives |
+|---|---|---|
+| `git_pull_list` | `repository`, `host` | `{open, closed}`, two lists of pull requests; the closed and merged ones are the newest only |
+| `git_pull_show` | `repository`, `host`, `number` | `{pull, hurdle, commits, commits_problem, checks, checks_problem}`; `hurdle` is why Rook would not merge it as it is |
+| `git_pull_checks` | `repository`, `host`, `commit` | the checks of that commit |
+| `git_pull_browse` | `url` | nothing; starts `omarchy-launch-browser` with the address |
+| `git_pull_sending` | nothing | `"merge"`, `"opening"` or null: what closing Rook would cut off |
+
+The first three give `{problem: {kind, why}}` when the host gives no answer, with the kinds
+of G10. The event `rook://git-pulls` tells that an opening or a merge has ended.
+`git_pull_browse` takes only `http` and `https` addresses in printable ASCII, with no user
+name before the host and no backslash, since a link in a description is anyone's text. So
+an international domain name is refused too; the page then says why and shows the address
+to copy. Every `$` goes out as `%24`: the launcher may pass the address through
+`systemd-run`, which would fill in `${NAME}` from the service manager's variables.
+
+The browser is never a program of Rook's. `omarchy-launch-browser` hands the address to the
+running browser, or starts one in a systemd unit of its own. Rook never signals the launcher,
+so closing Rook leaves the browser as it is.
+
+About the question:
+
+- Only the newest merge question of a repository counts. Asking a new one, for any pull
+  request or method, ends the one before it at once, also when the new one gets no token:
+  the host could not be read, or no method is chosen yet.
+- A token lasts five minutes. A yes that fails because the host can't be read does not use
+  it up, but the page drops it after any error. It asks a new question by itself only after
+  `ask_again`; after any other error the owner presses “Merge…” again.
 - `description` is the question in lines, to show as it is; the title is the last one.
-- An `existing` pull request may go into another branch than the one chosen: show
-  `pull.target`.
-- `pull.mergeable` alone doesn't mean GitHub allows the merge. Only a question with a
-  `token` does.
-- The commands that list pull requests and read their checks are not there yet; add them
-  to this plugin, over `Forge` (G10).
+- Branch and check names are other people's text. The question quotes each, turns a run of
+  space, also of characters that only look like space, into one, and cuts it after 100
+  characters, so that a name can't read as Rook's own words.
+- It names the first 10 checks of one kind and counts the rest ("and 20 more"). The dialog
+  opens showing its top, with the focus on "Cancel".
+
+### The page (`rook/app/src/lib/git/pulls/`)
+
+- A host is asked when the view opens, on "Refresh", for the pull request the owner
+  chooses, and after the owner's own opening or merge. Nothing is polled. After the list,
+  the checks of the first 20 open ones are read, one after the other and never two at
+  once; another one's are read when it is chosen. Leaving the view or choosing another host
+  ends the round after the call under way; after Refresh it ends once the new list has
+  arrived.
+- The branch and whether it can have a pull request come from `git_sync_look` and
+  `git_branches`, which read only this PC. The page watches the repository as Changes and
+  History do (`git_changes_open`), so a switch made in the branch control is noticed. A
+  branch that is not pushed leads to the branch control (G14); the backend asks the server
+  again at the opening.
+- There is one draft, and it belongs to the branch its form was started on: it is not shown
+  on another branch, and starting a form there discards the earlier text. "Cancel" clears
+  it, and so does leaving the view.
+- A description is shown as text: no HTML, no Markdown rendering, no image. A web address
+  in it is a button that shows it whole.
+- What came of an opening or a merge, and what is still on its way, is in a line that stays
+  at the bottom of the window.
+- After `ask_again` the page asks a new question, and never sends the old yes again. If
+  that question can't be shown, because the owner has chosen another pull request or left
+  the view, the reason why nothing was merged is shown instead. A refusal told after the
+  owner has moved on names its pull request. After `unknown` the page offers only
+  "Refresh", also after the owner has left and come back.
+- While a merge question is being read, no opening is sent. While an opening or a merge is
+  on its way, no other one is sent and no question is asked. The page says so where a press
+  did nothing.
+- A view that is opened while an earlier one's opening or merge is still on its way
+  (`git_pull_sending`) offers no "Merge…" and no form until `rook://git-pulls` says that it
+  has ended. Then it reads the host again. If `git_pull_sending` fails, the page says that
+  it can't tell.
+- An `existing` pull request may go into another branch than the one chosen: the page
+  names `pull.target`.
+- `pull.mergeable` is worded as what the host reports, never as permission: only a
+  question with a `token` leads to a merge.
 
 ### What a write needs
 
@@ -2161,8 +2227,11 @@ with the host's reason, cut to 300 characters and with sign-ins taken out.
   administrator only when "Do not allow bypassing the above settings" is on.
 - A GitHub account without push access is shown no merge methods, so it is told that
   merging needs that access.
+- Closing Rook during an opening or a merge asks first (G14), but a yes does not call the
+  request back: the program that sends it runs on by itself.
 
-**Not tested:** the real `forgejo-api` and `gh` against a real Forgejo and GitHub; the
+**Not tested:** the page in a real window or with a screen reader; the real browser
+command; the real `forgejo-api` and `gh` against a real Forgejo and GitHub; the
 tests use stand-ins. Forgejo's field names for merge methods match a real answer.
 GitHub's, and how both hosts answer a refused or repeated request, have not been compared
 with one. That GitHub says `blocked` also to an administrator who could override has not

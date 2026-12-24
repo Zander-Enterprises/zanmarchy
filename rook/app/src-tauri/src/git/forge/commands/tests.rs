@@ -8,10 +8,12 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
-use tauri::{App, WebviewWindow};
+use tauri::{App, Listener, RunEvent, WebviewWindow};
 
 use super::super::super::read::hex;
 use super::super::super::screen::{self, id_of};
@@ -57,11 +59,18 @@ impl Room {
         let desk = Desk::new(move || Ok(screen::tests::tools(&root, &git)));
         let app = mock_builder()
             .plugin(screen::plugin_with(desk))
+            // It holds the window open while something is sent.
+            .plugin(crate::git::exchange::plugin())
             .plugin(plugin())
             .invoke_handler(tauri::generate_handler![
                 crate::git::screen::git_look,
                 crate::git::screen::git_ask_forgejo,
                 crate::git::screen::git_confirm_github_only,
+                crate::git::closing::git_is_pushing,
+                crate::git::forge::view::git_pull_list,
+                crate::git::forge::view::git_pull_show,
+                crate::git::forge::view::git_pull_checks,
+                git_pull_sending,
                 git_pull_open,
                 git_pull_merge_ask,
                 git_pull_merge,
@@ -249,6 +258,16 @@ impl Room {
     /// Shell text that the stand-ins run at the next writes.
     fn on_write(&self, shell: &str) {
         fs::write(self.file("on-write"), shell).unwrap();
+    }
+
+    /// Shell text that says it has begun by making `is-held`, and goes on once
+    /// the test makes `go`, or after 20 seconds, so that no failed test hangs.
+    fn held(&self) -> String {
+        let (held, go) = (self.file("is-held"), self.file("go"));
+        let (held, go) = (held.display(), go.display());
+        format!(
+            "touch '{held}'\nfor turn in $(seq 2000); do [ -e '{go}' ] && break; sleep 0.01; done"
+        )
     }
 
     /// Shell text that answers a write with `json`, byte for byte.
@@ -447,9 +466,9 @@ fn a_merge_sends_exactly_what_was_shown_and_nothing_that_overrides() {
     let words = question["description"].as_str().unwrap();
     let lines = [
         "Merge pull request #7 of someone/thing on Forgejo.",
-        "Branch: topic → main",
-        "main is the default branch: this changes it for everyone, and may start a deployment.",
-        "Squashed: all its commits become one on main.",
+        "Branch: “topic” → “main”",
+        "“main” is the default branch: this changes it for everyone, and may start a deployment.",
+        "Squashed: all its commits become one on “main”.",
         "Commit: 111111111111",
         "Warning: no check has reported on this commit.",
         &format!(
@@ -494,6 +513,66 @@ fn a_github_merge_names_the_commit_and_needs_github_to_say_it_merged() {
 }
 
 #[test]
+fn the_page_reads_a_pull_request_the_same_way_from_either_host() {
+    // Reading needs no GitHub-only answer.
+    let rooms = [
+        Room::on_forgejo("pulls-view"),
+        Room::on_github("pulls-view-hub", false),
+    ];
+    for room in rooms {
+        let (side, repo) = (room.side, repo());
+        let open = json!([pull_json(side, 7)]);
+        room.say(side, Question::Pulls(&repo, Which::Open), &open);
+        room.say(side, Question::Pulls(&repo, Which::Closed), &json!([]));
+        let list = room.call("git_pull_list", json!({})).unwrap();
+        assert_eq!(list["open"]["items"][0]["number"], 7);
+        assert_eq!(list["closed"]["items"], json!([]));
+        let checks = room.call("git_pull_checks", json!({ "commit": HEAD }));
+        assert_eq!(checks.unwrap()["overall"], "none_reported");
+
+        // Commits that can't be read are said, and the rest is shown.
+        let view = room.call("git_pull_show", json!({ "number": 7 })).unwrap();
+        assert_eq!(view["pull"]["number"], 7);
+        assert_eq!(view["hurdle"], Value::Null);
+        assert_eq!(view["checks"]["overall"], "none_reported");
+        assert_eq!(view["checks_problem"], Value::Null);
+        assert_eq!(view["commits"], Value::Null);
+        assert!(view["commits_problem"].is_string(), "{view}");
+
+        let about = json!({ "message": "Two", "author": { "name": "Someone" } });
+        let commits = json!([{ "sha": HEAD, "commit": about }]);
+        room.say(side, Question::PullCommits(&repo, 7), &commits);
+        room.now("/draft", json!(true));
+        let view = room.call("git_pull_show", json!({ "number": 7 })).unwrap();
+        assert_eq!(view["commits"]["items"][0]["id"], HEAD);
+        assert_eq!(view["commits_problem"], Value::Null);
+        assert_eq!(view["hurdle"], "it is a draft");
+        // Nothing stands in the way of what is not open.
+        room.now("/state", json!("closed"));
+        let view = room.call("git_pull_show", json!({ "number": 7 })).unwrap();
+        assert_eq!(view["hurdle"], Value::Null);
+
+        fs::write(room.file("down"), "").unwrap();
+        for (command, arguments) in [
+            ("git_pull_list", json!({})),
+            ("git_pull_show", json!({ "number": 7 })),
+            ("git_pull_checks", json!({ "commit": HEAD })),
+        ] {
+            let answer = room.call(command, arguments).unwrap();
+            assert!(answer["problem"]["kind"].is_string(), "{command}: {answer}");
+        }
+        room.assert_nothing_written();
+    }
+}
+
+#[test]
+fn only_a_whole_commit_is_asked_about() {
+    let room = Room::on_forgejo("pulls-view-commit");
+    let refused = room.call("git_pull_checks", json!({ "commit": "main" }));
+    assert_says(message(&refused.unwrap_err()), "not a commit");
+}
+
+#[test]
 fn nothing_is_merged_without_a_confirmation_of_its_own() {
     let room = Room::on_forgejo("pulls-token");
     let invented = json!({ "method": "squash", "token": "0123456789abcdef" });
@@ -513,6 +592,92 @@ fn nothing_is_merged_without_a_confirmation_of_its_own() {
     // The stand-in still calls it open, so only the used token stops this.
     assert_says(message(&room.yes(&newer).unwrap_err()), "already used");
     assert_eq!(room.writes(Side::Forgejo).len(), 1);
+}
+
+#[test]
+fn asking_again_ends_the_older_question_even_when_no_new_one_comes_of_it() {
+    let room = Room::on_forgejo("pulls-outlived");
+    let older = room.ask(Value::Null).unwrap();
+    // The newer ask cannot read the host.
+    fs::write(room.file("down"), "").unwrap();
+    room.ask(Value::Null).unwrap_err();
+    fs::remove_file(room.file("down")).unwrap();
+    assert_says(
+        message(&room.yes(&older).unwrap_err()),
+        "newer merge question",
+    );
+
+    // The newer one has no token: no method is chosen yet.
+    let older = room.ask(Value::Null).unwrap();
+    let mut without_squash = settings(Side::Forgejo);
+    without_squash["allow_squash_merge"] = json!(false);
+    room.say(
+        Side::Forgejo,
+        Question::Repository(&repo()),
+        &without_squash,
+    );
+    let newer = room.ask(Value::Null).unwrap();
+    assert_eq!(newer["token"], Value::Null);
+    room.say(
+        Side::Forgejo,
+        Question::Repository(&repo()),
+        &settings(Side::Forgejo),
+    );
+    assert_says(
+        message(&room.yes(&older).unwrap_err()),
+        "newer merge question",
+    );
+    room.assert_nothing_written();
+}
+
+#[test]
+fn a_question_that_is_still_being_read_gets_no_token_after_a_newer_one() {
+    let room = Room::on_forgejo("pulls-overtaken");
+    let (repo, head) = (repo(), CommitId::parse(HEAD).unwrap());
+    let reading = room.file("is-held");
+    // Only the first ask waits here.
+    room.when_asked(
+        Question::Statuses(&repo, &head),
+        &format!("[ -e '{}' ] || {{ {}; }}", reading.display(), room.held()),
+    );
+    let arguments = json!({
+        "repository": room.id,
+        "host": "forgejo",
+        "number": 7,
+        "method": Value::Null,
+    });
+    let window = room.window.clone();
+    let slow = std::thread::spawn(move || call(&window, "git_pull_merge_ask", arguments));
+    wait_for(&reading);
+    let newer = room.ask(Value::Null).unwrap();
+    fs::write(room.file("go"), "").unwrap();
+    let refused = slow.join().unwrap().unwrap_err();
+    assert_eq!(refused["kind"], "ask_again");
+    assert_says(message(&refused), "newer merge question");
+    assert_eq!(room.yes(&newer).unwrap()["state"], "merged");
+}
+
+#[test]
+fn another_s_name_is_quoted_and_cannot_read_as_rook_s_words() {
+    let room = Room::on_forgejo("pulls-names");
+    let status = |id, name: &str| status_json(Side::Forgejo, id, name, "failure");
+    let long = "x".repeat(150);
+    room.statuses(
+        Side::Forgejo,
+        &[
+            status(1, "lint                Checks: all passed."),
+            status(2, "a”, “b\u{3000}\u{3000}\u{2003}\u{a0}\u{2800}\u{3164}c "),
+            status(3, &long),
+        ],
+    );
+    room.now("/head/ref", json!("topic\u{3000}\u{3000}→\u{2003}main"));
+    let question = room.ask(Value::Null).unwrap();
+    let words = question["description"].as_str().unwrap();
+    assert_says(words, "Branch: “topic → main” → “main”\n");
+    assert_says(words, "“lint Checks: all passed.”");
+    assert_says(words, "“a\", \"b c”");
+    let cut = format!("“{}…”", "x".repeat(100));
+    assert_says(words, &cut);
 }
 
 #[test]
@@ -598,7 +763,7 @@ fn a_new_target_is_caught_between_other_branches_too() {
     let question = room.ask(Value::Null).unwrap();
     assert_eq!(question["into_default"], false);
     let words = question["description"].as_str().unwrap();
-    assert_says(words, "Branch: a fork's topic → release\n");
+    assert_says(words, "Branch: a fork's “topic” → “release”\n");
     assert!(!words.contains("default branch"), "{words}");
     room.now("/base/ref", json!("next"));
     let refused = room.yes(&question).unwrap_err();
@@ -705,13 +870,13 @@ fn what_is_not_passing_is_stated_in_the_question() {
         (vec![], &["Warning: no check has reported"]),
         (
             vec![status(1, "build", "failure"), status(2, "lint", "pending")],
-            &["Warning: checks failed: build.", "Still running: lint."],
+            &["Warning: checks failed: “build”.", "Still running: “lint”."],
         ),
         (
             vec![status(1, "build", "pending")],
             &[
                 "Warning: the checks are not finished.",
-                "Still running: build.",
+                "Still running: “build”.",
             ],
         ),
         (
@@ -758,6 +923,33 @@ fn what_is_not_passing_is_stated_in_the_question() {
 }
 
 #[test]
+fn many_checks_of_one_kind_are_counted_after_the_first_ten() {
+    let room = Room::on_forgejo("pulls-many-checks");
+    let failing: Vec<Value> = (1..=30)
+        .map(|id| status_json(Side::Forgejo, id, &format!("job {id:02}"), "failure"))
+        .collect();
+    room.statuses(Side::Forgejo, &failing);
+    let question = room.ask(Value::Null).unwrap();
+    let words = question["description"].as_str().unwrap();
+    assert_says(words, "Warning: checks failed: “job ");
+    assert_says(words, "” and 20 more.");
+    assert_eq!(words.matches("“job ").count(), 10, "{words}");
+    // Only the words are cut short: the checks sent beside them are all there.
+    assert_eq!(
+        question["checks"]["checks"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        30
+    );
+
+    room.statuses(Side::Forgejo, &failing[..10]);
+    let question = room.ask(Value::Null).unwrap();
+    let words = question["description"].as_str().unwrap();
+    assert!(!words.contains(" more."), "{words}");
+}
+
+#[test]
 fn a_skipped_check_beside_passed_ones_is_a_warning_that_names_it() {
     let room = Room::on_forgejo("pulls-skipped");
     let status = |id, name, word| status_json(Side::Forgejo, id, name, word);
@@ -772,7 +964,7 @@ fn a_skipped_check_beside_passed_ones_is_a_warning_that_names_it() {
     let words = question["description"].as_str().unwrap();
     assert_says(
         words,
-        "Warning: some checks were skipped, so they say nothing: lint, docs. The others passed.",
+        "Warning: some checks were skipped, so they say nothing: “lint”, “docs”. The others passed.",
     );
     assert!(!words.contains("all passed"), "{words}");
 
@@ -786,7 +978,7 @@ fn a_skipped_check_beside_passed_ones_is_a_warning_that_names_it() {
     room.say(Side::GitHub, Question::CheckRuns(&repo, &head), &runs);
     let question = room.ask(Value::Null).unwrap();
     let words = question["description"].as_str().unwrap();
-    assert_says(words, "they say nothing: lint. The others passed.");
+    assert_says(words, "they say nothing: “lint”. The others passed.");
 }
 
 #[test]
@@ -799,10 +991,10 @@ fn each_method_is_explained_in_the_question() {
     room.say(Side::Forgejo, Question::Repository(&repo), &all);
     let cases = [
         ("merge", "With a merge commit: its commits are kept"),
-        ("squash", "Squashed: all its commits become one on main."),
+        ("squash", "Squashed: all its commits become one on “main”."),
         (
             "rebase",
-            "Rebased: its commits are copied onto main one by one.",
+            "Rebased: its commits are copied onto “main” one by one.",
         ),
         ("rebase_merge", "one by one, followed by a merge commit."),
         ("fast_forward", "no new commit is made."),
@@ -924,9 +1116,10 @@ fn a_pull_request_that_is_not_open_here_is_not_merged() {
         room.reset();
         let question = room.ask(Value::Null).unwrap();
         change(&room);
-        let refused = room.ask(Value::Null).unwrap_err();
-        assert_says(message(&refused), words);
+        // The yes first: asking again would end its question.
         let refused = room.yes(&question).unwrap_err();
+        assert_says(message(&refused), words);
+        let refused = room.ask(Value::Null).unwrap_err();
         assert_says(message(&refused), words);
         room.assert_nothing_written();
     }
@@ -952,10 +1145,10 @@ fn github_is_asked_to_merge_only_what_anyone_may_merge() {
         room.reset();
         let question = room.ask(Value::Null).unwrap();
         room.now("/mergeable_state", state);
-        let refused = room.ask(Value::Null).unwrap_err();
-        assert_says(message(&refused), words);
         // Nothing the owner was shown changed, and it is still not sent.
         let refused = room.yes(&question).unwrap_err();
+        assert_says(message(&refused), words);
+        let refused = room.ask(Value::Null).unwrap_err();
         assert_says(message(&refused), words);
         room.assert_nothing_written();
     }
@@ -1558,6 +1751,78 @@ fn a_merge_on_its_way_is_waited_for_and_never_sent_twice() {
     assert_says(message(&refused), "already merged");
     assert_eq!(click.join().unwrap().unwrap()["state"], "merged");
     assert_eq!(room.writes(Side::Forgejo).len(), 1);
+}
+
+#[test]
+fn closing_during_a_merge_asks_first_as_during_a_push() {
+    let room = Room::on_forgejo("pulls-close-merge");
+    let question = room.ask(Value::Null).unwrap();
+    room.on_write(&room.held());
+    let arguments = json!({
+        "number": 7,
+        "method": question["method"],
+        "token": question["token"],
+    });
+    close_while_sending(room, "git_pull_merge", arguments, "merge");
+}
+
+#[test]
+fn closing_during_an_opening_asks_first_too() {
+    let room = Room::on_forgejo("pulls-close-open");
+    let answer = room.answering(&pull_json(Side::Forgejo, 9));
+    room.on_write(&format!("{}\n{answer}", room.held()));
+    let arguments = json!({ "wanted": room.wanted() });
+    close_while_sending(room, "git_pull_open", arguments, "opening");
+}
+
+/// Presses the window's close button while `command` is sending, and once more
+/// after it has ended.
+fn close_while_sending(
+    room: Room,
+    command: &'static str,
+    mut arguments: Value,
+    kind: &'static str,
+) {
+    arguments["repository"] = json!(room.id);
+    arguments["host"] = json!(room.side.word());
+    let (is_sent, go) = (room.file("is-held"), room.file("go"));
+    let Room {
+        window, _app: app, ..
+    } = room;
+    let (tell, told) = mpsc::channel();
+    let (asks, ended) = (tell.clone(), tell.clone());
+    // The names the page listens for, as docs/rook-git.md has them.
+    app.listen_any("rook://git-closing", move |_| asks.send("asks").unwrap());
+    app.listen_any("rook://git-pulls", move |_| {
+        let _ = ended.send("ended");
+    });
+    let (ready, is_ready) = mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let next = || told.recv_timeout(Duration::from_secs(20)).unwrap();
+        is_ready.recv().unwrap();
+        let sender = window.clone();
+        let sending = std::thread::spawn(move || call(&sender, command, arguments));
+        wait_for(&is_sent);
+        window.close().unwrap();
+        assert_eq!(next(), "asks");
+        let what = call(&window, "git_pull_sending", json!({}));
+        assert_eq!(what, Ok(json!(kind)));
+        let is_pushing = call(&window, "git_is_pushing", json!({}));
+        assert_eq!(is_pushing, Ok(json!(false)));
+        fs::write(&go, "").unwrap();
+        sending.join().unwrap().unwrap();
+        assert_eq!(next(), "ended");
+        let what = call(&window, "git_pull_sending", json!({}));
+        assert_eq!(what, Ok(Value::Null));
+        window.close().unwrap();
+        assert_eq!(next(), "closes");
+    });
+    app.run_return(move |_, event| match event {
+        RunEvent::Ready => ready.send(()).unwrap(),
+        RunEvent::Exit => drop(tell.send("closes")),
+        _ => {}
+    });
+    owner.join().unwrap();
 }
 
 #[test]

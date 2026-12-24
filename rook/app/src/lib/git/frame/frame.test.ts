@@ -105,7 +105,7 @@ test("Git is a section, with places for changes, history and pull requests", asy
   click("History");
   await vi.waitFor(() => expect($("h1")?.textContent).toBe("History"));
   click("Pull requests");
-  expect($("h1")?.textContent).toBe("Pull requests: not built yet");
+  await vi.waitFor(() => expect($("h1")?.textContent).toBe("Pull requests"));
   expect(button("Pull requests").getAttribute("aria-current")).toBe("page");
 });
 
@@ -331,7 +331,7 @@ test("a look that ends after a choice leaves the choice alone", async () => {
 });
 
 test("a view's late answer is never shown under another repository or host", async () => {
-  const places = [{ id: "changes", label: "Changes", plan: "", view: AskingView }];
+  const places = [{ id: "changes", label: "Changes", view: AskingView }];
   const asked = new Map<string, ReturnType<typeof later<string>>>();
   const backend = new GitBackend(screenOf(ALL, "forgejo", MOONSEED));
   backend.replies.test_data = ({ repository, host }) => {

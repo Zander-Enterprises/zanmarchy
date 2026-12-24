@@ -72,6 +72,7 @@ export class GitBackend {
     // The views and the sync control go on waiting, unless a test is about them.
     this.replies.git_changes_look = () => new Promise(() => {});
     this.replies.git_history_look = () => new Promise(() => {});
+    this.replies.git_pull_list = () => new Promise(() => {});
     this.replies.git_sync_look = () => new Promise(() => {});
     this.replies.git_merge_state = () => new Promise(() => {});
     mockIPC(

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::TauriPlugin;
-use tauri::{Manager, State as Held};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State as Held};
 
 use super::super::confirm::{Action, Confirmations, Dangerous, Refused, State};
 use super::super::exchange::name_of;
@@ -26,14 +26,31 @@ use super::{
 /// How long Rook waits for one step: a push-rule check, a round of reads, the
 /// write with its last look, or a look-up. A command has several, and each gets
 /// its own.
-const LIMIT: Duration = Duration::from_secs(90);
+pub(super) const LIMIT: Duration = Duration::from_secs(90);
 
 /// How many characters both hosts take.
 const TITLE_LIMIT: usize = 255;
 const DESCRIPTION_LIMIT: usize = 65_536;
 
+/// How many characters of another's name a question shows.
+const NAME_SHOWN: usize = 100;
+/// How many checks of one kind it names. The rest are counted.
+const CHECKS_NAMED: usize = 10;
+
 const NOT_OPENED: &str = "Nothing was opened";
 const NOT_MERGED: &str = "Nothing was merged now";
+const OUTDATED: &str = "a newer merge question was asked for this repository, so this one no longer counts. Ask again.";
+
+/// Sent when a write has ended, for the question before closing.
+pub const PULLS_EVENT: &str = "rook://git-pulls";
+
+/// What is being sent to a host, which closing Rook would cut off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sending {
+    Merge,
+    Opening,
+}
 
 /// In Tauri's state.
 #[derive(Default)]
@@ -41,8 +58,30 @@ pub struct Pulls {
     confirmations: Confirmations,
     /// One write at a time, so that two clicks never open or merge twice.
     writing: Mutex<()>,
-    /// The token of each folder's newest merge question. No older one counts.
-    newest: Mutex<HashMap<PathBuf, String>>,
+    /// What the write under way is, from the owner's yes until it has ended.
+    sending: Mutex<Option<Sending>>,
+    /// Each folder's newest merge question. No older one counts.
+    newest: Mutex<HashMap<PathBuf, Newest>>,
+}
+
+#[derive(Default)]
+struct Newest {
+    /// How many questions were asked for.
+    number: u64,
+    /// None when the newest got none: no method is chosen yet, or it failed.
+    token: Option<String>,
+}
+
+/// The turn to write. What it is for is known while it lasts.
+struct Turn<'a> {
+    pulls: &'a Pulls,
+    _writing: MutexGuard<'a, ()>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.pulls.sending_now() = None;
+    }
 }
 
 /// A pull request the owner wants to open.
@@ -146,16 +185,10 @@ impl Facts {
 
     /// Why the host is not to be asked to merge `pull`.
     fn hurdle(&self, pull: &Pull, method: Option<Method>) -> Option<&'static str> {
-        if pull.draft {
-            return Some("it is a draft");
-        }
         if method.is_some_and(|method| !self.merging.methods.contains(&method)) {
             return Some("the repository does not allow that way of merging");
         }
-        match self.side {
-            Side::Forgejo => None,
-            Side::GitHub => github_hurdle(pull.merge_state.as_deref()),
-        }
+        standing_hurdle(self.side, pull)
     }
 
     /// Why the pull request, read once more just before the merge goes out, is
@@ -215,8 +248,8 @@ impl Facts {
     /// The question, in lines. The title is anyone's text, so it comes last,
     /// on its own line, where it can't pass for the rest.
     fn describe(&self, method: Option<Method>) -> String {
-        let source = &self.pull.source.text;
-        let target = &self.pull.target.text;
+        let source = quoted(&self.pull.source.text);
+        let target = &quoted(&self.pull.target.text);
         let fork = if self.pull.from_fork { "a fork's " } else { "" };
         let mut lines = vec![
             format!(
@@ -244,8 +277,22 @@ impl Facts {
 }
 
 impl Pulls {
-    fn turn(&self) -> MutexGuard<'_, ()> {
-        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
+    fn turn(&self, sending: Sending) -> Turn<'_> {
+        let writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.sending_now() = Some(sending);
+        Turn {
+            pulls: self,
+            _writing: writing,
+        }
+    }
+
+    /// What is being sent to a host now.
+    pub(in crate::git) fn sending(&self) -> Option<Sending> {
+        *self.sending_now()
+    }
+
+    fn sending_now(&self) -> MutexGuard<'_, Option<Sending>> {
+        self.sending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Opens a pull request from the current branch, which the server must
@@ -261,7 +308,7 @@ impl Pulls {
         check_texts(title, &wanted.description)?;
         let folder = tools.repository(repository)?;
         // Held from the look for an open one until this one is sent.
-        let _turn = self.turn();
+        let _turn = self.turn(Sending::Opening);
         may_write(tools, &folder, side, NOT_OPENED)?;
 
         let shown = Shown {
@@ -332,6 +379,8 @@ impl Pulls {
         method: Option<Method>,
     ) -> Result<MergeQuestion, Problem> {
         let folder = tools.repository(repository)?;
+        // First, so that no older question outlives this one, whatever comes of it.
+        let asked = self.begin_question(&folder);
         may_write(tools, &folder, side, NOT_MERGED)?;
         let facts = Facts::read(tools, &folder, side, number).map_err(not_merged)?;
         let methods = facts.merging.methods.clone();
@@ -344,16 +393,11 @@ impl Pulls {
             return Err(Problem::other(format!("{NOT_MERGED}: {why}.")));
         }
         let description = facts.describe(method);
-        let ask = |method| {
+        let keep = |method| {
             let state = facts.state(method);
-            let words = description.clone();
-            self.confirmations
-                .ask(&folder, merge_action(), state, words)
+            self.keep_question(&folder, asked, state, description.clone())
         };
-        let question = method.map(ask).transpose().map_err(Problem::other)?;
-        if let Some(question) = &question {
-            self.newest().insert(folder, question.token.clone());
-        }
+        let token = method.map(keep).transpose()?;
         Ok(MergeQuestion {
             into_default: facts.merges_into_default(),
             methods,
@@ -361,9 +405,41 @@ impl Pulls {
             checks: facts.checks.clone().ok(),
             deletes_branch: facts.merging.deletes_branch,
             description,
-            token: question.map(|question| question.token),
+            token,
             pull: facts.pull,
         })
+    }
+
+    /// Ends the folder's merge question, and gives the new one its number.
+    fn begin_question(&self, folder: &Path) -> u64 {
+        let mut all = self.newest();
+        let newest = all.entry(folder.to_path_buf()).or_default();
+        newest.number += 1;
+        newest.token = None;
+        self.confirmations.forget(folder, &merge_action());
+        newest.number
+    }
+
+    /// The token of question `number`, unless a newer one was asked for while
+    /// this one was read.
+    fn keep_question(
+        &self,
+        folder: &Path,
+        number: u64,
+        state: State,
+        description: String,
+    ) -> Result<String, Problem> {
+        let mut all = self.newest();
+        let newest = all.get_mut(folder).filter(|newest| newest.number == number);
+        let newest = newest.ok_or_else(|| {
+            Problem::new(ProblemKind::AskAgain, format!("{NOT_MERGED}: {OUTDATED}"))
+        })?;
+        let question = self
+            .confirmations
+            .ask(folder, merge_action(), state, description);
+        let token = question.map_err(Problem::other)?.token;
+        newest.token = Some(token.clone());
+        Ok(token)
     }
 
     /// Merges what the owner said yes to, if it is all still so.
@@ -377,7 +453,7 @@ impl Pulls {
         token: &str,
     ) -> Result<Merged, Problem> {
         let folder = tools.repository(repository)?;
-        let _turn = self.turn();
+        let _turn = self.turn(Sending::Merge);
         let facts = Facts::read(tools, &folder, side, number).map_err(not_merged)?;
         self.confirmed(&folder, token, &facts.state(method))?;
         if let Some(why) = facts.hurdle(&facts.pull, Some(method)) {
@@ -412,21 +488,21 @@ impl Pulls {
         checked.map_err(|refused| {
             let why = match (refused, &asked) {
                 (Refused::StateChanged, Some(asked)) => changed_since(&asked.changed(now)),
-                (Refused::Unknown, _) if self.is_outdated(folder, token) => "a newer merge question was asked for this repository, so this one no longer counts. Answer that one, or ask again.".into(),
+                (Refused::Unknown, _) if self.is_outdated(folder, token) => OUTDATED.into(),
                 _ => refused.to_string(),
             };
             Problem::new(ProblemKind::AskAgain, format!("{NOT_MERGED}: {why}"))
         })
     }
 
-    fn newest(&self) -> MutexGuard<'_, HashMap<PathBuf, String>> {
+    fn newest(&self) -> MutexGuard<'_, HashMap<PathBuf, Newest>> {
         self.newest.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn is_outdated(&self, folder: &Path, token: &str) -> bool {
         self.newest()
             .get(folder)
-            .is_some_and(|newest| newest != token)
+            .is_some_and(|newest| newest.token.as_deref() != Some(token))
     }
 }
 
@@ -459,6 +535,26 @@ fn pull_parts(pull: &Pull) -> [(&'static str, &str); 4] {
     ]
 }
 
+/// Another's name in quotes, so that it can't pass for Rook's own words: a run
+/// of space, also of one that only looks like it, becomes one, and a long name
+/// is cut.
+fn quoted(name: &str) -> String {
+    // Not space to Unicode, but drawn as it: an empty Braille cell and the fillers.
+    let blank = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\u{2800}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
+            )
+    };
+    let words: Vec<&str> = name.split(blank).filter(|word| !word.is_empty()).collect();
+    let name = words.join(" ").replace(['“', '”'], "\"");
+    let mut letters = name.chars();
+    let kept: String = letters.by_ref().take(NAME_SHOWN).collect();
+    let cut = if letters.next().is_some() { "…" } else { "" };
+    format!("“{kept}{cut}”")
+}
+
 /// The method the question starts with.
 fn preselected(methods: &[Method], side: Side) -> Option<Method> {
     if let &[only] = methods {
@@ -466,6 +562,17 @@ fn preselected(methods: &[Method], side: Side) -> Option<Method> {
     }
     let squashes = side == Side::Forgejo && methods.contains(&Method::Squash);
     squashes.then_some(Method::Squash)
+}
+
+/// Why a host is not to be asked to merge `pull` as it stands.
+pub(super) fn standing_hurdle(side: Side, pull: &Pull) -> Option<&'static str> {
+    if pull.draft {
+        return Some("it is a draft");
+    }
+    match side {
+        Side::Forgejo => None,
+        Side::GitHub => github_hurdle(pull.merge_state.as_deref()),
+    }
 }
 
 /// GitHub lets an administrator's merge go past a branch's protection, so only
@@ -517,8 +624,14 @@ fn checks_in_words(checks: &Result<Checks, String>) -> String {
     let named = |state: CheckState| {
         let of = checks.checks.items.iter();
         let of = of.filter(|check| check.state == state);
-        let names: Vec<&str> = of.map(|check| check.name.text.as_str()).collect();
-        names.join(", ")
+        let mut names: Vec<String> = of.map(|check| quoted(&check.name.text)).collect();
+        let more = names.len().saturating_sub(CHECKS_NAMED);
+        names.truncate(CHECKS_NAMED);
+        let names = names.join(", ");
+        match more {
+            0 => names,
+            _ => format!("{names} and {more} more"),
+        }
     };
     let skipped = named(CheckState::Skipped);
     let mut words: String = match checks.overall {
@@ -564,7 +677,7 @@ fn may_write(tools: &Tools, folder: &Path, side: Side, nothing: &str) -> Result<
     may.map_err(|no| not_done(nothing, NotDone::Rule(no)))
 }
 
-fn repository_on(
+pub(super) fn repository_on(
     tools: &Tools,
     folder: &Path,
     side: Side,
@@ -724,9 +837,16 @@ pub fn plugin<R: tauri::Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// What closing Rook would cut off, for the question before it closes.
+#[tauri::command]
+pub fn git_pull_sending(pulls: Held<'_, Arc<Pulls>>) -> Option<Sending> {
+    pulls.sending()
+}
+
 /// `Pulls::open`.
 #[tauri::command]
-pub async fn git_pull_open(
+pub async fn git_pull_open<R: Runtime>(
+    app: AppHandle<R>,
     desk: Held<'_, Arc<Desk>>,
     pulls: Held<'_, Arc<Pulls>>,
     repository: String,
@@ -734,10 +854,13 @@ pub async fn git_pull_open(
     wanted: Wanted,
 ) -> Result<Opened, Problem> {
     let pulls = Arc::clone(&pulls);
-    off_main(desk, move |tools| {
+    let opened = off_main(desk, move |tools| {
         pulls.open(tools, &repository, host, &wanted)
     })
-    .await
+    .await;
+    // Fails only while the window closes, when nobody looks.
+    let _ = app.emit(PULLS_EVENT, ());
+    opened
 }
 
 /// `Pulls::ask_merge`.
@@ -759,7 +882,9 @@ pub async fn git_pull_merge_ask(
 
 /// `Pulls::merge`.
 #[tauri::command]
-pub async fn git_pull_merge(
+#[allow(clippy::too_many_arguments)]
+pub async fn git_pull_merge<R: Runtime>(
+    app: AppHandle<R>,
     desk: Held<'_, Arc<Desk>>,
     pulls: Held<'_, Arc<Pulls>>,
     repository: String,
@@ -769,10 +894,12 @@ pub async fn git_pull_merge(
     token: String,
 ) -> Result<Merged, Problem> {
     let pulls = Arc::clone(&pulls);
-    off_main(desk, move |tools| {
+    let merged = off_main(desk, move |tools| {
         pulls.merge(tools, &repository, host, number, method, &token)
     })
-    .await
+    .await;
+    let _ = app.emit(PULLS_EVENT, ());
+    merged
 }
 
 #[cfg(test)]

@@ -41,6 +41,7 @@ export class SyncBackend extends GitBackend {
     this.replies.git_sync_stop = () => true;
     this.replies.git_branch_stop = () => true;
     this.replies.git_is_pushing = () => true;
+    this.replies.git_pull_sending = () => null;
     this.replies.git_close_rook = () => null;
   }
 

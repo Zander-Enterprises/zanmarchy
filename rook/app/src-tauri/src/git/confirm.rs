@@ -157,6 +157,14 @@ impl Confirmations {
         Ok(Question { description, token })
     }
 
+    /// Drops the question for this repository and action, so that no yes to it
+    /// counts any more.
+    pub(super) fn forget(&self, repo: &Path, action: &Action) {
+        let repo = key(repo);
+        self.lock()
+            .retain(|_, p| !(p.repo == repo && p.action == *action));
+    }
+
     /// What the question with this token was about, for saying what changed.
     /// `check` still decides.
     pub(super) fn state_of(&self, token: &str) -> Option<State> {

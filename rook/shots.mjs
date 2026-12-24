@@ -479,6 +479,82 @@ syncs["?git-rebase"] = syncLook({ kind: "unfinished", operation: "rebase" });
 syncs["?git-long"] = syncLook(bothSides, { theirs: named(`origin/${longName}`), promote: null });
 const longLook = { ...merges.git_merge_look, into: named(longName), from_shown: `origin/${longName}` };
 const longBranches = { ...branches, branches: [...branches.branches, branch(`origin/${longName}`, { is_remote: true })] };
+// The pull requests (G11): "/?git-pulls" has two open ones and a merged one, and
+// "/?git-pulls-unreached" a host that gives no answer.
+for (const state of ["?git-pulls", "?git-pulls-unreached"]) git[state] = git["?git"];
+const onTidesPushed = { branch: named("tides"), theirs: named("origin/tides"), promote: null };
+syncs["?git-pulls"] = syncLook({ kind: "nothing_to_do" }, onTidesPushed);
+const pullBranches = {
+  branches: [
+    branch("main", { is_default: true }),
+    branch("tides", { is_current: true }),
+    branch("origin/main", { is_remote: true, is_default: true }),
+  ],
+  more: false,
+};
+const textOf = (text) => ({ text, cut: false });
+const headCommit = "c0ffee".padEnd(40, "0");
+const pullRequest = (number, title, more = {}) => ({
+  ...{ number, title: textOf(title), author: textOf("Robin Example"), source: textOf("craters") },
+  ...{ from_fork: false, target: textOf("main"), head: headCommit, state: "open", draft: false, mergeable: true },
+  description: textOf("Names each crater once.\n\nSee https://example.com/craters or https://bücher.example/craters."),
+  page: `https://forge.example.com/o/moonseed/pulls/${number}`,
+  ...more,
+});
+const openPulls = [
+  pullRequest(12, "Counts the tide twice a day", { source: textOf("orbit") }),
+  pullRequest(11, "Names the craters", { draft: true }),
+];
+const pullList = {
+  open: { items: openPulls, whole: true },
+  closed: { items: [pullRequest(9, "Draws the far side", { state: "merged" })], whole: true },
+};
+const pullChecks = {
+  commit: headCommit,
+  overall: "failed",
+  checks: {
+    items: [
+      { name: textOf("build"), state: "passed", word: "success" },
+      { name: textOf("lint"), state: "failed", word: "failure" },
+    ],
+    whole: true,
+  },
+};
+const pullAnswers = {
+  git_pull_list: pullList,
+  git_pull_checks: pullChecks,
+  git_pull_show: {
+    pull: openPulls[0],
+    hurdle: null,
+    commits: {
+      items: [{ id: headCommit, title: textOf("Counts the tide twice a day"), author: textOf("Robin Example") }],
+      whole: true,
+    },
+    commits_problem: null,
+    checks: pullChecks,
+    checks_problem: null,
+  },
+  git_pull_merge_ask: {
+    pull: openPulls[0],
+    into_default: true,
+    methods: ["merge", "squash"],
+    method: "squash",
+    checks: pullChecks,
+    deletes_branch: false,
+    // As `git/forge/commands.rs` words it.
+    description: [
+      "Merge pull request #12 of o/moonseed on Forgejo.",
+      "Branch: “orbit” → “main”",
+      "“main” is the default branch: this changes it for everyone, and may start a deployment.",
+      "Squashed: all its commits become one on “main”.",
+      "Commit: c0ffee000000",
+      "Warning: checks failed: “lint”.",
+      "Its title: Counts the tide twice a day",
+    ].join("\n"),
+    token: "1",
+  },
+  git_pull_merge: { state: "merged", message: "Pull request #12 is merged." },
+};
 const bridge = `const views = ${JSON.stringify(views)};
 const git = ${JSON.stringify(git)};
 const sync = ${JSON.stringify(syncs)}[location.search] ?? ${JSON.stringify(syncs["?git"])};
@@ -490,6 +566,17 @@ const callbacks = [];
 window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(callback) - 1, invoke: async (command, args) => {
   if (command === "plugin:event|listen" && args.event === "rook://git-closing") window.askToClose = callbacks[args.handler];
   if (command === "git_is_pushing") return true;
+  // With "#earlier", a merge from before the page was opened is still on its way.
+  if (command === "git_pull_sending") return location.hash === "#earlier" ? "merge" : null;
+  if (command === "git_pull_browse" && /[^ -~]/.test(args.url)) throw "Rook did not open this address. It opens only http and https addresses written in plain characters, so none with an international domain name, and none with a user name.";
+  if (command === "git_pull_list" && location.search === "?git-pulls-unreached") {
+    return { problem: { kind: "no_answer", why: "Forgejo did not answer: it took too long" } };
+  }
+  // With "#slow", the merge stays on its way.
+  if (command === "git_pull_merge" && location.hash === "#slow") return new Promise(() => {});
+  const pullAnswers = ${JSON.stringify(pullAnswers)};
+  if (location.search.startsWith("?git-pulls") && pullAnswers[command]) return pullAnswers[command];
+  if (location.search === "?git-pulls" && command === "git_branches") return ${JSON.stringify(pullBranches)};
   if (command === "plugin:event|unlisten") return null;
   if (command === "git_changes_open") return 1;
   if (command === "git_changes_look" && looks.length > 0) return looks.length > 1 ? looks.shift() : looks[0];
@@ -805,6 +892,36 @@ try {
   await shot("app-600-git-merge-long-offered", "/?git-long", 600, 900, { click: "Git" });
   await shot("app-600-git-merge-long-dialog", "/?git-long", 600, 900, { click: ["Git", longButton] });
   await shot("app-600-git-merge-long-conflicts", "/?git-long-unfinished", 600, 900, { click: "Git" });
+  // The pull requests: the list, one of them, its merge question, the form, and the other states.
+  const inPulls = { click: ["Git", "Pull requests"] };
+  const onePull = { ...inPulls, press: ["[aria-label^='Pull requests on'] li button"] };
+  const merging = [...onePull.press, "[aria-label='The chosen pull request'] button.primary"];
+  await shot("app-1000-git-pulls", "/?git-pulls", 1000, 900, { ...inPulls, top: 300 });
+  await shot("app-1000-git-pulls-one", "/?git-pulls", 1000, 900, { ...onePull, top: 800 });
+  await shot("app-600-git-pulls-one", "/?git-pulls", 600, 900, { ...onePull, top: 900 });
+  await shot("app-1000-git-pulls-merge", "/?git-pulls", 1000, 900, { ...inPulls, press: merging });
+  await shot("app-600-git-pulls-merge", "/?git-pulls", 600, 900, { ...inPulls, press: merging });
+  // In a low window the question scrolls, and opens at its top.
+  await shot("app-600-git-pulls-merge-low", "/?git-pulls", 600, 380, { ...inPulls, press: merging });
+  // After a yes: what is on its way, and what came of it, stay in view.
+  const agreed = [...merging, "dialog .row > div:last-child button"];
+  await shot("app-600-git-pulls-merging", "/?git-pulls#slow", 600, 900, { ...inPulls, press: agreed, top: 300 });
+  await shot("app-600-git-pulls-merged", "/?git-pulls", 600, 900, { ...inPulls, press: agreed, top: 300 });
+  await shot("app-600-git-pulls-earlier", "/?git-pulls#earlier", 600, 900, { ...inPulls, top: 300 });
+  // The second link of the description has an international domain name, which is not opened.
+  const refusing = [...onePull.press, "[aria-label='The chosen pull request'] p button:last-of-type"];
+  await shot("app-1000-git-pulls-refused-link", "/?git-pulls", 1000, 900, { ...inPulls, press: refusing, top: 900 });
+  await shot("app-600-git-pulls-refused-link", "/?git-pulls", 600, 900, { ...inPulls, press: refusing, top: 1100 });
+  for (const width of [1000, 600]) {
+    await shot(`app-${width}-git-pulls-form`, "/?git-pulls", width, 900, {
+      click: [...inPulls.click, "Open a pull request from “tides”…"],
+      top: 400,
+    });
+    const top = width === 600 ? 420 : 200;
+    await shot(`app-${width}-git-pulls-read-only`, "/?git-pulls", width, 900, { ...inPulls, choose: "github", top });
+    await shot(`app-${width}-git-pulls-unreached`, "/?git-pulls-unreached", width, 900, { ...inPulls, top: 300 });
+  }
+  await shot("app-600-git-pulls", "/?git-pulls", 600, 900, { ...inPulls, top: 300 });
   await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
   // The stand-in knows no chat_send, so this fails.

@@ -7,8 +7,10 @@
 //! never use it in a command or as the name of a host or repository.
 
 mod answer;
+pub mod browser;
 pub mod commands;
 mod question;
+pub mod view;
 mod write;
 
 use std::collections::HashSet;

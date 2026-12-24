@@ -79,6 +79,50 @@ test("a yes closes Rook, and a failure to close is said", async () => {
   expect(backend.count("git_close_rook")).toBe(2);
 });
 
+test.each([
+  ["merge", "Close Rook during a merge?", "to merge a pull request", "The merge has ended. Close Rook?"],
+  [
+    "opening",
+    "Close Rook while a pull request is being opened?",
+    "to open a pull request",
+    "The opening of the pull request has ended. Close Rook?",
+  ],
+])("closing during the %s asks first, and says that closing does not call it back", async (kind, title, what, ended) => {
+  backend.replies.git_is_pushing = () => false;
+  backend.replies.git_pull_sending = () => kind;
+  await closeWindow();
+  expect(document.querySelector("dialog h2")?.textContent).toBe(title);
+  expect(text()).toContain(what);
+  expect(text()).toContain("Closing does not call it back");
+  expect(document.activeElement).toBe(button("Keep Rook open"));
+  expect(backend.count("git_close_rook")).toBe(0);
+
+  backend.replies.git_pull_sending = () => null;
+  await emit("rook://git-pulls");
+  await settle();
+  expect(document.querySelector("dialog h2")?.textContent).toBe(ended);
+  await press("Close Rook");
+  expect(backend.count("git_close_rook")).toBe(1);
+});
+
+test("what ended before the question could ask about it is never called a push", async () => {
+  backend.replies.git_pull_sending = () => null;
+  const closeAfterItEnded = async () => {
+    backend.replies.git_is_pushing = () => false;
+    await closeWindow();
+    expect(document.querySelector("dialog h2")?.textContent).toBe("What Rook was doing has ended. Close Rook?");
+    expect(text()).toContain("What Rook was doing ended while you were asked, so closing stops nothing.");
+    expect(text()).not.toContain("push");
+    await press("Keep Rook open");
+  };
+  await closeAfterItEnded();
+  // Nor after a question about a push, which must not stick.
+  backend.replies.git_is_pushing = () => true;
+  await closeWindow();
+  await press("Keep Rook open");
+  await closeAfterItEnded();
+});
+
 test("when the push ends meanwhile it says so, and doesn't close by itself", async () => {
   await closeWindow();
   const ended = { repository: MOONSEED.id, host: "forgejo", doing: null, can_stop: false, progress: null } as const;

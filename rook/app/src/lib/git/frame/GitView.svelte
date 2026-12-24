@@ -133,8 +133,6 @@
         {#key `${frame.host} ${repository.id}`}
           <PlaceView {View} {frame} id={repository.id} name={repository.name} host={frame.host} />
         {/key}
-      {:else if place}
-        <EmptyState title="{place.label}: not built yet">{place.plan}</EmptyState>
       {/if}
     {:else if frame.view.repositories.length === 0}
       <EmptyState title="No repositories">

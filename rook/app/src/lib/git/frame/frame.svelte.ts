@@ -104,6 +104,16 @@ export class Frame {
   }
 
   /**
+   * The repository as the one-time GitHub-only question is about it, after a
+   * look if this frame does not know it yet. Undefined if nothing is to be asked.
+   */
+  async toConfirm(id: string): Promise<Repository | undefined> {
+    if (!this.find(id)?.to_confirm) await this.look();
+    const repository = this.find(id);
+    return repository?.to_confirm ? repository : undefined;
+  }
+
+  /**
    * The owner's answer to the one-time question: Forgejo has no copy of the
    * repository with the addresses it was `asked` about. The backend asks
    * Forgejo again, and this throws its reason if it refuses.

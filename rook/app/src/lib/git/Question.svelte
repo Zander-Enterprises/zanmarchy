@@ -39,7 +39,9 @@
   onMount(() => {
     dialog.showModal();
     // So Enter on a new question confirms nothing.
-    safePlace.querySelector("button")?.focus();
+    safePlace.querySelector("button")?.focus({ preventScroll: true });
+    // A long question is read from its top, not from the buttons under it.
+    dialog.scrollTop = 0;
   });
 
   /** Closed first, which gives the focus back to what opened it. */
@@ -91,7 +93,7 @@
     <h2 id="{id}-title">{title}</h2>
     <div class="parts" id="{id}-facts">
       {@render children()}
-      {#if !byEnter}<p>Enter does not confirm this: press Space on the button, or click it.</p>{/if}
+      {#if !byEnter && yes}<p>Enter does not confirm this: press Space on the button, or click it.</p>{/if}
     </div>
     {#if isBusy}<Spinner>{waiting}</Spinner>{/if}
     {@render problem?.()}

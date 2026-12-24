@@ -1,8 +1,8 @@
-// The Git page's places for its views, in one list. A later issue fills one by
-// adding `view` to its line.
+// The Git page's views, in one list, which the page's buttons follow.
 import type { Component } from "svelte";
 import ChangesView from "../changes/ChangesView.svelte";
 import HistoryView from "../history/HistoryView.svelte";
+import PullsView from "../pulls/PullsView.svelte";
 import type { Frame } from "./frame.svelte";
 import type { Host } from "./protocol";
 
@@ -23,13 +23,11 @@ export interface PlaceProps {
 export interface Place {
   id: string;
   label: string;
-  /** What it will show, said while it isn't built. */
-  plan: string;
-  view?: Component<PlaceProps>;
+  view: Component<PlaceProps>;
 }
 
 export const places: Place[] = [
-  { id: "changes", label: "Changes", plan: "It shows what changed in the files, and makes commits.", view: ChangesView },
-  { id: "history", label: "History", plan: "It lists the commits of the current branch.", view: HistoryView },
-  { id: "pulls", label: "Pull requests", plan: "It will list the pull requests on the chosen host." }, // #113
+  { id: "changes", label: "Changes", view: ChangesView },
+  { id: "history", label: "History", view: HistoryView },
+  { id: "pulls", label: "Pull requests", view: PullsView },
 ];

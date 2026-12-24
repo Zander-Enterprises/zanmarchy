@@ -58,10 +58,8 @@
   });
 
   async function askGitHubOnly() {
-    // The frame may not know yet what to ask about.
-    if (!frame.find(id)?.to_confirm) await frame.look();
-    const repository = frame.find(id);
-    if (repository?.to_confirm) asked = repository;
+    const repository = await frame.toConfirm(id);
+    if (repository) asked = repository;
     else await sync.noGitHubOnlyQuestion();
   }
 
