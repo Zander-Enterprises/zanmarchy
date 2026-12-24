@@ -22,6 +22,7 @@ whether it is accepted; R5 (#23) applies it to the unstyled shell.
 | `assets/Geist.ttf`, `assets/GeistMono.ttf` | Geist 1.800 and Geist Mono 1.701, under the SIL Open Font License; see `assets/OFL.txt`. |
 
 The Git section has its own handoff decision (G22, #95) and its own files.
+The hub has its own folder, [`hub/`](hub/README.md) (#154).
 
 ## What was left out or changed
 

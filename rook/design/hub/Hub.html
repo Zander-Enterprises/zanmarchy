@@ -1,0 +1,806 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hub · Sample data</title><link rel="stylesheet" href="hub.css"><body class="hub"><svg width="0" height="0" style="position:absolute">
+<symbol id="inotes" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M5 3H19V15L13 21H5Z M13 21V15H19M9 8H15M9 11H13"/></symbol>
+<symbol id="imail" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 5H21V19H3Z M3 6L12 13L21 6"/></symbol>
+<symbol id="igit" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M6 3a2 2 0 1 0 .01 0M6 7V17M6 17a2 2 0 1 0 .01 0M18 5a2 2 0 1 0 .01 0M18 9Q18 16 8 16"/></symbol>
+<symbol id="iphotos" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 3H21V21H3Z M3 18L9 12L13 16L17 11L21 15M9 6a2 2 0 1 0 .01 0"/></symbol>
+<symbol id="ibooks" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 4Q8 3 12 6Q16 3 21 4V20Q16 19 12 21Q8 19 3 20Z M12 6V21"/></symbol>
+<symbol id="ikey" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M11 10a5.5 5.5 0 1 1 3 3L11 16H8V19H5V21H3V18Z M17 7h.01"/></symbol>
+<symbol id="ishelf" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 20H21 M4 16V4H8V16Z M8 16V6H12V16Z M14 5L17.5 4L21 15L17.5 16Z"/></symbol>
+<symbol id="iglobe" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M3 12H21 M12 3C7 7 7 17 12 21C17 17 17 7 12 3Z"/></symbol>
+<symbol id="ilock" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M5 10H19V21H5Z M8 10V7a4 4 0 0 1 8 0V10M12 15V17"/></symbol>
+<symbol id="idrive" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M2 14L6 5H18L22 14V20H2Z M2 14H22M6 17H7M10 17H11"/></symbol>
+<symbol id="iserver" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 3H21V10H3Z M3 14H21V21H3Z M7 6V7M7 17V18"/></symbol>
+<symbol id="iplus" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12 4V20M4 12H20"/></symbol>
+<symbol id="iclose" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M5 5L19 19M5 19L19 5"/></symbol>
+<symbol id="iexternal" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M14 3H21V10M21 3L11 13M10 5H4V20H19V14"/></symbol>
+<symbol id="ireload" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M20 10A8 8 0 1 0 19 17M20 4V10H14"/></symbol>
+<symbol id="iright" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 4H21V20H3Z M12 4V20"/></symbol>
+<symbol id="idown" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 4H21V20H3Z M3 12H21"/></symbol>
+<symbol id="imenu" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 6H21M3 12H21M3 18H21"/></symbol>
+<symbol id="imore" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M5 12h.1M12 12h.1M19 12h.1"/></symbol>
+<symbol id="icheck" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M4 12L10 18L20 6"/></symbol>
+<symbol id="iwarn" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12 3L22 21H2Z M12 10V14M12 17V17.2"/></symbol>
+<symbol id="isearch" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M10 3a7 7 0 1 0 .01 0M16 16L21 21"/></symbol>
+<symbol id="imoon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12 3A9 9 0 1 0 21 14Q10 16 12 3"/></symbol>
+<symbol id="isun" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12 7a5 5 0 1 0 .01 0M12 2V4M12 20V22M2 12H4M20 12H22M5 5L6 6M18 18L19 19M5 19L6 18M18 6L19 5"/></symbol>
+<symbol id="ichevron" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M6 9L12 15L18 9"/></symbol>
+<symbol id="itabs" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M4 8H16V20H4Z M8 4H20V16"/></symbol>
+<symbol id="iclock" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12 2a10 10 0 1 0 .01 0M12 7V12L16 14"/></symbol>
+<symbol id="iarrow" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M4 12H20M14 6L20 12L14 18"/></symbol>
+<symbol id="ipulse" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M3 12H7L10 4L14 20L17 12H21"/></symbol>
+<symbol id="iunknown" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M12 3a9 9 0 1 0 .01 0M12 9Q12 6 15 9Q16 11 12 13M12 16V16.1"/></symbol></svg>
+<main id="screen"></main>
+<dialog aria-label="Workspace controls"></dialog><div id="tip" role="tooltip" hidden></div>
+
+<template id="thindex">
+<div class="page stack"><header class="between"><strong class="brand">Hub</strong>
+<button class="btn " data-a="theme" aria-label="Switch theme" title="Switch theme"><svg class="ic" aria-hidden="true"><use href="#isun"/></svg>Switch theme</button></header><div><h1>Workspace screens</h1><p class="sub">Sample data · Select a frame. Use Ctrl + K for commands or choose Hub to return.</p></div><a class="btn primary" href="#hcomponents">Component gallery <svg class="ic" aria-hidden="true"><use href="#iarrow"/></svg></a><div class="index">
+<a class="nav" href="#h1"><code>01</code>Empty workspace</a>
+<a class="nav" href="#h2"><code>02</code>Notes</a>
+<a class="nav" href="#h3"><code>03</code>Two panes</a>
+<a class="nav" href="#h4"><code>04</code>Three panes</a>
+<a class="nav" href="#h4a"><code>4a</code>Move a tab</a>
+<a class="nav" href="#h5"><code>05</code>Library · New tab</a>
+<a class="nav" href="#h6"><code>06</code>Load failure</a>
+<a class="nav" href="#h7"><code>07</code>Add an app</a>
+<a class="nav" href="#h7a"><code>7a</code>Invalid address</a>
+<a class="nav" href="#h8"><code>08</code>Remove Mail</a>
+<a class="nav" href="#h8a"><code>8a</code>Saved tabs dropped</a>
+<a class="nav" href="#h9"><code>09</code>Commands</a>
+<a class="nav" href="#h9a"><code>9a</code>No results</a>
+<a class="nav" href="#h10"><code>10</code>Spaces</a>
+<a class="nav" href="#h10a"><code>10a</code>Save layout</a>
+<a class="nav" href="#h11"><code>11</code>Web lock</a>
+<a class="nav" href="#h11a"><code>11a</code>Wrong password</a>
+<a class="nav" href="#h11b"><code>11b</code>Wait</a>
+<a class="nav" href="#h11c"><code>11c</code>Inactivity warning</a>
+<a class="nav" href="#h12"><code>12</code>Rook privacy lock</a>
+<a class="nav" href="#h12a"><code>12a</code>Rook workspace</a>
+<a class="nav" href="#h13"><code>13</code>Sidebar</a>
+<a class="nav" href="#h13a"><code>13a</code>Tab switcher</a>
+<a class="nav" href="#h13b"><code>13b</code>Overflow</a>
+<a class="nav" href="#h14"><code>14</code>Drives</a>
+<a class="nav" href="#h15"><code>15</code>Server</a>
+<a class="nav" href="#h16"><code>16</code>Confirm backup</a>
+<a class="nav" href="#h17"><code>17</code>Backup refused</a>
+<a class="nav" href="#h18"><code>18</code>Drives · Server unreachable</a>
+<a class="nav" href="#h19"><code>19</code>Server · Unreachable</a>
+<a class="nav" href="#h20"><code>20</code>Narrow Drives · Many tabs</a>
+<a class="nav" href="#h21"><code>21</code>Copying now</a>
+<a class="nav" href="#h22"><code>22</code>Last copy failed</a>
+<a class="nav" href="#h23"><code>23</code>No copy in 36 h</a>
+<a class="nav" href="#h24"><code>24</code>Not connected</a>
+<a class="nav" href="#h25"><code>25</code>Not set up yet</a>
+<a class="nav" href="#h26"><code>26</code>Failing · Replace soon</a>
+<a class="nav" href="#h27"><code>27</code>Health unknown</a>
+<a class="nav" href="#h28"><code>28</code>Library added · Web rail</a>
+<a class="nav" href="#h29"><code>29</code>Library in a Rook pane</a>
+<a class="nav" href="#h30"><code>30</code>One pane · Dark</a>
+<a class="nav" href="#h31"><code>31</code>One pane · Light</a>
+<a class="nav" href="#h32"><code>32</code>Two panes · Dark</a>
+<a class="nav" href="#h33"><code>33</code>Two panes · Light</a>
+<a class="nav" href="#h34"><code>34</code>Three panes · Dark</a>
+<a class="nav" href="#h35"><code>35</code>Three panes · Light</a>
+<a class="nav" href="#h36"><code>36</code>Locked · Dark</a>
+<a class="nav" href="#h37"><code>37</code>Locked · Light</a>
+<a class="nav" href="#h38"><code>38</code>Wrong password · Dark</a>
+<a class="nav" href="#h39"><code>39</code>Wrong password · Light</a>
+<a class="nav" href="#h40"><code>40</code>Wait · Dark</a>
+<a class="nav" href="#h41"><code>41</code>Wait · Light</a>
+<a class="nav" href="#h42"><code>42</code>Warning · Dark</a>
+<a class="nav" href="#h43"><code>43</code>Warning · Light</a>
+<a class="nav" href="#h44"><code>44</code>Phone · Dark</a>
+<a class="nav" href="#h45"><code>45</code>Phone · Light</a>
+<a class="nav" href="#h46"><code>46</code>Phone sidebar · Dark</a>
+<a class="nav" href="#h47"><code>47</code>Phone sidebar · Light</a>
+<a class="nav" href="#h48"><code>48</code>Phone tabs · Dark</a>
+<a class="nav" href="#h49"><code>49</code>Phone tabs · Light</a>
+<a class="nav" href="#h50"><code>50</code>Phone actions · Dark</a>
+<a class="nav" href="#h51"><code>51</code>Phone actions · Light</a></div></div>
+</template>
+
+<template id="thcomponents">
+<div class="page stack"><a href="#hindex">← All screens</a><div><h1>Component gallery</h1><p class="sub">Sample data · State strips show the shared control treatment. Examples are static. Open a frame to try its controls.</p></div>
+<section class="card stack"><div><h1>Rail item</h1><p class="sub">44 square · button · icon, hint, update dot</p></div><p>Enter opens or focuses. Alt + 1–9 follows rail order.</p><div class="sample stack" inert><div class="flex wrap">
+<button class="btn item " data-a="app-Notes" aria-label="Notes" title="Notes"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg>Notes</button>
+<button class="btn item hover" data-a="app-Notes" aria-label="Notes" title="Notes"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg>Notes</button>
+<button class="btn item focus" data-a="app-Notes" aria-label="Notes" title="Notes"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg>Notes</button>
+<button class="btn item active" data-a="app-Notes" aria-label="Notes" title="Notes"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg>Notes</button>
+<button class="btn item dot" data-a="app-Notes" aria-label="Notes" title="Notes"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg>Notes</button></div></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>App icon</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Show label and key</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline and hint</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Inset selection</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Unavailable app</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Opening app</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Update dot and notice</small></div></div></section>
+<section class="card stack"><div><h1>Pane</h1><p class="sub">Fluid · region · header and body</p></div><p>F6 cycles panes. Alt + Shift + W closes.</p><div class="sample stack" inert data-spec="pane"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Quiet outline</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Reveal edge</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Strong outline</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Selected tab bold</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Inert behind lock</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Loading viewport</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Retry inside pane</small></div></div></section>
+<section class="card stack"><div><h1>Pane header</h1><p class="sub">Single row · tabs, pane tools and workspace actions</p></div><p>Tab reaches tools. Enter invokes.</p><div class="sample stack" inert data-spec="header"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>App and tools</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight tool</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline tool</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Pressed action</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Dim tools</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Reload pending</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Retry available</small></div></div></section>
+<section class="card stack"><div><h1>Tab</h1><p class="sub">34 high · tablist / tab · icon and title</p></div><p>Arrows select. Wheel or swipe to scroll toward a faded edge. Alt + W closes. Commands move tabs.</p><div class="sample stack" inert><div class="strip fade-end" data-spec="tabs" role="tablist"></div><div class="flex wrap" role="tablist">
+<button class="nav " role="tab" aria-selected="false"><svg class="ic" aria-hidden="true"><use href="#igit"/></svg> Git</button>
+<button class="nav active" role="tab" aria-selected="true"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg> Notes</button>
+<button class="nav drag" role="tab" aria-selected="true"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg> Notes</button><div class="target">Drop here</div></div></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>App label</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight tab</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline tab</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Selected surface</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Unavailable tab</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Opening label</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Warning and title</small></div></div></section>
+<section class="card stack"><div><h1>Split gap</h1><p class="sub">10 wide · separator · central grip</p></div><p>Arrow keys adjust. Alt + \ or Alt + - splits.</p><div class="sample stack" inert><div style="height:80px;display:flex"><div class="gap" role="separator" tabindex="0" aria-label="Resize panes"></div></div></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Silver grip</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Bright grip</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline grip</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Resize cursor</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Fixed division</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Keep current ratio</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Restore last ratio</small></div></div></section>
+<section class="card stack"><div><h1>Empty pane</h1><p class="sub">Fluid · region · prompt and launcher</p></div><p>Tab to app, Enter opens.</p><div class="sample stack" inert data-spec="start"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>App list</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight choice</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline choice</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Open app</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Dim choice</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Opening label</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Retry choice</small></div></div></section>
+<section class="card stack"><div><h1>App frame</h1><p class="sub">Fluid · app view placeholder</p></div><p>The host reserves the pane body for the app.</p><div class="sample stack" inert data-spec="app"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>App content</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>App controls</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Frame outline</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Focus pane</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Inert preview</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Loading message</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Timeout and reload</small></div></div></section>
+<section class="card stack"><div><h1>Library on the web</h1><p class="sub">Fluid · region · icon, explanation, button</p></div><p>This site blocks embedding. Enter requests a new tab.</p><div class="sample stack" inert data-spec="external"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Explanation</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight launch</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline launch</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Open separately</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>No address</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Opening tab</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Retry launch</small></div></div></section>
+<section class="card stack"><div><h1>Load failure</h1><p class="sub">Fluid · alert · reason and retry</p></div><p>Enter retries.</p><div class="sample stack" inert data-spec="failure"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Reason and retry</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight retry</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline retry</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Request reload</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Retry unavailable</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Retrying</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Show current reason</small></div></div></section>
+<section class="card stack"><div><h1>Added app</h1><p class="sub">Library uses a shelf. The small arrow marks another site. Passwords uses a key.</p></div><div class="sample stack" inert data-spec="added"></div><a class="btn" href="#h28">Open frame 28</a></section>
+<section class="card stack"><div><h1>Library in Rook</h1><p class="sub">The site label stays beside the tab name, outside the app view.</p></div><div class="sample stack" inert data-spec="library"></div><a class="btn" href="#h29">Open frame 29</a></section>
+<section class="card stack"><div><h1>Sheet</h1><p class="sub">420 wide · dialog · title, fields, action</p></div><p>Tab stays inside. Escape cancels.</p><div class="sample stack" inert data-spec="h7"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Labelled fields</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight action</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>First input</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Submit</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Submit disabled</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Saving</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Inline alert</small></div></div></section>
+<section class="card stack"><div><h1>Command palette</h1><p class="sub">540 wide · dialog · search, results</p></div><p>Ctrl + K opens. Type, arrows, Enter. Escape closes.</p><div class="sample stack" inert><input class="text" type="search" aria-label="Search commands" placeholder="Search apps and actions…"><div class="results stack"></div>
+<button class="btn ghost" data-a="app-Notes" aria-label="Notes" title="Notes"><svg class="ic" aria-hidden="true"><use href="#inotes"/></svg>Notes</button></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>All commands</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight result</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline result</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Run selection</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Unavailable action</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Finding apps</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Try another query</small></div></div></section>
+<section class="card stack"><div><h1>Toast</h1><p class="sub">Content width · status · text and dismiss</p></div><p>Live announcement. Enter dismisses.</p><div class="sample stack" inert data-spec="toast"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Announcement</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight close</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline close</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Dismiss</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>No action</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Pending notice</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Reason and retry</small></div></div></section>
+<section class="card stack"><div><h1>Lock screen</h1><p class="sub">340 form · password and submit</p></div><p>Tab to Unlock. Enter submits.</p><div class="sample stack" inert data-spec="lock0"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Password</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight unlock</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline input</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Submit</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Wait state</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Checking</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Wrong password</small></div></div></section>
+<section class="card stack"><div><h1>Drive card</h1><p class="sub">Fluid · section · health, history, actions</p></div><p>Back up now opens a confirmation.</p><div class="sample stack" inert data-spec="drives"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Health and copies</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight action</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline action</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Confirm copy</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Unavailable drive</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Copy progress</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Reason and next step</small></div></div></section>
+<section class="card stack"><div><h1>Status pill</h1><p class="sub">24 high · text with decorative icon</p></div><p>Read in context. No focus stop.</p><div class="sample stack" inert><span class="tag flex"><svg class="ic" aria-hidden="true"><use href="#icheck"/></svg>Passed</span><span class="tag flex"><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Failing</span><span class="tag flex"><svg class="ic" aria-hidden="true"><use href="#iunknown"/></svg>Unknown</span></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Text and icon</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>No change</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Parent outline</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Parent selection</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Unavailable</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Clock and pending</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Triangle and failing</small></div></div></section>
+<section class="card stack"><div><h1>Progress</h1><p class="sub">6 high · progressbar · value and track</p></div><p>Read only. Announce milestones.</p><div class="sample stack" inert><progress value="62" max="100" aria-label="62%"></progress></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Filled track</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>No change</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Parent outline</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Value updated</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Paused</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Indeterminate</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Stopped with reason</small></div></div></section>
+<section class="card stack"><div><h1>Menu</h1><p class="sub">320 wide · dialog with buttons · choices</p></div><p>Tab through options. Enter selects. Escape closes.</p><div class="sample stack" inert data-spec="h10"></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Choices</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight item</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline item</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Check selection</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Dim item</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Loading choices</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Unavailable choice</small></div></div></section>
+<section class="card stack"><div><h1>Tooltip</h1><p class="sub">Auto · tooltip · label and shortcut</p></div><p>Hover or focus reveals. Escape hides.</p><div class="sample stack" inert><span role="tooltip" class="tag">Notes　Alt + 1</span></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Hidden</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Show hint</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Show hint</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Hide hint</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Explain on parent</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Pending text</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Reason text</small></div></div></section>
+<section class="card stack"><div><h1>Form error</h1><p class="sub">48 high · textbox · label and alert</p></div><p>Tab to edit. Error announced on validation.</p><div class="sample stack" inert><label class="stack">Address<input class="text" aria-invalid="true" placeholder="shelf"></label><p class="flex feedback" role="alert"><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg><span>That address isn't valid. Use a path like /jellyfin/ or a full https:// address.</span></p></div><div class="states"><div><span class="btn " aria-hidden="true" >Default</span><small>Field label</small></div><div><span class="btn hover" aria-hidden="true" >Hover</span><small>Highlight border</small></div><div><span class="btn focus" aria-hidden="true" >Focus</span><small>Outline input</small></div><div><span class="btn active" aria-hidden="true" >Active</span><small>Editing</small></div><div><span class="btn " aria-hidden="true" aria-disabled="true">Disabled</span><small>Read only</small></div><div><span class="btn " aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg>Loading</span><small>Checking</small></div><div><span class="btn error" aria-hidden="true" ><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg>Error</span><small>Alert and heavy edge</small></div></div></section>
+<section class="card stack"><div><h1>Backup confirmation</h1><p class="sub">Both actions are outlined. Cancel receives focus.</p></div><div class="sample stack" inert data-spec="confirm"></div><a class="btn" href="#h16">Open frame 16</a></section>
+<section class="card stack"><div><h1>Backup request refused</h1><p class="sub">The alert belongs to the action. The last good copy and safety summary stay unchanged.</p></div><div class="sample stack" inert data-spec="refused"></div><a class="btn" href="#h17">Open frame 17</a></section>
+<section class="card stack"><div><h1>Privacy lock</h1><p class="sub">Rook hides app views. Show the Hub restores them.</p></div><div class="sample stack" inert data-spec="privacy"></div><a class="btn" href="#h12">Open frame 12</a></section>
+<section class="card stack"><div><h1>Can't reach the server</h1><p class="sub">Drives and Server share this message. Reload retries the selected screen.</p></div><div class="sample stack" inert data-spec="offline"></div><a class="btn" href="#h18">Open frame 18</a></section>
+<section class="card stack"><div><h1>Pane tools</h1><p class="sub">Narrow panes collect the five actions in one menu. Escape returns to the trigger.</p></div><div class="sample stack" inert data-spec="paneTools"></div><a class="btn" href="#h20">Open frame 20</a></section></div>
+</template>
+
+<template id="theader">
+<header class="bar"><div class="strip" role="tablist" aria-label="Apps"></div><div class="tools" role="group" aria-label="Pane tools">
+<button class="btn ghost" data-a="reload" aria-label="Reload" title="Reload"><svg class="ic" aria-hidden="true"><use href="#ireload"/></svg></button>
+<button class="btn ghost" data-a="preview" aria-label="Open in a new tab" title="Open in a new tab"><svg class="ic" aria-hidden="true"><use href="#iexternal"/></svg></button>
+<button class="btn ghost" data-a="right" aria-label="Split right" title="Split right"><svg class="ic" aria-hidden="true"><use href="#iright"/></svg></button>
+<button class="btn ghost" data-a="down" aria-label="Split down" title="Split down"><svg class="ic" aria-hidden="true"><use href="#idown"/></svg></button>
+<button class="btn ghost" data-a="close" aria-label="Close pane" title="Close pane"><svg class="ic" aria-hidden="true"><use href="#iclose"/></svg></button></div>
+<button class="btn ghost overflow" data-a="paneTools" aria-haspopup="dialog" aria-label="Pane tools" title="Pane tools"><svg class="ic" aria-hidden="true"><use href="#imore"/></svg></button>
+<div class="global" role="group" aria-label="Workspace">
+<button class="btn ghost" data-a="h7" aria-label="Add an app" title="Add an app"><svg class="ic" aria-hidden="true"><use href="#iplus"/></svg></button>
+<button class="btn ghost" data-a="h11" aria-label="Lock" title="Lock"><svg class="ic" aria-hidden="true"><use href="#ilock"/></svg></button>
+<button class="btn ghost" data-a="theme" aria-label="Theme" title="Theme"><svg class="ic" aria-hidden="true"><use href="#isun"/></svg></button></div></header>
+</template>
+
+<template id="tgap">
+<div class="gap" role="separator" tabindex="0" aria-label="Resize panes"></div>
+</template>
+
+<template id="ttoast">
+<div role="status" class="card flex"><svg class="ic" aria-hidden="true"><use href="#icheck"/></svg> Mail removed. Saved tabs for this app were dropped.<button class="btn ghost" data-a="dismiss" aria-label="Dismiss" title="Dismiss"><svg class="ic" aria-hidden="true"><use href="#iclose"/></svg></button></div>
+</template>
+
+<template id="texternal">
+<div class="center"><div class="stack message"><svg class="ic" aria-hidden="true"><use href="#iexternal"/></svg><div><h1>Opens in a new tab</h1><p class="sub">This site can't be shown inside the Hub.</p></div>
+<button class="btn primary" data-a="preview" aria-label="Open in a new tab" title="Open in a new tab"><svg class="ic" aria-hidden="true"><use href="#iexternal"/></svg>Open in a new tab</button></div></div>
+</template>
+
+<template id="tfailure">
+<div class="center"><div class="stack message"><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg><div><h1>Couldn’t load Mail</h1><p class="sub">The server took too long to respond.</p></div>
+<button class="btn " data-a="reload" aria-label="Reload" title="Reload"><svg class="ic" aria-hidden="true"><use href="#ireload"/></svg>Reload</button></div></div>
+</template>
+
+<template id="th7">
+<h2>Add an app</h2><label class="stack">Name<input class="text"  placeholder="Name"></label><label class="stack">Address<input class="text"  placeholder="Address"></label><fieldset><legend>Icon</legend><div class="icon-options"></div></fieldset>
+<button class="btn primary" data-a="h7a" aria-label="Add app" title="Add app"><svg class="ic" aria-hidden="true"><use href="#iplus"/></svg>Add app</button>
+</template>
+
+<template id="th7a">
+<h2>Add an app</h2><label class="stack">Name<input class="text" value="Library"></label><label class="stack">Address<input class="text" aria-invalid="true" value="shelf"></label><p class="flex feedback" role="alert"><svg class="ic" aria-hidden="true"><use href="#iwarn"/></svg><span>That address isn't valid. Use a path like /jellyfin/ or a full https:// address.</span></p><fieldset><legend>Icon</legend><div class="icon-options"></div></fieldset>
+<button class="btn primary" data-a="h28" aria-label="Add app" title="Add app"><svg class="ic" aria-hidden="true"><use href="#iplus"/></svg>Add app</button>
+</template>
+
+<template id="th8">
+<h2>Remove Mail?</h2><p>Mail will disappear from the rail and its saved tabs will close. Your messages stay on the server.</p><div class="between wrap">
+<button class="btn ghost" data-a="dismiss" aria-label="Cancel" title="Cancel">Cancel</button>
+<button class="btn danger" data-a="h8a" aria-label="Remove app" title="Remove app">Remove app</button></div>
+</template>
+
+<template id="th9">
+<input class="text" type="search" aria-label="Search commands" placeholder="Search apps and actions…"><div class="results stack"></div>
+</template>
+
+<template id="th9a">
+<input class="text" type="search" aria-label="Search commands" placeholder="Search apps and actions…"><div class="results stack"></div>
+</template>
+
+<template id="th10">
+<h2>This space</h2>
+<button class="btn ghost" data-a="h4" aria-label="Studio" title="Studio"><svg class="ic" aria-hidden="true"><use href="#icheck"/></svg>Studio</button>
+<button class="btn ghost" data-a="h2" aria-label="Reading" title="Reading"><svg class="ic" aria-hidden="true"><use href="#ibooks"/></svg>Reading</button>
+<button class="btn ghost" data-a="h3" aria-label="Maintenance" title="Maintenance"><svg class="ic" aria-hidden="true"><use href="#iserver"/></svg>Maintenance</button><hr>
+<button class="btn ghost" data-a="h10a" aria-label="Save space" title="Save space"><svg class="ic" aria-hidden="true"><use href="#iplus"/></svg>Save space</button>
+<button class="btn ghost" data-a="h1" aria-label="Reset layout" title="Reset layout"><svg class="ic" aria-hidden="true"><use href="#ireload"/></svg>Reset layout</button>
+</template>
+
+<template id="th10a">
+<h2>Save space</h2><label class="stack">Space name<input class="text"  placeholder="Space name"></label>
+<button class="btn primary" data-a="dismiss" aria-label="Save" title="Save">Save</button>
+</template>
+
+<template id="th11c">
+<div class="center"><div class="stack message"><svg class="ic" aria-hidden="true"><use href="#iclock"/></svg><div><h1>Locking in 30 seconds</h1><p class="sub">Move the mouse or press a key to stay.</p></div>
+<button class="btn primary" data-a="dismiss" aria-label="Stay unlocked" title="Stay unlocked">Stay unlocked</button></div></div>
+</template>
+
+<template id="th13a">
+<h2>Open tabs</h2><div id="switches"></div>
+</template>
+
+<template id="th13b">
+<h2>Workspace</h2>
+<button class="btn ghost" data-a="h9" aria-label="Commands" title="Commands"><svg class="ic" aria-hidden="true"><use href="#isearch"/></svg>Commands</button>
+<button class="btn ghost" data-a="h10" aria-label="This space" title="This space"><svg class="ic" aria-hidden="true"><use href="#itabs"/></svg>This space</button>
+<button class="btn ghost" data-a="reload" aria-label="Reload" title="Reload"><svg class="ic" aria-hidden="true"><use href="#ireload"/></svg>Reload</button>
+<button class="btn ghost" data-a="preview" aria-label="Open in a new tab" title="Open in a new tab"><svg class="ic" aria-hidden="true"><use href="#iexternal"/></svg>Open in a new tab</button>
+<button class="btn ghost" data-a="h7" aria-label="Add an app" title="Add an app"><svg class="ic" aria-hidden="true"><use href="#iplus"/></svg>Add an app</button>
+<button class="btn ghost" data-a="h8" aria-label="Remove Mail" title="Remove Mail"><svg class="ic" aria-hidden="true"><use href="#iclose"/></svg>Remove Mail</button>
+<button class="btn ghost" data-a="theme" aria-label="Theme" title="Theme"><svg class="ic" aria-hidden="true"><use href="#imoon"/></svg>Theme</button>
+<button class="btn ghost" data-a="h11" aria-label="Lock" title="Lock"><svg class="ic" aria-hidden="true"><use href="#ilock"/></svg>Lock</button>
+<button class="btn ghost" data-a="hindex" aria-label="All screens" title="All screens"><svg class="ic" aria-hidden="true"><use href="#imenu"/></svg>All screens</button>
+</template>
+
+<template id="tlock0">
+<div class="center"><div class="stack message"><svg class="ic" aria-hidden="true"><use href="#ilock"/></svg><div><h1>Hub is locked</h1><p class="sub">Sample data · Leave the field blank.</p></div><label class="stack">Password<input class="text" type="password" autocomplete="off" ></label>
+<button class="btn primary" data-a="h11a" aria-label="Unlock" title="Unlock">Unlock</button></div></div>
+</template>
+
+<template id="tlock1">
+<div class="center"><div class="stack message"><svg class="ic" aria-hidden="true"><use href="#ilock"/></svg><div><h1>Hub is locked</h1><p class="sub">Sample data · Leave the field blank.</p></div><label class="stack">Password<input class="text" type="password" autocomplete="off" aria-invalid="true"></label><p role="alert">Wrong password. Try again.</p>
+<button class="btn primary" data-a="h11b" aria-label="Unlock" title="Unlock">Unlock</button></div></div>
+</template>
+
+<template id="tlock2">
+<div class="center"><div class="stack message"><svg class="ic" aria-hidden="true"><use href="#ilock"/></svg><div><h1>Hub is locked</h1><p class="sub">Sample data · Leave the field blank.</p></div><label class="stack">Password<input class="text" type="password" autocomplete="off" disabled></label><p role="alert">Too many tries. Wait 30 seconds.</p>
+<button disabled class="btn primary" data-a="h2" aria-label="Unlock" title="Unlock">Unlock</button></div></div>
+</template>
+
+<template id="th13">
+<h2>Apps</h2><div class="app-list"></div>
+</template>
+
+<template id="tprivacy">
+<div class="center"><div class="stack message">
+<svg class="ic" aria-hidden="true"><use href="#ilock"/></svg>
+<div><h1>The Hub is hidden</h1><p>Your apps stay signed in. Anyone using this computer can show them again.</p>
+<p class="sub">Use your computer’s own lock to protect your apps.</p></div>
+<button class="btn primary" data-a="h12a">Show the Hub</button>
+</div></div>
+</template>
+
+<template id="toffline">
+<div class="center"><div class="stack message" role="alert">
+<svg class="ic" aria-hidden="true"><use href="#iunknown"/></svg>
+<div><h1>Can't reach the server</h1><p class="sub">Check your connection and try again.</p></div>
+<button class="btn" data-a="reload"><svg class="ic" aria-hidden="true"><use href="#ireload"/></svg>Reload</button>
+</div></div>
+</template>
+
+<template id="tconfirm">
+<section class="stack confirmation">
+<h2>Back up to <span data-drive></span>?</h2>
+<dl class="details"><div><dt>Last good copy</dt><dd data-last></dd></div></dl>
+<p>The server will start a full copy of Main SSD to this drive now. The daily schedule will stay the same.</p>
+<div class="between wrap">
+<button class="btn" data-a="dismiss" autofocus>Cancel</button>
+<button class="btn" data-a="backup">Back up</button></div>
+</section>
+</template>
+
+<template id="tapp">
+<div class="app-frame"><div class="stack"><span data-icon></span><h2 data-name></h2><p class="sub">App content shows here</p></div></div>
+</template>
+
+<template id="tstart">
+<div class="center"><div class="launcher stack">
+<h1>Pick an app</h1><div class="choices"></div>
+</div></div>
+</template>
+
+<template id="tserver">
+<div class="page stack overview"><div><h1>Server</h1><p class="sub">Read-only · Sample data</p></div><div class="columns"><section class="card stack"><div class="between wrap"><h2>Online</h2><span class="tag flex"><svg class="ic" aria-hidden="true"><use href="#icheck"/></svg>Up 18 days, 4 hours</span></div><div class="between wrap">CPU<code>18%</code></div><progress value="18" max="100" aria-label="CPU usage"></progress><div class="between wrap">Memory<code>12 / 32 GB</code></div><progress value="38" max="100" aria-label="Memory usage"></progress><div class="between wrap">Disk<code>640 GB / 1 TB</code></div><progress value="64" max="100" aria-label="Disk usage"></progress><div class="between wrap">GPU · Slate G8<code>24% · 3 / 8 GB memory</code></div><progress value="24" max="100" aria-label="GPU usage"></progress></section><section class="card stack"><h2>Apps</h2><div class="health"></div></section></div></div>
+</template>
+
+<template id="tssd">
+<section class="card stack"><div class="between wrap"><h2><svg class="ic" aria-hidden="true"><use href="#idrive"/></svg> Main SSD</h2><span class="tag flex"><svg class="ic" aria-hidden="true"><use href="#icheck"/></svg>Passed</span></div><div class="stats"><div><small>Model</small><strong>Slate S2</strong></div><div><small>Temperature</small><strong>38 °C</strong></div><div><small>Powered on</small><strong>4,280 h</strong></div><div><small>Wear</small><strong>6%</strong></div></div><div class="between wrap"><small>Space used</small><code>640 GB / 1 TB</code></div><progress value="64" max="100" aria-label="Disk usage"></progress></section>
+</template>
+<script>
+// Preview only. All documents and layouts are disposable fixtures.
+const $=(s,r=document)=>r.querySelector(s), all=(s,r=document)=>Array.from(r.querySelectorAll(s)),
+ screenRoot=$('main'), dialog=$('dialog'), tpl=k=>document.getElementById('t'+k)?.innerHTML.trim()||'',
+ icon=k=>'<svg class="ic" aria-hidden="true"><use href="#i'+k+'"/></svg>',
+ button=(s,a,k='',c='nav')=>'<button class="'+c+'" data-a="'+a+'">'+(k?icon(k):'')+s+'</button>',
+ narrow=matchMedia('(max-width:680px)'), light=matchMedia('(prefers-color-scheme:light)')
+let frame,root,current,dragged,origin,theme='',pinned,phone,prior
+const panes=()=>all('.desk .pane'), mobile=()=>phone||narrow.matches,
+ pane=(...tabs)=>({tabs,selected:tabs[0]}), split=(a,b,vertical=false)=>({a,b,vertical,size:50})
+// Only the six local web apps report health. Added sites precede the two Hub screens.
+const webApps={Notes:'notes',Mail:'mail',Git:'git',Photos:'photos',Books:'books',Passwords:'key'}
+const builtIns={...webApps,Drives:'drive',Server:'server'}
+const icons={...builtIns,Library:'shelf',Workspace:'tabs'}
+function available(example=frame){
+ let names=Object.keys(webApps).filter(name=>example!=='h8a'||name!=='Mail')
+ if(['h5','h28','h29'].includes(example))names.push('Library')
+ return [...names,'Drives','Server']
+}
+function fillPicker(container,selected='notes'){
+ let options=$('.icon-options',container)
+ if(!options)return
+ options.innerHTML=Object.entries({...builtIns,Shelf:'shelf',Globe:'globe'}).map(([name,symbol])=>
+  '<label class="pick" title="'+name+'"><input type="radio" name="icon" value="'+symbol+'" aria-label="'+name+'"'+
+  (symbol===selected?' checked':'')+'>'+icon(symbol)+'</label>').join('')
+}
+function appButton(name,index,grid=false){
+ let key=index+1, external=name==='Library'
+ let hint=external?' · On another site':''
+ let label='<span>'+name+'</span>'+(external?'<span class="site-mark">'+icon('external')+'</span>':'')
+ if(grid&&key<=9)label+='<kbd>Alt + '+key+'</kbd>'
+ return '<button class="btn item ghost" data-a="app-'+name+'" aria-label="'+name+hint+'"'+
+  (key<=9?' aria-keyshortcuts="Alt+'+key+'"':'')+'>'+icon(icons[name])+label+'</button>'
+}
+function launcher(grid=false){
+ return available().map((name,i)=>grid&&!Object.hasOwn(builtIns,name)?'':appButton(name,i,grid)).join('')+
+  (grid?'':button('Add an app','h7','plus','item btn ghost'))
+}
+function specimen(id){
+ let el=document.createElement('div')
+ el.innerHTML=tpl(id)
+ return el
+}
+function appFrame(name){
+ let el=specimen('app')
+ $('[data-icon]',el).innerHTML=icon(icons[name])
+ $('[data-name]',el).textContent=name
+ return el.innerHTML
+}
+function startScreen(){
+ let el=specimen('start')
+ $('.choices',el).innerHTML=launcher(true)
+ return el.innerHTML
+}
+function badge(label,symbol){
+ return '<span class="tag flex">'+icon(symbol)+label+'</span>'
+}
+function server(){
+ let el=specimen('server')
+ $('.health',el).innerHTML=Object.keys(webApps).map(name=>{
+  let state=name==='Mail'?badge('Restarting','clock'):name==='Books'?badge('Stopped','warn'):badge('Healthy','check')
+  return '<div class="line flex">'+icon(icons[name])+'<span class="grow">'+name+'</span>'+state+'</div>'
+ }).join('')
+ return el.innerHTML
+}
+
+// Each exception changes Backup A. B keeps its own schedule and history.
+const scenarios={
+ h22:{summary:'Backup A ran out of space.',age:38,run:'Failed · No space left',used:100,label:'Full',reason:'Free up space on Backup A first.'},
+ h23:{summary:'Backup A has gone over 36 hours without a copy.',age:38,run:'Missed · Server off',label:'Overdue'},
+ h24:{summary:'Backup A is disconnected.',label:'Not connected',run:'Unavailable',reason:'Reconnect the drive first.'},
+ h25:{summary:'Set up Backup A for a second copy.',label:'Not set up yet'},
+ h26:{summary:'Backup A is failing. Replace it soon.',label:'Failing',reason:'Replace this drive first.'},
+ h27:{summary:'The health of Backup A is unknown.',label:'Health unknown',symbol:'unknown'}
+}
+let driveState,copying,request,unreachable,mailFailed,rook
+function drive(key){
+ let d=key==='A'?{age:14,used:65,time:'02:00',...scenarios[driveState]}:{age:2,used:55,time:'14:00'}
+ d.name='Backup '+key
+ if(frame==='h20'&&key==='A')d.name+=' · Workshop recording archive and project history'
+ d.last=d.age+' hours ago'
+ if(copying===key){
+  d.run='Copying · 62%'
+  if(!d.label){d.label='Copying';d.symbol='clock'}
+ }
+ if(copying)d.reason='A copy is running on Backup '+copying+'.'
+ return d
+}
+function driveCard(key,refused=driveState==='h17'&&key==='A'){
+ let d=drive(key)
+ let title='<div class="between wrap"><h2>'+d.name+'</h2>'+badge(d.label||'Up to date',d.symbol||(d.label?'warn':'check'))+'</div>'
+ if(d.label==='Not set up yet')return '<section class="card stack">'+title+
+  '<p>Run <code>sudo drive-backup setup</code> in a terminal on the server.</p></section>'
+ let missing=d.label==='Not connected'
+ let space=missing?'Unavailable':(d.used/50)+' TB / 2 TB'
+ let rows=[['Last good copy',d.last],['Last run',d.run||'Completed'],
+  ['Read-only snapshots',d.age>24?'29 days · May 1 – 29':'30 days · May 1 – 30'],
+  ['Monthly full read check','Passed · May 1'],['Space used',space]]
+ let details=rows.map(([term,value])=>'<div><dt>'+term+'</dt><dd>'+value+'</dd></div>').join('')
+ let reason=d.reason?' disabled aria-describedby="why'+key+'"':refused?' aria-describedby="refusal"':''
+ let alert=refused?'<small class="flex feedback" id="refusal" role="alert">'+icon('warn')+
+  '<span>The server refused the backup request. Backup A is busy with a full read check. Try again when it finishes.</span></small>':''
+ return '<section class="card stack backup">'+title+'<small>Full copy every day at '+d.time+'</small>'+
+  '<dl class="details">'+details+'</dl>'+
+  (missing?'':'<progress value="'+d.used+'" max="100" aria-label="Backup '+key+' space used"></progress>')+
+  (key===copying?'<div class="stack transfer"><small>Copy progress · 62%</small><progress value="62" max="100" aria-label="Copy progress"></progress></div>':'')+
+  '<div class="flex wrap actions"><button class="btn" data-a="confirm-'+key+'" aria-label="Back up now to '+d.name+'"'+reason+'>'+icon('reload')+'Back up now</button>'+
+  (d.reason?'<small id="why'+key+'">'+d.reason+'</small>':alert)+'</div></section>'
+}
+function drives(){
+ if(unreachable)return tpl('offline')
+ let issue=scenarios[driveState]
+ let summary=issue?.summary||'Your files have two recent backups.'
+ let detail=issue?'Backup B has a good copy from 2 hours ago.':'The latest copy finished 2 hours ago. Each drive backs up daily, 12 hours apart.'
+ if(copying){
+  let activity='Backup '+copying+' is copying your files.'
+  if(!issue)summary=activity
+  let other=copying==='A'?'B':'A'
+  detail=issue?activity:'Backup '+other+' has a good copy from '+drive(other).last+'.'
+ }
+ return '<div class="page stack overview"><header class="stack summary">'+
+  '<div class="between wrap"><strong>Drives</strong><small>Sample data · Checked just now</small></div>'+
+  '<div class="flex" role="status">'+icon(issue?'warn':copying?'clock':'check')+
+  '<div><h1>'+summary+'</h1><p class="sub">'+detail+'</p></div></div></header>'+
+  tpl('ssd')+'<div class="columns">'+driveCard('A')+driveCard('B')+'</div></div>'
+}
+function confirmation(key){
+ let el=specimen('confirm'),d=drive(key)
+ $('[data-drive]',el).textContent=d.name
+ $('[data-last]',el).textContent=d.last
+ return el.innerHTML
+}
+function content(name){
+ if(name==='Workspace')return startScreen()
+ if(name==='Drives')return drives()
+ if(name==='Server')return unreachable?tpl('offline'):server()
+ if(name==='Mail'&&mailFailed)return tpl('failure')
+ if(name==='Library'&&!rook)return tpl('external')
+ return appFrame(name)
+}
+function paneTools(){
+ return '<h2>Pane tools</h2>'+all('.tools button',$('#theader').content).map(b=>
+  button(b.getAttribute('aria-label'),b.dataset.a,$('use',b).getAttribute('href').slice(2),'btn ghost')).join('')
+}
+function tabLabel(name,inRook){
+ return icon(icons[name])+'<span>'+name+'</span>'+
+  (inRook&&name==='Library'?'<small class="site-label">On another site</small>':'')
+}
+function gallery(){
+ let refused=driveCard('A',true)
+ copying='A'
+ let bar=specimen('header')
+ $('.strip',bar).innerHTML='<button class="nav" role="tab" aria-selected="true">'+tabLabel('Notes',false)+'</button>'
+ let examples={
+  pane:'<div class="pane current">'+bar.innerHTML+appFrame('Notes')+'</div>',
+  header:bar.innerHTML,start:startScreen(),app:appFrame('Notes'),drives:drives(),
+  confirm:confirmation('A'),paneTools:paneTools(),refused,
+  tabs:available().map((name,i)=>'<button class="nav" role="tab" aria-selected="'+(i===0)+'">'+tabLabel(name,false)+'</button>').join(''),
+  added:'<div class="rail rail-example">'+available('h28').map((name,i)=>appButton(name,i)).join('')+'</div>'
+ }
+ $('.global',bar).remove()
+ $('.strip button',bar).innerHTML=tabLabel('Library',true)
+ examples.library='<div class="pane current">'+bar.innerHTML+appFrame('Library')+'</div>'
+ all('[data-spec]',screenRoot).forEach(el=>{
+  let id=el.dataset.spec
+  el.innerHTML=examples[id]||tpl(id)
+  $('[autofocus]',el)?.removeAttribute('autofocus')
+ })
+ fillPicker(screenRoot)
+}
+
+function visit(id){if(location.hash==='#'+id)show();else location.hash=id}
+function show(rookFrame){
+ stripSizes.disconnect()
+ window.scrollTo(0,0)
+ dialog.close();$('#tip').hidden=true
+ let id=location.hash.slice(1)
+ if(!/^h(?:\d+[a-c]?|components|index)$/.test(id))id='hindex'
+ let n=Number(id.slice(1))
+ phone=n>=44&&n<=51
+ pinned=n>=30&&n<=51
+ rook=['h12','h12a','h29'].includes(id)
+ document.documentElement.dataset.theme=rook?'dark':pinned?(n%2?'light':'dark'):theme
+ driveState=id
+ copying=id==='h21'?'A':null
+ request='A'
+ mailFailed=id==='h6'
+ unreachable=id==='h18'||id==='h19'
+ dragged=prior=null
+ frame=rookFrame||(pinned?['h2','h3','h4','h11','h11a','h11b','h11c','h2','h13','h13a','h13b'][Math.floor((n-30)/2)]:id)
+ screenRoot.className=phone?'phone':rook?'rook':''
+ screenRoot.id=id
+ if(['hindex','hcomponents'].includes(frame)){
+  screenRoot.innerHTML=tpl(frame)
+  if(frame==='hcomponents')gallery()
+  window.scrollTo(0,0)
+  return
+ }
+ const locks={h11:'lock0',h11a:'lock1',h11b:'lock2',h12:'privacy'}
+ if(Object.hasOwn(locks,frame)){
+  screenRoot.innerHTML='<div class="locked"><a href="#hindex" class="brand">Hub</a>'+tpl(locks[frame])+
+   (rook?'<small>Sample data</small>':button('Theme','theme','sun'))+'</div>'
+  let error=$('[role=alert]',screenRoot)
+  if(error){error.id='lockError';$('.locked input').setAttribute('aria-describedby',error.id)}
+  $('.locked :is(input,.primary):not(:disabled),.locked [data-a=theme]')?.focus()
+  return
+ }
+ const single={h1:'Workspace',h5:'Library',h6:'Mail',h8:'Mail',h15:'Server',h19:'Server',h28:'Notes',h29:'Library'}
+ const driveFrames=['h14','h16','h17','h18','h21','h22','h23','h24','h25','h26','h27']
+ root=pane(driveFrames.includes(frame)?'Drives':single[frame]||'Notes')
+ if(frame==='h3')root=split(pane('Notes','Mail'),pane('Git','Photos'))
+ if(['h4','h4a','h12a'].includes(frame))root=split(pane('Notes','Mail'),split(pane('Git','Photos'),pane('Books','Passwords'),true))
+ if(['h13','h13a','h13b'].includes(frame))root=pane('Notes','Mail','Git','Photos')
+ if(frame==='h20'){
+  root=split(pane('Drives','Notes','Mail','Git','Photos','Books','Passwords'),pane('Server'))
+  root.size=25
+ }
+ current=root.a||root
+ render()
+ if(frame==='h16')openPanel('confirm')
+ else if(frame==='h28'&&mobile())openPanel('h13')
+ else if(tpl(frame))openPanel(frame)
+ else focusPane()
+ if(frame==='h8a')notice(tpl('toast'))
+ if(frame==='h4a'&&!mobile()){$('.desk [role=tab]').classList.add('drag');panes().slice(1).forEach(e=>e.classList.add('drop'))}
+}
+function build(p,parent,key,top){
+ p.parent=parent;p.key=key
+ let e=document.createElement('div')
+ if(p.a){
+ e.className='split'+(p.vertical?' vertical':'')
+ e.append(build(p.a,p,'a',top&&p.vertical));e.insertAdjacentHTML('beforeend',tpl('gap'))
+ e.append(build(p.b,p,'b',top&&!p.vertical))
+ let g=$(':scope > .gap',e), axis=p.vertical?'clientY':'clientX'
+ function resize(v){p.size=Math.max(15,Math.min(85,v));e.firstChild.style.flex=p.size+' 1 0';e.lastChild.style.flex=(100-p.size)+' 1 0';g.setAttribute('aria-valuenow',Math.round(p.size))}
+ g.setAttribute('aria-orientation',p.vertical?'horizontal':'vertical')
+ g.onpointerdown=x=>g.setPointerCapture(x.pointerId)
+ g.onpointermove=x=>{if(g.hasPointerCapture(x.pointerId)){let r=e.getBoundingClientRect();resize(100*(x[axis]-(p.vertical?r.top:r.left))/(p.vertical?r.height:r.width))}}
+ g.onkeydown=x=>{if(x.key.startsWith('Arrow')){x.preventDefault();resize(p.size+(['ArrowLeft','ArrowUp'].includes(x.key)?-5:5))}}
+ resize(p.size);return e
+ }
+ e.model=p;e.className='pane'+(top?' top':'');e.setAttribute('role','region')
+ let name=p.selected
+ e.setAttribute('aria-label',name)
+ e.innerHTML=tpl('header')+'<div class="body" tabindex="0">'+content(name)+'</div>'
+ if(!top) $('.global',e).remove()
+ else if(rook)$('[data-a=theme]',e).remove()
+ let strip=$('.strip',e)
+ all('.tools button',e).forEach(el=>{el.disabled=name==='Workspace'&&['reload','preview'].includes(el.dataset.a)})
+ for(let t of p.tabs){
+ let el=document.createElement('button')
+ el.role='tab';el.draggable=t!=='Workspace';el.className='nav';el.setAttribute('aria-selected',t===p.selected);el.tabIndex=t===p.selected?0:-1
+ el.title=t+(t==='Library'?' · On another site':'')
+ el.innerHTML=tabLabel(t,rook)
+ el.onclick=()=>select(p,t)
+ el.onkeydown=x=>{if(['ArrowLeft','ArrowRight'].includes(x.key)){x.preventDefault();select(p,p.tabs[(p.tabs.indexOf(t)+(x.key==='ArrowLeft'?-1:1)+p.tabs.length)%p.tabs.length])}}
+ el.ondragstart=x=>{clearDrops();origin=p;dragged=t;x.dataTransfer.setData('text/plain',t);el.classList.add('drag')}
+ el.ondragend=()=>{dragged=null;el.classList.remove('drag');clearDrops()}
+ el.ondragover=x=>{if(dragged!=null){x.preventDefault();x.stopPropagation();clearDrops();el.classList.add('before')}}
+ el.ondrop=x=>{x.preventDefault();x.stopPropagation();move(p,t)}
+ strip.append(el)
+ }
+ e.ondragover=x=>{if(dragged!=null){x.preventDefault();clearDrops();e.classList.add('drop')}}
+ e.ondrop=x=>{x.preventDefault();move(p)}
+ e.onfocusin=e.onpointerdown=()=>mark(p)
+ return e
+}
+function clearDrops(){all('.drop,.before').forEach(e=>e.classList.remove('drop','before'))}
+function move(p,before){
+ if(dragged==null||dragged===before||dragged==='Workspace')return
+ let t=dragged;dragged=null
+ origin.tabs=origin.tabs.filter(v=>v!==t)
+ if(!origin.tabs.length)origin.tabs=['Workspace']
+ if(origin.selected===t)origin.selected=origin.tabs[0]
+ p.tabs=p.tabs.filter(v=>v!=='Workspace');p.tabs.splice(before==null?p.tabs.length:p.tabs.indexOf(before),0,t);select(p,t)
+}
+function mark(p){
+ current=p;panes().forEach(e=>e.classList.toggle('current',e.model===p))
+ let label=$('.mobile .grow')
+ if(label.dataset.app!==p.selected){
+  label.dataset.app=p.selected
+  label.innerHTML=tabLabel(p.selected,rook)
+ }
+ all('.rail .item').forEach(e=>{
+  let name=e.dataset.a.slice(4)
+  e.classList.toggle('active',p.selected===name)
+  e.classList.toggle('running',panes().some(v=>v.model.tabs.includes(name)))
+ })
+}
+function focusPane(){
+ $(mobile()?'.current .body':'.current [aria-selected=true]')?.focus()
+}
+function select(p,t){current=p;p.selected=t;render();focusPane()}
+function fadeEdges(strip){
+ let remaining=strip.scrollWidth-strip.clientWidth-strip.scrollLeft
+ strip.classList.toggle('fade-start',strip.scrollLeft>1)
+ strip.classList.toggle('fade-end',remaining>1)
+}
+function revealTab(strip){
+ let tab=$('[aria-selected=true]',strip)
+ if(!tab||!strip.clientWidth)return
+ let inset=Math.min(16,Math.max(0,(strip.clientWidth-tab.offsetWidth)/2))
+ let left=tab.offsetLeft-inset,right=tab.offsetLeft+tab.offsetWidth+inset
+ if(left<strip.scrollLeft)strip.scrollLeft=Math.max(0,left)
+ else if(right>strip.scrollLeft+strip.clientWidth)strip.scrollLeft=right-strip.clientWidth
+ fadeEdges(strip)
+}
+const stripSizes=new ResizeObserver(entries=>entries.forEach(entry=>revealTab(entry.target)))
+function watchStrip(strip){
+ strip.onscroll=()=>fadeEdges(strip)
+ strip.onwheel=e=>{
+  // Leave horizontal gestures and browser zoom to the browser.
+  if(e.ctrlKey||e.shiftKey||Math.abs(e.deltaX)>=Math.abs(e.deltaY))return
+  let unit=e.deltaMode===1?16:e.deltaMode===2?strip.clientWidth:1
+  let before=strip.scrollLeft
+  strip.scrollLeft+=e.deltaY*unit
+  if(strip.scrollLeft!==before)e.preventDefault()
+ }
+ stripSizes.observe(strip)
+ revealTab(strip)
+}
+function render(){
+ stripSizes.disconnect()
+ screenRoot.innerHTML='<div class="shell"><nav class="rail" aria-label="Apps"><a class="brand" href="#hindex">Hub</a>'+launcher()+
+  '</nav><div class="work"><header class="mobile">'+button('Apps','h13','menu')+'<b class="grow"></b>'+
+  button('Tabs','h13a','tabs')+button('More','h13b','more')+'</header><div class="desk"></div><footer>'+
+  button('This space','h10','chevron')+'<small>Sample data</small>'+button('Commands　Ctrl + K','h9','search')+'</footer></div></div>'
+ $('.desk').append(build(root,null,null,true));mark(current)
+ all('.mobile button').forEach(el=>el.setAttribute('aria-label',el.textContent))
+ all('.desk .body').forEach((el,j)=>{el.id='panel'+j;el.role='tabpanel';el.setAttribute('aria-label',el.parentNode.getAttribute('aria-label'));all('[role=tab]',el.parentNode).forEach(t=>t.setAttribute('aria-controls',el.id))})
+ all('.rail button').forEach(el=>{
+  let name=el.getAttribute('aria-label')||el.textContent
+  let shortcut=el.getAttribute('aria-keyshortcuts')
+  el.onfocus=el.onmouseenter=()=>{
+   let tip=$('#tip')
+   tip.textContent=name+(shortcut?'　'+shortcut.replace('+',' + '):'')
+   tip.style.top=el.getBoundingClientRect().top+'px'
+   tip.hidden=false
+  }
+  el.onblur=el.onmouseleave=()=>$('#tip').hidden=true
+ })
+ all('.desk .strip').forEach(watchStrip)
+}
+function notice(html){
+ $('.notice')?.remove()
+ $('.desk').insertAdjacentHTML('afterend','<div class="notice" role="status">'+html+'</div>')
+}
+function openPanel(id){
+ if(!dialog.open)prior=document.activeElement
+ dialog.close()
+ $('#tip').hidden=true
+ dialog.className=(mobile()||id.startsWith('h13')?'compact ':'')+({h13:'drawer',h7:'sheet',h7a:'sheet',h9:'palette',h9a:'palette',h11c:'warning'}[id]||'')
+ let body=id==='confirm'?confirmation(request):id==='paneTools'?paneTools():tpl(id)
+ dialog.innerHTML='<div class="stack">'+(id==='confirm'?'':rowTop())+body+'</div>'
+ fillPicker(dialog,id==='h7a'?'shelf':'notes')
+ if(id==='h13')$('.app-list',dialog).innerHTML=launcher()
+ if(rook)all('[data-a=theme]',dialog).forEach(b=>b.remove())
+ if(frame==='h8a')$('[data-a=h8]',dialog)?.remove()
+ if(id==='h13a')$('#switches').innerHTML=panes().flatMap((e,i)=>e.model.tabs.map(t=>button(t,'switch-'+i+'-'+t,e.model===current&&current.selected===t?'check':'tabs'))).join('')+button('Close tab','tab','close')
+ let input=$('[type=search]',dialog)
+ if(['paneTools','h13b'].includes(id)&&current.selected==='Workspace')all('[data-a=reload],[data-a=preview]',dialog).forEach(b=>b.disabled=true)
+ if(id==='h13')dialog.querySelectorAll('.item').forEach((el,j)=>el.classList.toggle('active',el.dataset.a==='app-'+current.selected))
+ if(input){
+ let commands=[
+  ...available().map((name,i)=>[name,'app-'+name,i<9?'Alt + '+(i+1):'']),
+  ['Add an app','h7'],['Remove Mail','h8'],['Reload','reload'],['Open in a new tab','preview'],['Close tab','tab','Alt + W'],
+  ['Move tab left','leftTab'],['Move tab right','rightTab'],['This space','h10'],['Save space','h10a'],['Reset layout','h1'],
+  ['Lock','h11','Ctrl + Alt + L'],['Toggle theme','theme'],['Device theme','auto'],['All screens','hindex'],['Components','hcomponents']]
+ if(!unreachable)for(let key of ['A','B']){
+  let d=drive(key)
+  if(!d.reason&&d.label!=='Not set up yet')commands.push(['Back up now · '+d.name,'confirm-'+key])
+ }
+ if(frame==='h8a')commands=commands.filter(([,a])=>a!=='h8')
+ if(rook)commands=commands.filter(([,a])=>!['theme','auto'].includes(a))
+ if(current.selected==='Workspace')commands=commands.filter(([,a])=>!['preview','reload'].includes(a))
+ if(!mobile())commands.push(['Split right','right','Alt + \\'],['Split down','down','Alt + -'],['Close pane','close','Alt + Shift + W'],['Next pane','next','F6'],['Move tab to next pane','move'])
+ commands.push(['Open command palette','h9'],['Studio space','h4'],['Reading space','h2'],['Maintenance space','h3'])
+ input.oninput=()=>{$('.results',dialog).innerHTML=commands.filter(([s])=>s.toLowerCase().includes(input.value.toLowerCase())).map(([s,a,h])=>button(s+(h?'<kbd>'+h+'</kbd>':''),a)).join('')||"<p role=status>Try an app name, or 'split'</p>"}
+ if(id==='h9a')input.value='zzz'
+ input.oninput()
+ }
+ dialog.setAttribute('aria-label',$('h2,h1',dialog)?.textContent||(input?'Commands':'Apps'))
+ let invalid=$('[aria-invalid]',dialog),error=$('[role=alert]',dialog)
+ if(invalid&&error){error.id='validation';invalid.setAttribute('aria-describedby','validation')}
+ dialog.showModal()
+ let target=invalid||$('input:not([type=radio])',dialog)||$('[autofocus]',dialog)
+ if(id==='h8')target=$('[aria-label=Cancel]',dialog)
+ if(id==='h11c')target=$('.primary',dialog)
+ target?.focus()
+}
+function rowTop(){return '<div class="between"><small>Hub　/　Sample data</small>'+button('Close','dismiss','close')+'</div>'}
+function dismiss(){
+ if(dialog.open){
+  dialog.close()
+  if(prior?.isConnected&&prior!==document.body)prior.focus()
+  else focusPane()
+ }else{
+  $('.notice')?.remove()
+  focusPane()
+ }
+}
+function act(a){
+ $('#tip').hidden=true
+ if(a==='dismiss')return dismiss()
+ if(a.startsWith('confirm-')){
+  request=a.slice(-1)
+  return openPanel('confirm')
+ }
+ if(a==='paneTools'||(a.startsWith('h')&&tpl(a)&&$('.desk')&&!['hcomponents','hindex'].includes(a)))return openPanel(a)
+ if(dialog.open)dismiss()
+ if(a==='theme'||a==='auto'){
+  if(rook)return
+  let active=document.documentElement.dataset.theme
+  let choice=a==='auto'?'':((active?active==='light':light.matches)?'dark':'light')
+  if(!pinned)theme=choice
+  document.documentElement.dataset.theme=choice
+  return
+ }
+ if(rook&&a==='h11'){
+  $('.shell').hidden=true
+  screenRoot.insertAdjacentHTML('beforeend','<div class="locked"><a href="#hindex" class="brand">Hub</a>'+tpl('privacy')+'<small>Sample data</small></div>')
+  $('.locked .primary').focus()
+  return
+ }
+ if(rook&&a==='h12a'&&$('.shell')){
+  $('.locked').remove()
+  $('.shell').hidden=false
+  return focusPane()
+ }
+ if(rook&&['h1','h2','h3','h4','h8a'].includes(a))return show(a)
+ if(a.startsWith('h'))return visit(rook&&a==='h28'?'h29':a)
+ if(!$('.desk'))return
+ let p=current,ps=panes().map(e=>e.model),next=ps[(ps.indexOf(p)+1)%ps.length]
+ if(a.startsWith('switch-')){
+  let [,index,name]=a.split('-')
+  return select(ps[index],name)
+ }
+ if(a==='backup'){
+  if(copying||unreachable||drive(request).reason)return
+  copying=request
+  if(driveState==='h17')driveState='h21'
+  a='app-Drives'
+ }
+ if(a.startsWith('app-')){
+  let name=a.slice(4)
+  if(!available().includes(name))return
+  let found=ps.find(v=>v.tabs.includes(name))
+  if(found)return select(found,name)
+  p.tabs=p.tabs.filter(t=>t!=='Workspace')
+  p.tabs.push(name)
+  return select(p,name)
+ }
+ if(a==='preview')return notice('<div class="card flex">Sample only · No address connected.'+button('Dismiss','dismiss')+'</div>')
+ if(a==='reload'){
+  if(p.selected==='Mail')mailFailed=false
+  if(['Server','Drives'].includes(p.selected))unreachable=false
+  return select(p,p.selected)
+ }
+ if(a==='next'){mark(next);return focusPane()}
+ if(a==='move'){if(p.selected==='Workspace')return;if(next===p)return notice('<div class="card">Split a pane first. '+button('Dismiss','dismiss')+'</div>');origin=p;dragged=p.selected;return move(next)}
+ if(a.endsWith('Tab')){let j=p.tabs.indexOf(p.selected);p.tabs.splice(j,1);p.tabs.splice(Math.max(0,j+(a==='leftTab'?-1:1)),0,p.selected)}
+ if(a==='right'||a==='down'){
+ if(mobile())return
+ current=pane('Workspace');let branch=split(p,current,a==='down')
+ if(p.parent)p.parent[p.key]=branch;else root=branch
+ }
+ if(a==='tab'){p.tabs=p.tabs.filter(t=>t!==p.selected);if(!p.tabs.length)p.tabs=['Workspace'];p.selected=p.tabs[0]}
+ if(a==='close'){
+ let par=p.parent;if(!par){root=current=pane('Workspace')}else{let keep=p===par.a?par.b:par.a;if(par.parent)par.parent[par.key]=keep;else root=keep;current=keep;while(current.a)current=current.a}
+ }
+ select(current,current.selected)
+}
+document.onclick=e=>{
+ let target=e.target.closest('[data-a]')
+ if(!target)return
+ if(!dialog.open)target.focus({preventScroll:true})
+ act(target.dataset.a)
+}
+document.onkeydown=e=>{
+ let k=e.key.toLowerCase()
+ if(k==='escape')$('#tip').hidden=true
+ if(k==='escape'&&!dialog.open){
+  clearDrops()
+  $('.drag')?.classList.remove('drag')
+  dragged=null
+  if($('.notice'))dismiss()
+ }
+ if(dialog.open){
+ if(k==='escape'){e.preventDefault();dismiss();return}
+ if(dialog.classList.contains('warning')){e.preventDefault();act('dismiss');return}
+ if(dialog.classList.contains('palette')){
+ let items=all('.results button',dialog),j=items.indexOf(e.target)
+ if(k==='enter'&&e.target.matches('input'))items[0]?.click()
+ if(k==='arrowdown'||k==='arrowup'){e.preventDefault();items[(j<0?(k==='arrowdown'?0:items.length-1):(j+(k==='arrowdown'?1:-1)+items.length)%items.length)]?.focus()}
+ }else if(k==='enter'&&e.target.matches('input'))$('.primary',dialog)?.click()
+ return}
+ if($('.locked')&&k==='enter'&&e.target.matches('input'))$('.locked .primary').click()
+ if($('.locked'))return
+ let appKey=/^[1-9]$/.test(k)&&available()[Number(k)-1]
+ let a=e.ctrlKey&&k==='k'?'h9':e.ctrlKey&&e.altKey&&k==='l'?'h11':k==='f6'?'next':e.altKey?(appKey?'app-'+appKey:{'\\':'right','-':'down',w:e.shiftKey?'close':'tab'}[k]):null
+ if(a&&$('.desk')){e.preventDefault();act(a)}
+}
+let start
+dialog.oncancel=e=>{e.preventDefault();dismiss()}
+dialog.ontouchstart=e=>start=e.touches[0].clientX
+dialog.ontouchend=e=>{if(dialog.classList.contains('drawer')&&start-e.changedTouches[0].clientX>60)dismiss()}
+dialog.onmousemove=e=>{if(dialog.classList.contains('warning')&&(e.movementX||e.movementY))dismiss()}
+window.onhashchange=()=>show()
+show()
+</script></body></html>
