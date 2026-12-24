@@ -119,6 +119,9 @@ const NAMES_THAT_ASK: &[&str] = &[
 /// What the name of a copy ends in.
 const COPY_ENDINGS: &[&str] = &["~", ".bak", ".old", ".orig", ".save", ".backup"];
 
+/// Of those, the ones that make a name with no ending of its own ask (#59).
+const BACKUP_ENDINGS: &[&str] = &[".bak", ".backup"];
+
 /// What SQLite adds to a database's name for the files beside it, which hold
 /// parts of its data.
 const SIDE_ENDINGS: &[&str] = &["-wal", "-shm", "-journal"];
@@ -143,7 +146,8 @@ pub(super) fn matchers(listed: &[&str]) -> (Runs, Vec<String>) {
 }
 
 /// Whether the file at `path` is one of those: by its name or that of the file
-/// it belongs to, or as the settings of a Git folder.
+/// it belongs to, as a backup that doesn't say what it holds, or as the settings
+/// of a Git folder.
 pub fn needs_card_by_name(path: &Path) -> bool {
     static TABLE: LazyLock<(Runs, Vec<String>)> = LazyLock::new(|| matchers(NAMES_THAT_ASK));
     let (runs, patterns) = &*TABLE;
@@ -156,21 +160,41 @@ pub fn needs_card_by_name(path: &Path) -> bool {
     runs.in_names(&names)
         || patterns.iter().any(|pattern| fits(file, pattern))
         || is_env_file(file)
+        || is_unnamed_backup(&own)
         || is_git_settings(path, &names, file)
+}
+
+/// `name` less one mark of a copy or of a file beside another, and that mark.
+fn one_copy_less(name: &str) -> Option<(&str, &str)> {
+    // An editor keeps unsaved work as `#name#`.
+    let unsaved = name
+        .strip_prefix('#')
+        .and_then(|rest| rest.strip_suffix('#'));
+    if let Some(rest) = unsaved {
+        return Some((rest, "#"));
+    }
+    let mut endings = COPY_ENDINGS.iter().chain(SIDE_ENDINGS);
+    endings.find_map(|end| Some((name.strip_suffix(end)?, *end)))
 }
 
 /// The name of the file that `name` is a copy of or lies beside, or `name`
 /// itself.
 fn original_of(name: &str) -> &str {
-    // An editor keeps unsaved work as `#name#`.
-    let unsaved = name
-        .strip_prefix('#')
-        .and_then(|rest| rest.strip_suffix('#'));
-    let mut endings = COPY_ENDINGS.iter().chain(SIDE_ENDINGS);
-    match unsaved.or_else(|| endings.find_map(|end| name.strip_suffix(end))) {
-        Some(shorter) if !shorter.is_empty() => original_of(shorter),
+    match one_copy_less(name) {
+        Some((shorter, _)) if !shorter.is_empty() => original_of(shorter),
         _ => name,
     }
+}
+
+/// Whether `name` is a backup of something with no ending of its own, such as
+/// `shop.bak`, also when it was copied again.
+fn is_unnamed_backup(name: &str) -> bool {
+    let Some((rest, mark)) = one_copy_less(name) else {
+        return false;
+    };
+    // A leading dot hides a file; it starts no ending.
+    let has_ending = original_of(rest).trim_start_matches('.').contains('.');
+    (BACKUP_ENDINGS.contains(&mark) && !has_ending) || is_unnamed_backup(rest)
 }
 
 /// Whether `name` fits `pattern`, in which `*` stands for any run of characters.

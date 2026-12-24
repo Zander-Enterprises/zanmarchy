@@ -193,18 +193,23 @@ asks for another.
 - **Only reading.** A change or a command gets its card in both modes. So far
   OpenCode reads files and lists folders; it has no search tool yet.
 - **What still gets a card:** a file whose name says it may hold a sign-in, such
-  as `.env` or `.npmrc`, or personal data, such as a database file, a file with
-  more than one name (a hard link, or a link to one), and a call whose files read
-  along include one of these or one outside the folder. The names are listed in
+  as `.env` or `.npmrc`, or personal data, such as a database file; a backup
+  whose name doesn't say what it holds, which is `.bak` or `.backup` on a name
+  with no other ending, such as `shop.bak`; a file with more than one name (a
+  hard link, or a link to one); and a call whose files read along include one of
+  these or one outside the folder. The names are listed in
   [rook-engines.md](rook-engines.md#reading-without-a-card). The list goes by
   names: a sign-in or personal data in a file with an ordinary name is read
   without a card, also in an `.sql` export.
 - **Refused stays refused**, without a card, in both modes.
 - **The same checks.** A yes by the mode goes the way of a yes on a card: the
-  engine takes its turn, the policy judges the call again, and the engine lists
-  again what it would read along. If something has changed by then, it is refused
-  and the answer says what, and which path wasn't read, without speaking of a
-  card.
+  engine makes sure that the chat's folder is still the same folder, the policy
+  judges the call again, and the engine lists again what it would read along. If
+  another folder stands at its path by then, or nothing does, no yes is sent and
+  the whole answer ends, with a reason that does not name the file. If instead the
+  call's files or what would be read along have changed, that call is refused and
+  the answer goes on: it says what changed and which path wasn't read, without
+  speaking of a card.
 - **Listed.** Each answer shows under "Reads allowed without asking" what it read
   that way, also the files read along, with how many they are. A long list
   scrolls by itself. Each entry says what the tool did, so that a search of a

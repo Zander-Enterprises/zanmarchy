@@ -2231,10 +2231,28 @@ const STILL_ASKS: &[&str] = &[
     "app.sqlite3-wal",
     "app.db.bak",
     "app.db-wal.bak",
+    // Backups whose name doesn't say what they hold.
+    "shop.bak",
+    "shop.backup",
+    "SHOP.BAK",
+    "Makefile.bak",
+    // A leading dot is no ending.
+    ".profile.bak",
+    // Copied once more.
+    "shop.bak.bak",
+    "shop.bak~",
+    "shop.backup.old",
+    "shop.old.bak",
+    "#shop.bak#",
+    // With nothing before the ending.
+    ".bak",
+    ".backup",
+    ".bak~",
     // Git's settings, where a remote's address can hold a token.
     ".git/config",
     ".git/config.worktree",
     ".git/config.bak",
+    ".git/config.old",
     ".git/modules/x/config",
     "project.git/config",
     "deep/mirror.git/refs/config.worktree",
@@ -2277,6 +2295,9 @@ fn a_file_on_the_list_by_name_still_gets_a_card() {
     // A listing of a folder whose own name is on the list does ask.
     s.file(&project.join("later/secrets/a.txt"), "x");
     assert!(!unasked(&policy, &project, "list", "later/secrets"));
+    // So does one of a folder that is named as a backup.
+    s.file(&project.join("later/shop.backup/a.txt"), "x");
+    assert!(!unasked(&policy, &project, "list", "later/shop.backup"));
 
     // Names that only look alike don't.
     let ordinary = [
@@ -2329,10 +2350,23 @@ fn a_file_on_the_list_by_name_still_gets_a_card() {
         "local.settings.ts",
         "bash_history.txt",
         "history.md",
-        "note.bak",
         "#notes#",
         "old",
         "bold",
+        // A backup that keeps its ending says what it holds.
+        "main.rs.bak",
+        "notes.txt.backup",
+        "note.txt.bak",
+        "v1.2.bak",
+        ".eslintrc.json.bak",
+        "main.rs.bak.bak",
+        // The other copy endings alone.
+        "shop.old",
+        "shop.orig",
+        "shop.save",
+        "shop~",
+        // Only the beginning of an ending.
+        ".bakery",
         // Source code, and a copy of it.
         "dotenv.ts",
         "env.ts",

@@ -133,15 +133,25 @@ A copy of such a file counts like the file: Rook takes `~`, `#…#`, `.bak`,
 before it looks. Letters' case doesn't matter. `.sql` files are not on the list
 (#59): in a project they mostly describe how a database is built.
 
+**A backup that doesn't say what it holds** gets a card too (#59): `.bak` or
+`.backup` on a name with no other ending, such as `shop.bak`, or on nothing at
+all. A leading dot is no ending, so `.profile.bak` asks. Further copy endings
+change nothing: `shop.bak.bak`, `shop.bak~` and `shop.old.bak` ask. A backup
+that keeps its ending is read, such as `main.rs.bak`, unless the name under it is
+on the list, as with `app.db.bak`. The price is that a backup of a file without
+an ending, such as `Makefile.bak`, asks too.
+
 A search goes by every file in the folders it names, so a search of a whole Git
 repository gets a card. A listing reads no file, so it gets a card only if the
-folder's own path is on the list, as anything below `secrets` is. **The cost of
-going by names:** a sign-in or personal data in a file with an ordinary name is
-read without a card, so an `.sql` export with data in it is read, and so is a
-backup whose name is only a stem and `.bak`, `.backup`, `.old`, `.orig`,
-`.save` or `~`, such as `shop.bak` or `shop.backup`. So is a sign-in in a
-settings file that a repository's settings include from a file of another name.
-That is the reason "always ask" stays.
+folder's own path is on the list, as anything below `secrets` is, or its name is
+such a backup. **The cost of going by names:** a sign-in or personal data in a
+file with an ordinary name is read without a card, so an `.sql` export with data
+in it is read. So is a copy that has only `.old`, `.orig`, `.save` or `~` after
+its stem, such as `shop.old`, and a backup with more to its name than that rule
+covers, such as `shop.2024.bak`, `shop.bak.gz` or `shop.bak.1`. The files inside
+a folder named that way, such as `shop.backup/customers.csv`, are judged by
+their own names. So is a sign-in in a settings file that a repository's settings
+include from a file of another name. That is the reason "always ask" stays.
 
 ## What is refused
 
