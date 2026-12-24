@@ -1565,8 +1565,6 @@ emptied only once its commit is made.
   control reached with Tab must not end up under it, or the owner can't see where the
   focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is
   one way.
-- **#155:** there is no permission list for the app's own commands yet, so these thirteen
-  have no entry.
 
 **Not tested:** the page in a real window, in WebKitGTK or with a screen reader, and so
 also whether it counts a double click as one when the button changes in between; real hooks such as `pre-commit`; how fast a list of thousands of files is; closing the real

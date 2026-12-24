@@ -118,10 +118,17 @@ in `src/lib/tokens/`. `tokens.test.ts` there fails on a raw one in any other
 `.svelte` or `.css` file under `src/`. It reads the source, so it can't see a
 value put together while Rook runs.
 
-The window may call only Rook's own commands. If a feature needs one of Tauri's,
-add that single permission to `src-tauri/capabilities/default.json`. The content
-security policy in `tauri.conf.json` applies to built apps, not to `tauri dev`,
-so check anything it could block in a build.
+Only the webview labelled `main`, Rook's own page, may call anything: a command
+needs a permission in `src-tauri/capabilities/default.json`. **A new command
+needs `allow-<name>` there**, with `_` written as `-` (`git_look` is
+`allow-git-look`), or the page is refused and the tests in
+`src-tauri/src/acl_tests.rs` fail. The permission itself needs no file:
+`build.rs` makes one for each command `lib.rs` registers. If a feature needs one
+of Tauri's, add that single permission to the same file, and to `CORE` and
+`CORE_COMMANDS` in those tests. Never name a window there or add `remote`: both
+would let other pages in. The content security policy in `tauri.conf.json`
+applies to built apps, not to `tauri dev`, so check anything it could block in a
+build.
 
 Commit `Cargo.lock` and `package-lock.json` when they change. To change a pinned
 version, edit `rust-toolchain.toml` (and `rust-version` in `Cargo.toml`), or

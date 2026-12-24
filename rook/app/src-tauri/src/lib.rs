@@ -1,5 +1,7 @@
 // Parallel branches add lines here: one module and one command per line, new
 // ones at the end.
+#[cfg(test)]
+mod acl_tests;
 mod ask;
 pub mod chat;
 pub mod cli;
@@ -37,6 +39,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(git::merging::plugin())
         .plugin(git::clone::commands::plugin())
         .plugin(git::forge::commands::plugin())
+        // Each command also needs allow-<name> in capabilities/default.json.
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
@@ -154,9 +157,22 @@ mod tests {
             .unwrap()
     }
 
+    /// The address of Rook's own page.
+    pub(crate) const PAGE: &str = "tauri://localhost";
+
     /// Calls `command` as the frontend does.
     pub(crate) fn call(
         window: &WebviewWindow<MockRuntime>,
+        command: &str,
+        arguments: Value,
+    ) -> Result<Value, Value> {
+        call_from(window, PAGE, command, arguments)
+    }
+
+    /// Calls `command` as a page at `url` does.
+    pub(crate) fn call_from(
+        window: &WebviewWindow<MockRuntime>,
+        url: &str,
         command: &str,
         arguments: Value,
     ) -> Result<Value, Value> {
@@ -164,7 +180,7 @@ mod tests {
             cmd: command.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
-            url: "tauri://localhost".parse().unwrap(),
+            url: url.parse().unwrap(),
             body: InvokeBody::Json(arguments),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.to_string(),
