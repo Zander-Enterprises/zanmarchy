@@ -41,11 +41,9 @@ Some of this is still to come:
   a command's text as a second layer behind it. Today every shell call is
   refused.
 - **#59** lets engines change files, one approved card per change, and the owner
-  decided to start strict. So far only the refusals are built: **no engine can
-  change a file yet**. None is offered a tool for it, and no card can show a
-  change, so no card can allow one.
-- **#59** also wants "Review changes" as a card's default choice, never "Allow".
-  That stays open there: it is for a card with a diff, and no card has one yet.
+  decided to start strict. So far the refusals and the card are built
+  ([rook-chat.md](rook-chat.md#a-card-for-a-change)): **no engine can change a
+  file yet**. None is offered a tool for it, and no card can allow a change.
 
 When the owner approves a card, everything is judged again, and the call is
 refused if a path now leads to another file. An adapter can only say "yes" with a
@@ -69,9 +67,17 @@ A yes by the mode goes through checks 2 and 3 as well.
 
 **What a yes on a card allows:** this one call, once, with the files its card lists
 as read along. **What it doesn't:** no later call, also not the same one, no other
-file, and nothing the sandbox hides. A change or a command can't be allowed yet,
-because no card can show it, and neither can a search from a card, though it only
-reads. A refused call gets no card, so no yes can reach it.
+file, and nothing the sandbox hides. A change can't be allowed yet, because
+nothing makes it, nor can a command, because no card shows what it would do, or a
+search from a card, though it only reads. A refused call gets no card, so no yes
+can reach it.
+
+**A change that gets a card** was first read by Rook itself (`change/mod.rs`),
+without following a link and only while the file is still the judged one. The new
+text is the call's own, never the engine's patch. The card shows Rook's diff of
+the two. Besides what the policy refuses, Rook refuses without a card a change it
+can't show whole, and tells the model what to do instead
+([which changes, and what that tells the model](rook-chat.md#a-card-for-a-change)).
 
 Each request names its model, and its end reports the model that answered, if the
 engine says. Sending one returns a way to stop it, and only it, from another
@@ -369,13 +375,14 @@ The rules in detail:
     twelve names, and a `.config`, `.local/share`, `.local/state` or
     `.local/lib` part followed by the name of a login folder (`bash`,
     `environment.d`, `fish`, `hypr`, `omarchy`, `systemd`, `uwsm`,
-    `wayland-sessions` or `zanmarchy`). A project's other files there, such as
-    `.config/nextest.toml` or `.config/dotnet-tools.json`, stay open;
+    `wayland-sessions`, `zanmarchy` or `zsh`). A project's other files there,
+    such as `.config/nextest.toml` or `.config/dotnet-tools.json`, stay open;
   - and **what links lead to** from the login places, followed anew for every
     change. Those places are the twelve files, `~/.local/lib/zanmarchy`,
-    `bash`, `environment.d`, `fish`, `hypr`, `omarchy`, `systemd` and `uwsm` in
-    a config folder, and `omarchy`, `systemd`, `uwsm` and `wayland-sessions` in
-    a data or state folder. `omarchy/hooks`, `omarchy/themes`, `systemd/user`
+    `bash`, `environment.d`, `fish`, `hypr`, `omarchy`, `systemd`, `uwsm` and
+    `zsh` in a config folder, and `omarchy`, `systemd`, `uwsm` and
+    `wayland-sessions` in a data or state folder. `omarchy/agents`, a private
+    place with many files, is not looked through. `omarchy/hooks`, `omarchy/themes`, `systemd/user`
     and `uwsm/env.d` in those folders are often links of their own, so they are
     places too. A place that is a link is looked through, and links are found at
     every depth below it. A folder that such a link leads to isn't looked into,
@@ -415,9 +422,18 @@ limit it took about 0.2 seconds when the entries were plain files and 2.3
 seconds when they were all links. Reads don't pay it.
 
 Each refusal says why and what the owner can do, and it says nothing about what
-is at a private place. Files that can start programs later, such as
-`package.json` or a `Makefile`, are not refused: coding needs them. A warning on
-their card is still to come.
+is at a private place.
+
+### Files that can start programs
+
+They are not refused, since coding needs them, but their card warns.
+`starts_programs` in `policy/changes.rs` knows them: `package.json`, `Makefile`,
+`GNUmakefile`, `justfile`, `build.rs`, `.vscode/tasks.json`, `.envrc`,
+`.gitattributes`, the CI files of GitHub, Forgejo, Gitea, GitLab, CircleCI,
+Woodpecker, Jenkins and Azure, files ending in `.bash`, `.fish`, `.lua`, `.pl`,
+`.ps1`, `.py`, `.rb`, `.sh` or `.zsh`, files that are executable, and files whose
+old or new text begins with `#!`. The list is not complete, and the card says so:
+many tools run a file because a setting names it.
 
 **Searching or listing** a folder that holds a private place at any depth, or a
 link to one inside the session's folder. So an engine can't search the home
@@ -510,7 +526,11 @@ and the sandbox closes only some of them:
 - **A network mount.** Its server decides what a file's identity is and what is
   behind a name, and can change both. A slow one also makes Rook wait.
 - **Files that other programs run later**, such as `.envrc` or a project's build
-  script. They can be written after a card, so the owner must read it.
+  script. They can be changed after a card, so the owner must read it. The card
+  [warns](#files-that-can-start-programs) about those Rook knows, not all.
+- **A file read by its path.** A file that a login file or setting reads by its
+  path, such as one a Hyprland or shell `source` line names, is closed only if
+  its name or a link closes it, or if it lies in a closed folder or repository.
 - **Login files Rook doesn't find.** A dotfiles folder that isn't a Git
   repository has only its linked files and folders closed, and what its names
   close. So a file beside them, which a Hyprland or uwsm setting reads from
@@ -820,6 +840,15 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   wait for their own step of #34, with a sandbox that may write and a token gate
   inside it. `glob` and `grep` are left out because they run `ripgrep`, and may
   download it.
+- **A question about a change** (#59). Its config offers no `write` yet, so a
+  call of it is refused like any unknown tool. The adapter already knows one, in
+  tests only, for the step that offers it: OpenCode asks with the action `edit`.
+  Rook takes the path and the whole new text from the call's input, never from the
+  patch OpenCode puts in the question. It refuses, with a reason, a question
+  about a folder outside the session's, about another file or more than one, or
+  without that input. No answer to such a question can be "once":
+  `engines/opencode/reply.rs` makes a "once" for a read only. Every "reject"
+  it makes holds a reason, since OpenCode ends the whole answer on one without.
 - **Sandbox.** OpenCode runs only in the sandbox above, read-only, around the
   session's folder. In a Home session that is the home folder, without the private
   places Rook found at the start. If the sandbox can't be prepared, or refuses
@@ -975,7 +1004,9 @@ The wall has no network, so a real engine can't reach a model from there:
   version, add it in your worktree only, and commit it once both have passed and
   the record is written. `rook/verify` shows them as ignored,
   because OpenCode may be missing. Run them by name in `rook/app` on a PC that has
-  OpenCode; without one they fail with "SKIPPED, which is not a pass":
+  OpenCode; without one they fail with "SKIPPED, which is not a pass". Every
+  OpenCode listens on the same port, so these tests take turns, also when one run
+  names several:
 
   ```sh
   ../../tests/walled --check

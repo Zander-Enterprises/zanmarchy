@@ -91,9 +91,63 @@ function reading() {
   ];
   return { ...view, folder, mode: "read_in_folder", can_read_unasked: true, unasked: { 2: files } };
 }
+/** A running answer that waits at a card for a change to one of a project's files. */
+function changing(name, texts, more = {}) {
+  const folder = { kind: "project", path: "/home/user/Documents/Projects/app", missing: false };
+  const form = { bom: false, ending: "unix", final_newline: true };
+  let [old, now] = [0, 0];
+  const lines = texts.map((text) => {
+    const kind = { "+": "added", "-": "removed" }[text[0]] ?? "context";
+    if (kind !== "added") old++;
+    if (kind !== "removed") now++;
+    const numbers = { old: kind === "added" ? null : old, new: kind === "removed" ? null : now };
+    return { kind, ...numbers, text: text.slice(1), windows_ending: false, no_newline: false };
+  });
+  const added = lines.filter((line) => line.kind === "added").length;
+  const removed = lines.filter((line) => line.kind === "removed").length;
+  const hunks = [{ old_start: 1, old_lines: old, new_start: 1, new_lines: now, lines, cut: false }];
+  const change = { added, removed, before: form, after: form, starts_programs: false, hunks, ...more };
+  const files = [{ path: `${folder.path}/${name}`, kind: change.before ? "file" : "missing" }];
+  const card = { number: 1, tool: "write", action: "write", input: null, files, also: [], change };
+  return { ...view, folder, messages: running, card };
+}
+const tides = [
+  " export function tide(moon: Moon, hour: number): number {",
+  "-  return moon.pull * Math.sin(hour / 6);",
+  "+  const turn = (hour / 6.21) * Math.PI;",
+  "+  return moon.pull * Math.sin(turn);",
+  " }",
+];
 // The page's address picks one: "/?streaming".
 const views = {
   "": view,
+  "?change": changing("src/tides.ts", tides),
+  "?change-long": changing("src/harbours.ts", Array.from({ length: 640 }, (_, at) => `+export const harbour${at} = ${at};`)),
+  // A new file that can start programs, with what the lines don't show.
+  "?change-warning": changing("Makefile", ["+all:", "+\t./count-tides.sh"], {
+    before: null,
+    after: { bom: true, ending: "windows", final_newline: false },
+    starts_programs: true,
+  }),
+  // The same with more lines than their box holds.
+  "?change-warning-long": changing("Makefile", Array.from({ length: 40 }, (_, step) => `+\t./step-${step + 1}.sh`), {
+    before: null,
+    starts_programs: true,
+  }),
+  // Characters that can't be seen, text that only reads like one, and blanks at line ends.
+  "?change-hidden": changing("notes.txt", [
+    "+a real mark: in\u202egnp.txt and a zero\u200bwidth space",
+    "+only its text: in\\u{202e}gnp.txt and a zero\\u{200b}width space",
+    "+two spaces at the end  ",
+    "+a tab at the end\t",
+    "+spaces that aren't one: if\u00a0(ready) wide\u3000gap and a blank\u2800pattern, a lone\rreturn",
+    "+right to left: move(\u05d0\u05d1, \u05d2\u05d3); // \u0661\u0662 then \u0627\u0644\u0639",
+    " an unchanged line",
+  ]),
+  // A second command pushed far to the right, and the same run of blanks with nothing after it.
+  "?change-gap": changing("run.sh", [`+echo ok${" ".repeat(100_000)}; second command`, `+echo ok${" ".repeat(100_000)}`]),
+  // The text the file holds already, in a chat that asks before each read.
+  "?change-same": changing("notes.txt", [], { hunks: [] }),
   "?streaming": { ...view, messages: running },
   "?reading": reading(),
   // A card in such a chat, which says why this read asks.
@@ -752,8 +806,10 @@ await call("Log.enable");
 await call("Runtime.enable");
 
 /**
- * Opens a page at a window size, clicks the button named `click` (or several, in
- * order), then the first element of each CSS selector in `press`, searches the
+ * Opens a page at a window size, as for the color `scheme` if one is given,
+ * waits `held` ms, scrolls the element of `first` to its foot, clicks the button
+ * named `click` (or several, in order), then the first element of each CSS
+ * selector in `press`, scrolls the element of `end` to its end, searches the
  * changed files for `search`, commits with the title `commit`, and chooses `choose` in the first select, if they are given,
  * presses Tab `tabs` times, types `typed` in the text box with an Enter after it,
  * if there is any, scrolls the content to `top`, if it is given, or the end of
@@ -763,20 +819,32 @@ await call("Runtime.enable");
 async function shot(name, path, width, height, options = {}) {
   const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false, wait = 0 } =
     options;
-  const { into = "" } = options;
+  const { scheme = "", held = 0, first = "", end = "", into = "" } = options;
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  const features = scheme ? [{ name: "prefers-color-scheme", value: scheme }] : [];
+  await call("Emulation.setEmulatedMedia", { features });
   // Through about:blank, so a change of #frame alone still loads the page.
   await call("Page.navigate", { url: "about:blank" });
   await call("Page.navigate", { url: origin + path });
   await pause(800);
   await evaluate("document.fonts.ready.then(() => true)");
+  await pause(held);
+  // Scrolled to its foot before anything is pressed, as someone would to reach the buttons.
+  if (first) {
+    await evaluate(`document.querySelector(${JSON.stringify(first)}).scrollTop = 1e7`);
+    await pause(200);
+  }
   for (const label of [click].flat().filter(Boolean)) {
     await evaluate(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
     await pause(200);
   }
   for (const selector of press) {
     await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await pause(200);
+  }
+  if (end) {
+    await evaluate(`document.querySelector(${JSON.stringify(end)}).scrollTop = 1e7`);
     await pause(200);
   }
   if (search) {
@@ -839,6 +907,22 @@ async function shot(name, path, width, height, options = {}) {
         return !control.contains(document.elementFromPoint(x + width / 2, y + height - 2));
       })
       .map((control) => control.textContent.trim() || "the text box"),
+    // Where a card's Refuse stands: a review must not move it.
+    refuse: [...document.querySelectorAll("button")]
+      .filter((control) => control.textContent.trim() === "Refuse")
+      .map((control) => {
+        const { x, y, width } = control.getBoundingClientRect();
+        return [x, y, width].map(Math.round).join(" ");
+      })[0],
+    // In a review: how much of the box of lines can be seen, and of the file's name in it.
+    lines: [...document.querySelectorAll("[aria-label^='What would change']")].map((box) => {
+      const dock = box.closest(".controls").getBoundingClientRect();
+      const seen = (element) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        return Math.round(Math.max(0, Math.min(bottom, dock.bottom) - Math.max(top, dock.top)));
+      };
+      return { box: seen(box), name: seen(box.previousElementSibling) };
+    })[0],
     focus: document.activeElement?.textContent?.trim().slice(0, 30) || document.activeElement?.tagName,
   })`);
   console.log(name, JSON.stringify({ ...facts, complaints }));
@@ -867,6 +951,32 @@ try {
     await shot(`card-1000x500-${card}`, `/?${card}`, 1000, 500, { wait: 600 });
     await shot(`card-600-${card}`, `/?${card}`, 600, 700, { wait: 600 });
   }
+  // A card for a change: first, with every line open, and then the other kinds.
+  // Rook has one theme, so the light pictures show what a light desktop gets.
+  for (const [width, scheme] of [1280, 600].flatMap((width) => ["dark", "light"].map((scheme) => [width, scheme]))) {
+    const card = (name, state, more = {}) =>
+      shot(`change-${width}-${scheme}-${name}`, `/?${state}`, width, 700, { scheme, held: 600, ...more });
+    const review = { click: "Review changes" };
+    await card("first", "change");
+    await card("review", "change", review);
+    await card("long", "change-long", review);
+    await card("long-end", "change-long", { ...review, end: "[aria-label^='What would change']" });
+    await card("warning", "change-warning");
+    await card("warning-review", "change-warning", review);
+    await card("warning-long-review", "change-warning-long", review);
+    await card("escapes", "change-hidden", review);
+    await card("gap", "change-gap", review);
+    await card("same", "change-same");
+  }
+  // The shortest window, with the warning and with many lines read to the end.
+  const short = (name, state, more = {}) => shot(`change-600x500-${name}`, `/?${state}`, 600, 500, { held: 600, ...more });
+  const review = { click: "Review changes" };
+  await short("warning", "change-warning");
+  await short("warning-review", "change-warning", review);
+  await short("long-end", "change-long", { ...review, end: "[aria-label^='What would change']" });
+  await short("warning-long-review", "change-warning-long", review);
+  // Worst case: opened after scrolling to the text box, which leaves the least room above Refuse.
+  await short("warning-long-review-foot", "change-warning-long", { ...review, first: ".controls" });
   // And once at once, while "Allow this once" is still off.
   await shot("card-1000-permission-new", "/?permission", 1000, 700);
   // The mode's switch and the list of what it read, then the card that asks all the same.

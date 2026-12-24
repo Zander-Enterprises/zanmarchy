@@ -98,18 +98,17 @@ impl Lost {
     }
 }
 
+/// Whether `c` can't be seen: a control character, or one of `INVISIBLE`.
+pub fn is_unseen(c: char) -> bool {
+    c.is_control() || INVISIBLE.iter().any(|(a, b)| (*a..=*b).contains(&c))
+}
+
 /// Refuses text that an engine and Rook might read as different paths, or
 /// that a card can't show faithfully. A name that isn't UTF-8 reaches Rook
 /// with U+FFFD in it, so that is refused too.
 pub fn vet(text: &str) -> Result<&Path, Refusal> {
     let refuse = |why: &str| Err(Refusal::new(format!("the path {text:?} {why}")));
-    let hidden = |c: char| {
-        c.is_control()
-            || c == char::REPLACEMENT_CHARACTER
-            || INVISIBLE
-                .iter()
-                .any(|(from, to)| (*from..=*to).contains(&c))
-    };
+    let hidden = |c: char| c == char::REPLACEMENT_CHARACTER || is_unseen(c);
     if text.is_empty() {
         return refuse("is empty");
     }
@@ -551,11 +550,40 @@ pub fn unreadable(path: &Path, error: &io::Error) -> Refusal {
 /// /proc (`self/root`, `<pid>/cwd`, `self/fd/N`): they would lead Rook
 /// somewhere else than the engine.
 fn open_path(path: &Path) -> io::Result<File> {
+    open_how(path, libc::O_PATH, libc::RESOLVE_NO_MAGICLINKS)
+}
+
+/// Opens the file at the real path `real` to read it, if it is still the one in
+/// `node`, or None if nothing was there and still nothing is. A real path holds
+/// no link, so the kernel is told to follow none.
+pub fn open_judged(real: &Path, node: Option<&Node>) -> Result<Option<File>, Refusal> {
+    let changed = || {
+        Refusal::new(format!(
+            "{real:?} changed while Rook looked at it. Ask for it again"
+        ))
+    };
+    // A pipe put there meanwhile must not keep Rook waiting.
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let file = match open_how(real, flags, libc::RESOLVE_NO_SYMLINKS) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound && node.is_none() => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(changed()),
+        Err(e) => return Err(unreadable(real, &e)),
+    };
+    let meta = file.metadata().map_err(|e| unreadable(real, &e))?;
+    let is_judged = node.is_some_and(|node| node.id == Id::of(&meta));
+    if !is_judged || !meta.is_file() {
+        return Err(changed());
+    }
+    Ok(Some(file))
+}
+
+fn open_how(path: &Path, flags: i32, resolve: u64) -> io::Result<File> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: open_how holds only integers, for which zero is valid.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
-    how.resolve = libc::RESOLVE_NO_MAGICLINKS;
+    how.flags = (flags | libc::O_CLOEXEC) as u64;
+    how.resolve = resolve;
     // SAFETY: name and how outlive the call, and the size is how's own.
     let fd = unsafe {
         libc::syscall(

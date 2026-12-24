@@ -13,8 +13,10 @@ use std::sync::Barrier;
 use serde_json::json;
 
 use super::folders::Doing;
-use super::view::{CardFile, FolderView};
+use super::view::{CardChange, CardFile, FolderView};
 use super::*;
+use crate::change::{Ending, Form};
+use crate::git::patch::{Hunk, Line, LineKind};
 use crate::policy::Action;
 use crate::policy::testing::Scratch;
 use crate::store;
@@ -791,7 +793,9 @@ fn a_call_too_large_to_show_ends_the_answer_without_a_card() {
     let room = Room::new("cardlarge");
     let chats = room.chats();
     let id = room.session();
-    room.stage.plays([Does::Write(64 * 1024)]);
+    room.scratch
+        .file(&room.scratch.project().join("note.txt"), "x");
+    room.stage.plays([Does::ReadFrom(64 * 1024)]);
     let answer = chats.send(id, "go".into()).unwrap();
     let (state, _, problem) = room.end_of(answer);
     assert_eq!(state, State::Failed);
@@ -1017,6 +1021,51 @@ fn a_store_that_cant_be_opened_is_an_error_and_is_tried_again() {
     assert_eq!(chats.open(None).unwrap().session, view.session);
 }
 
+/// A card's change that adds the line "secret" to a new file.
+fn secret_change() -> CardChange {
+    let line = Line {
+        kind: LineKind::Added,
+        old: None,
+        new: Some(1),
+        bytes: b"secret".to_vec(),
+        no_newline: false,
+    };
+    CardChange {
+        added: 1,
+        removed: 0,
+        before: None,
+        after: Form {
+            bom: false,
+            ending: Ending::Unix,
+            final_newline: Some(true),
+        },
+        starts_programs: false,
+        hunks: vec![Hunk {
+            old_start: 0,
+            old_lines: 0,
+            new_start: 1,
+            new_lines: 1,
+            lines: vec![line],
+            cut: false,
+        }],
+    }
+}
+
+/// A Git page's lines are escaped by the server. A card's are not: the window
+/// marks what it writes out, so it must get the characters themselves.
+#[test]
+fn a_change_cards_lines_reach_the_window_as_the_file_has_them() {
+    let written = "a\u{202e}b \\u{202e}\u{1b}\t  ";
+    let mut change = secret_change();
+    change.hunks[0].lines[0].bytes = format!("{written}\r").into_bytes();
+    let shown = serde_json::to_value(&change).unwrap();
+    assert_eq!(shown["hunks"][0]["lines"][0]["text"], written);
+    assert_eq!(shown["hunks"][0]["lines"][0]["windows_ending"], true);
+    let on_a_git_page = serde_json::to_value(&change.hunks[0]).unwrap();
+    let escaped = "a\\u{202e}b \\u{202e}\\u{1b}\t  ";
+    assert_eq!(on_a_git_page["lines"][0]["text"], escaped);
+}
+
 #[test]
 fn a_debug_print_holds_no_words_of_the_conversation() {
     let room = Room::new("debug");
@@ -1048,6 +1097,7 @@ fn a_debug_print_holds_no_words_of_the_conversation() {
         input: Private(json!("secret")),
         files: Private(vec![file]),
         also: Private(vec!["secret".into()]),
+        change: Some(Private(secret_change())),
     };
     let shown = format!("{refused:?} {card:?}");
     assert!(!shown.contains("secret"), "{shown}");
@@ -1109,12 +1159,26 @@ fn the_json_is_as_documented() {
         input: Private(json!({ "path": "a" })),
         files: Private(vec![file]),
         also: Private(vec!["/b/AGENTS.md".into()]),
+        change: None,
     };
     let card_json = json!({
         "number": 3, "tool": "read", "action": "read", "input": { "path": "a" },
         "files": [{ "path": "/a", "kind": "file" }],
-        "also": ["/b/AGENTS.md"],
+        "also": ["/b/AGENTS.md"], "change": null,
     });
+    let change_json = json!({
+        "added": 1, "removed": 0, "before": null,
+        "after": { "bom": false, "ending": "unix", "final_newline": true },
+        "starts_programs": false,
+        "hunks": [{
+            "old_start": 0, "old_lines": 0, "new_start": 1, "new_lines": 1, "cut": false,
+            "lines": [{
+                "kind": "added", "old": null, "new": 1, "text": "secret",
+                "windows_ending": false, "no_newline": false,
+            }],
+        }],
+    });
+    assert_eq!(serde_json::to_value(secret_change()).unwrap(), change_json);
     let call = Refused {
         tool: Private("bash".into()),
         why: Private("no".into()),

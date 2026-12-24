@@ -211,6 +211,95 @@ fn a_change_can_be_refused_but_not_allowed() {
 }
 
 #[test]
+fn a_change_card_holds_rooks_own_diff_and_not_the_input() {
+    let at = Waiting::at_a_card("diff", [Does::Write(5), Does::Done(None)]);
+    let change = at.card.change.as_ref().unwrap();
+    assert_eq!((change.0.added, change.0.removed), (1, 1));
+    let text = |line: &crate::git::patch::Line| line.bytes.clone();
+    let lines: Vec<_> = change.0.hunks[0].lines.iter().map(text).collect();
+    assert_eq!(lines, [b"x".to_vec(), b"xxxxx".to_vec()]);
+    assert!(change.0.before.is_some() && !change.0.starts_programs);
+    assert_eq!(at.card.input.0, serde_json::Value::Null);
+    // A view that opens later finds it too.
+    assert_eq!(at.open_card().as_ref(), Some(&at.card));
+}
+
+/// A change can be far larger than any other call's input may be on a card.
+#[test]
+fn a_large_change_gets_a_card() {
+    let steps = [Does::Write(128 * 1024), Does::Done(None)];
+    let at = Waiting::at_a_card("large-change", steps);
+    assert_eq!(at.card.change.as_ref().unwrap().0.added, 1);
+}
+
+/// Where each read asks, the owner sees that the file was looked at.
+#[test]
+fn a_change_of_nothing_gets_a_card_where_reads_ask_and_a_sentence_where_they_dont() {
+    // The engine asks to write "x", which the note holds already.
+    let at = Waiting::at_a_card("same", [Does::Write(1), Does::Done(None)]);
+    let change = &at.card.change.as_ref().unwrap().0;
+    assert_eq!((change.added, change.removed), (0, 0));
+    assert!(change.before.is_some() && change.hunks.is_empty());
+    assert!(!at.decide(Decision::Approve));
+    assert!(at.decide(Decision::Deny));
+    let (answers, refused) = at.completes();
+    assert_eq!(answers, [false]);
+    assert!(!refused[0].contains("already holds"), "{refused:?}");
+
+    let room = Room::new("same-unasked");
+    let note = room.scratch.project().join("note.txt");
+    room.scratch.file(&note, "x");
+    let chats = room.chats();
+    let id = room.session();
+    chats.set_mode(id, Mode::ReadInFolder).unwrap();
+    room.stage.plays([Does::Write(1), Does::Done(None)]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    assert!(cards(&room.events(|_| true)).is_empty());
+    let refused = refusals(&room.events(|_| true));
+    let said = "already holds exactly this text";
+    assert!(refused[0].contains(said), "{refused:?}");
+}
+
+#[test]
+fn a_change_that_rook_wont_show_gets_no_card_and_the_answer_goes_on() {
+    let room = Room::new("too-large");
+    let note = room.scratch.project().join("note.txt");
+    room.scratch.file(&note, "x");
+    let chats = room.chats();
+    let id = room.session();
+    let steps = [Does::Write((1 << 20) + 1), Does::Done(None)];
+    room.stage.plays(steps);
+    let answer = chats.send(id, "go".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    assert!(cards(&room.events(|_| true)).is_empty());
+    let refused = refusals(&room.events(|_| true));
+    assert!(refused[0].contains("over 1 MiB"), "{refused:?}");
+    assert_eq!(room.stage.log().answers, [false]);
+    assert_eq!(fs::read_to_string(&note).unwrap(), "x");
+}
+
+/// One way an open card can go away without an answer from its buttons.
+type Leave = fn(&Waiting);
+
+#[test]
+fn a_change_card_that_goes_away_is_a_no() {
+    let ways: [(&str, Leave); 3] = [
+        ("stop", |at| assert!(at.chats.stop(at.id, at.answer))),
+        ("reload-change", |at| at.chats.page_lost()),
+        ("close", |at| at.chats.close()),
+    ];
+    for (name, leave) in ways {
+        let at = Waiting::at_a_card(name, [Does::Write(5), Does::Done(None)]);
+        leave(&at);
+        at.room.engine_did(|log| log.ended == 1);
+        assert!(!at.decide(Decision::Deny), "{name}");
+        assert!(at.room.stage.log().answers.is_empty(), "{name}");
+        assert_eq!(fs::read_to_string(at.note()).unwrap(), "x", "{name}");
+    }
+}
+
+#[test]
 fn a_reloaded_page_is_a_no_for_the_open_card_and_ends_no_other_answer() {
     let at = Waiting::on_a_read("reload");
     let other = at.room.session();

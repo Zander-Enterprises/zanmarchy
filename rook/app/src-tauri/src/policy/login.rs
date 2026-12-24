@@ -34,7 +34,7 @@ const IN_HOME: [&str; 12] = [
 
 /// The login folders in a config folder, and in a data or state folder. These
 /// names say where to look for links, and what a copy of a login folder is.
-const IN_CONFIG: [&str; 7] = [
+const IN_CONFIG: [&str; 8] = [
     "bash",
     "environment.d",
     "fish",
@@ -42,6 +42,7 @@ const IN_CONFIG: [&str; 7] = [
     "omarchy",
     "systemd",
     "uwsm",
+    "zsh",
 ];
 const IN_DATA: [&str; 4] = ["omarchy", "systemd", "uwsm", "wayland-sessions"];
 
@@ -97,8 +98,9 @@ impl LoginFiles {
         let way_out = "Move what a login doesn't need out of the login folders";
         let budget = Entries::new(ENTRY_LIMIT, Some(way_out));
         let mut entered = HashSet::new();
+        let accounts = account_folders(places);
         for (usual, place) in login_places(places) {
-            let targets = targets_of(places, &place, &budget, &mut entered)
+            let targets = targets_of(places, &place, &budget, &mut entered, &accounts)
                 .map_err(|why| stops_every_change(&usual, why))?;
             for target in targets {
                 // Reached by a link: the whole dotfiles folder it is in counts.
@@ -167,13 +169,24 @@ fn login_places(places: &Places) -> Vec<(String, PathBuf)> {
     all
 }
 
+/// Omarchy's Claude and Codex account folders, inside the `omarchy` folders of
+/// settings and state. They are private places, and a login reads none of them.
+fn account_folders(places: &Places) -> HashSet<Id> {
+    let holding = places.config_folders().iter().chain(places.state_folders());
+    holding
+        .filter_map(|folder| paths::identity(&folder.join("omarchy/agents")))
+        .collect()
+}
+
 /// Where `place` leads, and where the links at every depth below it lead.
-/// Linked folders aren't entered, nor `.git`, nor a folder entered before.
+/// Linked folders aren't entered, nor `.git`, nor `accounts`, nor a folder
+/// entered before.
 fn targets_of(
     places: &Places,
     place: &Path,
     budget: &Entries,
     entered: &mut HashSet<PathBuf>,
+    accounts: &HashSet<Id>,
 ) -> Result<Vec<PathBuf>, Refusal> {
     let mut targets = short_of_home(places, place, leads_to(place)?)?;
     for folder in targets.clone() {
@@ -185,8 +198,10 @@ fn targets_of(
                 targets.extend(short_of_home(places, path, settings_link(path)?)?);
                 return Ok(None);
             }
-            let enter =
-                meta.is_dir() && !path.ends_with(".git") && entered.insert(path.to_path_buf());
+            let enter = meta.is_dir()
+                && !path.ends_with(".git")
+                && !accounts.contains(&Id::of(meta))
+                && entered.insert(path.to_path_buf());
             Ok(enter.then(|| path.to_path_buf()))
         })?;
     }

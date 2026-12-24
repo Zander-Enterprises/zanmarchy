@@ -4,6 +4,8 @@
 //! it doesn't expect ends the request, and with it every call that waits. See
 //! "OpenCode" in docs/rook-engines.md.
 
+mod reply;
+
 use std::collections::{HashSet, VecDeque};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -13,21 +15,35 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use self::reply::{Asked, Reply};
 use super::{Answer, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper};
 use crate::policy::{Action, Field, Refusal, Tool, plain};
 use crate::runtime::opencode::{Launch, OpenCode, refuse_mercurial};
 use crate::runtime::{Runtime, RuntimeError, Turn};
 
-/// Rook's OpenCode config offers this one and no other tool.
-pub static TOOLS: [Tool; 1] = [Tool {
-    name: "read",
-    action: Action::Read,
-    fields: &[
-        ("path", Field::Path),
-        ("offset", Field::Shown),
-        ("limit", Field::Shown),
-    ],
-}];
+/// The tools Rook knows the calls of. See `offered`.
+pub static TOOLS: [Tool; 2] = [
+    Tool {
+        name: "read",
+        action: Action::Read,
+        fields: &[
+            ("path", Field::Path),
+            ("offset", Field::Shown),
+            ("limit", Field::Shown),
+        ],
+    },
+    Tool {
+        name: "write",
+        action: Action::Write,
+        fields: &[("path", Field::Path), ("content", Field::Content)],
+    },
+];
+
+/// The tools Rook's OpenCode config offers, and no other: `write` comes once
+/// Rook can make a change.
+pub fn offered() -> &'static [Tool] {
+    &TOOLS[..1]
+}
 
 /// For one request to the server.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -52,6 +68,8 @@ pub struct Adapter {
     request: Option<u64>,
     /// `SETTLE`, except in tests.
     settle: Duration,
+    /// `offered`, except in tests.
+    tools: &'static [Tool],
 }
 
 impl Adapter {
@@ -62,12 +80,20 @@ impl Adapter {
             context,
             request: None,
             settle: SETTLE,
+            tools: offered(),
         }
     }
 
     #[cfg(test)]
     fn settling_within(mut self, settle: Duration) -> Adapter {
         self.settle = settle;
+        self
+    }
+
+    /// Knows `write` calls too, to test what Rook makes of them.
+    #[cfg(test)]
+    fn with_writes(mut self) -> Adapter {
+        self.tools = &TOOLS;
         self
     }
 }
@@ -78,7 +104,7 @@ impl Engine for Adapter {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        &TOOLS
+        self.tools
     }
 
     fn start(
@@ -116,6 +142,7 @@ impl Engine for Adapter {
             folder: folder.to_path_buf(),
             model: self.model.clone(),
             settle: self.settle,
+            tools: self.tools,
             request: Arc::new(Mutex::new(Request::Over)),
             turn: None,
             before: None,
@@ -151,6 +178,7 @@ struct Open {
     id: RequestId,
     /// The path its call names.
     path: String,
+    asked: Asked,
 }
 
 struct Session {
@@ -161,6 +189,8 @@ struct Session {
     folder: PathBuf,
     model: String,
     settle: Duration,
+    /// The adapter's.
+    tools: &'static [Tool],
     /// One for each request, so an old stopper can't end a later one. Held
     /// while a "yes" is sent, so that a stop comes before or after it.
     request: Arc<Mutex<Request>>,
@@ -286,10 +316,15 @@ impl EngineSession for Session {
     }
 
     fn reads_also(&self) -> Result<Vec<PathBuf>, Refusal> {
-        let Some(open) = &self.open else {
+        let Some(Open {
+            asked: Asked::Read(_),
+            path,
+            ..
+        }) = &self.open
+        else {
             return Ok(Vec::new());
         };
-        instructions_with(&self.folder, &open.path).map_err(|why| Refusal::new(why.into()))
+        instructions_with(&self.folder, path).map_err(|why| Refusal::new(why.into()))
     }
 
     /// Takes the turn now, which another chat may hold for long, and checks the
@@ -312,11 +347,9 @@ impl EngineSession for Session {
 
     fn answer(&mut self, id: &RequestId, answer: Answer) -> Result<(), EngineError> {
         self.still_runs()?;
-        if self.open.as_ref().map(|open| &open.id) != Some(id) {
-            return Err(EngineError::NothingToAnswer);
-        }
-        self.open = None;
-        let sent = self.send_answer(&id.0, &answer);
+        let open = self.open.take_if(|open| &open.id == id);
+        let open = open.ok_or(EngineError::NothingToAnswer)?;
+        let sent = self.send_answer(&open, &answer);
         sent.map_err(|error| self.end_with(error))
     }
 }
@@ -447,17 +480,18 @@ impl Session {
         let call = self.call_of(opencode, ask)?;
         let name = tool_name(call.as_ref(), ask);
         match self.input_of(ask, call.as_ref()) {
-            Ok(input) => {
+            Ok((input, asked)) => {
                 let id = RequestId(id.to_string());
                 let path = input["path"].as_str().unwrap_or_default().to_string();
                 self.open = Some(Open {
                     id: id.clone(),
                     path,
+                    asked,
                 });
                 self.events.push_back(Event::Tool { id, name, input });
             }
             Err(why) => {
-                self.reply(opencode, id, &no(why))?;
+                self.reply(opencode, id, &Reply::no(why))?;
                 self.push_refused(name, why);
                 self.note_others(opencode, asks, id)?;
             }
@@ -483,9 +517,9 @@ impl Session {
         }
     }
 
-    /// The whole input of `call`, or why the permission request for it is
-    /// refused.
-    fn input_of(&self, ask: &Value, call: Option<&Value>) -> Result<Value, &'static str> {
+    /// The whole input of `call` and what its permission request is about, or
+    /// why that request is refused.
+    fn input_of(&self, ask: &Value, call: Option<&Value>) -> Result<(Value, Asked), &'static str> {
         let unclear = "Rook can't tell which tool call this is for";
         let call = call.ok_or(unclear)?;
         let name = call["name"].as_str().ok_or(unclear)?;
@@ -494,14 +528,20 @@ impl Session {
             return Err("this tool call isn't waiting");
         }
         // Rook refuses an unlisted tool by its name, whatever it asks for.
-        if TOOLS.iter().any(|tool| tool.name == name) {
-            let path = input["path"].as_str().unwrap_or_default();
-            if !fits(&self.folder, ask, path) {
-                return Err("OpenCode asked for another file than the call names");
-            }
+        let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
+            return Ok((input.clone(), Asked::Other));
+        };
+        if tool.action == Action::Write {
+            whole_change(ask, input)?;
+        }
+        let path = input["path"].as_str().unwrap_or_default();
+        if !fits(&self.folder, tool.action, ask, path) {
+            return Err("OpenCode asked for another file than the call names");
+        }
+        if tool.action == Action::Read {
             instructions_with(&self.folder, path)?;
         }
-        Ok(input.clone())
+        Ok((input.clone(), Asked::of(tool.action)))
     }
 
     /// After a "no" to the request `refused`, OpenCode also refuses the others
@@ -622,11 +662,11 @@ impl Session {
     }
 
     /// Sends Rook's answer, unless a stop came first.
-    fn send_answer(&mut self, id: &str, answer: &Answer) -> Result<(), EngineError> {
+    fn send_answer(&mut self, open: &Open, answer: &Answer) -> Result<(), EngineError> {
         let runtime = Arc::clone(&self.runtime);
         // It may wait for another conversation, so before the lock.
         let opencode = self.my_turn(&runtime)?;
-        let sent = self.reply_unless_stopped(&opencode, id, answer);
+        let sent = self.reply_unless_stopped(&opencode, open, answer);
         self.turn = Some(opencode.into_turn());
         sent
     }
@@ -634,19 +674,24 @@ impl Session {
     fn reply_unless_stopped(
         &mut self,
         opencode: &OpenCode<'_>,
-        id: &str,
+        open: &Open,
         answer: &Answer,
     ) -> Result<(), EngineError> {
-        let (body, asks) = match answer {
-            Answer::Allow(_) => (json!({ "decision": "once" }), Vec::new()),
-            Answer::Refuse(why) => (no(&why.to_string()), self.asks(opencode)?),
+        let id = open.id.0.as_str();
+        let (reply, asks) = match (answer, &open.asked) {
+            (Answer::Allow(pass), Asked::Read(read)) => (Reply::once(read, pass), Vec::new()),
+            // The policy gives no pass for anything else, and `Reply` no yes.
+            (Answer::Allow(_), Asked::Other) => {
+                (Reply::no("Rook allows reading only"), self.asks(opencode)?)
+            }
+            (Answer::Refuse(why), _) => (Reply::no(&why.to_string()), self.asks(opencode)?),
         };
         let request = Arc::clone(&self.request);
         let request = lock(&request);
         if *request != Request::Runs {
             return Err(EngineError::Stopped);
         }
-        self.reply(opencode, id, &body)?;
+        self.reply(opencode, id, &reply)?;
         drop(request);
         self.note_others(opencode, &asks, id)
     }
@@ -656,12 +701,12 @@ impl Session {
         &mut self,
         opencode: &OpenCode<'_>,
         id: &str,
-        body: &Value,
+        reply: &Reply,
     ) -> Result<(), EngineError> {
         if !self.answered.insert(id.to_string()) {
             return Err(odd("it asked what was already answered"));
         }
-        self.post(opencode, &format!("permission/{id}/reply"), body)
+        self.post(opencode, &format!("permission/{id}/reply"), reply.body())
     }
 
     fn is_active(&self, opencode: &OpenCode<'_>) -> Result<bool, EngineError> {
@@ -703,9 +748,16 @@ impl Drop for Session {
     }
 }
 
-/// The reason goes to the model, which then goes on without the call.
-fn no(why: &str) -> Value {
-    json!({ "decision": "reject", "message": why })
+/// What a request to change a file must have besides its one file: a folder
+/// Rook changes files in, and the whole new text in the call itself.
+fn whole_change(ask: &Value, input: &Value) -> Result<(), &'static str> {
+    if ask["action"] == "external_directory" {
+        return Err("Rook changes no file outside this chat's folder");
+    }
+    if !input["path"].is_string() || !input["content"].is_string() {
+        return Err("this call lacks the path or the whole new text of the file");
+    }
+    Ok(())
 }
 
 /// The name of the call's tool, or what `ask` is about if there is no call.
@@ -715,21 +767,26 @@ fn tool_name(call: Option<&Value>, ask: &Value) -> String {
     name.unwrap_or("unknown").to_string()
 }
 
-/// Whether a permission request is about the one file its call names. OpenCode
-/// also asks to read a file with a similar name when that one is missing.
-fn fits(folder: &Path, ask: &Value, path: &str) -> bool {
+/// Whether a permission request is about what its call does, to the one file it
+/// names. OpenCode also asks to read a file with a similar name when that one is
+/// missing, and calls a change "edit".
+fn fits(folder: &Path, action: Action, ask: &Value, path: &str) -> bool {
     let named = plain(&folder.join(path));
     let Some([Value::String(resource)]) = ask["resources"].as_array().map(Vec::as_slice) else {
         return false;
     };
-    match ask["action"].as_str() {
-        Some("read") => plain(&folder.join(resource)) == named,
+    match (action, ask["action"].as_str()) {
+        (Action::Read, Some("read")) | (Action::Write, Some("edit")) => {
+            plain(&folder.join(resource)) == named
+        }
         // A path outside the folder and its Git worktree is asked about twice,
         // first like this: all of the folder it names, or of the one it is in.
-        Some("external_directory") => resource.strip_suffix("/*").is_some_and(|around| {
-            let around = Path::new(around);
-            around == named || Some(around) == named.parent()
-        }),
+        (Action::Read, Some("external_directory")) => {
+            resource.strip_suffix("/*").is_some_and(|around| {
+                let around = Path::new(around);
+                around == named || Some(around) == named.parent()
+            })
+        }
         _ => false,
     }
 }

@@ -7,6 +7,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { SvelteSet } from "svelte/reactivity";
+  import { type Piece, piecesOf, stretchesOf } from "../../chat/judged";
   import { visible } from "../../chat/text";
   import type { LineAt } from "./protocol";
   import { type Block, keyOf, type Pair, pairsOf, placeOf, type Row, shortened } from "./rows";
@@ -29,9 +30,14 @@
     head?: Snippet<[Block]>;
     /** The ID of what explains the keys. */
     describedBy?: string;
+    /**
+     * The owner judges what would be written: the text comes as the file has it,
+     * long lines are whole, and what can't be seen is marked.
+     */
+    isJudged?: boolean;
   }
 
-  let { label, blocks, isSplit, isMixed, marked, ontake, head, describedBy }: Props = $props();
+  let { label, blocks, isSplit, isMixed, marked, ontake, head, describedBy, isJudged = false }: Props = $props();
 
   let region = $state<HTMLElement>();
   /** The line that had the focus last, by `keyOf`. */
@@ -90,14 +96,20 @@
 </script>
 
 {#snippet content(row: Row, column: Column)}
-  {const text = $derived(shortened(visible(row.line.text)))}
+  {const text = $derived(isJudged ? { text: "", hidden: 0 } : shortened(visible(row.line.text)))}
   {#if column !== "right"}<span class="number" aria-hidden="true">{row.line.old ?? ""}</span>{/if}
   {#if column !== "left"}<span class="number" aria-hidden="true">{row.line.new ?? ""}</span>{/if}
   <span class="sign" aria-hidden="true">{SIGNS[row.line.kind].sign}</span>
   <!-- Heard with the text: the sign alone would not be. -->
   <span class="heard">{SIGNS[row.line.kind].words}, line {row.line.new ?? row.line.old}:</span>
-  <code>{text.text}<span class="note">{remarksOn(row, text.hidden)}</span></code>
+  <code>{#if isJudged}{@render marks(row.line.text)}{:else}{text.text}{/if}<span class="note">{remarksOn(row, text.hidden)}</span></code>
 {/snippet}
+
+<!-- A marked piece has a box, and is read out as what it is. -->
+{#snippet pieces(shown: Piece[])}{#each shown as piece}{#if piece.mark}<span class="marked" role="img" aria-label={piece.mark}>{piece.text}</span>{:else if piece.isApart}<bdi>{piece.text}</bdi>{:else}{piece.text}{/if}{/each}{/snippet}
+
+<!-- A very long line is laid out in stretches, one below the other. -->
+{#snippet marks(line: string)}{const stretches = $derived(stretchesOf(piecesOf(line)))}{#each stretches as stretch}<span class={{ stretch: stretches.length > 1 }}>{@render pieces(stretch)}</span>{/each}{/snippet}
 
 {#snippet cell(row: Row | null, column: Column)}
   {#if !row}
@@ -118,7 +130,8 @@
     </button>
   {:else}
     <div class={["line", row.line.kind]}>
-      <span class="mark" aria-hidden="true"></span>
+      <!-- Room for the tick of a marked line, which a judged change never has. -->
+      {#if !isJudged}<span class="mark" aria-hidden="true"></span>{/if}
       {@render content(row, column)}
     </div>
   {/if}
@@ -198,6 +211,13 @@
   }
   .note {
     color: var(--secondary);
+  }
+  .marked {
+    outline: var(--outline);
+    background: var(--hover);
+  }
+  .stretch {
+    display: block;
   }
   .heard {
     position: absolute;

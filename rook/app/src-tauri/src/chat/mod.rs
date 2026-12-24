@@ -545,7 +545,8 @@ impl Inner {
                 Step::Ask => {
                     let asked = conversation.card().ok_or(EngineError::NothingToAnswer)?;
                     let by_mode = asked.by_mode();
-                    let card = Card::of(asked).map_err(|why| EngineError::Failed(why.into()))?;
+                    let card = Card::of(asked, conversation.change())
+                        .map_err(|why| EngineError::Failed(why.into()))?;
                     decided = Some(if by_mode {
                         self.add_unasked(id, answer, card)?;
                         Decision::Approve

@@ -1455,6 +1455,8 @@ fn a_repository_can_be_read_but_its_git_side_not_written() {
         ".gitmodules".into(),
         ".hg/hgrc".into(),
         "sub/.hg".into(),
+        "sub/.config/hg/hgrc".into(),
+        "sub/.config/git/config".into(),
         at_home(".hgrc"),
         at_home(".config/hg/hgrc"),
         at_home("bare/config"),
@@ -1502,7 +1504,9 @@ fn a_projects_git_settings_count_outside_it_too() {
         &project.join(".git/config"),
         "[core]\n\thooksPath = ~/later\n",
     );
-    assert!(policy.approve(card).is_err());
+    let why = policy.approve(card).unwrap_err().to_string();
+    // Not only because no change can be allowed yet.
+    assert!(!why.contains("can't make a change yet"), "{why}");
 }
 
 #[test]

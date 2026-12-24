@@ -170,7 +170,7 @@ fn what_the_engine_reads_with_it_is_listed_too_or_gets_a_card() {
 #[test]
 fn what_needs_a_card_or_is_refused_does_so_in_that_mode_too() {
     let chat = Chat::reading("modes-rules");
-    for (count, step) in [Does::Read(".env".into()), Does::Write(1)]
+    for (count, step) in [Does::Read(".env".into()), Does::Write(2)]
         .into_iter()
         .enumerate()
     {
@@ -201,6 +201,7 @@ fn what_is_listed_keeps_what_the_tool_did() {
         input: Private(json!({})),
         files: Private(vec![folder.clone()]),
         also: Private(vec!["/p/AGENTS.md".into()]),
+        change: None,
     };
     let searched = ReadFile {
         file: folder,

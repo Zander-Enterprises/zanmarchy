@@ -140,7 +140,7 @@ impl Scratch {
 }
 
 impl Policy {
-    /// The policy without the rule that a read stays in the session's folder.
+    /// The policy without the rule that a call stays in the session's folder.
     /// For a test of another rule, or of what the sandbox holds back alone.
     pub fn asking_outside(mut self) -> Policy {
         self.asks_outside = true;

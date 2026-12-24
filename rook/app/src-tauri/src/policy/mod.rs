@@ -19,13 +19,15 @@ mod view;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
+use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 pub use call::{Action, Call, Field, Tool};
-pub(crate) use paths::{plain, vet};
+pub(crate) use changes::starts_programs;
+pub(crate) use paths::{is_unseen, plain, vet};
 pub use secrets::SignIn;
 pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};
 
@@ -126,6 +128,12 @@ impl Target {
         let id = |target: &Target| target.node.as_ref().map(|node| node.id);
         self.path == other.path && id(self) == id(other)
     }
+
+    /// Opens the file that was judged, to read it, through no link. None if
+    /// nothing was there, and still nothing is.
+    pub(crate) fn open(&self) -> Result<Option<File>, Refusal> {
+        paths::open_judged(&self.path, self.node.as_ref())
+    }
 }
 
 /// A tool call that waits for a yes. Dropping it allows nothing.
@@ -148,9 +156,20 @@ impl Approval {
         self.by_mode
     }
 
+    /// Whether the chat's mode lets a read go without a card. Every file that
+    /// may be changed is then one it may read so.
+    pub(crate) fn reads_unasked(&self) -> bool {
+        self.session.reads_unasked()
+    }
+
     /// The files the engine reads with the call.
     pub(crate) fn also(&self) -> &[PathBuf] {
         &self.also
+    }
+
+    /// The session's folder, as a real path.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.session.folder
     }
 
     /// Why this yes no longer holds, in words for whoever gave it. The mode
@@ -198,8 +217,9 @@ pub enum Verdict {
 #[derive(Clone, Debug)]
 pub struct Policy {
     places: Places,
-    /// Lets a read outside the folder reach a card, so that a test can show
-    /// what the sandbox holds back by itself. No real build has it.
+    /// Lets a call for a path outside the folder go on to the other rules, so
+    /// that a test can show what they, or the sandbox, hold back by themselves.
+    /// No real build has it.
     #[cfg(test)]
     asks_outside: bool,
 }
@@ -263,6 +283,12 @@ impl Policy {
         if approval.by_mode && !self.mode_allows(session, approval.call.action, &now) {
             return Err(approval.lapsed(
                 "something that may hold a sign-in or personal data, or has a second name, came into what it reads",
+            ));
+        }
+        // There is no yes to a change yet (#59), so no `Pass` for one is made.
+        if approval.call.action == Action::Write {
+            return Err(Refusal::new(
+                "Rook can't make a change yet, so nothing was changed".into(),
             ));
         }
         Ok(Pass(()))

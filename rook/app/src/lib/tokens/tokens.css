@@ -98,6 +98,9 @@
   /* Smaller for a card's call, so that the text box and Stop fit a short window.
      The list of files read without a card is held to it too. */
   --ask-limit: 25dvh;
+  /* The lines of a proposed change. Less in a short window, so that they, the file's name above
+     them and Refuse below are all in sight at 500 px. */
+  --review-limit: min(25dvh, 50dvh - 150px);
   --status-height: 38px;
 }
 

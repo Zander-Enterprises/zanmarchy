@@ -33,6 +33,8 @@ pub enum Does {
     WaitDeaf,
     /// Asks to read this file.
     Read(String),
+    /// Asks to read `note.txt` from an offset of this many digits.
+    ReadFrom(usize),
     /// Asks to write this many bytes to `note.txt`.
     Write(usize),
     /// Asks to run a command, this many times.
@@ -294,6 +296,10 @@ impl EngineSession for Acting {
                     continue;
                 }
                 Some(Does::Read(path)) => tool("read", json!({ "filePath": path })),
+                Some(Does::ReadFrom(digits)) => tool(
+                    "read",
+                    json!({ "filePath": "note.txt", "offset": "1".repeat(digits) }),
+                ),
                 Some(Does::Write(count)) => tool(
                     "write",
                     json!({ "filePath": "note.txt", "content": "x".repeat(count) }),

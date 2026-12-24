@@ -25,12 +25,12 @@ pub static TOOLS: [Tool; 3] = [
     Tool {
         name: "read",
         action: Action::Read,
-        fields: &[("filePath", Field::Path)],
+        fields: &[("filePath", Field::Path), ("offset", Field::Shown)],
     },
     Tool {
         name: "write",
         action: Action::Write,
-        fields: &[("filePath", Field::Path), ("content", Field::Shown)],
+        fields: &[("filePath", Field::Path), ("content", Field::Content)],
     },
     Tool {
         name: "bash",

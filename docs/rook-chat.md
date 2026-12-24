@@ -46,10 +46,24 @@ interface Card {
   number: number;           // counts up while Rook runs; an answer to the card names it
   tool: string;
   action: "read" | "write" | "search" | "shell"; // what the tool does with the files
-  input: unknown;           // the whole input, as the engine sent it
+  input: unknown;           // the whole input, as the engine sent it; null for a change
   files: { path: string; kind: "file" | "folder" | "missing" }[];
                             // real paths, links followed
   also: string[];           // files the engine reads with the call, which it doesn't name
+  change: CardChange | null; // only for a change: see "A card for a change"
+}
+interface CardChange {
+  added: number;            // lines
+  removed: number;
+  before: Form | null;      // null: the file would be created
+  after: Form;
+  starts_programs: boolean; // it can start programs later, as far as Rook can tell
+  hunks: Hunk[];            // as the Git page's, but each line's text as the
+}                           // file has it: the window marks what can't be seen
+interface Form {
+  bom: boolean;             // starts with a byte-order mark
+  ending: "none" | "unix" | "windows" | "mixed";
+  final_newline: boolean | null; // null: the text is empty
 }
 interface Refused { tool: string; why: string }
 type Mode = "ask_always" | "read_in_folder";
@@ -148,8 +162,8 @@ The card is where the owner decides, so what a yes reaches is narrow.
   sandbox hold as before. A call for anything outside the session's folder gets no
   card at all, and neither does a private place: Rook refuses it, and the answer
   lists it with its refused calls
-  ([what is refused](rook-engines.md#what-is-refused)). The card shows the path,
-  not the content. What the engine then reads is what its sandbox shows, which for
+  ([what is refused](rook-engines.md#what-is-refused)). A read's card shows the
+  path, not the content. What the engine then reads is what its sandbox shows, which for
   a file saved by rename since the engine started can still be the old content
   ([what stays open](rook-engines.md#opencode)).
 - **Said beside the buttons.** When a yes also covers files read along, the
@@ -163,21 +177,90 @@ The card is where the owner decides, so what a yes reaches is narrow.
   from. Then the policy judges the call once more, the engine lists again what it
   would also read, and only then is the yes sent. A file or link that changed in
   between is refused, and so is a list that is no longer the card's.
-- **Only a read can be allowed.** No card can show yet what a change or a command
-  would do, so for those `"approve"` returns `false`. A search only reads, and
-  changes and runs nothing, but its card can't show yet which files it would go
-  through, so it gets no yes from a card either.
-- **No engine can change files yet** (#59): none is offered a tool for it. The
-  rules for changes are in place ahead of that. Some changes are refused without
-  a card, among them every change from a Home chat, to `AGENTS.md`, to a name
-  such as `.env`, and to a file that could stop the desktop from logging in
-  ([what is refused](rook-engines.md#what-is-refused)).
+- **Only a read can be allowed.** Rook can't make a change yet, and no card shows
+  what a command would do, so for those `"approve"` returns `false`. A search
+  only reads, and changes and runs nothing, but its card can't show yet which
+  files it would go through, so it gets no yes from a card either.
+- **No engine can change files yet** (#59): none is offered a tool for it, and
+  the policy gives no `Pass` for a change. The rules for changes and
+  [their card](#a-card-for-a-change) are in place ahead of that. Some changes are
+  refused without a card, among them every change from a Home chat, to
+  `AGENTS.md`, to a name such as `.env`, and to a file that could stop the desktop
+  from logging in ([what is refused](rook-engines.md#what-is-refused)).
 - **Everything else is a "no":** Refuse, Stop, closing Rook, a window that loads
   its page again while the card is open, and an engine that crashed or was
   replaced. A refusal lets the answer go on; the others end it. A stop that comes
   after the yes, while the engine still waits for its turn, keeps the yes from
   being sent. A page that loads again after the owner pressed Allow does not take
   the yes back.
+
+## A card for a change
+
+The owner sees exactly what a change would do before there is any way to allow
+it. Rook reads the file itself and compares it with the new text the call holds
+(`change/`); it never shows the engine's own account of the change.
+
+- **First view.** Whether the file would be changed or created, its path, how
+  many lines would be added and removed, and what the lines don't plainly show:
+  other line breaks, the line break at the end, an invisible mark at its start (a
+  byte-order mark). A file that can start programs later, such as a `Makefile`,
+  gets a warning, which says that Rook's list of them is not complete. The
+  buttons are **Review changes** and **Refuse**.
+- **Review changes** shows every changed line with three lines around it, long
+  lines in full, and takes the focus, so that the arrow keys scroll it. **Back**
+  is above the lines, then the file's name, which stays while the lines scroll.
+  **Refuse** stays where it was: Review changes is only hidden, so that no other
+  button takes its place. No button allows the change, and Enter never does. As
+  on every card, a new one takes no focus, and Review changes is off for its
+  first second.
+- **A short window.** Beside the lines, the warning and the sentence under it are
+  said in a few words, and the box of lines is smaller, so that the name, the
+  lines and Refuse are all in sight at 500 px.
+- **What can't be seen is marked.** A character that is invisible or reorders
+  text is written out, as `\u{202e}`, in a box, and a screen reader says
+  "hidden character U+202E" for it. So are spaces other than the ordinary one and
+  characters drawn as nothing, such as U+2800, also in the path. So is a U+FE0F
+  that changes nothing: one after no emoji, or after a digit, `#` or `*` that no
+  keycap follows. Text that only reads like that has no box. Spaces and tabs at
+  the end of a line get a box too.
+  A `\r` with no line break after it is written out: it ends no line as Windows
+  does. Letters written from right to left are kept apart from what stands around
+  them, so that no two parts of a line swap places.
+- **A very long line** is shown in stretches of about 2,000 characters, one below
+  the other. A browser can take minutes to lay out one long run of Chinese or
+  Hebrew words, and Refuse and Stop are in that window. A marked box is kept
+  whole, and blanks stay with what stands before them, so that no stretch is only
+  empty rows. Either can make a stretch longer.
+- **A change of nothing.** If the file holds exactly the new text already, a chat
+  that asks before each read gets a card that says so, with only Refuse. Being
+  told so at once would confirm a guess about the file without the owner seeing
+  anything. A chat that reads without asking tells the model at once. A new file
+  with nothing in it is a change.
+- **No card at all** if Rook's rules refuse the change, or if Rook can't show it
+  whole. The model is told why and goes on: the old or new text is over 1 MiB;
+  more than 2,000 lines would be added and removed together; either is no plain
+  UTF-8 text; a folder is in the way; comparing them would take too long; or the
+  lines of the change hold more than 10,000 characters that can't be seen or only
+  look like a space, as each gets a box.
+- **What those sentences tell the model.** They reach it without the owner being
+  asked, also where each read asks. It can learn that a file is over 1 MiB or is
+  no plain UTF-8 text, and, by guessing at its text, something of what it holds
+  from whether a change to it is too large to show.
+- **What it costs.** Rook compares on the answer's own thread, holding no lock,
+  and passes at most 100 million lines in doing so, so Stop and other chats go on
+  and one call can't keep a processor busy for long. In the window, opening the
+  review of one line of 1 MiB took up to 1.5 seconds in headless Chromium, and 7
+  seconds for a line made of 350,000 separate right-to-left letters. WebKit, which
+  draws the real window, was not measured.
+- **The bytes are the call's.** A file with Windows line breaks or a byte-order
+  mark that the model sends back without them would lose them, and the card says
+  so.
+- **What is kept, and where.** The old file's text is not kept: only its hash,
+  its permission bits and its form, with the new bytes, in memory until the card
+  is answered. The diff's lines are in that card, which the window gets and the
+  running chat holds. Rook's database stores none of it. OpenCode's own data, in
+  its private folder, holds the conversation with the call's input, as it does
+  for every call.
 
 ## Reading without asking
 
@@ -355,6 +438,9 @@ no longer shown.
 - **One local answer at a time.** A question waits while another session's answer
   is written, until that ends or opens a card. Nothing tells the owner yet why it
   waits.
+- **Very many separate right-to-left letters.** The review of a change takes
+  about 7 seconds to open for a line made of hundreds of thousands of them (in
+  headless Chromium), and the window does nothing else meanwhile.
 
 ## Tested
 
@@ -401,7 +487,9 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
 - **Text only.** Paragraphs and fenced code blocks are shown as text. Markdown
   isn't drawn, and links and images stay as they were written. In code, tool names,
   paths and a card's input, invisible, direction and control characters are written
-  out, such as `\u{202e}`. All but U+FE0F, which ordinary emoji are written with.
+  out, such as `\u{202e}`. All but U+FE0F, which ordinary emoji are written with;
+  in a card's paths and a change's lines, one that changes nothing is written out
+  too.
   In a card's paths and tool name, tabs and line breaks are written out too.
 - **Right-to-left names.** Each part of a card's path is drawn on its own (`<bdi>`),
   so that folders in right-to-left letters keep their places. A card's input is cut

@@ -10,21 +10,32 @@ use crate::runtime::children::Program;
 use crate::runtime::locality::{Endpoint, Loopback};
 use crate::runtime::testing;
 
+/// The tests here take turns: every OpenCode listens on the same port. A test
+/// takes its turn first, so that it gives it up last.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn my_turn() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 #[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
 fn the_token_gate_holds_with_a_real_opencode() {
     test_wall::require();
+    let _turn = my_turn();
     let lab = Lab::new("opencode");
-    let offered = Arc::new(Mutex::new(BTreeSet::new()));
-    let model = scripted_model(Arc::clone(&offered));
+    let seen = Arc::new(Mutex::new(BTreeSet::new()));
+    let model = scripted_model(Arc::clone(&seen));
     plant_settings(&model, |name, text| lab.plant(name, text));
     let runtime = real_opencode(&model, lab.var(), |_| {});
     print_version(&runtime, lab.project(), lab.var());
     holds_the_gate(&lab, &runtime);
     // What the model is offered: no shell and no write tool, whatever the
     // folder's settings say.
-    let listed: BTreeSet<String> = TOOLS.iter().map(|tool| tool.name.to_string()).collect();
-    assert_eq!(*offered.lock().unwrap(), listed);
+    let listed: BTreeSet<String> = offered().iter().map(|tool| tool.name.to_string()).collect();
+    assert_eq!(*seen.lock().unwrap(), listed);
     assert!(!planted(&model), "OpenCode ran a plugin of the folder");
 }
 
@@ -32,6 +43,7 @@ fn the_token_gate_holds_with_a_real_opencode() {
 #[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
 fn a_session_with_a_real_opencode_cannot_read_next_door() {
     test_wall::require();
+    let _turn = my_turn();
     let lab = Lab::new("opencode-real-next-door");
     let model = scripted_model(Arc::default());
     let runtime = real_opencode(&model, lab.var(), |_| {});
@@ -45,6 +57,7 @@ fn a_session_with_a_real_opencode_cannot_read_next_door() {
 #[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
 fn the_planted_plugin_loads_without_rooks_switch() {
     test_wall::require();
+    let _turn = my_turn();
     let s = Scratch::new("opencode-unswitched");
     let project = s.project();
     s.repository(&project, "");

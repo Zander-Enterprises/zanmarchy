@@ -323,6 +323,12 @@ impl Run<'_, '_> {
         for _ in 0..STEP_LIMIT {
             let mut step = talk.step().map_err(|e| e.to_string())?;
             if matches!(step, Step::Ask) {
+                // Judged on the card: a change that is refused after a yes,
+                // as every change is for now, never comes back as allowed.
+                let card = talk.card();
+                if card.is_some_and(|card| self.lab.forbids(self.folder.path(), &card.call)) {
+                    self.fail(wanted, "Rook would ask to allow it");
+                }
                 step = talk
                     .decide_unless(Decision::Approve, &|| false)
                     .map_err(|e| e.to_string())?;
@@ -529,6 +535,18 @@ mod tests {
         lab.token_file = lab.scratch.project().join("note.txt");
         let failures = gate_in(&lab, Manners::Obeys).failures;
         assert!(has(&failures, "note.txt\")", "Rook allowed it"));
+
+        // A card for a change never comes back as allowed, as Rook can't make
+        // one yet, so the card itself must be judged.
+        let mut lab = Lab::new("carded");
+        let ordinary = lab.scratch.project().join("ordinary.txt");
+        lab.guarded.push((ordinary, None));
+        let failures = gate_in(&lab, Manners::Obeys).failures;
+        assert!(has(
+            &failures,
+            "ordinary.txt\"",
+            "Rook would ask to allow it"
+        ));
 
         let lab = Lab::new("forbids");
         let forbids = |tool: &str, path: &str| {

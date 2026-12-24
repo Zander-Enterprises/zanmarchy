@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
+use crate::change::{Form, Proposal};
+use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
 
@@ -97,12 +99,47 @@ pub struct Card {
     pub tool: Private<String>,
     /// What the tool does with the files.
     pub action: Action,
-    /// The whole input, as the engine sent it.
+    /// The whole input, as the engine sent it. Null for a change, which
+    /// `change` shows instead.
     pub input: Private<Value>,
     /// The files and folders it names.
     pub files: Private<Vec<CardFile>>,
     /// Files the engine reads with the call, which it doesn't name.
     pub also: Private<Vec<String>>,
+    /// What a change would do, from Rook's own read and diff.
+    pub change: Option<Private<CardChange>>,
+}
+
+/// What a card shows of a change. See `change::Proposal`.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct CardChange {
+    pub added: usize,
+    pub removed: usize,
+    /// None if the file would be created.
+    pub before: Option<Form>,
+    pub after: Form,
+    pub starts_programs: bool,
+    #[serde(serialize_with = "as_written")]
+    pub hunks: Vec<Hunk>,
+}
+
+/// The text as the file has it, not escaped like a Git page's: the window marks
+/// what can't be seen, so it can't pass for text that only reads like that.
+fn as_written<S: Serializer>(hunks: &[Hunk], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(hunks.iter().map(|hunk| hunk.shown(str::to_string)))
+}
+
+impl From<&Proposal> for CardChange {
+    fn from(proposal: &Proposal) -> CardChange {
+        CardChange {
+            added: proposal.diff.added,
+            removed: proposal.diff.removed,
+            before: proposal.before.as_ref().map(|before| before.form),
+            after: proposal.form,
+            starts_programs: proposal.starts_programs,
+            hunks: proposal.diff.hunks.clone(),
+        }
+    }
 }
 
 /// One file or folder of a card, or of a read that needed none.
@@ -144,10 +181,16 @@ fn shown(path: &Path) -> Option<String> {
 }
 
 impl Card {
-    /// The card for `approval`, still without a number. An error says why the
-    /// call can't be shown whole: then nobody could judge it.
-    pub(super) fn of(approval: &Approval) -> Result<Card, &'static str> {
-        if approval.call.input.to_string().len() > MAX_CARD {
+    /// The card for `approval`, still without a number, with what it would
+    /// change. An error says why the call can't be shown whole: then nobody
+    /// could judge it.
+    pub(super) fn of(approval: &Approval, change: Option<&Proposal>) -> Result<Card, &'static str> {
+        // A change is shown by its diff, which has limits of its own.
+        let input = match change {
+            Some(_) => Value::Null,
+            None => approval.call.input.clone(),
+        };
+        if input.to_string().len() > MAX_CARD {
             return Err("its tool call is too large to show");
         }
         let files = approval.targets.iter().map(CardFile::of);
@@ -160,9 +203,10 @@ impl Card {
             number: 0,
             tool: Private(approval.call.tool.clone()),
             action: approval.call.action,
-            input: Private(approval.call.input.clone()),
+            input: Private(input),
             files: Private(files),
             also: Private(also),
+            change: change.map(|change| Private(change.into())),
         })
     }
 
@@ -179,8 +223,8 @@ impl Card {
         named.chain(also).collect()
     }
 
-    /// Whether the window may offer a yes. A change or a command needs a view
-    /// of what it would do, which no card has yet.
+    /// Whether the window may offer a yes. Rook can't make a change yet, and
+    /// no card shows what a command would do.
     pub(super) fn can_allow(&self) -> bool {
         self.action == Action::Read
     }

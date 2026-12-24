@@ -26,6 +26,46 @@ static INSTRUCTIONS: LazyLock<Runs> = LazyLock::new(|| {
     ])
 });
 
+/// Files that can start a program later, by name or by folder, anywhere in a
+/// path and whatever the letters' case. The card warns of them. Never a
+/// complete list.
+static STARTERS: LazyLock<Runs> = LazyLock::new(|| {
+    Runs::new([
+        "package.json",
+        "Makefile",
+        "GNUmakefile",
+        "justfile",
+        "build.rs",
+        ".vscode/tasks.json",
+        ".envrc",
+        ".gitattributes",
+        ".github/workflows",
+        ".forgejo/workflows",
+        ".gitea/workflows",
+        ".gitlab-ci.yml",
+        ".circleci",
+        ".woodpecker",
+        ".woodpecker.yml",
+        "Jenkinsfile",
+        "azure-pipelines.yml",
+    ])
+});
+
+/// How the names of scripts end.
+const SCRIPT_ENDINGS: [&str; 9] = ["bash", "fish", "lua", "pl", "ps1", "py", "rb", "sh", "zsh"];
+
+/// Whether the file at `below`, a path in the chat's folder, can start a program
+/// later, going by its name, its `mode` or the first line of one of its `texts`.
+pub(crate) fn starts_programs(below: &Path, mode: u32, texts: [&[u8]; 2]) -> bool {
+    let script = below.extension().is_some_and(|ending| {
+        SCRIPT_ENDINGS
+            .iter()
+            .any(|known| ending.eq_ignore_ascii_case(known))
+    });
+    let runnable = mode & 0o111 != 0;
+    STARTERS.holds(below) || script || runnable || texts.iter().any(|text| text.starts_with(b"#!"))
+}
+
 /// What the changes of one call are held to.
 pub struct Changes<'a> {
     /// The chat's folder, a real path.

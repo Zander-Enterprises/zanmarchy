@@ -23,6 +23,7 @@ use crate::store::{self, Folder, Store};
 use crate::test_wall;
 
 mod real_gate;
+mod writes;
 
 const NOTE: &str = "what the note says";
 const OTHER: &str = "what the other file says";

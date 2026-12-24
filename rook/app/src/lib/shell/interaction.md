@@ -39,6 +39,7 @@ answer is written, and Send.
 | Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
 | Last commit | Amend and Undo are buttons. Amend opens a form with the old message and puts the focus in its title; Ctrl+Enter there asks, if "Amend commit" is on, and "Keep the commit" closes the form and puts the focus on Amend, or on the section if Amend is off by then. Both ask before doing anything, and Enter on a new question means Cancel |
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
+| Card for a change | Its buttons are Review changes and Refuse; no key and no button allows the change yet. Review changes is off for the first second. In the review, Shift+Tab from the text box leads to Refuse, then to Show more lines if it is there, then to the lines, then to Back, then to the summary. The lines are one stop, which the arrow keys, Page Up and Page Down scroll. Enter on them does nothing |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
 | Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu and the questions about Git: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. Elsewhere it does nothing |
 
@@ -54,6 +55,11 @@ answer is written, and Send.
 - **Read without asking and Always ask:** focus moves to the text box, because the
   button is turned off while the chat is loaded again.
 - **A new approval card:** focus stays where it was.
+- **Review changes:** to the lines of the change. Back leads to Review changes, which is
+  only hidden meanwhile, so that Refuse never moves and no other button takes its place.
+  In a window too short for the card, what stands above Refuse scrolls instead, so that
+  Refuse and Stop stay where they were. Once Show more lines has shown the last one, to
+  the lines.
 - **Refuse and Allow this once, and a card that goes away or is replaced while it
   has the focus:** to the text box. So no press meant for one card reaches the
   next.
@@ -109,7 +115,11 @@ That an answer begins, waits for a permission or has ended, and how, and that
 `rook --ask` added text. The sentence that says which reads ask first, when it
 changes; the mode's button is read with it. An approval card is a group named by what it asks, in the
 region "Approvals"; Refuse is read with that name, and Allow this once with what a
-yes does. After a session is opened: its title, its folder or Home
+yes does. Review changes is read with how many lines would be added and removed, what they
+don't show, the warning if there is one, and that the change can only be refused. The lines
+are a group named "What would change in" and the file's name; each says whether it is added
+or removed and its number, and a marked character is read as what it is, such as "hidden
+character U+202E". After a session is opened: its title, its folder or Home
 with broad access, and whether it is answering. An answer's text isn't read out while it is written; it
 is in the conversation to be read.
 

@@ -15,15 +15,29 @@ const BINARY_CHECK: usize = 8000;
 
 /// A block of nearby changes with the lines around them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Hunk {
+pub struct Hunk<L = Line> {
     pub old_start: u32,
     pub old_lines: u32,
     pub new_start: u32,
     pub new_lines: u32,
-    pub lines: Vec<Line>,
+    pub lines: Vec<L>,
     /// Lines are missing at the end, so the counts above are not those of
     /// `lines` and no patch may be made from this hunk.
     pub cut: bool,
+}
+
+impl Hunk {
+    /// The hunk with its lines as a screen gets them, their text through `show`.
+    pub fn shown(&self, show: impl Fn(&str) -> String) -> Hunk<Shown> {
+        Hunk {
+            old_start: self.old_start,
+            old_lines: self.old_lines,
+            new_start: self.new_start,
+            new_lines: self.new_lines,
+            lines: self.lines.iter().map(|line| line.shown(&show)).collect(),
+            cut: self.cut,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -49,29 +63,42 @@ pub struct Line {
     pub no_newline: bool,
 }
 
-/// What the screen gets: the text made safe to show, never to patch with.
-impl Serialize for Line {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Shown {
-            kind: LineKind,
-            old: Option<u32>,
-            new: Option<u32>,
-            text: String,
-            windows_ending: bool,
-            no_newline: bool,
-        }
-        let without_cr = self.bytes.strip_suffix(b"\r");
+/// A line as a screen gets it.
+#[derive(Serialize)]
+pub struct Shown {
+    kind: LineKind,
+    old: Option<u32>,
+    new: Option<u32>,
+    text: String,
+    windows_ending: bool,
+    no_newline: bool,
+}
+
+impl Line {
+    /// What stands before a Windows line ending, if the line has one. A `\r` is
+    /// part of one only with the `\n` it comes before.
+    pub fn before_windows_ending(&self) -> Option<&[u8]> {
+        self.bytes.strip_suffix(b"\r").filter(|_| !self.no_newline)
+    }
+
+    fn shown(&self, show: impl Fn(&str) -> String) -> Shown {
+        let without_cr = self.before_windows_ending();
         let text = String::from_utf8_lossy(without_cr.unwrap_or(&self.bytes));
         Shown {
             kind: self.kind,
             old: self.old,
             new: self.new,
-            text: plain(&text, true),
+            text: show(&text),
             windows_ending: without_cr.is_some(),
             no_newline: self.no_newline,
         }
-        .serialize(serializer)
+    }
+}
+
+/// What the screen gets: the text made safe to show, never to patch with.
+impl Serialize for Line {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.shown(|text| plain(text, true)).serialize(serializer)
     }
 }
 
@@ -247,5 +274,21 @@ mod tests {
         let shown = serde_json::to_value(&line).unwrap();
         assert_eq!(shown["text"], "\ta\\u{1b}[2J\u{fffd}\\u{202e}<b>");
         assert_eq!(shown["kind"], "added");
+    }
+
+    #[test]
+    fn a_carriage_return_is_a_windows_ending_only_before_a_line_break() {
+        for (no_newline, text, windows_ending) in [(false, "a", true), (true, "a\\r", false)] {
+            let line = Line {
+                kind: LineKind::Added,
+                old: None,
+                new: Some(1),
+                bytes: b"a\r".to_vec(),
+                no_newline,
+            };
+            let shown = serde_json::to_value(&line).unwrap();
+            assert_eq!(shown["text"], text);
+            assert_eq!(shown["windows_ending"], windows_ending);
+        }
     }
 }

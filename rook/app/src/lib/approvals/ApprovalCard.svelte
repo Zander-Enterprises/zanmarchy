@@ -4,13 +4,16 @@
   appears stays in the text box. Keys and focus: ../shell/interaction.md.
 -->
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import Apart from "../chat/Apart.svelte";
   import Button from "../components/Button.svelte";
   import type { Conversation } from "../chat/conversation.svelte";
   import type { Card, CardFile, Decision } from "../chat/protocol";
+  import { judgedLine } from "../chat/judged";
   import { visible, visibleLine } from "../chat/text";
   import { dropRepeat } from "../git/focus";
+  import { countOf, isUnchanged, notesOn } from "./change";
+  import ChangeLines from "./ChangeLines.svelte";
 
   interface Props {
     conversation: Conversation;
@@ -43,7 +46,13 @@
       : "Reads here mostly don't ask. This one asks because something it names may hold a sign-in or personal data, or has a second name.",
   );
   let region = $state<HTMLElement>();
+  let row = $state<HTMLElement>();
   let isNew = $state(true);
+  /** The number of the card whose whole change is open. */
+  let reviewed = $state<number>();
+  const isReviewing = $derived(number !== undefined && reviewed === number);
+  // A change with something to review.
+  const hasLines = $derived(Boolean(card?.change && !isUnchanged(card.change)));
 
   // Before the card is taken away or replaced, so that the focus isn't lost, and
   // so that the next card's buttons don't get it.
@@ -61,7 +70,9 @@
     return () => clearTimeout(timer);
   });
 
-  function titleOf({ action, files }: Card): string {
+  function titleOf({ action, files, change }: Card): string {
+    if (change && isUnchanged(change)) return "Rook asks to write a file without changing it";
+    if (change) return change.before ? "Rook asks to change a file" : "Rook asks to create a file";
     if (action !== "read") return "Rook asks to use a tool";
     return ASKS[files[0]?.kind ?? "missing"];
   }
@@ -78,10 +89,30 @@
     void conversation.decide(decision);
     toTextBox();
   }
+
+  /** The last part of a path, as it may be said. */
+  const nameOf = (path: string) => judgedLine(path.slice(path.lastIndexOf("/") + 1));
+
+  // In a short window the dock scrolls (.controls in Shell.svelte). Scrolling it by what the card
+  // grew or shrank keeps Refuse, and Stop below it, where they are on the screen.
+  async function keepingRow(change: () => void) {
+    const top = () => row?.getBoundingClientRect().top ?? 0;
+    const before = top();
+    change();
+    await tick();
+    const dock = row?.closest(".controls");
+    if (dock) dock.scrollTop += top() - before;
+  }
+
+  async function closeReview() {
+    await keepingRow(() => (reviewed = undefined));
+    // Back is gone, so the focus goes to "Review changes", the row's first button.
+    row?.querySelector("button")?.focus();
+  }
 </script>
 
 {#snippet path(text: string)}
-  <code dir="ltr"><Apart text={visibleLine(text)} between={/(\/)/} /></code>
+  <code dir="ltr"><Apart text={judgedLine(text)} between={/(\/)/} /></code>
 {/snippet}
 
 {#if card}
@@ -103,7 +134,12 @@
         <ul>
           {#each card.files as file, index (index)}
             <li>
-              {@render path(file.path)} <span class="note">{WHAT[file.kind]}</span>
+              {@render path(file.path)}
+              {#if !card.change}
+                <span class="note">{WHAT[file.kind]}</span>
+              {:else if hasLines}
+                <span class="note">{card.change.before ? "It would be changed." : "It would be created."}</span>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -115,13 +151,41 @@
             {/each}
           </ul>
         {/if}
-        <p>Tool <code dir="auto">{visibleLine(card.tool)}</code>, called with:</p>
-        <code class="input" dir="ltr"
-          ><Apart text={visible(JSON.stringify(card.input, null, 2) ?? "")} between={/(["\/\n])/} /></code
-        >
+        {#if card.change && !hasLines}
+          <p>The file already holds exactly what would be written, so nothing would change.</p>
+        {:else if card.change}
+          <div id="{id}-change">
+            <p>{countOf(card.change)}</p>
+            {#each notesOn(card.change) as note (note)}<p>{note}</p>{/each}
+          </div>
+        {:else}
+          <p>Tool <code dir="auto">{visibleLine(card.tool)}</code>, called with:</p>
+          <code class="input" dir="ltr"
+            ><Apart text={visible(JSON.stringify(card.input, null, 2) ?? "")} between={/(["\/\n])/} /></code
+          >
+        {/if}
       </div>
+      {#if card.change && isReviewing}
+        <!-- Up here: nothing may take the place of "Review changes" in the row below. -->
+        <div><Button form="ghost" onclick={closeReview}>Back</Button></div>
+        <ChangeLines change={card.change} name={nameOf(card.files[0]?.path ?? "")} />
+      {/if}
+      <!-- Outside what scrolls, so that it is never out of sight. -->
+      <!-- In a few words beside the lines, which a short window would else have no room for. -->
+      {#if card.change?.starts_programs}
+        <p id="{id}-warning" class="warning">
+          Warning: this file can start programs later{#if isReviewing}.{:else}, for example when you build,
+            commit or open the folder. Rook warns about the files it knows, and that list is not complete.{/if}
+        </p>
+      {/if}
       <p id="{id}-effect">
-        {#if card.action === "read"}
+        {#if card.change && !hasLines}
+          Nothing has been changed. Rook can't write files yet, so this can only be refused.
+        {:else if card.change && isReviewing}
+          Rook can't make this change yet.
+        {:else if card.change}
+          Nothing has been changed. Rook can't make this change yet, so it can only be refused.
+        {:else if card.action === "read"}
           Allowing lets this one call run{readAlong(card.also.length)}. {after}
         {:else if card.action === "search"}
           A search only reads: it changes and runs nothing. It can't be allowed here yet.
@@ -134,11 +198,27 @@
         {/if}
       </p>
       <!-- Refuse is last, so that Shift+Tab from the text box reaches it first. -->
-      <div class="row">
+      <div class="row" bind:this={row}>
         {#if card.action === "read"}
           <Button describedBy="{id}-effect" disabled={isNew} onclick={() => answer("approve")}>Allow this once</Button>
         {/if}
-        <Button form="primary" describedBy="{id}-title" onclick={() => answer("deny")}>Refuse</Button>
+        {#if card.change && hasLines}
+          <!-- Hidden in the review but still in its place, so that Refuse stays where it is and no
+            other button comes under a pointer that has just pressed this one. -->
+          <span style:visibility={isReviewing ? "hidden" : null}>
+            <Button
+              form="primary"
+              describedBy="{id}-change{card.change.starts_programs ? ` ${id}-warning` : ''} {id}-effect"
+              disabled={isNew}
+              onclick={() => keepingRow(() => (reviewed = card.number))}>Review changes</Button
+            >
+          </span>
+        {/if}
+        <Button
+          form={hasLines ? "secondary" : "primary"}
+          describedBy="{id}-title"
+          onclick={() => answer("deny")}>Refuse</Button
+        >
       </div>
     </div>
   {/key}
@@ -175,6 +255,9 @@
   }
   .note {
     color: var(--secondary);
+  }
+  .warning {
+    font-weight: var(--danger-weight);
   }
   .row {
     display: flex;

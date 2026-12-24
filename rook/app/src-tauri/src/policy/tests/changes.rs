@@ -8,7 +8,7 @@ const LOGIN_SAID: &str = "stop the desktop from logging in";
 
 /// The login files by name, written out again here, so that one can't leave the
 /// list unnoticed: those of a home folder, and one below each login folder.
-const LOGIN: [&str; 23] = [
+const LOGIN: [&str; 24] = [
     ".bash_login",
     ".bash_logout",
     ".bash_profile",
@@ -28,6 +28,7 @@ const LOGIN: [&str; 23] = [
     ".config/omarchy/hooks/post-update",
     ".config/systemd/user/a.service",
     ".config/uwsm/env",
+    ".config/zsh/a",
     ".local/lib/zanmarchy/a",
     ".local/share/systemd/user/x.service",
     ".local/share/wayland-sessions/a.desktop",
@@ -442,6 +443,7 @@ fn a_link_at_any_depth_below_a_login_folder_counts() {
         ".config/omarchy/themes/a/b",
         ".config/systemd/user/default.target.wants/b.service",
         ".config/uwsm/env.d/10",
+        ".config/zsh/conf.d/a.zsh",
         ".local/share/omarchy/default/a",
         ".local/share/systemd/user/a.service",
         ".local/share/uwsm/env",
@@ -532,6 +534,35 @@ fn a_login_folder_that_is_a_link_itself_is_looked_through() {
         let why = change_refused(&policy, &project, "README.md");
         assert!(why.contains(LOGIN_SAID), "{inside}: {why}");
     }
+}
+
+#[test]
+fn omarchys_account_folders_are_not_looked_through_for_links() {
+    let s = Scratch::new("change-login-accounts");
+    let home = s.home();
+    // In settings and in state, one link each into a project.
+    let projects = [("settings", ".config"), ("state", ".local/state")].map(|(name, base)| {
+        let project = home.join("Documents/Projects").join(name);
+        s.repository(&project, "");
+        s.file(&project.join("linked"), "x");
+        let account = home.join(base).join("omarchy/agents/claude/linked");
+        s.link(&project.join("linked"), &account);
+        project
+    });
+    // The data folder's `omarchy/agents` is no private place, so it still counts.
+    let data = home.join("Documents/Projects/data");
+    s.repository(&data, "");
+    s.file(&data.join("linked"), "x");
+    s.link(
+        &data.join("linked"),
+        &home.join(".local/share/omarchy/agents/linked"),
+    );
+    let policy = s.policy();
+    for project in projects {
+        change_asks(&policy, &project, "README.md");
+    }
+    let why = change_refused(&policy, &data, "README.md");
+    assert!(why.contains(LOGIN_SAID), "{why}");
 }
 
 #[test]
@@ -778,6 +809,100 @@ fn login_folders_too_large_to_look_through_stop_every_change() {
     change_asks(&named_twice, &project, "a.txt");
     s.file(&config.join("uwsm/one-more"), "");
     told_why(&s, &policy, "~/.config/uwsm", &["more than 50000 files"]);
+}
+
+#[test]
+fn a_change_gets_no_pass_and_a_read_of_the_same_file_does() {
+    let s = Scratch::new("change-no-pass");
+    let project = s.project();
+    s.file(&project.join("note.txt"), "x");
+    let policy = s.policy();
+    for path in ["note.txt", "new.txt"] {
+        let card = ask(&policy, &project, "write", path);
+        let why = policy.approve(card).unwrap_err().to_string();
+        assert!(why.contains("can't make a change yet"), "{path}: {why}");
+    }
+    let card = ask(&policy, &project, "read", "note.txt");
+    assert!(policy.approve(card).is_ok());
+}
+
+#[test]
+fn a_judged_file_is_opened_only_while_it_is_still_the_one() {
+    let s = Scratch::new("change-open");
+    let project = s.project();
+    let note = project.join("note.txt");
+    let policy = s.policy();
+    let judged = |path: &str| ask(&policy, &project, "write", path).targets.remove(0);
+    let why = |target: &Target| target.open().unwrap_err().to_string();
+
+    s.file(&note, "x");
+    let there = judged("note.txt");
+    let missing = judged("new.txt");
+    assert!(there.open().unwrap().is_some());
+    assert!(missing.open().unwrap().is_none());
+
+    // Something came to be where nothing was.
+    s.file(&project.join("new.txt"), "x");
+    assert!(why(&missing).contains("changed while Rook looked"));
+
+    // Another file under the name, then none, then a link to one like it.
+    s.file(&project.join("other.txt"), "x");
+    fs::rename(project.join("other.txt"), &note).unwrap();
+    assert!(why(&there).contains("changed while Rook looked"));
+    fs::remove_file(&note).unwrap();
+    assert!(why(&there).contains("changed while Rook looked"));
+    s.link(Path::new("new.txt"), &note);
+    assert!(why(&there).contains("can't check"));
+}
+
+#[test]
+fn a_judged_folder_is_not_opened_as_a_file() {
+    let s = Scratch::new("change-open-kind");
+    let project = s.project();
+    let policy = s.policy();
+    // The same folder, so only its kind turns it away.
+    let folder = ask(&policy, &project, "read", ".").targets.remove(0);
+    let why = folder.open().unwrap_err().to_string();
+    assert!(why.contains("changed while Rook looked"), "{why}");
+}
+
+#[test]
+fn files_that_can_start_programs_are_known_by_name_folder_mode_and_first_line() {
+    let starts = |path: &str, mode, text: &str| {
+        starts_programs(Path::new(path), mode, [b"", text.as_bytes()])
+    };
+    for path in [
+        "package.json",
+        "web/PACKAGE.JSON",
+        "Makefile",
+        "build.rs",
+        ".vscode/tasks.json",
+        ".envrc",
+        ".gitattributes",
+        ".github/workflows/ci.yml",
+        ".forgejo/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        "run.sh",
+        "tools/gen.PY",
+    ] {
+        assert!(starts(path, 0o644, "x"), "{path}");
+    }
+    for path in [
+        "src/main.rs",
+        "tasks.json",
+        "notes.md",
+        ".vscode/settings.json",
+    ] {
+        assert!(!starts(path, 0o644, "x"), "{path}");
+        // Each of the other two signs alone is enough.
+        assert!(starts(path, 0o744, "x"), "{path}, executable");
+        assert!(starts(path, 0o654, "x"), "{path}, group");
+        assert!(starts(path, 0o645, "x"), "{path}, others");
+        assert!(starts(path, 0o644, "#!/bin/sh\n"), "{path}, shebang");
+    }
+    // The first line of the text that is there now counts too.
+    assert!(starts_programs(Path::new("x"), 0, [b"#!/bin/sh\n", b""]));
+    assert!(!starts_programs(Path::new("x"), 0, [b" #!", b"a\n#!"]));
 }
 
 #[test]

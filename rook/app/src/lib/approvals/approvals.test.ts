@@ -5,7 +5,8 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import App from "../../App.svelte";
 import { answer, Backend, cardOf, endOf, question, SESSION, viewOf } from "../chat/fixtures/backend";
-import type { Card } from "../chat/protocol";
+import type { Card, CardChange, Form } from "../chat/protocol";
+import type { Line } from "../git/changes/protocol";
 
 let app: ReturnType<typeof mount> | undefined;
 
@@ -21,6 +22,11 @@ const box = () => $<HTMLTextAreaElement>("textarea") as HTMLTextAreaElement;
 const cards = () => $("section[aria-label=Approvals]") as HTMLElement;
 const buttons = () => [...cards().querySelectorAll<HTMLButtonElement>("button")];
 const button = (label: string) => buttons().find((b) => b.textContent === label) as HTMLButtonElement;
+/** The buttons that can be seen and pressed, by name. */
+const offered = () =>
+  buttons()
+    .filter((b) => b.parentElement?.style.visibility !== "hidden")
+    .map((b) => b.textContent);
 const decisions = (backend: Backend) =>
   backend.calls.filter((call) => call.command === "chat_decide").map((call) => call.args);
 
@@ -102,6 +108,286 @@ test.each([
   expect(cards().querySelector(".asked")?.contains(effect)).toBe(false);
 });
 
+const PLAIN: Form = { bom: false, ending: "unix", final_newline: true };
+
+const added = (text: string, at: number): Line => ({
+  kind: "added",
+  old: null,
+  new: at,
+  text,
+  windows_ending: false,
+  no_newline: false,
+});
+
+/** A card for a change that adds `texts`, one line each. */
+function changeCard(texts: string[], more: Partial<CardChange> = {}, number = 1): Card {
+  const lines = texts.map((text, at) => added(text, at + 1));
+  const change: CardChange = {
+    added: texts.length,
+    removed: 0,
+    before: PLAIN,
+    after: PLAIN,
+    starts_programs: false,
+    hunks: [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: lines.length, lines, cut: false }],
+    ...more,
+  };
+  return cardOf({ number, tool: "write", action: "write", input: null, change });
+}
+
+const diff = () => cards().querySelector<HTMLElement>("[aria-label^='What would change']");
+
+/** Opens the whole change, once the hold on the card is over. */
+async function review() {
+  await vi.waitFor(() => expect(button("Review changes").disabled).toBe(false), { timeout: 3000 });
+  button("Review changes").focus();
+  button("Review changes").click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(diff()));
+}
+
+test("a change card says what would change, and offers only to review or refuse it", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["one new line"]));
+  expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to change a file");
+  expect(cards().textContent).toContain("It would be changed.");
+  expect(cards().textContent).toContain("1 line added, 0 lines removed.");
+  expect(cards().textContent).toContain("Rook can't make this change yet");
+  expect(cards().textContent).not.toContain("called with");
+  expect(cards().textContent).not.toContain("start programs");
+  expect(buttons().map((b) => b.textContent)).toEqual(["Review changes", "Refuse"]);
+  expect(diff()).toBeNull();
+  // A new card takes no press that was on its way.
+  expect(button("Review changes").disabled).toBe(true);
+});
+
+test("reviewing shows the lines, takes the focus and still offers no yes", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["one new line"]));
+  await review();
+  expect(diff()?.getAttribute("aria-label")).toBe("What would change in note.txt");
+  expect(diff()?.textContent).toContain("Added, line 1:");
+  expect(diff()?.textContent).toContain("one new line");
+  expect(offered()).toEqual(["Back", "Refuse"]);
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  diff()?.dispatchEvent(enter);
+  flushSync();
+  expect(decisions(backend)).toEqual([]);
+
+  button("Back").click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(button("Review changes")));
+  expect(diff()).toBeNull();
+});
+
+// A browser takes minutes over one very long line in some scripts.
+test("a very long line is laid out in stretches, with all of its text", async () => {
+  const backend = await running();
+  const text = "\u4e00 ".repeat(5000);
+  await ask(backend, changeCard([`${text}end`]));
+  await review();
+  const line = diff()?.querySelector("code");
+  const stretches = [...(line?.querySelectorAll(".stretch") ?? [])];
+  expect(stretches.length).toBeGreaterThan(5);
+  for (const stretch of stretches) expect(stretch.textContent?.length).toBeLessThanOrEqual(2000);
+  expect(line?.textContent).toBe(`${text}end`);
+});
+
+// The path may scroll away in a short window while the lines are read.
+test("the box of lines is headed by the file's name", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["x"]));
+  await review();
+  // Above the box's lines, so that it doesn't scroll with them.
+  expect(diff()?.previousElementSibling?.textContent).toBe("note.txt");
+});
+
+// A later yes belongs to the review, so it mustn't appear under the pointer that opened it.
+test("Refuse keeps its place when the review opens, and nothing takes that of Review changes", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["one new line"]));
+  const refuse = button("Refuse");
+  const row = refuse.parentElement as HTMLElement;
+  const places = [...row.children];
+  await review();
+  expect(button("Refuse")).toBe(refuse);
+  expect([...row.children]).toEqual(places);
+  expect(offered()).toEqual(["Back", "Refuse"]);
+  expect(row.contains(button("Back"))).toBe(false);
+});
+
+test("where the dock scrolls, it scrolls by what the review adds, so that Refuse stays", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["one new line"]));
+  const dock = $(".controls") as HTMLElement;
+  Object.defineProperty(dock, "scrollTop", { value: 5, writable: true });
+  // As if the open review pushed what stands below it down by 40.
+  const place = () => ({ top: diff() ? 140 : 100 }) as DOMRect;
+  vi.spyOn(button("Refuse").parentElement as HTMLElement, "getBoundingClientRect").mockImplementation(place);
+  await review();
+  await vi.waitFor(() => expect(dock.scrollTop).toBe(45));
+  button("Back").click();
+  await vi.waitFor(() => expect(dock.scrollTop).toBe(5));
+});
+
+test("Refuse on a change card under review sends a no", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["x"]));
+  await review();
+  button("Refuse").click();
+  expect(decisions(backend)).toEqual([{ session: SESSION, answer: 2, number: 1, decision: "deny" }]);
+  expect(document.activeElement).toBe(box());
+});
+
+test("the next change card is not open, and the focus goes to the text box", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["first"]));
+  await review();
+  await ask(backend, changeCard(["second"], {}, 2));
+  expect(diff()).toBeNull();
+  expect(button("Review changes").disabled).toBe(true);
+  expect(document.activeElement).toBe(box());
+});
+
+test("a new file that can start programs is named and warned about", async () => {
+  const backend = await running();
+  const after: Form = { bom: true, ending: "windows", final_newline: false };
+  await ask(backend, changeCard(["all:"], { before: null, after, starts_programs: true }));
+  expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to create a file");
+  expect(cards().textContent).toContain("It would be created.");
+  expect(cards().querySelector(".warning")?.textContent).toContain("can start programs later");
+  expect(cards().querySelector(".warning")?.textContent).toContain("is not complete");
+  // The list scrolls; the warning stays in view.
+  expect(cards().querySelector(".asked")?.contains(cards().querySelector(".warning"))).toBe(false);
+  for (const note of ["Windows line breaks (CRLF)", "without a line break", "byte-order mark"]) {
+    expect(cards().textContent).toContain(note);
+  }
+  // What the button says about itself holds the warning.
+  const described = button("Review changes").getAttribute("aria-describedby") ?? "";
+  const said = described.split(" ").map((id) => document.getElementById(id)?.textContent);
+  expect(said.join(" ")).toContain("can start programs later");
+});
+
+// In a short window the whole sentences would leave the lines almost no room.
+test("beside the lines, the warning and what can be done are said in a few words", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["all:"], { starts_programs: true }));
+  const warning = () => cards().querySelector(".warning")?.textContent?.trim();
+  const whole = warning();
+  await review();
+  expect(warning()).toBe("Warning: this file can start programs later.");
+  expect(cards().textContent).toContain("Rook can't make this change yet.");
+  expect(cards().textContent).not.toContain("only be refused");
+  button("Back").click();
+  await vi.waitFor(() => expect(warning()).toBe(whole));
+  expect(cards().textContent).toContain("so it can only be refused");
+});
+
+test("characters nobody would see are written out, and a long line is shown whole", async () => {
+  const backend = await running();
+  const long = `${"x".repeat(3000)}end`;
+  await ask(backend, changeCard(["a\u200bb\u202ec", long]));
+  await review();
+  expect(diff()?.textContent).toContain("a\\u{200b}b\\u{202e}c");
+  expect(diff()?.textContent).toContain(long);
+  expect(diff()?.textContent).not.toContain("not shown");
+});
+
+test("a written-out character is marked, so text that only reads like it is told apart", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["a\u202eb", "a\\u{202e}b", "two  ", "\ttab\t"]));
+  await review();
+  const lines = [...(diff()?.querySelectorAll("code") ?? [])];
+  const marks = lines.map((line) =>
+    [...line.querySelectorAll("[role='img']")].map((mark) => [mark.getAttribute("aria-label"), mark.textContent]),
+  );
+  expect(marks).toEqual([
+    [["hidden character U+202E", "\\u{202e}"]],
+    [],
+    [["2 spaces or tabs at the end of the line", "  "]],
+    [["1 space or tab at the end of the line", "\t"]],
+  ]);
+  // No column is kept for the tick of a marked line: nothing here can be marked.
+  expect(diff()?.querySelector(".mark")).toBeNull();
+  // The two read the same, and only one is marked. The blanks stay as they are.
+  expect(lines.map((line) => line.textContent)).toEqual(["a\\u{202e}b", "a\\u{202e}b", "two  ", "\ttab\t"]);
+});
+
+// A pattern that tries each blank as the start of those at the end never finishes.
+test("a huge run of blanks within a line doesn't hold up the review", async () => {
+  const backend = await running();
+  const text = `${" ".repeat(100_000)}x`;
+  const lines: Line[] = [{ ...added(text, 1), kind: "context", old: 1 }, added(text, 2)];
+  const hunks = [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 2, lines, cut: false }];
+  await ask(backend, changeCard([], { added: 1, hunks }));
+  await vi.waitFor(() => expect(button("Review changes").disabled).toBe(false), { timeout: 3000 });
+  const start = performance.now();
+  button("Review changes").click();
+  flushSync();
+  expect(performance.now() - start).toBeLessThan(2000);
+  expect(diff()?.querySelectorAll("code")).toHaveLength(2);
+  expect(diff()?.querySelectorAll("[role='img']")).toHaveLength(0);
+});
+
+// The shown lines may all end alike while others in the file don't.
+test("in a file with both kinds of line break, each shown line says if its is Windows'", async () => {
+  const backend = await running();
+  const card = changeCard(["x"], { after: { ...PLAIN, ending: "mixed" } });
+  for (const line of card.change?.hunks[0]?.lines ?? []) line.windows_ending = true;
+  await ask(backend, card);
+  await review();
+  expect(diff()?.querySelector("code")?.textContent).toBe("x (Windows line break)");
+});
+
+// Right-to-left letters reorder what stands around them with no control character.
+test("each right-to-left word of a judged line is on its own, so none can swap places", async () => {
+  const backend = await running();
+  const texts = [
+    'to("\u05d0\u05d1", "\u05d2\u05d3") // \u0661\u0662 + \u0663',
+    "\u0627\u0644\u0639 \u{10900}\u{10901}=1",
+    "plain",
+  ];
+  await ask(backend, changeCard(texts));
+  await review();
+  const lines = [...(diff()?.querySelectorAll("code") ?? [])];
+  expect(lines.map((line) => line.textContent)).toEqual(texts);
+  expect(lines.map((line) => [...line.querySelectorAll("bdi")].map((word) => word.textContent))).toEqual([
+    ["\u05d0\u05d1", "\u05d2\u05d3", "\u0661\u0662", "\u0663"],
+    ["\u0627\u0644\u0639", "\u{10900}\u{10901}"],
+    [],
+  ]);
+});
+
+test("every line of a long change can be shown", async () => {
+  const backend = await running();
+  const texts = Array.from({ length: 700 }, (_, at) => `line-${at}`);
+  await ask(backend, changeCard(texts));
+  await review();
+  expect(diff()?.textContent).not.toContain("line-699");
+  button("Show more lines (200 more)").click();
+  flushSync();
+  expect(diff()?.textContent).toContain("line-699");
+});
+
+test("a change of nothing says so, and can only be refused", async () => {
+  const backend = await running();
+  await ask(backend, changeCard([], { hunks: [] }));
+  expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to write a file without changing it");
+  expect(cards().textContent).toContain("The file already holds exactly what would be written, so nothing would change.");
+  // Beside the path there is only the path.
+  expect(cards().querySelector("li")?.textContent?.trim()).toBe(cards().querySelector("li code")?.textContent);
+  expect(cards().textContent).not.toContain("lines added");
+  expect(cards().textContent).not.toContain("would be changed");
+  expect(cards().textContent).toContain("Rook can't write files yet, so this can only be refused.");
+  expect(buttons().map((b) => b.textContent)).toEqual(["Refuse"]);
+  button("Refuse").click();
+  expect(decisions(backend)).toEqual([{ session: SESSION, answer: 2, number: 1, decision: "deny" }]);
+});
+
+test("an empty new file is said to be empty", async () => {
+  const backend = await running();
+  await ask(backend, changeCard([], { before: null, hunks: [] }));
+  await review();
+  expect(diff()?.textContent?.trim()).toBe("The file would be empty.");
+});
+
 test("each part of a path is on its own, so right-to-left names can't swap places", async () => {
   const backend = await running();
   const path = "/home/\u05d0\u05d1/\u05d2\u05d3/x.txt";
@@ -117,6 +403,16 @@ test("each part of a path is on its own, so right-to-left names can't swap place
   const input = cards().querySelector("code.input") as Element;
   expect(alone(input)).toEqual(expect.arrayContaining(["path", "\u05d0\u05d1", "\u05d2\u05d3"]));
   expect(input.textContent).toBe(JSON.stringify({ path }, null, 2));
+});
+
+test("a card writes out spaces in a path that look like the ordinary one", async () => {
+  const backend = await running();
+  const path = "/home/user/a\u00a0b/c\u2800.txt";
+  await ask(backend, { ...changeCard(["x"]), files: [{ path, kind: "file" }], also: [path] });
+  const shown = [...cards().querySelectorAll("li code")].map((code) => code.textContent);
+  expect(shown).toEqual(Array(2).fill("/home/user/a\\u{a0}b/c\\u{2800}.txt"));
+  await review();
+  expect(diff()?.getAttribute("aria-label")).toBe("What would change in c\\u{2800}.txt");
 });
 
 test("a new card takes no focus, so what is typed stays in the text box", async () => {

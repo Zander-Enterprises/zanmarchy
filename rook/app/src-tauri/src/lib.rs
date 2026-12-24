@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod acl_tests;
 mod ask;
+pub mod change;
 pub mod chat;
 pub mod cli;
 pub mod engines;

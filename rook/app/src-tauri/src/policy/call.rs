@@ -2,6 +2,8 @@
 //! its adapter didn't list is refused, since it could name a path Rook doesn't
 //! see, and so is every command.
 
+use std::fmt;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -35,6 +37,8 @@ pub enum Field {
     Paths,
     /// A file-name pattern, matched below the search's folder.
     Pattern,
+    /// The whole new text of the file a write names.
+    Content,
     /// Names no file and is only shown to the owner. Never use it for a field
     /// that can hold a path, such as the text of a patch.
     Shown,
@@ -49,13 +53,26 @@ pub struct Tool {
 }
 
 /// A tool call whose every field Rook knows.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Call {
     pub tool: String,
     pub action: Action,
     /// The input as the engine sent it, for the card.
     pub input: Value,
     paths: Vec<String>,
+    /// The name of the field that holds a file's new text.
+    content: Option<String>,
+}
+
+/// Without the input, which can hold a file's text.
+impl fmt::Debug for Call {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Call")
+            .field("tool", &self.tool)
+            .field("action", &self.action)
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Call {
@@ -78,6 +95,7 @@ impl Call {
             action: tool.action,
             input: Value::Null,
             paths: Vec::new(),
+            content: None,
         };
         let fields = input
             .as_object()
@@ -107,11 +125,20 @@ impl Call {
         &self.paths
     }
 
+    /// The new text of the file a write names, if the call holds one.
+    pub fn content(&self) -> Option<&str> {
+        self.input[self.content.as_deref()?].as_str()
+    }
+
     fn take(&mut self, field: Field, key: &str, value: &Value) -> Result<(), Refusal> {
         let odd = || Refusal::new(format!("{key:?} doesn't hold what Rook expects"));
         let text = || value.as_str().map(str::to_string).ok_or_else(odd);
         match field {
             Field::Shown => {}
+            Field::Content => {
+                value.as_str().ok_or_else(odd)?;
+                self.content = Some(key.to_string());
+            }
             Field::Path => self.paths.push(text()?),
             Field::Paths => {
                 let list = value.as_array().ok_or_else(odd)?;
@@ -196,6 +223,26 @@ mod tests {
         assert_eq!(call.paths, ["a", "b"]);
         let call = read("glob", json!({"pattern": "src/**/*.{ts,rs}"})).unwrap();
         assert_eq!(call.paths, ["."]);
+    }
+
+    #[test]
+    fn a_files_new_text_is_text_and_is_never_printed() {
+        const WRITE: [Tool; 1] = [Tool {
+            name: "write",
+            action: Action::Write,
+            fields: &[("path", Field::Path), ("content", Field::Content)],
+        }];
+        let write = |input| Call::read(&WRITE, "write", input);
+        let call = write(json!({"path": "a", "content": "new text"})).unwrap();
+        assert_eq!(call.content(), Some("new text"));
+        assert_eq!(call.paths(), ["a"]);
+        let printed = format!("{call:?}");
+        assert!(!printed.contains("new text"), "{printed}");
+        assert_eq!(write(json!({"path": "a"})).unwrap().content(), None);
+        for content in [json!(1), json!(null), json!(["a"])] {
+            let input = json!({ "path": "a", "content": content });
+            assert!(write(input).is_err());
+        }
     }
 
     #[test]

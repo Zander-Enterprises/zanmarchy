@@ -1,5 +1,7 @@
 // What the chat backend sends the window, as docs/rook-chat.md has it. Text in
-// `text`, `problem`, `input`, `files`, `tool` and `why` can come from a model.
+// `text`, `problem`, `input`, `files`, `change`, `tool` and `why` can come from a
+// model.
+import type { Hunk } from "../git/changes/protocol";
 
 export const CHAT_EVENT = "rook://chat";
 
@@ -25,10 +27,32 @@ export interface Card {
   tool: string;
   /** What the tool does with the files. */
   action: "read" | "write" | "search" | "shell";
+  /** Null for a change, which `change` shows. */
   input: unknown;
   files: CardFile[];
   /** Files the engine reads with the call, which it doesn't name. */
   also: string[];
+  /** What a change would do, from Rook's own read; null for every other call. */
+  change: CardChange | null;
+}
+
+export interface CardChange {
+  added: number;
+  removed: number;
+  /** Null if the file would be created. */
+  before: Form | null;
+  after: Form;
+  /** It can start programs later, as far as Rook can tell. */
+  starts_programs: boolean;
+  hunks: Hunk[];
+}
+
+/** What a text's lines don't show about how it is written. */
+export interface Form {
+  bom: boolean;
+  ending: "none" | "unix" | "windows" | "mixed";
+  /** Null for an empty text. */
+  final_newline: boolean | null;
 }
 
 export interface CardFile {

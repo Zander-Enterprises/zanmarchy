@@ -23,6 +23,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::change::{self, Proposal};
 use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
 use crate::sandbox::{self, Need, SandboxedStart};
 use crate::store::Folder;
@@ -91,7 +92,6 @@ impl Start {
 pub struct RequestId(pub String);
 
 /// What an engine says.
-#[derive(Debug)]
 pub enum Event {
     /// The model that writes the answer, as the engine reports it. An adapter
     /// that learns it early says so before the first text.
@@ -113,6 +113,27 @@ pub enum Event {
     /// it as the engine reports it, or None if the engine doesn't say. Never
     /// the one that was asked for.
     Done { model: Option<String> },
+}
+
+/// A call's input and the answer's text can hold a file, so neither is printed.
+impl fmt::Debug for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Event::Model(model) => f.debug_tuple("Model").field(model).finish(),
+            Event::Text(_) => f.write_str("Text(private)"),
+            Event::Tool { id, name, .. } => f
+                .debug_struct("Tool")
+                .field("id", id)
+                .field("name", name)
+                .finish_non_exhaustive(),
+            Event::Refused { tool, why } => f
+                .debug_struct("Refused")
+                .field("tool", tool)
+                .field("why", why)
+                .finish(),
+            Event::Done { model } => f.debug_struct("Done").field("model", model).finish(),
+        }
+    }
 }
 
 /// Ends one request, from any thread. It may take up to 15 seconds, because it
@@ -303,9 +324,18 @@ pub struct Conversation {
     session: Session,
     /// The tool call whose card is open. It never leaves this struct, so an
     /// answer can't reach another call than the one on the card.
-    waiting: Option<(RequestId, Box<Approval>)>,
+    waiting: Option<Waiting>,
     /// See `model`.
     model: Option<String>,
+}
+
+/// A judged call that waits for its answer.
+struct Waiting {
+    id: RequestId,
+    approval: Box<Approval>,
+    /// What it would change, as its card shows it. None for a call that
+    /// changes nothing.
+    change: Option<Box<Proposal>>,
 }
 
 impl Conversation {
@@ -385,7 +415,12 @@ impl Conversation {
 
     /// The open card, if there is one.
     pub fn card(&self) -> Option<&Approval> {
-        self.waiting.as_ref().map(|(_, approval)| &**approval)
+        self.waiting.as_ref().map(|waiting| &*waiting.approval)
+    }
+
+    /// What the call on the open card would change, if it is a change.
+    pub fn change(&self) -> Option<&Proposal> {
+        self.waiting.as_ref()?.change.as_deref()
     }
 
     /// Whether the engine of an open card can still take the answer.
@@ -423,21 +458,29 @@ impl Conversation {
         }
     }
 
-    /// Holds the call for its yes, with what else the engine would read named
-    /// on its card.
+    /// Holds the call for its answer, with what else the engine would read, or
+    /// what the call would change, for its card.
     fn ask(&mut self, id: RequestId, mut approval: Box<Approval>) -> Result<Step, EngineError> {
-        match self.engine.reads_also() {
-            Ok(also) => approval.brings(also),
+        let looked = self.engine.reads_also().and_then(|also| {
+            approval.brings(also);
+            change::of(&approval)
+        });
+        let change = match looked {
+            Ok(change) => change,
             Err(why) => {
                 let call = approval.call;
                 return self.refuse(&id, call.tool.clone(), Some(call), why);
             }
-        }
+        };
         // A yes by the mode follows at once, so the engine keeps its turn.
         if !approval.by_mode() {
             self.engine.asks_the_owner();
         }
-        self.waiting = Some((id, approval));
+        self.waiting = Some(Waiting {
+            id,
+            approval,
+            change,
+        });
         Ok(Step::Ask)
     }
 
@@ -451,7 +494,8 @@ impl Conversation {
         decision: Decision,
         ended: &dyn Fn() -> bool,
     ) -> Result<Step, EngineError> {
-        let (id, approval) = self.waiting.take().ok_or(EngineError::NothingToAnswer)?;
+        let Waiting { id, approval, .. } =
+            self.waiting.take().ok_or(EngineError::NothingToAnswer)?;
         let call = approval.call.clone();
         let pass = match decision {
             Decision::Approve => self.judge_yes(*approval)?,
@@ -508,7 +552,24 @@ impl Conversation {
 
 #[cfg(test)]
 mod tests {
-    use super::KEPT_ENV;
+    use serde_json::json;
+
+    use super::{Event, KEPT_ENV, RequestId};
+
+    #[test]
+    fn an_events_debug_output_holds_no_text_of_a_file() {
+        let call = Event::Tool {
+            id: RequestId("7".into()),
+            name: "write".into(),
+            input: json!({ "path": "note.txt", "content": "secret words" }),
+        };
+        assert_eq!(
+            format!("{call:?}"),
+            r#"Tool { id: RequestId("7"), name: "write", .. }"#
+        );
+        let said = Event::Text("secret words".into());
+        assert_eq!(format!("{said:?}"), "Text(private)");
+    }
 
     /// Every engine gets these, so a new name needs a look at what it can hold.
     #[test]
