@@ -162,6 +162,19 @@ impl Launch {
         self.client.authorization == other.client.authorization
     }
 
+    /// Refused once another folder stands at the path of the one the server
+    /// shows.
+    pub(crate) fn check_folder(&self) -> Result<(), RuntimeError> {
+        if identity(&self.setup.folder)? != self.setup.folder_id {
+            return Err(RuntimeError::Refused(
+                "another folder was put where this conversation's was. Send your message again to \
+                 go on there"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks that the server is a known version and offers its model and
     /// nothing else. Each request may take `limit`. Returns the version.
     fn check(&self, runtime: &Runtime, limit: Duration) -> Result<String, RuntimeError> {
@@ -558,13 +571,7 @@ impl Runtime {
         launch: &Launch,
         ended: &dyn Fn() -> bool,
     ) -> Result<OpenCode<'_>, RuntimeError> {
-        if identity(&launch.setup.folder)? != launch.setup.folder_id {
-            return Err(RuntimeError::Refused(
-                "another folder was put where this conversation's was. Send your message again to \
-                 go on there"
-                    .into(),
-            ));
-        }
+        launch.check_folder()?;
         let turn = local(self.use_chat_model_unless(&launch.setup.model, ended)?)?;
         match self.check_running(launch) {
             Ok(true) => Ok(self.opencode_held(launch, turn)),

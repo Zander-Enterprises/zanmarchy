@@ -209,9 +209,10 @@ asks for another.
   that way, also the files read along, with how many they are. A long list
   scrolls by itself. Each entry says what the tool did, so that a search of a
   folder isn't taken for a list of its files. A file is listed before the yes
-  goes out, so one that the last judgment refused is in both lists, and the
-  refusal names the path that was not read. After 200 files in one answer it ends
-  as `failed`. The lists last while Rook runs: they aren't saved.
+  goes out, so a listed file may not have been read: the answer can end or be
+  stopped first, and one that the last judgment refused is in both lists, where
+  the refusal names the path that was not read. After 200 files in one answer it
+  ends as `failed`. The lists last while Rook runs: they aren't saved.
 
 ## Sessions and folders
 

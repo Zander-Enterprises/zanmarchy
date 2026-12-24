@@ -138,7 +138,8 @@ repository gets a card. A listing reads no file, so it gets a card only if the
 folder's own path is on the list, as anything below `secrets` is. **The cost of
 going by names:** a sign-in or personal data in a file with an ordinary name is
 read without a card, so an `.sql` export with data in it is read, and so is a
-database backup named only `.bak`, such as `shop.bak`. So is a sign-in in a
+backup whose name is only a stem and `.bak`, `.backup`, `.old`, `.orig`,
+`.save` or `~`, such as `shop.bak` or `shop.backup`. So is a sign-in in a
 settings file that a repository's settings include from a file of another name.
 That is the reason "always ask" stays.
 

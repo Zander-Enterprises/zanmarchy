@@ -297,8 +297,14 @@ impl EngineSession for Session {
     fn ready_for_yes(&mut self) -> Result<Result<(), Refusal>, EngineError> {
         self.still_runs()?;
         let runtime = Arc::clone(&self.runtime);
-        match self.my_turn(&runtime) {
-            Ok(opencode) => self.turn = Some(opencode.into_turn()),
+        // A turn that was held, as for the mode's yes, comes without a look at
+        // the folder.
+        let turn = self.my_turn(&runtime).and_then(|opencode| {
+            self.launch.check_folder().map_err(failed)?;
+            Ok(opencode.into_turn())
+        });
+        match turn {
+            Ok(turn) => self.turn = Some(turn),
             Err(error) => return Err(self.end_with(error)),
         }
         Ok(Ok(()))

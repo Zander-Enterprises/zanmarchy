@@ -1082,6 +1082,54 @@ fn a_yes_for_a_server_that_another_chat_replaced_is_never_sent() {
     assert!(desk.decisions().is_empty());
 }
 
+/// The server goes on showing the folder it started with, while Rook judges the
+/// one now at its path. So no yes is sent, whoever gives it.
+#[test]
+fn a_yes_after_the_folder_was_swapped_is_never_sent() {
+    for (name, mode) in [
+        ("swapped", Mode::AskAlways),
+        ("swapped-unasked", Mode::ReadInFolder),
+    ] {
+        let desk = Desk::new(name, "");
+        let (s, project) = (&desk.scratch, desk.scratch.project());
+        let mut talk = desk.start().ok().unwrap();
+        talk.set_mode(mode);
+        let script = json!({ "calls": [read("note.txt")] }).to_string();
+        talk.send(CHAT, &script).ok().unwrap();
+        // While the answer is written.
+        fs::rename(&project, project.with_file_name("moved")).unwrap();
+        s.file(&project.join("note.txt"), NOTE);
+        assert!(matches!(talk.step(), Ok(Step::Ask)), "{name}");
+        // Whose yes this case tries.
+        let by_mode = talk.card().unwrap().by_mode();
+        assert_eq!(by_mode, mode == Mode::ReadInFolder, "{name}");
+        let answer = talk.decide_unless(Decision::Approve, &|| false);
+        assert!(is_refusal(answer, "another folder"), "{name}");
+        assert!(desk.decisions().is_empty(), "{name}");
+    }
+}
+
+/// With nothing at the path there is no folder to judge a call in either.
+#[test]
+fn a_yes_after_the_folder_was_moved_away_is_never_sent() {
+    for (name, mode) in [
+        ("gone", Mode::AskAlways),
+        ("gone-unasked", Mode::ReadInFolder),
+    ] {
+        let desk = Desk::new(name, "");
+        let project = desk.scratch.project();
+        let mut talk = desk.start().ok().unwrap();
+        talk.set_mode(mode);
+        let script = json!({ "calls": [read("note.txt")] }).to_string();
+        talk.send(CHAT, &script).ok().unwrap();
+        assert!(matches!(talk.step(), Ok(Step::Ask)), "{name}");
+        fs::rename(&project, project.with_file_name("moved")).unwrap();
+        let answer = talk.decide_unless(Decision::Approve, &|| false);
+        assert!(is_failure(answer, "No such file"), "{name}");
+        assert!(desk.decisions().is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn a_link_made_while_the_card_was_open_refuses_the_yes() {
     let desk = Desk::new("linked-late", "");
@@ -1189,6 +1237,30 @@ fn instructions_that_appear_while_the_card_is_open_refuse_the_yes() {
     }
 }
 
+/// Says yes to the card of `talk` while another conversation holds the GPU's
+/// turn, and does `meanwhile` once the yes waits for it.
+fn yes_after_a_wait(
+    desk: &Desk,
+    talk: &mut Conversation,
+    meanwhile: impl FnOnce(),
+) -> Result<Step, EngineError> {
+    let waited = || desk.bench.runtime.waited.load(Ordering::SeqCst);
+    let (before, turn) = (waited(), desk.turn());
+    thread::scope(|scope| {
+        let yes = scope.spawn(|| talk.decide_unless(Decision::Approve, &|| false));
+        let began = Instant::now();
+        while waited() == before && began.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let waits = waited() > before;
+        meanwhile();
+        // Before the assert, or a failure would wait for ever.
+        drop(turn);
+        assert!(waits, "it didn't wait for the turn");
+        yes.join().unwrap()
+    })
+}
+
 /// The last judgment comes after the wait for the GPU's turn.
 #[test]
 fn a_file_swapped_while_the_yes_waits_for_the_turn_is_refused() {
@@ -1198,24 +1270,27 @@ fn a_file_swapped_while_the_yes_waits_for_the_turn_is_refused() {
     s.file(&secret, "secret");
     let mut talk = desk.sent(&json!({ "calls": [read("note.txt")] }));
     assert!(matches!(talk.step(), Ok(Step::Ask)));
-    let waited = || desk.bench.runtime.waited.load(Ordering::SeqCst);
-    let (before, turn) = (waited(), desk.turn());
-    let step = thread::scope(|scope| {
-        let yes = scope.spawn(|| talk.decide_unless(Decision::Approve, &|| false));
-        let began = Instant::now();
-        while waited() == before && began.elapsed() < Duration::from_secs(5) {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let waits = waited() > before;
+    let step = yes_after_a_wait(&desk, &mut talk, || {
         fs::remove_file(&note).unwrap();
         s.link(&secret, &note);
-        // Before the assert, or a failure would wait for ever.
-        drop(turn);
-        assert!(waits, "it didn't wait for the turn");
-        yes.join().unwrap()
     });
     assert!(matches!(step, Ok(Step::Refused { .. })), "{step:?}");
     assert_eq!(desk.decisions(), ["reject"]);
+}
+
+/// So does the look at which folder is there.
+#[test]
+fn a_folder_swapped_while_the_yes_waits_for_the_turn_gets_no_yes() {
+    let desk = Desk::new("swap-folder-turn", "");
+    let (s, project) = (&desk.scratch, desk.scratch.project());
+    let mut talk = desk.sent(&json!({ "calls": [read("note.txt")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    let answer = yes_after_a_wait(&desk, &mut talk, || {
+        fs::rename(&project, project.with_file_name("moved")).unwrap();
+        s.file(&project.join("note.txt"), NOTE);
+    });
+    assert!(is_refusal(answer, "another folder"));
+    assert!(desk.decisions().is_empty());
 }
 
 #[test]

@@ -51,7 +51,7 @@ answer is written, and Send.
   focus moves to the text box, because the button goes away or is turned off. The
   same if the answer ends while Stop has the focus.
 - **Read without asking and Always ask:** focus moves to the text box, because the
-  button is off until the backend has answered.
+  button is turned off while the chat is loaded again.
 - **A new approval card:** focus stays where it was.
 - **Refuse and Allow this once, and a card that goes away or is replaced while it
   has the focus:** to the text box. So no press meant for one card reaches the

@@ -22,7 +22,7 @@
 
   function change() {
     void conversation.setMode(isReading ? "ask_always" : "read_in_folder");
-    // The button is off until the backend has answered.
+    // The button is turned off while the chat is loaded again.
     toTextBox();
   }
 </script>
