@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::super::tests::{head, hook, left_behind, message, read, stand_in_gpg};
 use super::*;
-use crate::git::confirm::Refused;
+use crate::confirm::Refused;
 use crate::git::run::Cancel;
 use crate::git::status::Operation;
 use crate::git::test_repo::{TestRepo, script, wait_for};

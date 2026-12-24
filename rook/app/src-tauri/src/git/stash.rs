@@ -11,7 +11,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::branch::{commit_at, quoted, seconds, title_of};
-use super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::index::PrivateIndex;
 use super::log::{Commit, commit};
 use super::overwrite::InTheWay;
@@ -24,6 +23,7 @@ use super::replace::{
 use super::run::{Args, GitError, Held, KNOWS_ATTR_SOURCE, Options, Output};
 use super::status::{Change, Kind, Operation, Status};
 use super::trash::{Copied, Found, Trash, TrashError, copy_then_change, look};
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 
 /// Long: it can write a whole project, and stopping it leaves it in the middle.
 const STASH_LIMIT: Duration = Duration::from_secs(15 * 60);

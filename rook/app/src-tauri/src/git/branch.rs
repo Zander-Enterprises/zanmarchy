@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::read::{Name, Reader, failed, hex, odd, plain, text};
 use super::repos::{ASK_LIMIT, is_protected, is_protected_by_any};
 use super::run::{Args, Cancel, DEFAULT_TIME_LIMIT, Deadline, GitError, Kind, Options};
 use super::status::Distance;
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 
 /// How many branches are listed. Local ones come first.
 pub const BRANCH_LIMIT: usize = 5_000;

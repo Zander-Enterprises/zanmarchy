@@ -78,6 +78,14 @@
     "allow-git-pull-list",
     "allow-git-pull-show",
     "allow-git-pull-checks",
-    "allow-git-pull-browse"
+    "allow-git-pull-browse",
+    "allow-hub-status",
+    "allow-hub-connect",
+    "allow-hub-ask-disconnect",
+    "allow-hub-disconnect",
+    "allow-hub-apps",
+    "allow-hub-app-add",
+    "allow-hub-app-edit",
+    "allow-hub-app-remove"
   ]
 }

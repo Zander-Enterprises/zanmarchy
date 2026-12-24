@@ -9,7 +9,6 @@ use std::io::{self, Read};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::diff::{FILE_LIMIT, FileDiff};
 use super::index::PrivateIndex;
 use super::lines::{
@@ -23,6 +22,7 @@ use super::run::{Args, GitError, KNOWS_ATTR_SOURCE};
 use super::stage::{forget, store, unstage_file};
 use super::status::{Area, Kind, Operation, Status};
 use super::trash::{Copied, Found, Trash, TrashError, copy_then_change, look, open_plain};
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 
 /// What the owner chose of one file, from the diff they saw. An unstaged diff
 /// goes back to what is staged, a staged one to the last commit.

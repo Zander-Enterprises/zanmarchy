@@ -1,8 +1,9 @@
-//! One-use confirmations for the actions that can lose work. A first call
-//! describes the action and returns a token; the action runs only when that
-//! token comes back, once, within a few minutes, for the same repository,
-//! action and state. There is no "don't ask again". The check and the action
-//! run together under the repository's lock, in `Git::change_confirmed`.
+//! One-use confirmations for the actions that can lose work, shared by the Git
+//! screen and the hub. A first call describes the action and returns a token;
+//! the action runs only when that token comes back, once, within a few minutes,
+//! for the same place (a repository, or the hub's switch), action and state.
+//! There is no "don't ask again". The caller holds a lock from the check until
+//! the action has run, as `Git::change_confirmed` does.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -31,6 +32,8 @@ pub enum Dangerous {
     Amend,
     /// Taking the last commit off its branch.
     UndoCommit,
+    /// Deleting the connected server's address and token (`hub`).
+    DisconnectServer,
 }
 
 /// One action on one thing: a branch, a stash, a file.
@@ -40,9 +43,9 @@ pub struct Action {
     pub target: String,
 }
 
-/// What the repository looked like when the owner was asked, such as the
-/// branch and commit, or a file's content id. The caller reads it again just
-/// before acting; any difference means the owner is asked again.
+/// How things stood when the owner was asked, such as the branch and commit, or
+/// a file's content id. The caller reads it again just before acting; any
+/// difference means the owner is asked again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State(Vec<(String, String)>);
 
@@ -65,7 +68,9 @@ impl State {
     }
 }
 
-/// What the owner sees, and the token their answer carries back.
+/// What the owner sees, and the token their answer carries back. Not
+/// `Serialize`: each command sends a view of its own, so that words from a
+/// repository are cleaned on the way (`git::exchange::QuestionView`).
 #[derive(Clone, Debug)]
 pub struct Question {
     pub description: String,
@@ -106,7 +111,7 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 struct Pending {
-    repo: PathBuf,
+    place: PathBuf,
     action: Action,
     state: State,
     asked: Instant,
@@ -136,10 +141,10 @@ impl Confirmations {
     }
 
     /// Records what the owner is being asked to confirm. An older question for
-    /// the same repository and action, and every expired one, is dropped.
+    /// the same place and action, and every expired one, is dropped.
     pub fn ask(
         &self,
-        repo: &Path,
+        place: &Path,
         action: Action,
         state: State,
         description: String,
@@ -147,7 +152,7 @@ impl Confirmations {
         // 128 random bits, so a token cannot be guessed.
         let token = random_hex::<16>()?;
         let pending = Pending {
-            repo: key(repo),
+            place: key(place),
             action,
             state,
             asked: Instant::now(),
@@ -155,18 +160,18 @@ impl Confirmations {
         let mut all = self.lock();
         all.retain(|_, p| {
             p.asked.elapsed() <= self.time_to_answer
-                && !(p.repo == pending.repo && p.action == pending.action)
+                && !(p.place == pending.place && p.action == pending.action)
         });
         all.insert(token.clone(), pending);
         Ok(Question { description, token })
     }
 
-    /// Drops the question for this repository and action, so that no yes to it
+    /// Drops the question for this place and action, so that no yes to it
     /// counts any more.
-    pub(super) fn forget(&self, repo: &Path, action: &Action) {
-        let repo = key(repo);
+    pub(super) fn forget(&self, place: &Path, action: &Action) {
+        let place = key(place);
         self.lock()
-            .retain(|_, p| !(p.repo == repo && p.action == *action));
+            .retain(|_, p| !(p.place == place && p.action == *action));
     }
 
     /// What the question with this token was about, for saying what changed.
@@ -176,14 +181,15 @@ impl Confirmations {
     }
 
     /// Uses up the token, whatever the outcome, and checks that it was given
-    /// for this repository, action and current state. Only the runner, `discard`,
-    /// `stash`, `merge` and `commit::last` call it, holding the repository's
-    /// lock until the action has run, and `sync` before a pull, which compares
-    /// the branch and commit again once it holds that lock.
-    pub(super) fn check(
+    /// for this place, action and current state. In Git, only the runner,
+    /// `discard`, `stash`, `merge` and `commit::last` call it, holding the
+    /// repository's lock until the action has run, and `sync` before a pull,
+    /// which compares the branch and commit again once it holds that lock. The
+    /// hub's disconnect calls it holding the hub's own lock.
+    pub(crate) fn check(
         &self,
         token: Option<&str>,
-        repo: &Path,
+        place: &Path,
         action: &Action,
         state_now: &State,
     ) -> Result<(), Refused> {
@@ -192,8 +198,8 @@ impl Confirmations {
         if pending.asked.elapsed() > self.time_to_answer {
             return Err(Refused::Expired);
         }
-        let repo = key(repo);
-        if pending.repo != repo {
+        let place = key(place);
+        if pending.place != place {
             return Err(Refused::OtherRepository);
         }
         if pending.action != *action {
@@ -210,8 +216,8 @@ impl Confirmations {
     }
 }
 
-fn key(repo: &Path) -> PathBuf {
-    repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf())
+fn key(place: &Path) -> PathBuf {
+    place.canonicalize().unwrap_or_else(|_| place.to_path_buf())
 }
 
 #[cfg(test)]

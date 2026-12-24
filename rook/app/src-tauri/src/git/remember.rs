@@ -4,9 +4,7 @@
 //! was last fetched.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -17,7 +15,7 @@ use super::hosts::{Remote, is_github};
 use super::rule::Side;
 use super::run::common_or_own;
 use crate::store::StoreError;
-use crate::store::file::{self, DIR_NAME, FILE_MODE};
+use crate::store::file::{self, DIR_NAME};
 
 pub const FILE_NAME: &str = "git.json";
 
@@ -202,29 +200,7 @@ impl Memory {
             "fetched": self.fetched,
         })
         .to_string();
-        let next = real.with_extension("json.new");
-        let io = |path: &Path| {
-            let path = path.to_path_buf();
-            move |source| StoreError::Io { path, source }
-        };
-        // A leftover from a save that was cut off.
-        match fs::remove_file(&next) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(io(&next)(e)),
-            _ => {}
-        }
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&next)
-            .map_err(io(&next))?;
-        // The umask may have taken bits away, even the owner's own.
-        out.set_permissions(fs::Permissions::from_mode(FILE_MODE))
-            .map_err(io(&next))?;
-        out.write_all(text.as_bytes()).map_err(io(&next))?;
-        out.sync_all().map_err(io(&next))?;
-        fs::rename(&next, &real).map_err(io(&real))
+        file::replace(&real, text.as_bytes())
     }
 }
 
@@ -232,7 +208,7 @@ impl Memory {
 mod tests {
     use super::super::test_repo::TestRepo;
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn memory() -> Memory {
         let fetched = Fetched {

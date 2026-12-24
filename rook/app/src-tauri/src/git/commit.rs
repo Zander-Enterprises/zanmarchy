@@ -10,12 +10,12 @@ use sha2::{Digest, Sha256};
 
 pub mod last;
 
-use super::confirm::State;
 use super::index::PrivateIndex;
 use super::merge::record::{self, heads};
 use super::read::{Name, Reader, config_pairs, hex, odd, records, text};
 use super::run::{Args, GUARD_REFUSES, GitError, Options};
 use super::status::{Operation, Status};
+use crate::confirm::State;
 
 /// Hooks may run a project's tests, so a commit gets longer than other calls.
 pub const COMMIT_LIMIT: Duration = Duration::from_secs(600);

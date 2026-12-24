@@ -598,6 +598,43 @@ fn a_folder_others_can_write_is_refused_and_left_alone() {
 }
 
 #[test]
+fn a_leftover_from_a_cut_off_save_does_not_stop_the_next_one() {
+    let scratch = Scratch::new("leftover");
+    let real = scratch.root.join("elsewhere");
+    let next = file::next_to(&real);
+    fs::write(&real, "old").unwrap();
+    fs::write(&next, "cut off").unwrap();
+    file::replace(&real, b"new").unwrap();
+    assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+    assert_eq!(mode(&real), 0o600);
+    assert!(!next.exists());
+}
+
+#[test]
+fn a_save_that_cannot_start_keeps_the_old_file() {
+    let scratch = Scratch::new("blocked");
+    let real = scratch.root.join("elsewhere");
+    let next = file::next_to(&real);
+    fs::write(&real, "old").unwrap();
+    fs::create_dir(&next).unwrap();
+    let result = file::replace(&real, b"new");
+    assert!(matches!(result, Err(StoreError::Io { .. })), "{result:?}");
+    assert_eq!(fs::read_to_string(&real).unwrap(), "old");
+    fs::remove_dir(&next).unwrap();
+}
+
+#[test]
+fn a_save_that_fails_leaves_no_copy_of_its_text() {
+    let scratch = Scratch::new("replace");
+    // A folder with something in it can't be replaced by a file.
+    let real = scratch.root.join(file::DIR_NAME);
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join(file::FILE_NAME), "").unwrap();
+    assert!(file::replace(&real, b"made-up text").is_err());
+    assert!(!file::next_to(&real).exists());
+}
+
+#[test]
 fn a_value_this_rook_cannot_read_counts_as_damage() {
     let scratch = Scratch::new("unreadable");
     let mut store = scratch.open();

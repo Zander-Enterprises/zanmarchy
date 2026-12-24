@@ -12,7 +12,6 @@ use tauri::{Manager, RunEvent, State};
 use super::branch::Place;
 use super::changes::{self, Kept};
 use super::commit::{self, Committed, Message, ToCommit};
-use super::confirm::Confirmations;
 use super::exchange::{QuestionView, name_of};
 use super::log::Page;
 use super::merge::abort::{self, Aborted};
@@ -25,6 +24,7 @@ use super::run::{Cancel, GitError};
 use super::screen::{Desk, Problem, Tools, off_main, shown};
 use super::trash::{Trash, TrashError};
 use super::works::{Work, stop_and_wait, take_off};
+use crate::confirm::Confirmations;
 
 /// What a merge needs of the owner's PC beside Git. Tests give stand-ins.
 pub(super) struct Means {

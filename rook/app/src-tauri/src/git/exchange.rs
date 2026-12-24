@@ -14,7 +14,6 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use super::branch::{self, BranchError, Branches, Deleted, Place};
 use super::changes;
 use super::closing::{self, Closing};
-use super::confirm::{Confirmations, Question};
 use super::read::{Name, Reader};
 use super::repos::{ASK_LIMIT, default_branch_now, noted_default};
 use super::rule::{HostKind, Look, No, Outlook, Side, Why};
@@ -28,6 +27,7 @@ use super::sync::{
     progress_of,
 };
 use super::works::{Work, stop_and_wait, take_off};
+use crate::confirm::{Confirmations, Question};
 
 /// The event with the progress of a fetch, pull or push, and its end.
 pub const SYNC_EVENT: &str = "rook://git-sync";

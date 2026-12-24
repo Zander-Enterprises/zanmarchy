@@ -11,7 +11,6 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use super::commit::last::{self, Amend, LastCommit, LastError};
 use super::commit::{self, CommitError, Committed, Message, ToCommit};
-use super::confirm::Confirmations;
 use super::diff::FileDiff;
 use super::exchange::QuestionView;
 use super::lines::{LineAt, Pick};
@@ -23,6 +22,7 @@ use super::stage::{self, StageError};
 use super::status::{Area, Change, Status};
 use super::watch::Watch;
 use super::works::{Work, stop_and_wait, take_off};
+use crate::confirm::Confirmations;
 
 /// The event that tells the page to look again.
 pub const CHANGES_EVENT: &str = "rook://git-changes";

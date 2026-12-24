@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State as Held};
 
-use super::super::confirm::{Action, Confirmations, Dangerous, Refused, State};
 use super::super::exchange::name_of;
 use super::super::host_api::host_name;
 use super::super::read::Reader;
@@ -22,6 +21,7 @@ use super::write::{NewPull, NotDone, Target, repo_on};
 use super::{
     CheckState, Checks, CommitId, Forge, Merging, Method, Overall, Pull, PullState, RepoName, Which,
 };
+use crate::confirm::{Action, Confirmations, Dangerous, Refused, State};
 
 /// How long Rook waits for one step: a push-rule check, a round of reads, the
 /// write with its last look, or a look-up. A command has several, and each gets

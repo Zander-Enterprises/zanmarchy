@@ -2,10 +2,10 @@
 
 use std::time::Instant;
 
-use super::super::confirm::Refused;
 use super::super::switch::{SwitchError, switch};
 use super::super::test_repo::{TestRepo, script, wait_for};
 use super::*;
+use crate::confirm::Refused;
 
 const ORIGIN: &str =
     "[remote \"origin\"]\n\turl = /nowhere\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";

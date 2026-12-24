@@ -157,9 +157,9 @@ is explained in one sentence.
 
 ### Confirmations
 
-`git/confirm.rs`. Force-push, discarding, deleting a branch or a stash,
-merging into the default branch, and amending or undoing the last commit always ask.
-There is no "don't ask again".
+`confirm.rs`. Force-push, discarding, deleting a branch or a stash,
+merging into the default branch, and amending or undoing the last commit always
+ask. There is no "don't ask again".
 
 1. The first call records the repository, the action (kind and target) and the
    state the owner sees (branch, commit or file content), and returns a
@@ -178,7 +178,7 @@ fetches without being asked (G6).
 ### Tested
 
 On 2026-12-21, with git 2.56.0 on Arch: the tests in `git/run.rs` and
-`git/confirm.rs`, run by `rook/verify`, on temporary repositories with a fake
+`confirm.rs`, run by `rook/verify`, on temporary repositories with a fake
 HOME and no system config. They cover:
 
 - odd file and branch names (spaces, a leading `-`, line breaks, non-English

@@ -9,7 +9,6 @@ use serde::Serialize;
 
 use super::branch::{Place, commit_at, may_be_default};
 use super::commit::{ToCommit, identity};
-use super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::log::{self, Page};
 use super::read::{Name, Reader, Record as Changed, failed, hex, text};
 use super::run::{Args, Cancel, Deadline, GitError, Held, KNOWS_ATTR_SOURCE, Options};
@@ -18,6 +17,7 @@ use super::switch::{
     By, COMPARE_LIMIT, SwitchError, Switched, check_files, is_partial, look_again, moving,
 };
 use super::sync::distance;
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 use left::Computed;
 use record::Record;
 

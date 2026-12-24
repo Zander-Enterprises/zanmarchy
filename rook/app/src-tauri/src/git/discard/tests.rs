@@ -8,7 +8,6 @@ use std::process::Command;
 
 use crate::replacer::tests::{get, set};
 
-use super::super::confirm::Refused;
 use super::super::diff::Content;
 use super::super::patch::{Line, LineKind};
 use super::super::read::NAMES_SHOWN;
@@ -16,6 +15,7 @@ use super::super::replace::{is_leftover, leftovers};
 use super::super::test_repo::TestRepo;
 use super::super::trash::look_at;
 use super::*;
+use crate::confirm::Refused;
 
 fn named(name: &str) -> Name {
     Name::new(name.as_bytes())

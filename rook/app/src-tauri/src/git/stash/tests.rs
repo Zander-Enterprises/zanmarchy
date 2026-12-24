@@ -6,11 +6,11 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::super::confirm::Refused;
 use super::super::run::Cancel;
 use super::super::status::CHANGE_LIMIT;
 use super::super::test_repo::{TestRepo, wait_for};
 use super::*;
+use crate::confirm::Refused;
 
 fn named(name: &str) -> Name {
     Name::new(name.as_bytes())

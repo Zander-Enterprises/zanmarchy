@@ -8,7 +8,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::super::index::PrivateIndex;
 use super::super::lines::content;
 use super::super::read::{Name, Reader, SUBMODULE, failed, hex, index_entries, odd, text};
@@ -19,6 +18,7 @@ use super::super::trash::{Copied, Found, Trash, copy_then_change, look, open_pla
 use super::MergeError;
 use super::abort::{put_back, swap};
 use super::now::{Going, Side, Stage, going, stage};
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 
 /// How long Git's conflict markers are, unless an attribute says otherwise.
 const MARKER_SIZE: usize = 7;

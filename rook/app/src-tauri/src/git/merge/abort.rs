@@ -9,7 +9,6 @@ use std::os::unix::fs::PermissionsExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::super::index::PrivateIndex;
 use super::super::read::{Name, Reader, SUBMODULE, failed, hex, list};
 use super::super::replace::{
@@ -21,6 +20,7 @@ use super::MergeError;
 use super::left::{FOLDER, new_permissions, versions};
 use super::now::{Going, going, touched};
 use super::record;
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 
 /// What the owner is asked before a merge is aborted.
 #[derive(Clone, Debug)]

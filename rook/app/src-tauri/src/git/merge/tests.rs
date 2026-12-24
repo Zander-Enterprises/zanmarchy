@@ -6,7 +6,6 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::PathBuf;
 
 use super::super::commit::{self, CommitError, Message, look_at_merge};
-use super::super::confirm::Refused;
 use super::super::status::Conflict;
 use super::super::test_repo::{TestRepo, script, wait_for};
 use super::super::trash::{Trash, TrashError};
@@ -14,6 +13,7 @@ use super::abort::{Aborted, abort, ask_to_abort};
 use super::now::{Merging, Now, now};
 use super::settle::{Doubt, Keep, Kept, Why, ask_to_keep, keep, settle};
 use super::*;
+use crate::confirm::Refused;
 
 pub(super) fn named(name: &str) -> Name {
     Name::new(name.as_bytes())

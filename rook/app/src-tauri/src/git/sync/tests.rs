@@ -7,12 +7,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::super::confirm::Refused;
 use super::super::merge;
 use super::super::remember;
 use super::super::run::Version;
 use super::super::test_repo::{TestRepo, script, wait_for};
 use super::*;
+use crate::confirm::Refused;
 
 const FORGE: &str = "ssh://git@forge.example.com:2222";
 const HUB: &str = "git@github.com:";

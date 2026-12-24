@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -80,6 +80,42 @@ pub fn prepare(db: &Path) -> Result<PathBuf, StoreError> {
         fix_side_file(&side)?;
     }
     Ok(db)
+}
+
+/// The name `replace` writes under before the text takes the file's place.
+pub(crate) fn next_to(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".new");
+    PathBuf::from(name)
+}
+
+/// Replaces `real` whole, so a crash leaves the old file or the new one. The
+/// new one is at `FILE_MODE` before any text is in it, and does not stay behind
+/// when writing fails. The caller has checked the folder and the file.
+pub(crate) fn replace(real: &Path, text: &[u8]) -> Result<(), StoreError> {
+    let next = next_to(real);
+    // A leftover from a save that was cut off.
+    match fs::remove_file(&next) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(io_error(&next)(e)),
+        _ => {}
+    }
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(FILE_MODE)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&next)
+        .map_err(io_error(&next))?;
+    // The umask may have taken bits away, even the owner's own.
+    out.set_permissions(Permissions::from_mode(FILE_MODE))
+        .and_then(|()| out.write_all(text))
+        .and_then(|()| out.sync_all())
+        .map_err(io_error(&next))
+        .and_then(|()| fs::rename(&next, real).map_err(io_error(real)))
+        .inspect_err(|_| {
+            // The first failure is the one to report.
+            let _ = fs::remove_file(&next);
+        })
 }
 
 pub(crate) fn uid() -> u32 {

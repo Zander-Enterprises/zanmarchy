@@ -14,10 +14,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::confirm::{Action, Confirmations, Refused, State};
 use super::hosts::Urls;
 use super::repos::common_dir;
 use super::rule::{No, Rule, Side, Write};
+use crate::confirm::{Action, Confirmations, Refused, State};
 use crate::group_signal::{exited, signal, still_runs};
 use crate::random::random_hex;
 
@@ -2775,7 +2775,7 @@ mod tests {
         tries.extend(SENDS.iter().map(|sub| Args::new(sub)));
         let confirmations = Confirmations::new();
         let action = Action {
-            kind: super::super::confirm::Dangerous::ForcePush,
+            kind: crate::confirm::Dangerous::ForcePush,
             target: "main".into(),
         };
         let state = State::new(&[]);
@@ -2963,7 +2963,7 @@ mod tests {
             .unwrap();
         let confirmations = Confirmations::new();
         let action = Action {
-            kind: super::super::confirm::Dangerous::DeleteBranch,
+            kind: crate::confirm::Dangerous::DeleteBranch,
             target: "topic".into(),
         };
         let tip = |git: &Git| {
@@ -3234,7 +3234,7 @@ mod tests {
             .unwrap();
         let confirmations = Confirmations::new();
         let action = Action {
-            kind: super::super::confirm::Dangerous::DeleteBranch,
+            kind: crate::confirm::Dangerous::DeleteBranch,
             target: "topic".into(),
         };
         let state = State::new(&[("topic", "x")]);

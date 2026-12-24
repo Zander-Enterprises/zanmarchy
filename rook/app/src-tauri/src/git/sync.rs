@@ -8,7 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use super::branch::{Place, commit_at, quoted};
-use super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::hosts::{self, Address, Remote};
 use super::read::{Name, Reader, failed, hex, list, odd, plain, text};
 use super::repos::{ASK_LIMIT, default_branch_now, is_protected};
@@ -16,6 +15,7 @@ use super::rule::{No, Rule, Side, Why, Write};
 use super::run::{Args, Cancel, Deadline, GitError, Kind, Options, Output, classify};
 use super::status::{Distance, Status};
 use super::switch::{By, COMPARE_LIMIT, SwitchError, Switched, check_files, look_again, moving};
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 
 /// Long: the first fetch or push can carry a whole project, and a `pre-push`
 /// hook may run tests.

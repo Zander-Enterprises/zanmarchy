@@ -9,7 +9,6 @@ use std::time::Duration;
 use serde::{Serialize, Serializer};
 
 use super::super::branch::Place;
-use super::super::confirm::{Action, Confirmations, Dangerous, Question, State};
 use super::super::index::PrivateIndex;
 use super::super::merge::parents;
 use super::super::read::{Name, Reader, failed, hex, text};
@@ -21,6 +20,7 @@ use super::{
     COMMIT_LIMIT, CommitError, Committed, Making, Message, ToCommit, commit_args, commit_options,
     refused, run_commit, tree_of, written,
 };
+use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
 
 /// How many characters of a commit's ID name it in a question.
 const SHORT_ID: usize = 10;
