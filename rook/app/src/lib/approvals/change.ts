@@ -1,6 +1,7 @@
 // What a card says of a change besides its lines.
 import { hasBoxes, pathHasBoxes } from "../chat/judged";
 import type { CardLines, Form } from "../chat/protocol";
+import type { Line } from "../git/changes/protocol";
 
 const counted = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "line" : "lines"}`;
 
@@ -54,7 +55,10 @@ function markNotes(before: Form, after: Form): string[] {
 
 /** What Rook put back of the file's style, which the engine's text left out. */
 export function keptNotes({ kept }: CardLines): string[] {
-  return kept.windows_endings ? ["Rook kept the file's Windows line breaks (CRLF), which the engine left out."] : [];
+  const notes: string[] = [];
+  if (kept.windows_endings) notes.push("Rook kept the file's Windows line breaks (CRLF), which the engine left out.");
+  if (kept.start_mark) notes.push("Rook kept the file's invisible start mark (a byte-order mark), which the engine left out.");
+  return notes;
 }
 
 /** Said of a file whose name or path has a box, which is there before anything is opened. */
@@ -66,9 +70,15 @@ export function nameNotes(path: string): string[] {
     : [];
 }
 
+/** A line's text, less the mark that the file starts with and still would, on the first line. */
+function pastTheFilesMark({ before, after }: CardLines, { old, new: next, text }: Line): string {
+  const onFirstLine = (old ?? 1) === 1 && (next ?? 1) === 1;
+  return before?.bom && after.bom && onFirstLine ? text.replace(/^\ufeff/, "") : text;
+}
+
 /** Said before the lines are opened, so that nobody has to go looking for a box. */
-function boxNotes({ hunks }: CardLines): string[] {
-  const boxed = hunks.some(({ lines }) => lines.some((line) => hasBoxes(line.text)));
+function boxNotes(change: CardLines): string[] {
+  const boxed = change.hunks.some(({ lines }) => lines.some((line) => hasBoxes(pastTheFilesMark(change, line))));
   return boxed ? ["Some characters in these lines are hidden or only look like others: the review puts a box around each."] : [];
 }
 

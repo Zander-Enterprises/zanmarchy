@@ -903,6 +903,10 @@ fn files_that_can_start_programs_are_known_by_name_folder_mode_and_first_line() 
     // The first line of the text that is there now counts too.
     assert!(starts_programs(Path::new("x"), 0, [b"#!/bin/sh\n", b""]));
     assert!(!starts_programs(Path::new("x"), 0, [b" #!", b"a\n#!"]));
+    // A start mark before it hides no first line, and makes none.
+    let marked = |text: &str| starts(".vscode/settings.json", 0o644, &format!("\u{feff}{text}"));
+    assert!(marked("#!/bin/sh\n"));
+    assert!(!marked(" #!") && !marked("\u{feff}#!"));
 }
 
 #[test]

@@ -106,7 +106,7 @@ function changing(name, texts, more = {}) {
   const added = lines.filter((line) => line.kind === "added").length;
   const removed = lines.filter((line) => line.kind === "removed").length;
   const hunks = [{ old_start: 1, old_lines: old, new_start: 1, new_lines: now, lines, cut: false }];
-  const kept = { windows_endings: false };
+  const kept = { windows_endings: false, start_mark: false };
   const change = { added, removed, before: form, after: form, kept, starts_programs: false, hunks, ...more };
   const files = [{ path: `${folder.path}/${name}`, kind: change.before ? "file" : "missing" }];
   const card = { number: 1, tool: "write", action: "write", input: null, files, also: [], change };
@@ -170,7 +170,17 @@ const views = {
   "?change-crlf": changing("notes.txt", ["-moon", "+Moon"], {
     before: { bom: false, ending: "windows", final_newline: true },
     after: { bom: false, ending: "windows", final_newline: true },
-    kept: { windows_endings: true },
+    kept: { windows_endings: true, start_mark: false },
+  }),
+  // The same with its start mark kept too, which is in the first line.
+  "?change-mark": changing("notes.txt", [" \ufeffmoon", "-tide", "+Tide"], {
+    before: { bom: true, ending: "windows", final_newline: true },
+    after: { bom: true, ending: "windows", final_newline: true },
+    kept: { windows_endings: true, start_mark: true },
+  }),
+  // A start mark that the engine's text brings, which the file didn't have.
+  "?change-mark-added": changing("notes.txt", ["-moon", "+\ufeffmoon"], {
+    after: { bom: true, ending: "unix", final_newline: true },
   }),
   // A second command pushed far to the right, and the same run of blanks with nothing after it.
   "?change-gap": changing("run.sh", [`+echo ok${" ".repeat(100_000)}; second command`, `+echo ok${" ".repeat(100_000)}`]),
@@ -1008,6 +1018,10 @@ try {
     await card("blank-name-review", "change-blank-name", review);
     await card("crlf", "change-crlf");
     await card("crlf-review", "change-crlf", review);
+    await card("mark", "change-mark");
+    await card("mark-review", "change-mark", review);
+    await card("mark-added", "change-mark-added");
+    await card("mark-added-review", "change-mark-added", review);
     await card("gap", "change-gap", review);
     await card("same", "change-same");
     await card("unshown", "change-unshown");

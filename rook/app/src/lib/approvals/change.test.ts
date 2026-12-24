@@ -11,7 +11,7 @@ const change = (before: Form | null, after: Partial<Form>, added = 1, removed = 
   removed,
   before,
   after: { ...PLAIN, ...after },
-  kept: { windows_endings: false },
+  kept: { windows_endings: false, start_mark: false },
   starts_programs: false,
   hunks: [],
 });
@@ -52,6 +52,7 @@ test.each([
   ["last break removed", PLAIN, { final_newline: false }, ["The line break at its end would be removed."]],
   ["still no last break", open, { final_newline: false }, ["It still would end without a line break."]],
   ["emptied", PLAIN, EMPTY, []],
+  ["emptied of its mark too", marked, EMPTY, ["The invisible mark at its start (a byte-order mark) would be removed."]],
   ["filled", EMPTY, {}, ["It would have Unix line breaks (LF)."]],
   ["mark removed", marked, {}, ["The invisible mark at its start (a byte-order mark) would be removed."]],
   ["mark added", PLAIN, { bom: true }, ["An invisible mark at its start (a byte-order mark) would be added."]],
@@ -63,30 +64,48 @@ test.each([
   expect(notesOn(change(before, after))).toEqual(notes);
 });
 
+const BOXED = "Some characters in these lines are hidden or only look like others: the review puts a box around each.";
+
+/** One line of a diff, by its number in the old text and in the new one. */
+const line = (old: number | null, next: number | null, text: string): CardLines["hunks"] => {
+  const kind = old === null ? "added" : next === null ? "removed" : "context";
+  const lines = [{ kind, old, new: next, text, windows_ending: false, no_newline: false } as const];
+  return [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines, cut: false }];
+};
+
+test.each([
+  ["unchanged", marked, marked, line(1, 1, "\ufeffmoon"), false],
+  ["in the removed first line", marked, marked, line(1, null, "\ufeffmoon"), false],
+  ["in the added first line", marked, marked, line(null, 1, "\ufeffsun"), false],
+  ["with a second one behind it", marked, marked, line(1, 1, "\ufeff\ufeffmoon"), true],
+  ["beside another hidden character", marked, marked, line(1, 1, "\ufeffmoon\u200b"), true],
+  ["moved to line 2", marked, marked, line(null, 2, "\ufeffmoon"), true],
+  ["pushed to line 2", marked, marked, line(1, 2, "\ufeffmoon"), true],
+  ["pulled up from line 2", marked, marked, line(2, 1, "\ufeffmoon"), true],
+  ["that would be added", PLAIN, marked, line(null, 1, "\ufeffmoon"), true],
+  ["that would be removed", marked, PLAIN, line(1, null, "\ufeffmoon"), true],
+  ["in a new file", null, marked, line(null, 1, "\ufeffmoon"), true],
+])("a start mark %s is told of as the card says", (_, before, after, hunks, told) => {
+  expect(notesOn({ ...change(before, after), hunks }).includes(BOXED)).toBe(told);
+});
+
 test("boxes in the lines are told of before how the file would be written", () => {
-  const holding = (text: string): CardLines["hunks"] => [
-    {
-      old_start: 1,
-      old_lines: 0,
-      new_start: 1,
-      new_lines: 1,
-      lines: [{ kind: "added", old: null, new: 1, text, windows_ending: false, no_newline: false }],
-      cut: false,
-    },
-  ];
-  const said = "Some characters in these lines are hidden or only look like others: the review puts a box around each.";
+  const holding = (text: string) => line(null, 1, text);
   // Also for a new file.
   expect(notesOn({ ...change(null, { ending: "mixed" }), hunks: holding("p\u0430y") })).toEqual([
-    said,
+    BOXED,
     "It would have both kinds of line break.",
   ]);
   expect(notesOn({ ...change(PLAIN, {}), hunks: holding("pay") })).toEqual([]);
 });
 
-test("kept line breaks are said first, beside what else there is to say", () => {
-  const kept = { ...change(windows, { ending: "windows", final_newline: false }), kept: { windows_endings: true } };
+test("what was kept is said first, beside what else there is to say", () => {
+  const before: Form = { ...windows, bom: true };
+  const after = { bom: true, ending: "windows", final_newline: false } as const;
+  const kept = { ...change(before, after), kept: { windows_endings: true, start_mark: true } };
   expect(notesOn(kept)).toEqual([
     "Rook kept the file's Windows line breaks (CRLF), which the engine left out.",
+    "Rook kept the file's invisible start mark (a byte-order mark), which the engine left out.",
     "The line break at its end would be removed.",
   ]);
 });

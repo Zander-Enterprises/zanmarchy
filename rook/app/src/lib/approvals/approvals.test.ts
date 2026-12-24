@@ -127,7 +127,7 @@ function changeCard(texts: string[], more: Partial<CardLines> = {}, number = 1):
     removed: 0,
     before: PLAIN,
     after: PLAIN,
-    kept: { windows_endings: false },
+    kept: { windows_endings: false, start_mark: false },
     starts_programs: false,
     hunks: [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: lines.length, lines, cut: false }],
     ...more,
@@ -459,15 +459,36 @@ test("a name that starts right to left is laid out from left to right, with thos
 
 const WINDOWS: Form = { ...PLAIN, ending: "windows" };
 const KEPT = "Rook kept the file's Windows line breaks (CRLF), which the engine left out.";
+const KEPT_MARK = "Rook kept the file's invisible start mark (a byte-order mark), which the engine left out.";
 
 test.each([
   ["with lines", {}],
   ["with nothing that would change", { added: 0, hunks: [] }],
-])("a card %s says that the file's Windows line breaks were kept", async (_, more) => {
+])("a card %s says each thing of the file that was kept", async (_, more) => {
   const backend = await running();
-  const kept = { windows_endings: true };
-  await ask(backend, changeCard(["x"], { before: WINDOWS, after: WINDOWS, kept, ...more }));
-  expect(cards().textContent).toContain(KEPT);
+  let number = 1;
+  for (const [windows_endings, start_mark] of [[true, false], [false, true], [true, true]] as const) {
+    const kept = { windows_endings, start_mark };
+    await ask(backend, changeCard(["x"], { before: WINDOWS, after: WINDOWS, kept, ...more }, number++));
+    expect([cards().textContent?.includes(KEPT), cards().textContent?.includes(KEPT_MARK)]).toEqual([
+      windows_endings,
+      start_mark,
+    ]);
+  }
+});
+
+// No editor shows the mark, so the owner sees an added or removed one only by its box.
+test("a start mark has a box on the line that gains or loses it", async () => {
+  const backend = await running();
+  const removed: Line = { ...added("\ufeffmoon", 1), kind: "removed", old: 1, new: null };
+  const lines = [removed, added("moon", 1), added("\ufeffsun", 2)];
+  const hunks = [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 2, lines, cut: false }];
+  await ask(backend, changeCard([], { added: 2, removed: 1, hunks }));
+  await review();
+  const marked = [...(diff()?.querySelectorAll("code") ?? [])].map((code) => boxes(code));
+  const MARK = ["hidden character U+FEFF", "hidden character U+FEFF", "\\u{feff}", false];
+  expect(marked).toEqual([[MARK], [], [MARK]]);
+  expect(cards().textContent).toContain(BOXED);
 });
 
 // A pattern that tries each blank as the start of those at the end never finishes.

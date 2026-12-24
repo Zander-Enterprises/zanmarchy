@@ -133,11 +133,23 @@ fn a_right_and_a_wrong_guess_sound_alike_to_the_model() {
     let (spread_old, spread_new) = spread();
     // Whether the file's line breaks are Windows' decides if this text fits.
     let long = format!("{}\n", "x".repeat(SIZE_LIMIT - 1));
+    // And whether it starts with a mark, if this one does.
+    let nearly = "x".repeat(SIZE_LIMIT - 2);
+    let marked_secret: Option<&[u8]> = Some(b"\xef\xbb\xbfsecret\n");
     // Far too many runs to draw, in a line that only a wrong guess shows.
     let runs = "x\t".repeat(APART_LIMIT + 1);
     let (guessed, missed) = (format!("{runs}\nsecret\n"), format!("{runs}\nguess\n"));
-    let cases: [(&str, Guesses); 12] = [
+    let cases: [(&str, Guesses); 14] = [
         ("breaks", [(Some(b"a\r\n"), &long), (Some(b"a\n"), &long)]),
+        (
+            "mark",
+            [(Some(b"\xef\xbb\xbfa"), &nearly), (Some(b"a"), &nearly)],
+        ),
+        // Rook keeps the mark, so a right guess changes nothing.
+        (
+            "same-but-mark",
+            [(marked_secret, "secret\n"), (marked_secret, "guess\n")],
+        ),
         (
             "apart",
             [

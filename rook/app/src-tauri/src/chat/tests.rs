@@ -1188,7 +1188,7 @@ fn the_json_is_as_documented() {
     let change_json = json!({
         "added": 1, "removed": 0, "before": null,
         "after": { "bom": false, "ending": "unix", "final_newline": true },
-        "kept": { "windows_endings": false },
+        "kept": { "windows_endings": false, "start_mark": false },
         "starts_programs": false,
         "hunks": [{
             "old_start": 0, "old_lines": 0, "new_start": 1, "new_lines": 1, "cut": false,

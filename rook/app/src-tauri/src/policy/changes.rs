@@ -54,6 +54,9 @@ static STARTERS: LazyLock<Runs> = LazyLock::new(|| {
 /// How the names of scripts end.
 const SCRIPT_ENDINGS: [&str; 9] = ["bash", "fish", "lua", "pl", "ps1", "py", "rb", "sh", "zsh"];
 
+/// The byte-order mark, which some files start with. No editor shows it.
+pub(crate) const START_MARK: &[u8] = b"\xef\xbb\xbf";
+
 /// Whether the file at `below`, a path in the chat's folder, can start a program
 /// later, going by its name, its `mode` or the first line of one of its `texts`.
 pub(crate) fn starts_programs(below: &Path, mode: u32, texts: [&[u8]; 2]) -> bool {
@@ -63,7 +66,13 @@ pub(crate) fn starts_programs(below: &Path, mode: u32, texts: [&[u8]; 2]) -> boo
             .any(|known| ending.eq_ignore_ascii_case(known))
     });
     let runnable = mode & 0o111 != 0;
-    STARTERS.holds(below) || script || runnable || texts.iter().any(|text| text.starts_with(b"#!"))
+    // Also behind a start mark, which Rook may have kept in front of a new text that is a script.
+    let shebang = |text: &&[u8]| {
+        text.strip_prefix(START_MARK)
+            .unwrap_or(text)
+            .starts_with(b"#!")
+    };
+    STARTERS.holds(below) || script || runnable || texts.iter().any(shebang)
 }
 
 /// What the changes of one call are held to.

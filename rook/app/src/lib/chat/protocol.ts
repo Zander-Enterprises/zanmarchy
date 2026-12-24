@@ -51,7 +51,7 @@ export interface CardLines {
   before: Form | null;
   after: Form;
   /** What of the file's style Rook put back, since the engine had left it out. */
-  kept: { windows_endings: boolean };
+  kept: { windows_endings: boolean; start_mark: boolean };
   /** It can start programs later, as far as Rook can tell. */
   starts_programs: boolean;
   hunks: Hunk[];

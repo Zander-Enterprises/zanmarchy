@@ -114,8 +114,8 @@ fn a_change_keeps_what_was_there_and_the_bytes_asked_for() {
     let old = "\u{feff}one\r\ntwo\r\n";
     desk.put("note.txt", old.as_bytes());
     desk.set_mode("note.txt", 0o640);
-    // A CRLF of its own, so that the text is taken as sent.
-    let change = desk.write("note.txt", "one\nnew\r\ntwo");
+    // A mark and a CRLF of its own, so that the text is taken as sent.
+    let change = desk.write("note.txt", "\u{feff}one\nnew\r\ntwo");
 
     let before = change.before.as_ref().unwrap();
     assert_eq!(before.hash, <[u8; 32]>::from(Sha256::digest(old)));
@@ -126,10 +126,10 @@ fn a_change_keeps_what_was_there_and_the_bytes_asked_for() {
         final_newline: Some(true),
     };
     assert_eq!(before.form, windows);
-    assert_eq!(change.after, b"one\nnew\r\ntwo");
+    assert_eq!(change.after, "\u{feff}one\nnew\r\ntwo".as_bytes());
     assert_eq!(change.kept, Kept::default());
     let as_sent = Form {
-        bom: false,
+        bom: true,
         ending: Ending::Mixed,
         final_newline: Some(false),
     };
@@ -174,6 +174,7 @@ fn windows_line_breaks_are_kept_only_where_they_were_left_out() {
         let change = desk.write("note.txt", sent);
         let kept = Kept {
             windows_endings: written.is_some(),
+            start_mark: false,
         };
         let written = written.unwrap_or(sent);
         assert_eq!(
@@ -226,6 +227,135 @@ fn what_is_over_a_mebibyte_with_the_files_line_breaks_is_not_shown() {
     // The same text is shown where the file's breaks aren't Windows'.
     desk.put("note.txt", b"a\n");
     assert_eq!(desk.write("note.txt", &over).after.len(), SIZE_LIMIT);
+}
+
+/// Each row but the first few differs from the first in one thing, which alone
+/// decides whether the file's start mark is put back.
+#[test]
+fn a_start_mark_is_kept_only_where_it_was_left_out() {
+    let desk = Desk::new("proposal-mark");
+    const MARKED: &str = "\u{feff}a\n";
+    for (old, sent, written) in [
+        (Some(MARKED), "b\n", Some("\u{feff}b\n")),
+        // A file that is only the mark, and a text with one further on, which
+        // is a character like any other.
+        (Some("\u{feff}"), "b", Some("\u{feff}b")),
+        (Some(MARKED), "b\u{feff}\n", Some("\u{feff}b\u{feff}\n")),
+        // A new file.
+        (None, "b\n", None),
+        // The old file: no mark, one that is not at its start, nothing.
+        (Some("a\n"), "b\n", None),
+        (Some("a\u{feff}\n"), "b\n", None),
+        (Some(""), "b\n", None),
+        // The new text: its own mark, nothing at all.
+        (Some(MARKED), "\u{feff}b\n", None),
+        (Some(MARKED), "", None),
+        // A mark that the file doesn't have is the text's to add.
+        (Some("a\n"), "\u{feff}a\n", None),
+    ] {
+        let _ = fs::remove_file(desk.0.project().join("note.txt"));
+        if let Some(old) = old {
+            desk.put("note.txt", old.as_bytes());
+        }
+        let change = desk.write("note.txt", sent);
+        let kept = Kept {
+            windows_endings: false,
+            start_mark: written.is_some(),
+        };
+        let written = written.unwrap_or(sent);
+        assert_eq!(
+            (change.after.as_slice(), change.kept),
+            (written.as_bytes(), kept),
+            "{old:?} {sent:?}"
+        );
+        // The diff and the form are of the same bytes.
+        assert_eq!(change.form, Form::of(written.as_bytes()), "{old:?}");
+    }
+}
+
+/// Both are put back together, and neither changes a line by itself.
+#[test]
+fn a_start_mark_and_windows_line_breaks_are_kept_together() {
+    let desk = Desk::new("proposal-mark-breaks");
+    desk.put("note.txt", "\u{feff}one\r\ntwo\r\n".as_bytes());
+    let both = Kept {
+        windows_endings: true,
+        start_mark: true,
+    };
+    let change = desk.write("note.txt", "one\n2\n");
+    assert_eq!(change.after, "\u{feff}one\r\n2\r\n".as_bytes());
+    assert_eq!((change.diff.added, change.diff.removed), (1, 1));
+    // The window is told of both, so that the card can say each.
+    assert_eq!(crate::chat::view::CardLines::from(&*change).kept, both);
+
+    // The file's own text without what it lacks is a change of nothing.
+    for (old, sent, with) in [
+        (
+            "\u{feff}one\r\ntwo\r\n",
+            "one\ntwo\n",
+            "Windows line breaks and invisible start mark",
+        ),
+        ("\u{feff}one\n", "one\n", "invisible start mark"),
+    ] {
+        desk.put("note.txt", old.as_bytes());
+        assert!(desk.write("note.txt", sent).diff.hunks.is_empty());
+        let why = desk.look(Mode::ReadInFolder, "note.txt", sent);
+        let why = why.unwrap_err().to_string();
+        let said = format!("exactly this text with the file's {with}, which Rook keeps");
+        assert!(why.contains(&said), "{why}");
+    }
+}
+
+/// The mark is part of the first line, so the lines the window gets show where
+/// it stays, comes or goes.
+#[test]
+fn a_start_mark_shows_on_the_first_line_of_what_the_window_gets() {
+    let desk = Desk::new("proposal-mark-lines");
+    let lines = |old: &str, sent: &str| {
+        desk.put("note.txt", old.as_bytes());
+        let change = desk.write("note.txt", sent);
+        let card = crate::chat::view::CardLines::from(&*change);
+        let card = serde_json::to_value(card).unwrap();
+        let lines = card["hunks"][0]["lines"].as_array().unwrap().iter();
+        let said = |line: &Value, field: &str| line[field].as_str().unwrap().to_string();
+        lines
+            .map(|line| (said(line, "kind"), said(line, "text")))
+            .collect::<Vec<_>>()
+    };
+    let line = |kind: &str, text: &str| (kind.to_string(), text.to_string());
+    // Kept: the first line stands unchanged, with its mark.
+    assert_eq!(
+        lines("\u{feff}a\nb\n", "a\nc\n"),
+        [
+            line("context", "\u{feff}a"),
+            line("removed", "b"),
+            line("added", "c")
+        ]
+    );
+    // Added by the text, and removed with all of it.
+    assert_eq!(
+        lines("a\n", "\u{feff}a\n"),
+        [line("removed", "a"), line("added", "\u{feff}a")]
+    );
+    assert_eq!(lines("\u{feff}a\n", ""), [line("removed", "\u{feff}a")]);
+}
+
+/// As with line breaks: a card where each read asks, and never an answer at once.
+#[test]
+fn what_is_over_a_mebibyte_with_the_files_start_mark_is_not_shown() {
+    let desk = Desk::new("proposal-mark-large");
+    desk.put("note.txt", "\u{feff}a".as_bytes());
+    // With the mark's three bytes, one is as long as the limit and one a byte longer.
+    let (fits, over) = ("x".repeat(SIZE_LIMIT - 3), "x".repeat(SIZE_LIMIT - 2));
+    assert_eq!(desk.write("note.txt", &fits).after.len(), SIZE_LIMIT);
+    let why = desk.not_shown("note.txt", &over);
+    assert!(
+        why.contains("with the file's invisible start mark") && why.contains("1 MiB"),
+        "{why}"
+    );
+    // The same text is shown where the file has no mark.
+    desk.put("note.txt", b"a");
+    assert_eq!(desk.write("note.txt", &over).after.len(), SIZE_LIMIT - 2);
 }
 
 #[test]
@@ -473,6 +603,9 @@ fn a_file_that_can_start_programs_is_marked() {
     desk.put("old", b"#!/bin/sh\n");
     assert!(desk.write("old", "plain\n").starts_programs);
     assert!(!desk.write("new.txt", "plain\n").starts_programs);
+    // Also when Rook keeps the start mark in front of a new text that is a script.
+    desk.put("marked", "\u{feff}plain\n".as_bytes());
+    assert!(desk.write("marked", "#!/bin/sh\n").starts_programs);
 }
 
 #[test]

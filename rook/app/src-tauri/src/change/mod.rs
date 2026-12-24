@@ -20,7 +20,7 @@ use diff::TooMuch;
 use marks::Marks;
 pub use style::Kept;
 
-use crate::policy::{ASK_AGAIN, Action, Approval, Refusal, Target, starts_programs};
+use crate::policy::{ASK_AGAIN, Action, Approval, Refusal, START_MARK, Target, starts_programs};
 
 /// The largest text, old or new, that Rook shows a change of.
 pub const SIZE_LIMIT: usize = 1 << 20;
@@ -67,7 +67,7 @@ impl Form {
             }
         }
         Form {
-            bom: text.starts_with(b"\xef\xbb\xbf"),
+            bom: text.starts_with(START_MARK),
             ending: match (windows, unix) {
                 (false, false) => Ending::None,
                 (true, false) => Ending::Windows,
@@ -164,12 +164,12 @@ pub fn of(approval: &Approval) -> Result<Option<Change>, Refusal> {
     };
     // Where each read asks, the owner gets a card that says so instead.
     if proposal.changes_nothing() && approval.reads_unasked() {
-        let breaks = match proposal.kept.windows_endings {
-            true => " with the file's Windows line breaks, which Rook keeps",
-            false => "",
+        let kept = match proposal.kept.named() {
+            Some(kept) => format!(" with the file's {kept}, which Rook keeps"),
+            None => String::new(),
         };
         return Err(Refusal::new(format!(
-            "{written:?} already holds exactly this text{breaks}, so there is nothing to change."
+            "{written:?} already holds exactly this text{kept}, so there is nothing to change."
         )));
     }
     Ok(Some(Change::Shown(Box::new(proposal))))
@@ -195,7 +195,7 @@ fn proposal(
     let (after, kept) = style::in_the_files_style(form_before, sent);
     // `sent` is within the limit: only what Rook kept can have taken it over.
     if after.len() > SIZE_LIMIT {
-        return Err(too_large_as_kept(written));
+        return Err(too_large_as_kept(written, kept));
     }
     let diff = diff::diff(&old, &after, LINE_LIMIT).map_err(|why| not_compared(why, written))?;
     let marks = marks_of(&diff);
@@ -299,10 +299,10 @@ fn too_many_apart(written: &str) -> CantShow {
 }
 
 /// The text asked for fits, but not with what Rook keeps of the file's style.
-fn too_large_as_kept(written: &str) -> CantShow {
+fn too_large_as_kept(written: &str, kept: Kept) -> CantShow {
     let why = format!(
-        "with the file's Windows line breaks, the new text of {written:?} is over {}, more than \
-         Rook can show.",
+        "with the file's {}, the new text of {written:?} is over {}, more than Rook can show.",
+        kept.named().unwrap_or_default(),
         most_text()
     );
     CantShow {

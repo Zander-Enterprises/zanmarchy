@@ -61,7 +61,7 @@ interface CardLines {
   removed: number;
   before: Form | null;      // null: the file would be created
   after: Form;
-  kept: { windows_endings: boolean }; // what Rook kept of the file's style
+  kept: { windows_endings: boolean; start_mark: boolean }; // what Rook kept of the file's style
   starts_programs: boolean; // it can start programs later, as far as Rook can tell
   hunks: Hunk[];            // as the Git page's, but each line's text as the
 }                           // file has it: the window marks what can't be seen
@@ -214,16 +214,30 @@ it. Rook reads the file itself and compares it with the new text the call holds
   taken as sent: a file with both kinds or without a line break, a new file, and a
   text that holds a CRLF. A line break at the end is never added or removed. So an
   engine can't change such a file from CRLF to LF.
+- **The file's invisible start mark is kept** (the owner's decision on #59). Some
+  files, often from Windows, start with a byte-order mark: three bytes that no
+  editor shows and that some programs need. If the file has one and the new text
+  doesn't, Rook puts it in front before it compares, and the card says so. A text
+  with a mark of its own is taken as sent, and the card says if that adds one. A
+  new file is taken as sent. So is an empty text, which the owner's decision
+  doesn't speak of: nothing is left for a mark to describe, a file asked to be
+  empty should be empty, and the card says that the mark would be removed. That
+  is the only way an engine can remove it. A mark anywhere else is an ordinary
+  invisible character. In the lines, the mark has its box at the start of the
+  first line. A mark that the file has and keeps doesn't count for the card's
+  sentence about hidden characters, so that the sentence still tells whether
+  there is another one.
 - **First view.** Whether the file would be changed or created, its path,
   whether a name in that path holds hidden or look-alike characters or ends in a
   blank (a screen reader also hears this with **Review changes**), how many lines
   would be added and removed, and what the lines don't plainly show: hidden or
   look-alike characters in them, kept or other line breaks, the line break at the
-  end, an invisible mark at its start (a byte-order mark). The blanks at a line's
-  end have a box in the review but are not announced, as they are common and on
-  most lines harmless. A file that can start programs later, such as a
-  `Makefile`, gets a warning, which says that Rook's list of them is not complete.
-  The buttons are **Review changes** and **Refuse**.
+  end, an invisible mark at its start (a byte-order mark) that was kept or would
+  be added or removed. The blanks at a line's end have a box in the review but
+  are not announced, as they are common and on most lines harmless. A file that
+  can start programs later, such as a `Makefile`, gets a warning, which says that
+  Rook's list of them is not complete. The buttons are **Review changes** and
+  **Refuse**.
 - **Review changes** shows every changed line with three lines around it, long
   lines in full, and takes the focus, so that the arrow keys scroll it. **Back**
   is above the lines, then the file's name, which stays while the lines scroll.
@@ -284,8 +298,8 @@ it. Rook reads the file itself and compares it with the new text the call holds
   10,000 characters that can't be seen or only look like others, as each gets a
   box, or more than 30,000 groups of tabs or of right-to-left letters, as each is
   drawn on its own and many more froze the window; the new text is over 1 MiB
-  only with the file's Windows line breaks; or the file changed or couldn't be
-  read while Rook looked. Each of these
+  only with what Rook keeps of the file, its Windows line breaks or its start
+  mark; or the file changed or couldn't be read while Rook looked. Each of these
   can depend on what the file holds, so a chat that asks before each read gets a
   card that says why in place of the lines, with only **Refuse**. Its title says
   that the change can't be shown, and nothing on it can allow the change: Rook
@@ -320,9 +334,9 @@ it. Rook reads the file itself and compares it with the new text the call holds
   opened in under a second, 30,000 together with 10,000 boxed characters in 1.2
   to 1.5 seconds, and 200,000 in 5 to 6 seconds, which is why they have a limit.
   WebKit, which draws the real window, was not measured.
-- **The bytes are the call's**, but for the line breaks above. A byte-order mark
-  that the model leaves out would be lost, and so would the CRLFs of a file with
-  both kinds of line break. The card says so.
+- **The bytes are the call's**, but for the line breaks and the start mark above.
+  The CRLFs of a file with both kinds of line break would be lost if the new text
+  leaves them out, and the card says so.
 - **What is kept, and where.** The old file's text is not kept: only its hash,
   its permission bits and its form, with the new bytes, in memory until the card
   is answered. The diff's lines are in that card, which the window gets and the
@@ -556,6 +570,13 @@ from left to right, and the sentence about boxes in the first view. After the
 second: the pattern for a word as one class, the sentence about a marked file
 name, and a refusal's two parts on their way out of the engine. After the third:
 that sentence with **Review changes**, and the blanks at the end of a name.
+
+For the start mark (#59), on 2026-12-24, these were each taken out or broken on
+purpose, and a test failed for each: each condition of the rule, the size check
+on the bytes with the mark, the warning for a `#!` behind a mark, the card's
+sentence, the card in place of an answer at once, both for a text the mark takes
+over the limit and for one that only the mark would tell apart, and each
+condition under which a kept mark raises no sentence about hidden characters.
 
 For the mode (#59), the tests are in `policy/tests.rs`, `chat/tests/modes.rs` and
 `lib/chat/mode.test.ts`.
