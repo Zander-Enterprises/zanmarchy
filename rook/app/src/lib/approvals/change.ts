@@ -1,4 +1,5 @@
 // What a card says of a change besides its lines.
+import { hasBoxes, pathHasBoxes } from "../chat/judged";
 import type { CardLines, Form } from "../chat/protocol";
 
 const counted = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "line" : "lines"}`;
@@ -51,8 +52,36 @@ function markNotes(before: Form, after: Form): string[] {
   return [after.bom ? `An ${mark} would be added.` : `The ${mark} would be removed.`];
 }
 
-/** What the lines don't plainly show about how the file would be written. */
-export function notesOn({ before, after }: CardLines): string[] {
-  if (!before) return newFileNotes(after);
-  return [...endingNotes(before, after), ...lastBreakNotes(before, after), ...markNotes(before, after)];
+/** What Rook put back of the file's style, which the engine's text left out. */
+export function keptNotes({ kept }: CardLines): string[] {
+  return kept.windows_endings ? ["Rook kept the file's Windows line breaks (CRLF), which the engine left out."] : [];
 }
+
+/** Said of a file whose name or path has a box, which is there before anything is opened. */
+export function nameNotes(path: string): string[] {
+  return pathHasBoxes(path)
+    ? [
+        "This file's name or path holds characters that are hidden or only look like others, or a name in it ends in a blank: each has a box around it.",
+      ]
+    : [];
+}
+
+/** Said before the lines are opened, so that nobody has to go looking for a box. */
+function boxNotes({ hunks }: CardLines): string[] {
+  const boxed = hunks.some(({ lines }) => lines.some((line) => hasBoxes(line.text)));
+  return boxed ? ["Some characters in these lines are hidden or only look like others: the review puts a box around each."] : [];
+}
+
+function styleNotes(change: CardLines): string[] {
+  const { before, after } = change;
+  if (!before) return newFileNotes(after);
+  return [
+    ...keptNotes(change),
+    ...endingNotes(before, after),
+    ...lastBreakNotes(before, after),
+    ...markNotes(before, after),
+  ];
+}
+
+/** What the lines don't plainly show: what is boxed in them, and how the file would be written. */
+export const notesOn = (change: CardLines): string[] => [...boxNotes(change), ...styleNotes(change)];

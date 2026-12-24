@@ -16,6 +16,7 @@ use super::children::{Name, Program, Started, lock};
 use super::locality::Loopback;
 use super::{ChatModel, Runtime, RuntimeError, Turn, http, ollama};
 use crate::engines::{EngineError, KEPT_ENV, Start};
+use crate::policy::Refusal;
 use crate::random::random_hex;
 use crate::sandbox::{Need, Network, SandboxedStart};
 use crate::store::file;
@@ -166,11 +167,11 @@ impl Launch {
     /// shows.
     pub(crate) fn check_folder(&self) -> Result<(), RuntimeError> {
         if identity(&self.setup.folder)? != self.setup.folder_id {
-            return Err(RuntimeError::Refused(
+            return Err(RuntimeError::Refused(Refusal::new(
                 "another folder was put where this conversation's was. Send your message again to \
                  go on there"
                     .into(),
-            ));
+            )));
         }
         Ok(())
     }
@@ -390,30 +391,30 @@ fn foreign_server(addr: Loopback) -> RuntimeError {
 
 /// The error for a conversation whose server is gone. The chat shows it.
 fn gone() -> RuntimeError {
-    RuntimeError::Refused(
+    RuntimeError::Refused(Refusal::new(
         "the OpenCode this conversation began in has ended, most often because another chat \
          began a new conversation, which gets one of its own, and Rook runs only one. Send your \
          message again to go on here"
             .into(),
-    )
+    ))
 }
 
 /// The error for a request that a later one got ahead of.
 fn overtaken() -> RuntimeError {
-    RuntimeError::Refused(
+    RuntimeError::Refused(Refusal::new(
         "another chat, which asked later, has OpenCode now, and Rook runs only one. Send your \
          message again to use it here"
             .into(),
-    )
+    ))
 }
 
 /// The error for a sandbox whose first program found a gap, with what the owner
 /// can do about it.
 fn unheld(why: &str) -> RuntimeError {
-    RuntimeError::Refused(format!(
+    RuntimeError::Refused(Refusal::new(format!(
         "OpenCode was not started. Send the message again. If it comes back, Rook can't run \
          OpenCode safely here; report this line:\n{why}"
-    ))
+    )))
 }
 
 impl Runtime {
@@ -998,7 +999,7 @@ fn sandboxed(
     };
     start.sandbox(&need, ended).map_err(|error| match error {
         // The reason as it is: a limit or a folder, with what to do about it.
-        EngineError::Refused(why) => RuntimeError::Refused(why.to_string()),
+        EngineError::Refused(why) => RuntimeError::Refused(why),
         error => RuntimeError::Start(error.to_string()),
     })
 }

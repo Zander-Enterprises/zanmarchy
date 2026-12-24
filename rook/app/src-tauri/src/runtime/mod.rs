@@ -29,6 +29,7 @@ use locality::{Endpoint, Locality, Loopback};
 use ollama::Ollama;
 use omarchy_models::OmarchyModels;
 
+use crate::policy::Refusal;
 use crate::store::file;
 
 /// How often a caller that waits for the turn looks whether it still should.
@@ -49,7 +50,8 @@ pub enum RuntimeError {
     Busy(String),
     Start(String),
     /// Rook won't do it. The reason is in full sentences, shown as they are.
-    Refused(String),
+    /// What only the owner reads of it stays out of `to_string`.
+    Refused(Refusal),
     /// A sandbox's first program found a gap from inside, and names it.
     Unheld(String),
     /// The server refused the password Rook sent.
@@ -75,7 +77,7 @@ impl fmt::Display for RuntimeError {
             }
             RuntimeError::Busy(m) => write!(f, "busy: {m}"),
             RuntimeError::Start(m) => write!(f, "could not start: {m}"),
-            RuntimeError::Refused(m) => f.write_str(m),
+            RuntimeError::Refused(why) => why.fmt(f),
             RuntimeError::Unheld(m) => write!(f, "the sandbox did not hold: {m}"),
             RuntimeError::WrongPassword(m) => write!(f, "password refused: {m}"),
             RuntimeError::NotAllowed(m) => write!(f, "not allowed: {m}"),

@@ -79,7 +79,8 @@ fn a_folder_the_sandbox_refuses_gets_no_opencode() {
         // The reason as it is, with nothing stacked before it.
         assert!(
             matches!(&error, RuntimeError::Refused(m)
-                if m.starts_with("a sandbox for") && m.contains("8900 arguments")),
+                if m.to_string().starts_with("a sandbox for")
+                    && m.to_string().contains("8900 arguments")),
             "{error:?}"
         );
         assert!(!bench.is_running());
@@ -163,6 +164,7 @@ fn a_sandbox_that_refuses_from_inside_says_what_to_do() {
     let RuntimeError::Refused(said) = &error else {
         panic!("{error:?}");
     };
+    let said = said.to_string();
     for wanted in ["Send the message again", "report this line", "x is there"] {
         assert!(said.contains(wanted), "{said}");
     }
@@ -190,7 +192,7 @@ fn a_stop_reaches_the_look_through_the_folder() {
     let answer = bench.runtime.opencode_unless(CHAT, CONTEXT, &start, &ended);
     let answer = answer.map(drop);
     assert!(
-        matches!(&answer, Err(RuntimeError::Refused(m)) if m.contains("was stopped")),
+        matches!(&answer, Err(RuntimeError::Refused(m)) if m.to_string().contains("was stopped")),
         "{answer:?}"
     );
     assert!(bench.launches().is_empty());
@@ -223,7 +225,7 @@ fn an_older_slower_start_never_replaces_a_later_chats_opencode() {
         fs::create_dir(bench.home.join("other")).unwrap();
         let older = two_at_once(&bench, folder);
         assert!(
-            matches!(&older, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
+            matches!(&older, Err(RuntimeError::Refused(m)) if m.to_string().contains("asked later")),
             "{folder}: {older:?}"
         );
         assert!(bench.is_running(), "{folder}");
@@ -257,7 +259,7 @@ fn an_overtaken_request_looks_through_no_folder() {
     assert!(bench.runtime.opencode(CHAT, CONTEXT, &later).is_ok());
     let (answer, looked) = started_as(&bench, older);
     assert!(
-        matches!(&answer, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
+        matches!(&answer, Err(RuntimeError::Refused(m)) if m.to_string().contains("asked later")),
         "{answer:?}"
     );
     assert!(!looked);
@@ -304,7 +306,7 @@ fn a_follow_up_keeps_its_server_from_an_older_start() {
     let older = older.map(drop);
     assert!(asked.get());
     assert!(
-        matches!(&older, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
+        matches!(&older, Err(RuntimeError::Refused(m)) if m.to_string().contains("asked later")),
         "{older:?}"
     );
     assert_eq!(bench.launches().len(), 1);
@@ -323,7 +325,7 @@ fn another_folder_put_at_the_same_path_gets_an_opencode_of_its_own() {
     // The server still shows the folder that was there.
     let again = bench.runtime.opencode_again(&launch).map(drop);
     assert!(
-        matches!(&again, Err(RuntimeError::Refused(m)) if m.contains("another folder")),
+        matches!(&again, Err(RuntimeError::Refused(m)) if m.to_string().contains("another folder")),
         "{again:?}"
     );
     assert!(bench.opencode(CHAT, CONTEXT).is_ok());
@@ -343,7 +345,7 @@ fn nothing_of_a_replaced_opencode_reaches_the_newer_one() {
 
     let interrupted = bench.runtime.interrupt_opencode(&older, "ses_made");
     assert!(
-        matches!(&interrupted, Err(RuntimeError::Refused(m)) if m.contains("another chat")),
+        matches!(&interrupted, Err(RuntimeError::Refused(m)) if m.to_string().contains("another chat")),
         "{interrupted:?}"
     );
     // Nothing arrived there, not even to be turned away.
@@ -396,7 +398,7 @@ fn each_new_conversation_gets_an_opencode_of_its_own() {
         let again = bench.runtime.opencode_again(&launch).map(drop);
         for gone in [bench.runtime.opencode_runs(&launch), again] {
             assert!(
-                matches!(&gone, Err(RuntimeError::Refused(m)) if m.contains("another chat")),
+                matches!(&gone, Err(RuntimeError::Refused(m)) if m.to_string().contains("another chat")),
                 "{what}: {gone:?}"
             );
         }
@@ -419,7 +421,7 @@ fn a_new_conversation_that_cant_be_prepared_leaves_the_server_that_runs() {
     let start = bench.chat_in("many");
     let answer = bench.runtime.opencode(CHAT, CONTEXT, &start).map(drop);
     assert!(
-        matches!(&answer, Err(RuntimeError::Refused(m)) if m.starts_with("a sandbox for")),
+        matches!(&answer, Err(RuntimeError::Refused(m)) if m.to_string().starts_with("a sandbox for")),
         "{answer:?}"
     );
     assert_eq!(bench.runtime.children.pid(Name::OpenCode), Some(pid));

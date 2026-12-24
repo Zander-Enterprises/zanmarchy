@@ -7,7 +7,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { SvelteSet } from "svelte/reactivity";
-  import { type Piece, piecesOf, stretchesOf } from "../../chat/judged";
+  import { piecesOf, stretchesOf } from "../../chat/judged";
+  import Pieces from "../../chat/Pieces.svelte";
   import { visible } from "../../chat/text";
   import type { LineAt } from "./protocol";
   import { type Block, keyOf, type Pair, pairsOf, placeOf, type Row, shortened } from "./rows";
@@ -105,11 +106,8 @@
   <code>{#if isJudged}{@render marks(row.line.text)}{:else}{text.text}{/if}<span class="note">{remarksOn(row, text.hidden)}</span></code>
 {/snippet}
 
-<!-- A marked piece has a box, and is read out as what it is. -->
-{#snippet pieces(shown: Piece[])}{#each shown as piece}{#if piece.mark}<span class="marked" role="img" aria-label={piece.mark}>{piece.text}</span>{:else if piece.isApart}<bdi>{piece.text}</bdi>{:else}{piece.text}{/if}{/each}{/snippet}
-
 <!-- A very long line is laid out in stretches, one below the other. -->
-{#snippet marks(line: string)}{const stretches = $derived(stretchesOf(piecesOf(line)))}{#each stretches as stretch}<span class={{ stretch: stretches.length > 1 }}>{@render pieces(stretch)}</span>{/each}{/snippet}
+{#snippet marks(line: string)}{const stretches = $derived(stretchesOf(piecesOf(line)))}{#each stretches as stretch}<span class={{ stretch: stretches.length > 1 }}><Pieces shown={stretch} /></span>{/each}{/snippet}
 
 {#snippet cell(row: Row | null, column: Column)}
   {#if !row}
@@ -211,10 +209,6 @@
   }
   .note {
     color: var(--secondary);
-  }
-  .marked {
-    outline: var(--outline);
-    background: var(--hover);
   }
   .stretch {
     display: block;

@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use crate::change::{Change, Form, Proposal, Unshown};
+use crate::change::{Change, Form, Kept, Proposal, Unshown};
 use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
@@ -136,6 +136,8 @@ pub struct CardLines {
     /// None if the file would be created.
     pub before: Option<Form>,
     pub after: Form,
+    /// What of the file's style Rook put back.
+    pub kept: Kept,
     pub starts_programs: bool,
     #[serde(serialize_with = "as_written")]
     pub hunks: Vec<Hunk>,
@@ -154,6 +156,7 @@ impl From<&Proposal> for CardLines {
             removed: proposal.diff.removed,
             before: proposal.before.as_ref().map(|before| before.form),
             after: proposal.form,
+            kept: proposal.kept,
             starts_programs: proposal.starts_programs,
             hunks: proposal.diff.hunks.clone(),
         }

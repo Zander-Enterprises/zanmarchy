@@ -8,11 +8,11 @@
   import Apart from "../chat/Apart.svelte";
   import Button from "../components/Button.svelte";
   import type { Conversation } from "../chat/conversation.svelte";
+  import Names from "../chat/Names.svelte";
   import type { Card, CardFile, Decision } from "../chat/protocol";
-  import { judgedLine } from "../chat/judged";
   import { visible, visibleLine } from "../chat/text";
   import { dropRepeat } from "../git/focus";
-  import { countOf, isUnchanged, notesOn } from "./change";
+  import { countOf, isUnchanged, keptNotes, nameNotes, notesOn } from "./change";
   import ChangeLines from "./ChangeLines.svelte";
 
   interface Props {
@@ -54,6 +54,8 @@
   // A change as Rook can show it, or why it can't.
   const shown = $derived(card?.change && "hunks" in card.change ? card.change : null);
   const whyUnshown = $derived(card?.change && "why_unshown" in card.change ? card.change.why_unshown : null);
+  // Also said by "Review changes", as the box it tells of is easy to miss.
+  const nameSaid = $derived(card?.change ? nameNotes(card.files[0]?.path ?? "") : []);
   // A change with something to review.
   const hasLines = $derived(Boolean(shown && !isUnchanged(shown)));
 
@@ -94,8 +96,8 @@
     toTextBox();
   }
 
-  /** The last part of a path, as it may be said. */
-  const nameOf = (path: string) => judgedLine(path.slice(path.lastIndexOf("/") + 1));
+  /** The last part of a path. */
+  const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
   // In a short window the dock scrolls (.controls in Shell.svelte). Scrolling it by what the card
   // grew or shrank keeps Refuse, and Stop below it, where they are on the screen.
@@ -116,7 +118,7 @@
 </script>
 
 {#snippet path(text: string)}
-  <code dir="ltr"><Apart text={judgedLine(text)} between={/(\/)/} /></code>
+  <code dir="ltr"><Names {text} between={/(\/)/} /></code>
 {/snippet}
 
 {#if card}
@@ -147,6 +149,7 @@
             </li>
           {/each}
         </ul>
+        {#each nameSaid as note (note)}<p id="{id}-name">{note}</p>{/each}
         {#if card.also.length}
           <p id="{id}-also">With it, the engine also reads:</p>
           <ul aria-labelledby="{id}-also">
@@ -156,9 +159,11 @@
           </ul>
         {/if}
         {#if whyUnshown}
-          <p>Why: <Apart text={judgedLine(whyUnshown)} between={/(["\/])/} /></p>
+          <!-- It names the file. -->
+          <p>Why: <Names text={whyUnshown} between={/(["\/])/} isSentence /></p>
         {:else if shown && !hasLines}
           <p>The file already holds exactly what would be written, so nothing would change.</p>
+          {#each keptNotes(shown) as note (note)}<p>{note}</p>{/each}
         {:else if shown}
           <div id="{id}-change">
             <p>{countOf(shown)}</p>
@@ -216,7 +221,9 @@
           <span style:visibility={isReviewing ? "hidden" : null}>
             <Button
               form="primary"
-              describedBy="{id}-change{shown.starts_programs ? ` ${id}-warning` : ''} {id}-effect"
+              describedBy="{nameSaid.length ? `${id}-name ` : ''}{id}-change{shown.starts_programs
+                ? ` ${id}-warning`
+                : ''} {id}-effect"
               disabled={isNew}
               onclick={() => keepingRow(() => (reviewed = card.number))}>Review changes</Button
             >

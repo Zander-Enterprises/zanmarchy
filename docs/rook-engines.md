@@ -847,7 +847,9 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   call of it is refused like any unknown tool. The adapter already knows one, in
   tests only, for the step that offers it: OpenCode asks with the action `edit`.
   Rook takes the path and the whole new text from the call's input, never from the
-  patch OpenCode puts in the question. It refuses, with a reason, a question
+  patch OpenCode puts in the question, and keeps the file's Windows line breaks if
+  the text left them out ([rook-chat.md](rook-chat.md#a-card-for-a-change)). It
+  refuses, with a reason, a question
   about a folder outside the session's, about another file or more than one, or
   without that input. No answer to such a question can be "once":
   `engines/opencode/reply.rs` makes a "once" for a read only. Every "reject"

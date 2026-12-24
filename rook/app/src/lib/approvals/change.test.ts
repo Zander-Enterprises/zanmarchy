@@ -11,6 +11,7 @@ const change = (before: Form | null, after: Partial<Form>, added = 1, removed = 
   removed,
   before,
   after: { ...PLAIN, ...after },
+  kept: { windows_endings: false },
   starts_programs: false,
   hunks: [],
 });
@@ -60,4 +61,32 @@ test.each([
   ["a new file with both kinds", null, { ending: "mixed" }, ["It would have both kinds of line break."]],
 ] as const)("%s", (_, before, after, notes) => {
   expect(notesOn(change(before, after))).toEqual(notes);
+});
+
+test("boxes in the lines are told of before how the file would be written", () => {
+  const holding = (text: string): CardLines["hunks"] => [
+    {
+      old_start: 1,
+      old_lines: 0,
+      new_start: 1,
+      new_lines: 1,
+      lines: [{ kind: "added", old: null, new: 1, text, windows_ending: false, no_newline: false }],
+      cut: false,
+    },
+  ];
+  const said = "Some characters in these lines are hidden or only look like others: the review puts a box around each.";
+  // Also for a new file.
+  expect(notesOn({ ...change(null, { ending: "mixed" }), hunks: holding("p\u0430y") })).toEqual([
+    said,
+    "It would have both kinds of line break.",
+  ]);
+  expect(notesOn({ ...change(PLAIN, {}), hunks: holding("pay") })).toEqual([]);
+});
+
+test("kept line breaks are said first, beside what else there is to say", () => {
+  const kept = { ...change(windows, { ending: "windows", final_newline: false }), kept: { windows_endings: true } };
+  expect(notesOn(kept)).toEqual([
+    "Rook kept the file's Windows line breaks (CRLF), which the engine left out.",
+    "The line break at its end would be removed.",
+  ]);
 });

@@ -61,6 +61,7 @@ interface CardLines {
   removed: number;
   before: Form | null;      // null: the file would be created
   after: Form;
+  kept: { windows_endings: boolean }; // what Rook kept of the file's style
   starts_programs: boolean; // it can start programs later, as far as Rook can tell
   hunks: Hunk[];            // as the Git page's, but each line's text as the
 }                           // file has it: the window marks what can't be seen
@@ -204,12 +205,25 @@ The owner sees exactly what a change would do before there is any way to allow
 it. Rook reads the file itself and compares it with the new text the call holds
 (`change/`); it never shows the engine's own account of the change.
 
-- **First view.** Whether the file would be changed or created, its path, how
-  many lines would be added and removed, and what the lines don't plainly show:
-  other line breaks, the line break at the end, an invisible mark at its start (a
-  byte-order mark). A file that can start programs later, such as a `Makefile`,
-  gets a warning, which says that Rook's list of them is not complete. The
-  buttons are **Review changes** and **Refuse**.
+- **The file's Windows line breaks are kept** (the owner's decision on #59).
+  Engines tend to send plain line breaks (LF) for a file that has Windows ones
+  (CRLF). If every line break in the file is CRLF, and the new text has line
+  breaks and none of them is CRLF, Rook turns each into CRLF before it compares
+  (`change/style.rs`). So the card, and a later write, have the same bytes, and
+  the card says that Rook kept the line breaks. In every other case the text is
+  taken as sent: a file with both kinds or without a line break, a new file, and a
+  text that holds a CRLF. A line break at the end is never added or removed. So an
+  engine can't change such a file from CRLF to LF.
+- **First view.** Whether the file would be changed or created, its path,
+  whether a name in that path holds hidden or look-alike characters or ends in a
+  blank (a screen reader also hears this with **Review changes**), how many lines
+  would be added and removed, and what the lines don't plainly show: hidden or
+  look-alike characters in them, kept or other line breaks, the line break at the
+  end, an invisible mark at its start (a byte-order mark). The blanks at a line's
+  end have a box in the review but are not announced, as they are common and on
+  most lines harmless. A file that can start programs later, such as a
+  `Makefile`, gets a warning, which says that Rook's list of them is not complete.
+  The buttons are **Review changes** and **Refuse**.
 - **Review changes** shows every changed line with three lines around it, long
   lines in full, and takes the focus, so that the arrow keys scroll it. **Back**
   is above the lines, then the file's name, which stays while the lines scroll.
@@ -221,15 +235,39 @@ it. Rook reads the file itself and compares it with the new text the call holds
   said in a few words, and the box of lines is smaller, so that the name, the
   lines and Refuse are all in sight at 500 px.
 - **What can't be seen is marked.** A character that is invisible or reorders
-  text is written out, as `\u{202e}`, in a box, and a screen reader says
-  "hidden character U+202E" for it. So are spaces other than the ordinary one and
+  text is written out, as `\u{202e}`, in a box. A screen reader says
+  "hidden character U+202E" for it, and hovering shows the same. So are spaces
+  other than the ordinary one and
   characters drawn as nothing, such as U+2800, also in the path. So is a U+FE0F
   that changes nothing: one after no emoji, or after a digit, `#` or `*` that no
   keycap follows. Text that only reads like that has no box. Spaces and tabs at
-  the end of a line get a box too.
+  the end of a line get a box too. So do those at the end of a file's or a
+  folder's name in a card's path, since the name would else read as the one
+  without them; in why a change can't be shown, such a name stands in quotes and
+  its blanks have no box.
   A `\r` with no line break after it is written out: it ends no line as Windows
   does. Letters written from right to left are kept apart from what stands around
-  them, so that no two parts of a line swap places.
+  them, so that no two parts of a line swap places. Each run of tabs is tinted and
+  starts with an arrow, which a screen reader calls "tab", so that it can't pass
+  for spaces.
+- **Letters that pass for others are marked.** The letter stays as it is, so that
+  a word such as `Δt` can still be read, in a box with a line under it. A screen
+  reader says "look-alike letter U+0430" for it, and hovering shows the same. In
+  a word that also has Latin letters, the letters of Greek, Coptic, Cyrillic,
+  Armenian, Cherokee and Lisu are marked: the Cyrillic `а` in `pаypal`.
+  Full-width letters and digits, and mathematical letters, are marked wherever
+  they stand. A word is a run of letters of the Latin alphabet and of those six,
+  full-width and mathematical ones, digits, `_`, marks on letters and characters
+  that can't be seen. The `n`, `r` or `t` after a `\` is not counted as Latin, so
+  that `"\nИтого"` in code stays readable. Paths and file names on the card get
+  the same marks.
+  **This misses**: letters of the Latin alphabet that pass for each other (`ɑ`,
+  `ɡ`, `ı`, or `l`, `I` and `1`), a whole word in another alphabet, alphabets not
+  listed, Roman numerals and other signs that look like letters, punctuation
+  that looks like other punctuation, and a combining mark from outside the usual
+  blocks, which ends a word for this rule, so that the letters on its two sides
+  are judged apart. A Greek letter used as a unit or in a name, as in `μs` or
+  `Δt`, is marked although nothing is wrong.
 - **A very long line** is shown in stretches of about 2,000 characters, one below
   the other. A browser can take minutes to lay out one long run of Chinese or
   Hebrew words, and Refuse and Stop are in that window. A marked box is kept
@@ -243,8 +281,11 @@ it. Rook reads the file itself and compares it with the new text the call holds
 - **A change Rook can't show whole.** The old text is over 1 MiB or is no plain
   UTF-8 text; more than 2,000 lines would be added and removed together;
   comparing the two would take too long; the lines of the change hold more than
-  10,000 characters that can't be seen or only look like a space, as each gets a
-  box; or the file changed or couldn't be read while Rook looked. Each of these
+  10,000 characters that can't be seen or only look like others, as each gets a
+  box, or more than 30,000 groups of tabs or of right-to-left letters, as each is
+  drawn on its own and many more froze the window; the new text is over 1 MiB
+  only with the file's Windows line breaks; or the file changed or couldn't be
+  read while Rook looked. Each of these
   can depend on what the file holds, so a chat that asks before each read gets a
   card that says why in place of the lines, with only **Refuse**. Its title says
   that the change can't be shown, and nothing on it can allow the change: Rook
@@ -262,20 +303,26 @@ it. Rook reads the file itself and compares it with the new text the call holds
   a folder, a link, a file with more than one name, or a file where a folder
   should be. A few rules answer from Git's settings, such as which folder they
   name for hooks, and the login rule says whether a login file or folder links
-  into the repository. It doesn't learn the text of the file it asks to change.
-  The rules [refuse these writes outright](rook-engines.md#what-is-refused), so
-  no card could allow them. In a Home chat every write is refused at once,
-  without a card. Elsewhere, a plain file and nothing at all both get a card, so
+  into the repository. A value of those settings that Rook can't make sense of is
+  told to the owner only. A refusal about a file or folder that a value names can
+  still give its path, also where the file the model asks to change is the one
+  that holds the value. Otherwise the model learns nothing of that file's text
+  beyond what kind of mistake stops Rook reading it. The rules
+  [refuse these writes outright](rook-engines.md#what-is-refused), so no card
+  could allow them. In a Home chat every write is refused at once, without a card.
+  In any other chat that asks, a plain file and nothing at all both get a card, so
   the model can't tell them apart.
 - **What it costs.** Rook compares on the answer's own thread, holding no lock,
   and passes at most 100 million lines in doing so, so Stop and other chats go on
   and one call can't keep a processor busy for long. In the window, opening the
-  review of one line of 1 MiB took up to 1.5 seconds in headless Chromium, and 7
-  seconds for a line made of 350,000 separate right-to-left letters. WebKit, which
-  draws the real window, was not measured.
-- **The bytes are the call's.** A file with Windows line breaks or a byte-order
-  mark that the model sends back without them would lose them, and the card says
-  so.
+  review of one line of 1 MiB took up to 1.5 seconds in headless Chromium. Runs of
+  tabs or of right-to-left letters cost more, as each is drawn on its own: 25,000
+  opened in under a second, 30,000 together with 10,000 boxed characters in 1.2
+  to 1.5 seconds, and 200,000 in 5 to 6 seconds, which is why they have a limit.
+  WebKit, which draws the real window, was not measured.
+- **The bytes are the call's**, but for the line breaks above. A byte-order mark
+  that the model leaves out would be lost, and so would the CRLFs of a file with
+  both kinds of line break. The card says so.
 - **What is kept, and where.** The old file's text is not kept: only its hash,
   its permission bits and its form, with the new bytes, in memory until the card
   is answered. The diff's lines are in that card, which the window gets and the
@@ -459,9 +506,6 @@ no longer shown.
 - **One local answer at a time.** A question waits while another session's answer
   is written, until that ends or opens a card. Nothing tells the owner yet why it
   waits.
-- **Very many separate right-to-left letters.** The review of a change takes
-  about 7 seconds to open for a line made of hundreds of thousands of them (in
-  headless Chromium), and the window does nothing else meanwhile.
 
 ## Tested
 
@@ -500,6 +544,19 @@ time a comparison takes got its case later, with a text from `change/testing.rs`
 and that case was seen to fail when this limit alone answered at once. Counting
 only added lines' unseen characters was tried too, and a test failed.
 
+For the bytes on a card (#59), on 2026-12-24, these were each taken out or broken
+on purpose, and a test failed for each: each condition of the line-break rule, the
+size check after it, the card in place of an answer at once, the count of
+look-alike letters and the limit on groups, each limit moved by one, the drawing
+of tabs and the note about kept line breaks, and keeping a Git setting's value
+from the model while the owner still gets it. After the first review, the same was
+done for: the tab that ends a word, the full-width digits, the letter staying in
+its box, its hover text and accessible name, the marks on names and their layout
+from left to right, and the sentence about boxes in the first view. After the
+second: the pattern for a word as one class, the sentence about a marked file
+name, and a refusal's two parts on their way out of the engine. After the third:
+that sentence with **Review changes**, and the blanks at the end of a name.
+
 For the mode (#59), the tests are in `policy/tests.rs`, `chat/tests/modes.rs` and
 `lib/chat/mode.test.ts`.
 
@@ -520,11 +577,16 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
   in a card's paths and a change's lines, one that changes nothing is written out
   too.
   In a card's paths and tool name, tabs and line breaks are written out too.
-- **Right-to-left names.** Each part of a card's path is drawn on its own (`<bdi>`),
-  so that folders in right-to-left letters keep their places. A card's input is cut
-  the same way at slashes, quotes and line ends. What stands between two of those is
-  drawn as it reads: two such names in one string with only a space between them
-  look swapped.
+- **Right-to-left names.** Each part of a path on a card, in its list of files,
+  above the lines of a change and in why one can't be shown, is laid out from
+  left to right on its own, and each group of right-to-left letters in it on its
+  own again. So folders keep their places, and a name such as `א.txt.sh` can't
+  show its start at its end. Two right-to-left words in one name stand in the
+  order they are stored in, which reads backwards. A card's input, shown for a
+  call that is no change, is cut at slashes, quotes and line ends. What stands
+  between two of those is drawn as it reads: two such names in one string with
+  only a space between them look swapped, and one that starts right to left is
+  laid out so.
 - **The approval card** (`lib/approvals/`) is above the text box, in every
   location. It never takes the focus. Its buttons are Allow this once and then
   Refuse, on screen as in the document, so that Shift+Tab from the text box reaches

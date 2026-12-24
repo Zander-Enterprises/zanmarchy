@@ -645,6 +645,24 @@ fn a_refusal_is_shown_as_it_is() {
     assert_eq!((state, problem.as_str()), (State::Failed, why));
 }
 
+/// What a refusal keeps from the model is for the owner to read.
+#[test]
+fn a_refused_start_tells_the_owner_the_value_kept_from_the_model() {
+    let room = Room::new("refusal-value");
+    let chats = room.chats();
+    let id = room.session();
+    let odd = room.home().join("odd");
+    let config = "[core]\n\thooksPath = ~sesame/hooks\n";
+    room.scratch.repository(&odd, config);
+    let desk = room.desk();
+    let policy = Policy::new(&desk.var).unwrap();
+    room.stage
+        .refuses_with(policy.session_folder(&odd).unwrap_err());
+    let answer = chats.send(id, "go".into()).unwrap();
+    let (_, _, problem) = room.end_of(answer);
+    assert!(problem.contains("~sesame/hooks"), "{problem}");
+}
+
 #[test]
 fn an_engine_that_cant_start_is_named_as_the_cause() {
     let room = Room::new("nostart");
@@ -1039,6 +1057,7 @@ fn secret_change() -> CardLines {
             ending: Ending::Unix,
             final_newline: Some(true),
         },
+        kept: Default::default(),
         starts_programs: false,
         hunks: vec![Hunk {
             old_start: 0,
@@ -1169,6 +1188,7 @@ fn the_json_is_as_documented() {
     let change_json = json!({
         "added": 1, "removed": 0, "before": null,
         "after": { "bom": false, "ending": "unix", "final_newline": true },
+        "kept": { "windows_endings": false },
         "starts_programs": false,
         "hunks": [{
             "old_start": 0, "old_lines": 0, "new_start": 1, "new_lines": 1, "cut": false,

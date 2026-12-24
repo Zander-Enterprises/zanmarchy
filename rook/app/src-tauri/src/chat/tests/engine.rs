@@ -106,7 +106,10 @@ impl Stage {
 
     /// The next start is refused.
     pub fn refuses(&self, why: &str) {
-        let refusal = Refusal::new(why.into());
+        self.refuses_with(Refusal::new(why.into()));
+    }
+
+    pub fn refuses_with(&self, refusal: Refusal) {
         self.lock().broken = Some(EngineError::Refused(refusal));
     }
 

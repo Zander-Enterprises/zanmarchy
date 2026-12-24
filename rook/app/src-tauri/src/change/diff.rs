@@ -1,5 +1,5 @@
-//! Rook's own line diff, so that a card shows the very bytes asked for: Git
-//! would show what it stores, as a folder's own settings have it.
+//! Rook's own line diff, so that a card shows the very bytes a yes would write:
+//! Git would show what it stores, as a folder's own settings have it.
 
 use std::collections::HashMap;
 use std::ops::Range;

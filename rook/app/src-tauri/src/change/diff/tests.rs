@@ -216,6 +216,7 @@ fn rebuilt(old: &[u8], diff: Diff) -> Vec<u8> {
         removed: diff.removed,
         before: None,
         after,
+        kept: Default::default(),
         starts_programs: false,
         hunks: diff.hunks,
     });

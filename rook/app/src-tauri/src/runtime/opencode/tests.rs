@@ -439,6 +439,25 @@ fn opencode_starts_with_a_password_and_only_rooks_model() {
     assert!(!text.contains(password));
 }
 
+/// The sandbox looks at the folder again, so its reason has to reach the owner
+/// with what is kept from the model.
+#[test]
+fn a_sandbox_refused_over_a_git_setting_names_the_value() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let git = bench.home.join("project/.git");
+    fs::create_dir_all(git.join("objects")).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(git.join("config"), "[core]\n\thooksPath = ~sesame/hooks\n").unwrap();
+    let error = bench.error(CHAT);
+    assert!(
+        matches!(&error, RuntimeError::Refused(why) if why.for_owner().contains("~sesame/hooks")),
+        "{error:?}"
+    );
+    // What a model could be told of it lacks the value.
+    assert!(!error.to_string().contains("sesame"), "{error}");
+}
+
 #[test]
 fn a_launch_reads_nothing_an_earlier_one_left() {
     crate::test_wall::require();
@@ -607,7 +626,7 @@ fn a_crashed_opencode_is_started_again_with_a_new_password() {
     // A conversation that began in it can't go on, and starts nothing.
     let gone = |launch: &Launch| {
         let again = bench.runtime.opencode_again(launch).err();
-        matches!(again, Some(RuntimeError::Refused(m)) if m.contains("Send your message again"))
+        matches!(again, Some(RuntimeError::Refused(m)) if m.to_string().contains("Send your message again"))
     };
     assert!(gone(&launch));
     assert!(bench.runtime.opencode_runs(&launch).is_err());

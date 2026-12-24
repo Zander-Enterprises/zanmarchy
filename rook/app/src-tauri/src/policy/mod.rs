@@ -41,7 +41,8 @@ use sign_ins::needs_card_by_name;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     why: String,
-    /// What only the owner reads, since it names files a model mustn't learn of.
+    /// What only the owner reads: file names and setting values a model mustn't
+    /// learn of.
     detail: Option<String>,
 }
 

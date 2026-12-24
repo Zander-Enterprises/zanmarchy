@@ -127,6 +127,7 @@ function changeCard(texts: string[], more: Partial<CardLines> = {}, number = 1):
     removed: 0,
     before: PLAIN,
     after: PLAIN,
+    kept: { windows_endings: false },
     starts_programs: false,
     hunks: [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: lines.length, lines, cut: false }],
     ...more,
@@ -311,6 +312,164 @@ test("a written-out character is marked, so text that only reads like it is told
   expect(lines.map((line) => line.textContent)).toEqual(["a\\u{202e}b", "a\\u{202e}b", "two  ", "\ttab\t"]);
 });
 
+test("tabs are drawn wherever they stand, so they can't pass for spaces, and stay in the text", async () => {
+  const backend = await running();
+  const texts = ["\t\tif (a)\tb", "    four spaces", "end\t "];
+  await ask(backend, changeCard(texts));
+  await review();
+  const lines = [...(diff()?.querySelectorAll("code") ?? [])];
+  const tabs = lines.map((line) => [...line.querySelectorAll(".tab")].map((tab) => tab.textContent));
+  expect(tabs).toEqual([["\t\t", "\t"], [], ["\t"]]);
+  expect(lines.map((line) => line.textContent)).toEqual(texts);
+});
+
+/** Each box under `from`: what it is called, what it says on hover, what it holds and its classes. */
+const boxes = (from: Element | null | undefined) =>
+  [...(from?.querySelectorAll("[role='img']") ?? [])].map((mark) => [
+    mark.getAttribute("aria-label"),
+    mark.getAttribute("title"),
+    mark.textContent,
+    mark.classList.contains("lookalike"),
+  ]);
+const CYRILLIC_A = ["look-alike letter U+0430", "look-alike letter U+0430", "\u0430", true];
+const BOXED = "Some characters in these lines are hidden or only look like others: the review puts a box around each.";
+
+test("a letter that passes for another stays itself, in a box of its own kind", async () => {
+  const backend = await running();
+  const texts = ["p\u0430y()", "a\u200bb", "\u043f\u0440\u0438\u0432\u0435\u0442"];
+  await ask(backend, changeCard(texts));
+  // Said before the lines are opened.
+  expect(cards().textContent).toContain(BOXED);
+  await review();
+  const hidden = "hidden character U+200B";
+  expect(boxes(diff())).toEqual([CYRILLIC_A, [hidden, hidden, "\\u{200b}", false]]);
+  expect(diff()?.querySelector("code")?.textContent).toBe("p\u0430y()");
+});
+
+test.each([
+  ["a hidden character", "a\u200bb", true],
+  ["a look-alike letter", "p\u0430y", true],
+  ["another alphabet, tabs and blanks at the end", "\t\u043f\u0440\u0438\u0432\u0435\u0442  ", false],
+])("the first view, for %s: whether it says there are hidden or look-alike characters", async (_, text, isSaid) => {
+  const backend = await running();
+  await ask(backend, changeCard([text]));
+  expect(cards().textContent?.includes(BOXED)).toBe(isSaid);
+});
+
+test("a look-alike in a line that doesn't change is told of too", async () => {
+  const backend = await running();
+  const lines: Line[] = [{ ...added("p\u0430y", 1), kind: "context", old: 1 }, added("more", 2)];
+  const hunks = [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 2, lines, cut: false }];
+  await ask(backend, changeCard([], { added: 1, hunks }));
+  expect(cards().textContent).toContain(BOXED);
+});
+
+test("a look-alike in a name is marked wherever a change card shows it", async () => {
+  const backend = await running();
+  const path = "/home/user/p\u0430y.py";
+  await ask(backend, { ...changeCard(["x"]), files: [{ path, kind: "file" }], also: [path] });
+  for (const code of cards().querySelectorAll("li code")) {
+    expect(boxes(code)).toEqual([CYRILLIC_A]);
+    expect(code.textContent).toBe(path);
+  }
+  expect(cards().querySelectorAll("li code")).toHaveLength(2);
+  await review();
+  // Above the lines, where the path may be out of sight.
+  const heading = diff()?.previousElementSibling;
+  expect(heading?.textContent).toBe("p\u0430y.py");
+  expect(boxes(heading)).toEqual([CYRILLIC_A]);
+  // The group's name is text, which holds no box.
+  expect(diff()?.getAttribute("aria-label")).toBe("What would change in p\u0430y.py");
+});
+
+const NAMED =
+  "This file's name or path holds characters that are hidden or only look like others, or a name in it ends in a blank: each has a box around it.";
+
+test.each([
+  ["a change, a look-alike in the name", changeCard(["x"]), "/home/user/p\u0430y.py", true],
+  ["a change, a space in a folder that only looks like one", changeCard(["x"]), "/home/a\u00a0b/x.py", true],
+  ["a change that changes nothing", changeCard([]), "/home/user/p\u0430y.py", true],
+  ["a change that can't be shown", { ...changeCard([]), change: { why_unshown: "too long." } }, "/p\u0430y", true],
+  ["a change, a blank at the end of the file's name", changeCard(["x"]), "/home/user/pay.py ", true],
+  ["a change, a blank at the end of a folder's name", changeCard(["x"]), "/home/user /pay.py", true],
+  ["a change, a blank only inside the name", changeCard(["x"]), "/home/user/my pay.py", false],
+  ["a change of a plain name", changeCard(["x"]), "/home/user/\u05d0.txt.sh", false],
+  ["a card to read", cardOf({}), "/home/user/p\u0430y.py", false],
+])("the first view says of a marked file name only where there is one: %s", async (_, card, path, isSaid) => {
+  const backend = await running();
+  await ask(backend, { ...card, files: [{ path, kind: "file" }] });
+  expect(cards().textContent?.includes(NAMED)).toBe(isSaid);
+});
+
+test.each([
+  ["/home/user/p\u0430y.py", true],
+  ["/home/user/pay.py", false],
+])("Review changes is described by what is said of a marked name: %s", async (path, isSaid) => {
+  const backend = await running();
+  await ask(backend, { ...changeCard(["x"]), files: [{ path, kind: "file" }] });
+  const ids = button("Review changes").getAttribute("aria-describedby")?.split(" ") ?? [];
+  const described = ids.map((id) => document.getElementById(id));
+  expect(described.every(Boolean)).toBe(true);
+  expect(described.some((part) => part?.textContent === NAMED)).toBe(isSaid);
+});
+
+test("blanks at the end of a name are boxed, of a file and of a folder, also on a card to read", async () => {
+  const backend = await running();
+  const path = "/home/a dir /pay.py  ";
+  await ask(backend, cardOf({ files: [{ path, kind: "file" }], also: [path] }));
+  const one = "1 space or tab at the end of the name";
+  const two = "2 spaces or tabs at the end of the name";
+  const shown = [...cards().querySelectorAll("li code")];
+  expect(shown).toHaveLength(2);
+  for (const code of shown) {
+    expect(boxes(code)).toEqual([
+      [one, one, " ", false],
+      [two, two, "  ", false],
+    ]);
+    expect(code.textContent).toBe(path);
+  }
+  // The card to read keeps its own words.
+  expect(cards().textContent).not.toContain(NAMED);
+});
+
+test("why a change can't be shown marks the name it says", async () => {
+  const backend = await running();
+  // The words before the name end in a blank, which is no name's.
+  const why_unshown = 'the lines of "p\u0430y.py" are over 1 MiB.';
+  await ask(backend, { ...changeCard([]), change: { why_unshown } });
+  const why = [...cards().querySelectorAll("p")].find((said) => said.textContent?.startsWith("Why:"));
+  expect(boxes(why)).toEqual([CYRILLIC_A]);
+  expect(why?.textContent).toBe(`Why: ${why_unshown}`);
+});
+
+// A part that starts right to left would otherwise be laid out so, and show "txt.sh" first.
+test("a name that starts right to left is laid out from left to right, with those letters on their own", async () => {
+  const backend = await running();
+  const path = "/home/user/\u05d0.txt.sh";
+  await ask(backend, { ...changeCard(["x"]), files: [{ path, kind: "file" }] });
+  const names = () => [...cards().querySelectorAll("bdi[dir='ltr']")].filter((part) => part.textContent === "\u05d0.txt.sh");
+  const inner = (part: Element | undefined) => [...(part?.querySelectorAll("bdi") ?? [])].map((run) => run.textContent);
+  expect(names()).toHaveLength(1);
+  expect(inner(names()[0])).toEqual(["\u05d0"]);
+  await review();
+  // The path and the heading above the lines.
+  expect(names()).toHaveLength(2);
+  expect(inner(names()[1])).toEqual(["\u05d0"]);
+});
+
+const WINDOWS: Form = { ...PLAIN, ending: "windows" };
+const KEPT = "Rook kept the file's Windows line breaks (CRLF), which the engine left out.";
+
+test.each([
+  ["with lines", {}],
+  ["with nothing that would change", { added: 0, hunks: [] }],
+])("a card %s says that the file's Windows line breaks were kept", async (_, more) => {
+  const backend = await running();
+  const kept = { windows_endings: true };
+  await ask(backend, changeCard(["x"], { before: WINDOWS, after: WINDOWS, kept, ...more }));
+  expect(cards().textContent).toContain(KEPT);
+});
+
 // A pattern that tries each blank as the start of those at the end never finishes.
 test("a huge run of blanks within a line doesn't hold up the review", async () => {
   const backend = await running();
@@ -427,7 +586,9 @@ test("each part of a path is on its own, so right-to-left names can't swap place
   const parts = ["", "home", "\u05d0\u05d1", "\u05d2\u05d3", "x.txt"];
   const [named, brought] = cards().querySelectorAll("li code");
   for (const code of [named as Element, brought as Element]) {
-    expect(alone(code)).toEqual(parts);
+    // Each from left to right, and its right-to-left letters on their own inside it.
+    expect([...code.querySelectorAll(":scope > bdi[dir='ltr']")].map((part) => part.textContent)).toEqual(parts);
+    expect([...code.querySelectorAll("bdi:not([dir])")].map((run) => run.textContent)).toEqual(["\u05d0\u05d1", "\u05d2\u05d3"]);
     expect(code.textContent).toBe(path);
   }
   // In the input too, where a quote also parts one name from the next.

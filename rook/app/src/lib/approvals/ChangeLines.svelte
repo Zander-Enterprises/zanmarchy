@@ -2,6 +2,8 @@
   focus when it opens, so that the keyboard can scroll it. -->
 <script lang="ts">
   import { tick } from "svelte";
+  import { judgedLine } from "../chat/judged";
+  import Names from "../chat/Names.svelte";
   import Button from "../components/Button.svelte";
   import DiffLines from "../git/changes/DiffLines.svelte";
   import type { CardLines } from "../chat/protocol";
@@ -36,9 +38,9 @@
 
 <div class="lines">
   <!-- Above what scrolls: the path at the top of the card may be out of sight by now. -->
-  <p class="name"><code dir="ltr"><bdi>{name}</bdi></code></p>
+  <p class="name"><code dir="ltr"><Names text={name} between={/(\/)/} /></code></p>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div bind:this={region} class="diff" role="group" aria-label="What would change in {name}" tabindex="0">
+  <div bind:this={region} class="diff" role="group" aria-label="What would change in {judgedLine(name)}" tabindex="0">
     {#if all.length === 0}
       <p>The file would be empty.</p>
     {:else}

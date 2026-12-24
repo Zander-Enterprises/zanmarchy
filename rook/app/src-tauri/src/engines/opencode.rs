@@ -859,7 +859,7 @@ fn odd(why: &str) -> EngineError {
 fn failed(error: RuntimeError) -> EngineError {
     match error {
         RuntimeError::TurnNotWanted => EngineError::Stopped,
-        RuntimeError::Refused(why) => EngineError::Refused(Refusal::new(why)),
+        RuntimeError::Refused(why) => EngineError::Refused(why),
         error => EngineError::Failed(error.to_string()),
     }
 }

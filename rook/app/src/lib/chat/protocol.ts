@@ -50,6 +50,8 @@ export interface CardLines {
   /** Null if the file would be created. */
   before: Form | null;
   after: Form;
+  /** What of the file's style Rook put back, since the engine had left it out. */
+  kept: { windows_endings: boolean };
   /** It can start programs later, as far as Rook can tell. */
   starts_programs: boolean;
   hunks: Hunk[];

@@ -114,7 +114,8 @@ fn a_change_keeps_what_was_there_and_the_bytes_asked_for() {
     let old = "\u{feff}one\r\ntwo\r\n";
     desk.put("note.txt", old.as_bytes());
     desk.set_mode("note.txt", 0o640);
-    let change = desk.write("note.txt", "one\ntwo");
+    // A CRLF of its own, so that the text is taken as sent.
+    let change = desk.write("note.txt", "one\nnew\r\ntwo");
 
     let before = change.before.as_ref().unwrap();
     assert_eq!(before.hash, <[u8; 32]>::from(Sha256::digest(old)));
@@ -125,20 +126,106 @@ fn a_change_keeps_what_was_there_and_the_bytes_asked_for() {
         final_newline: Some(true),
     };
     assert_eq!(before.form, windows);
-    assert_eq!(change.after, b"one\ntwo");
-    let plain = Form {
+    assert_eq!(change.after, b"one\nnew\r\ntwo");
+    assert_eq!(change.kept, Kept::default());
+    let as_sent = Form {
         bom: false,
-        ending: Ending::Unix,
+        ending: Ending::Mixed,
         final_newline: Some(false),
     };
-    assert_eq!(change.form, plain);
-    assert_eq!((change.diff.added, change.diff.removed), (2, 2));
+    assert_eq!(change.form, as_sent);
+    assert_eq!((change.diff.added, change.diff.removed), (3, 2));
     assert!(!change.starts_programs);
     // A debug print holds none of the file.
     assert_eq!(format!("{change:?}"), "Proposal(private)");
     // Looking changes nothing.
     let kept = fs::read(desk.0.project().join("note.txt")).unwrap();
     assert_eq!(kept, old.as_bytes());
+}
+
+/// Each row but the first few differs from the first in one thing, which alone
+/// decides whether the file's line breaks are put back.
+#[test]
+fn windows_line_breaks_are_kept_only_where_they_were_left_out() {
+    let desk = Desk::new("proposal-breaks");
+    const WINDOWS: &str = "a\r\nb\r\n";
+    for (old, sent, written) in [
+        // Kept, with a last line break or without one, as the text has it.
+        (Some(WINDOWS), "a\nc\n", Some("a\r\nc\r\n")),
+        (Some(WINDOWS), "a\nc", Some("a\r\nc")),
+        (Some("a\r\nb"), "a\nc\n", Some("a\r\nc\r\n")),
+        (Some(WINDOWS), "\n\nc\rd\n", Some("\r\n\r\nc\rd\r\n")),
+        // A new file.
+        (None, "a\nc\n", None),
+        // The old file: both kinds of break, the other kind, none, nothing.
+        (Some("a\r\nb\n"), "a\nc\n", None),
+        (Some("a\nb\n"), "a\nc\n", None),
+        (Some("a"), "a\nc\n", None),
+        (Some(""), "a\nc\n", None),
+        // The new text: no break, a CRLF beside an LF, only CRLF.
+        (Some(WINDOWS), "a c", None),
+        (Some(WINDOWS), "a\r\nc\n", None),
+        (Some(WINDOWS), "a\r\nc\r\n", None),
+    ] {
+        let _ = fs::remove_file(desk.0.project().join("note.txt"));
+        if let Some(old) = old {
+            desk.put("note.txt", old.as_bytes());
+        }
+        let change = desk.write("note.txt", sent);
+        let kept = Kept {
+            windows_endings: written.is_some(),
+        };
+        let written = written.unwrap_or(sent);
+        assert_eq!(
+            (change.after.as_slice(), change.kept),
+            (written.as_bytes(), kept),
+            "{old:?} {sent:?}"
+        );
+        // The diff and the form are of the same bytes.
+        assert_eq!(change.form, Form::of(written.as_bytes()), "{old:?}");
+    }
+}
+
+/// Then the diff is of what would be written: only the lines that differ.
+#[test]
+fn kept_line_breaks_change_no_line_by_themselves() {
+    let desk = Desk::new("proposal-breaks-diff");
+    desk.put("note.txt", b"one\r\ntwo\r\nthree\r\n");
+    let change = desk.write("note.txt", "one\n2\nthree\n");
+    assert_eq!((change.diff.added, change.diff.removed), (1, 1));
+    // The window is told too, so that the card can say so.
+    assert!(
+        crate::chat::view::CardLines::from(&*change)
+            .kept
+            .windows_endings
+    );
+    // The file's own text without them is a change of nothing.
+    let same = desk.write("note.txt", "one\ntwo\nthree\n");
+    assert!(same.diff.hunks.is_empty() && same.kept.windows_endings);
+    let why = desk.look(Mode::ReadInFolder, "note.txt", "one\ntwo\nthree\n");
+    let why = why.unwrap_err().to_string();
+    let said = "exactly this text with the file's Windows line breaks, which Rook keeps";
+    assert!(why.contains(said), "{why}");
+}
+
+/// Whether they fit depends on the old file, so it is a card where each read
+/// asks, and never an answer at once.
+#[test]
+fn what_is_over_a_mebibyte_with_the_files_line_breaks_is_not_shown() {
+    let desk = Desk::new("proposal-breaks-large");
+    desk.put("note.txt", b"a\r\n");
+    // With the `\r` it gets, one is as long as the limit and one a byte longer.
+    let fits = format!("{}\n", "x".repeat(SIZE_LIMIT - 2));
+    let over = format!("{}\n", "x".repeat(SIZE_LIMIT - 1));
+    assert_eq!(desk.write("note.txt", &fits).after.len(), SIZE_LIMIT);
+    let why = desk.not_shown("note.txt", &over);
+    assert!(
+        why.contains("with the file's Windows line breaks") && why.contains("1 MiB"),
+        "{why}"
+    );
+    // The same text is shown where the file's breaks aren't Windows'.
+    desk.put("note.txt", b"a\n");
+    assert_eq!(desk.write("note.txt", &over).after.len(), SIZE_LIMIT);
 }
 
 #[test]
@@ -167,7 +254,9 @@ fn that_nothing_would_change_is_told_only_where_a_read_needs_no_card() {
         // Where the model may read the file anyway, it is told at once.
         let why = desk.look(Mode::ReadInFolder, name, content).unwrap_err();
         let why = why.to_string();
-        assert!(why.contains("already holds exactly this text"), "{why}");
+        // The file has no Windows line breaks, so none are said to be kept.
+        let said = "already holds exactly this text, so there is nothing";
+        assert!(why.contains(said), "{why}");
     }
     // A line break more is a change.
     desk.write("note.txt", "same\n\n");
@@ -244,6 +333,42 @@ fn more_than_ten_thousand_unseen_characters_are_not_shown() {
     let lone = format!("{}\r", "\u{1b}".repeat(UNSEEN_LIMIT));
     let why = desk.not_shown("new.txt", &lone);
     assert!(why.contains("characters that can't be seen"), "{why}");
+}
+
+/// Letters that pass for others are boxed like what can't be seen.
+#[test]
+fn letters_that_pass_for_others_count_with_what_cant_be_seen() {
+    let desk = Desk::new("proposal-letters");
+    // One Latin letter makes the word's Cyrillic ones pass for Latin ones.
+    let mixed = |count| format!("a{}", "\u{430}".repeat(count));
+    desk.write("new.txt", &mixed(UNSEEN_LIMIT));
+    let why = desk.not_shown("new.txt", &mixed(UNSEEN_LIMIT + 1));
+    assert!(why.contains("only look like others"), "{why}");
+    // They add up with what can't be seen.
+    let both = format!("{} \u{200b}", mixed(UNSEEN_LIMIT));
+    desk.not_shown("new.txt", &both);
+    // Text in one alphabet counts for nothing.
+    desk.write("new.txt", &"\u{430}".repeat(UNSEEN_LIMIT + 1));
+}
+
+/// Each is drawn on its own, and far too many of them froze the window.
+#[test]
+fn more_than_thirty_thousand_runs_of_tabs_and_right_to_left_letters_are_not_shown() {
+    let desk = Desk::new("proposal-apart");
+    for unit in ["\u{5d0} ", "x\t"] {
+        desk.write("new.txt", &unit.repeat(APART_LIMIT));
+        let why = desk.not_shown("new.txt", &unit.repeat(APART_LIMIT + 1));
+        assert!(why.contains("more than 30,000 separate groups"), "{why}");
+    }
+    // Both kinds count together, and so do the lines.
+    let half = APART_LIMIT / 2;
+    let both = |more| format!("{}\n{}", "x\t".repeat(half), "\u{5d0} ".repeat(half + more));
+    desk.write("new.txt", &both(0));
+    desk.not_shown("new.txt", &both(1));
+    // A run counts once, however long it is, and a removed line's runs count.
+    desk.write("new.txt", &"\u{5d0}".repeat(APART_LIMIT + 1));
+    desk.put("note.txt", "x\t".repeat(APART_LIMIT + 1).as_bytes());
+    desk.not_shown("note.txt", "x");
 }
 
 /// The card marks them in every line it shows, not only in the new ones.

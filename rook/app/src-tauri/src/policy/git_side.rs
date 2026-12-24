@@ -142,9 +142,10 @@ impl GitSide {
                 for value in found.credentials {
                     let kept = expand(places, &value)?;
                     if !kept.is_absolute() {
-                        return Err(Refusal::new(format!(
-                            "Rook can't tell which credential file {value:?} means"
-                        )));
+                        return Err(unclear_value(
+                            "Rook can't tell which credential file Git's settings mean",
+                            &value,
+                        ));
                     }
                     // Naming the null device is how some have Git keep no password.
                     if !paths::is_null_device(&kept) {
@@ -330,11 +331,18 @@ fn expand(places: &Places, value: &str) -> Result<PathBuf, Refusal> {
         return Ok(places.home().join(rest));
     }
     if value.starts_with(['~', '%', ':']) {
-        return Err(Refusal::new(format!(
-            "Rook can't tell which path {value:?} means in Git's settings"
-        )));
+        return Err(unclear_value(
+            "Rook can't tell which path a value in Git's settings means",
+            value,
+        ));
     }
     Ok(PathBuf::from(value))
+}
+
+/// Refuses over a value of Git's settings. A settings file holds what its owner
+/// wrote there, so the value is for the owner and never for the model.
+fn unclear_value(why: &str, value: &str) -> Refusal {
+    Refusal::with_detail(format!("{why}."), format!("The value is {value:?}."))
 }
 
 #[cfg(test)]

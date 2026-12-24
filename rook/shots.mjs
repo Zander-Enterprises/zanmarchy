@@ -106,7 +106,8 @@ function changing(name, texts, more = {}) {
   const added = lines.filter((line) => line.kind === "added").length;
   const removed = lines.filter((line) => line.kind === "removed").length;
   const hunks = [{ old_start: 1, old_lines: old, new_start: 1, new_lines: now, lines, cut: false }];
-  const change = { added, removed, before: form, after: form, starts_programs: false, hunks, ...more };
+  const kept = { windows_endings: false };
+  const change = { added, removed, before: form, after: form, kept, starts_programs: false, hunks, ...more };
   const files = [{ path: `${folder.path}/${name}`, kind: change.before ? "file" : "missing" }];
   const card = { number: 1, tool: "write", action: "write", input: null, files, also: [], change };
   return { ...view, folder, messages: running, card };
@@ -149,6 +150,28 @@ const views = {
     "+right to left: move(\u05d0\u05d1, \u05d2\u05d3); // \u0661\u0662 then \u0627\u0644\u0639",
     " an unchanged line",
   ]),
+  // Letters that pass for others, text in one other alphabet, and tabs beside spaces.
+  "?change-lookalike": changing("src/pay.py", [
+    '+host = "p\u0430ypal.com"  # one Cyrillic letter',
+    "+\u0394t = \uff11 * 5  # a Greek letter as a unit, a full-width digit",
+    '+label = "\u041e\u043f\u043b\u0430\u0442\u0430"  # all one alphabet',
+    "+\uff52\uff55\uff4e(\ud835\udc1a)  # full width, mathematical",
+    "+def pay(order):",
+    "+\tif order:",
+    "+\t\treturn\ttotal(order)",
+    "+        return None  # spaces",
+    '+print("\u0418\u0442\u043e\u0433:\\n\u0421\u0443\u043c\u043c\u0430")',
+  ]),
+  // A file whose name holds a Cyrillic letter, and one whose name starts right to left.
+  "?change-name": changing("src/p\u0430y.py", ["+total = 1"]),
+  "?change-rtl-name": changing("\u05d0.txt.sh", ["+echo hi"]),
+  "?change-blank-name": changing("src /pay.py ", ["+total = 1"]),
+  // A file with Windows line breaks, which the engine left out and Rook kept.
+  "?change-crlf": changing("notes.txt", ["-moon", "+Moon"], {
+    before: { bom: false, ending: "windows", final_newline: true },
+    after: { bom: false, ending: "windows", final_newline: true },
+    kept: { windows_endings: true },
+  }),
   // A second command pushed far to the right, and the same run of blanks with nothing after it.
   "?change-gap": changing("run.sh", [`+echo ok${" ".repeat(100_000)}; second command`, `+echo ok${" ".repeat(100_000)}`]),
   // The text the file holds already, in a chat that asks before each read.
@@ -156,7 +179,7 @@ const views = {
   // The longest of the reasons a card gives for showing no lines.
   "?change-unshown": unshown(
     "notes.txt",
-    'the lines of this change to "notes.txt" hold more than 10,000 characters that can\'t be seen or only look like a space, more than Rook can mark.',
+    'the lines of this change to "notes.txt" hold more than 30,000 separate groups of tabs or of right-to-left letters, more than Rook can draw without freezing.',
   ),
   "?streaming": { ...view, messages: running },
   "?reading": reading(),
@@ -975,6 +998,16 @@ try {
     await card("warning-review", "change-warning", review);
     await card("warning-long-review", "change-warning-long", review);
     await card("escapes", "change-hidden", review);
+    await card("lookalike-first", "change-lookalike");
+    await card("lookalike", "change-lookalike", review);
+    await card("name", "change-name");
+    await card("name-review", "change-name", review);
+    await card("rtl-name", "change-rtl-name");
+    await card("rtl-name-review", "change-rtl-name", review);
+    await card("blank-name", "change-blank-name");
+    await card("blank-name-review", "change-blank-name", review);
+    await card("crlf", "change-crlf");
+    await card("crlf-review", "change-crlf", review);
     await card("gap", "change-gap", review);
     await card("same", "change-same");
     await card("unshown", "change-unshown");

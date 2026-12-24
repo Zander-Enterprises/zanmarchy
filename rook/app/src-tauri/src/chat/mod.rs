@@ -465,7 +465,7 @@ impl Inner {
         }
         let real = Policy::new(&self.desk.var)
             .and_then(|policy| policy.session_folder(path))
-            .map_err(|why| ChatError::new(ErrorKind::Refused, why.to_string()))?;
+            .map_err(|why| ChatError::new(ErrorKind::Refused, why.for_owner()))?;
         self.check_place(folder, &real)?;
         Ok(real)
     }
@@ -500,7 +500,7 @@ impl Inner {
                 Ok(Ok(())) => continue,
                 Ok(Err(EngineError::Stopped)) => Ending::stopped(None),
                 // A refusal says what is wrong and what to do, as it is.
-                Ok(Err(EngineError::Refused(why))) => Ending::failed(why.to_string()),
+                Ok(Err(EngineError::Refused(why))) => Ending::failed(why.for_owner()),
                 Ok(Err(error)) => Ending::failed(error.to_string()),
                 Err(_) => {
                     let problem = "Rook made a mistake while it talked to the engine";

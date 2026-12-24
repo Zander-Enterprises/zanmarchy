@@ -189,6 +189,19 @@ fn a_projects_folder_that_is_missing_or_a_link() {
     assert_eq!(room.stage.log().prompts.len(), 1);
 }
 
+/// The model never gets a value of Git's settings, but the owner needs it to
+/// mend the folder.
+#[test]
+fn the_owner_is_told_which_value_of_gits_settings_keeps_a_folder_closed() {
+    let room = Room::new("git-value");
+    let folder = room.makes("odd");
+    let config = "[core]\n\thooksPath = ~sesame/hooks\n";
+    room.scratch.repository(&folder, config);
+    let error = room.chats().create(&named("odd"), &[]).unwrap_err();
+    let said = "a value in Git's settings means. The value is \"~sesame/hooks\".";
+    assert!(error.message.ends_with(said), "{}", error.message);
+}
+
 #[test]
 fn a_relink_goes_on_in_the_new_folder_with_the_whole_history() {
     let room = Room::new("relink");

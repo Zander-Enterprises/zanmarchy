@@ -375,7 +375,7 @@ fn a_follow_up_keeps_opencode_from_a_start_that_asked_before_it() {
         .map(drop);
     assert!(followed.get());
     assert!(
-        matches!(&older, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
+        matches!(&older, Err(RuntimeError::Refused(m)) if m.to_string().contains("asked later")),
         "{older:?}"
     );
     assert_eq!(talk.borrow_mut().still_there(), Ok(()));
@@ -397,6 +397,24 @@ fn a_folder_opencode_cant_be_shown_is_refused_with_the_reason() {
     let why = why.to_string();
     assert!(why.starts_with("a sandbox for"), "{why}");
     assert!(why.contains("8900 arguments"), "{why}");
+}
+
+// The sandbox's reason reaches the caller in its two parts, so that the owner's
+// part can't become words for a model. The engine is started directly, as for a
+// setting that changed after the conversation's own look at the folder.
+#[test]
+fn a_git_settings_value_comes_through_for_the_owner_only() {
+    let desk = Desk::new("hooks-value", "");
+    let settings = "[core]\n\thooksPath = ~sesame/hooks\n";
+    desk.scratch.repository(&desk.scratch.project(), settings);
+    let start = start_in(desk.scratch.project(), desk.scratch.var(&[]));
+    let mut engine = Adapter::new(Arc::clone(&desk.bench.runtime), CHAT, CONTEXT);
+    let error = engine.start(&start, &|| false).map(drop).unwrap_err();
+    let EngineError::Refused(why) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(why.for_owner().contains("sesame"), "{error:?}");
+    assert!(!why.to_string().contains("sesame"), "{why}");
 }
 
 #[test]

@@ -5,7 +5,7 @@
 use super::super::reply::{Asked, Reply};
 use super::*;
 use crate::change::testing::spread;
-use crate::change::{Change, LINE_LIMIT, Proposal, SIZE_LIMIT, UNSEEN_LIMIT};
+use crate::change::{APART_LIMIT, Change, LINE_LIMIT, Proposal, SIZE_LIMIT, UNSEEN_LIMIT};
 use crate::engines::{Answer, Engine, Event, Start};
 use crate::policy::{Action, Call, Pass, Session, Verdict};
 
@@ -131,7 +131,20 @@ fn a_right_and_a_wrong_guess_sound_alike_to_the_model() {
     let secret: Option<&[u8]> = Some(b"secret\n");
     // A guess that takes too long to compare, against one with too many lines.
     let (spread_old, spread_new) = spread();
-    let cases: [(&str, Guesses); 10] = [
+    // Whether the file's line breaks are Windows' decides if this text fits.
+    let long = format!("{}\n", "x".repeat(SIZE_LIMIT - 1));
+    // Far too many runs to draw, in a line that only a wrong guess shows.
+    let runs = "x\t".repeat(APART_LIMIT + 1);
+    let (guessed, missed) = (format!("{runs}\nsecret\n"), format!("{runs}\nguess\n"));
+    let cases: [(&str, Guesses); 12] = [
+        ("breaks", [(Some(b"a\r\n"), &long), (Some(b"a\n"), &long)]),
+        (
+            "apart",
+            [
+                (Some(guessed.as_bytes()), &guessed),
+                (Some(guessed.as_bytes()), &missed),
+            ],
+        ),
         ("lines", [(secret, &kept), (secret, &lost)]),
         ("two-limits", [(secret, &right), (secret, &wrong)]),
         (
@@ -179,6 +192,44 @@ fn a_right_and_a_wrong_guess_sound_alike_to_the_model() {
         }
     }
     assert!(told.is_empty(), "{told:#?}");
+}
+
+/// A settings file holds what its owner wrote there: a refusal over a value
+/// Rook can't read tells the model that much, and the owner the value.
+#[test]
+fn a_value_from_gits_settings_never_reaches_the_model() {
+    let cases = [
+        ("hooks", "[core]\n\thooksPath = ~sesame/hooks\n"),
+        ("include", "[include]\n\tpath = %(prefix)/sesame\n"),
+        (
+            "credential",
+            "[credential]\n\thelper = store --file=sesame\n",
+        ),
+    ];
+    for (name, config) in cases {
+        let desk = Desk::new(&format!("write-setting-{name}"), "");
+        let mut talk = sent(&desk, &[write("note.txt", "new")]);
+        // Set once the chat runs, or it could not have started.
+        desk.scratch.repository(&desk.scratch.project(), config);
+        let (mut told_owner, mut said) = (String::new(), String::new());
+        loop {
+            match talk.step().unwrap() {
+                Step::Refused { why, .. } => told_owner = why.for_owner(),
+                Step::Text(text) => said.push_str(&text),
+                Step::Done { .. } => break,
+                Step::Ask => panic!("{name}: a card opened"),
+                Step::Allowed { .. } => {}
+            }
+        }
+        assert!(told_owner.contains("sesame"), "{name}: {told_owner}");
+        let sent = desk.bench.posted("/reply");
+        let message = sent[0]["message"].as_str().unwrap();
+        assert!(message.contains("Git's settings"), "{name}: {message}");
+        assert!(
+            !format!("{sent:?} {said}").contains("sesame"),
+            "{name}: {sent:?} {said}"
+        );
+    }
 }
 
 /// A card without its lines takes no yes, and a yes to it, should one ever get

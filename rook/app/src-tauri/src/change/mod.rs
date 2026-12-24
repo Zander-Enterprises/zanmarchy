@@ -1,7 +1,9 @@
 //! The change an engine asks for, as Rook sees it: its own read of the file,
-//! the bytes asked for, and its own diff of the two. Nothing here writes.
+//! the bytes a yes would write, and its own diff of the two. Nothing here writes.
 
 mod diff;
+mod marks;
+mod style;
 #[cfg(test)]
 pub mod testing;
 
@@ -15,32 +17,23 @@ use sha2::{Digest, Sha256};
 
 pub use diff::Diff;
 use diff::TooMuch;
+use marks::Marks;
+pub use style::Kept;
 
-use crate::policy::{ASK_AGAIN, Action, Approval, Refusal, Target, is_unseen, starts_programs};
+use crate::policy::{ASK_AGAIN, Action, Approval, Refusal, Target, starts_programs};
 
 /// The largest text, old or new, that Rook shows a change of.
 pub const SIZE_LIMIT: usize = 1 << 20;
 /// The most lines a change may add and remove together.
 pub const LINE_LIMIT: usize = 2000;
-/// The most characters that can't be seen in the lines of a change. The window
-/// marks each, and 100,000 marks kept it busy for two seconds.
+/// The most characters that can't be seen, or look like others, in the lines of
+/// a change. The window boxes each, and 100,000 boxes kept it busy for two
+/// seconds.
 pub const UNSEEN_LIMIT: usize = 10_000;
-/// Spaces other than the ordinary one, and what is drawn as nothing or as a
-/// space, which the window marks too. The same as LOOKALIKE in
-/// src/lib/chat/judged.ts, where a test compares them. U+FE0F counts even after
-/// an emoji, where the window doesn't mark it.
-const LOOKALIKE: [(char, char); 10] = [
-    ('\u{a0}', '\u{a0}'),
-    ('\u{1680}', '\u{1680}'),
-    ('\u{17b4}', '\u{17b5}'),
-    ('\u{2000}', '\u{200a}'),
-    ('\u{202f}', '\u{202f}'),
-    ('\u{205f}', '\u{205f}'),
-    ('\u{2800}', '\u{2800}'),
-    ('\u{3000}', '\u{3000}'),
-    ('\u{fe0f}', '\u{fe0f}'),
-    ('\u{fff0}', '\u{fffb}'),
-];
+/// The most runs of tabs and of right-to-left letters in the lines of a change.
+/// The window draws each on its own: 50,000 kept it busy for 1.6 seconds, in
+/// which nothing could be refused or stopped, and 25,000 for under a second.
+pub const APART_LIMIT: usize = 30_000;
 
 /// How the lines of a text end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -123,8 +116,10 @@ impl fmt::Debug for Unshown {
 pub struct Proposal {
     /// None if the file would be created.
     pub before: Option<Before>,
-    /// The bytes asked for, exactly.
+    /// The bytes a yes would write: those asked for, in the file's style.
     pub after: Vec<u8>,
+    /// What of the file's style the text asked for had left out.
+    pub kept: Kept,
     pub form: Form,
     pub diff: Diff,
     /// Whether the file can start programs later, as far as Rook can tell.
@@ -169,8 +164,12 @@ pub fn of(approval: &Approval) -> Result<Option<Change>, Refusal> {
     };
     // Where each read asks, the owner gets a card that says so instead.
     if proposal.changes_nothing() && approval.reads_unasked() {
+        let breaks = match proposal.kept.windows_endings {
+            true => " with the file's Windows line breaks, which Rook keeps",
+            false => "",
+        };
         return Err(Refusal::new(format!(
-            "{written:?} already holds exactly this text, so there is nothing to change."
+            "{written:?} already holds exactly this text{breaks}, so there is nothing to change."
         )));
     }
     Ok(Some(Change::Shown(Box::new(proposal))))
@@ -183,26 +182,37 @@ impl Proposal {
     }
 }
 
-/// The change of the judged file to `after`, if Rook can show it whole. `below`
-/// is the file's path in the chat's folder.
+/// The change of the judged file to the `sent` text, if Rook can show it whole.
+/// `below` is the file's path in the chat's folder.
 fn proposal(
     target: &Target,
     written: &str,
     below: &Path,
-    after: &[u8],
+    sent: &[u8],
 ) -> Result<Proposal, CantShow> {
     let (old, before) = read(target, written)?;
-    let diff = diff::diff(&old, after, LINE_LIMIT).map_err(|why| not_compared(why, written))?;
-    if unseen(&diff) > UNSEEN_LIMIT {
+    let form_before = before.as_ref().map(|before| before.form);
+    let (after, kept) = style::in_the_files_style(form_before, sent);
+    // `sent` is within the limit: only what Rook kept can have taken it over.
+    if after.len() > SIZE_LIMIT {
+        return Err(too_large_as_kept(written));
+    }
+    let diff = diff::diff(&old, &after, LINE_LIMIT).map_err(|why| not_compared(why, written))?;
+    let marks = marks_of(&diff);
+    if marks.boxed > UNSEEN_LIMIT {
         return Err(too_many_unseen(written));
+    }
+    if marks.apart > APART_LIMIT {
+        return Err(too_many_apart(written));
     }
     let mode = before.as_ref().map_or(0, |before| before.mode);
     Ok(Proposal {
         before,
-        after: after.to_vec(),
-        form: Form::of(after),
+        form: Form::of(&after),
         diff,
-        starts_programs: starts_programs(below, mode, [&old, after]),
+        starts_programs: starts_programs(below, mode, [&old, &after]),
+        after,
+        kept,
     })
 }
 
@@ -234,23 +244,16 @@ impl From<Refusal> for CantShow {
     }
 }
 
-/// How many characters of the shown lines the card writes out and marks: not a
-/// tab, nor the `\r` of a Windows line ending, which it says in words.
-fn unseen(diff: &Diff) -> usize {
+/// What the shown lines have the card draw. The `\r` of a Windows line ending
+/// is no part of that: the card says it in words.
+fn marks_of(diff: &Diff) -> Marks {
     let lines = diff.hunks.iter().flat_map(|hunk| &hunk.lines);
     lines
         .map(|line| {
             let bytes = line.before_windows_ending().unwrap_or(&line.bytes);
-            let text = String::from_utf8_lossy(bytes);
-            text.chars().filter(|&c| is_marked(c)).count()
+            Marks::of(&String::from_utf8_lossy(bytes))
         })
-        .sum()
-}
-
-/// Whether the card marks `c` in a line. Blanks at a line's end are one mark.
-fn is_marked(c: char) -> bool {
-    let is_lookalike = LOOKALIKE.iter().any(|(a, b)| (*a..=*b).contains(&c));
-    c != '\t' && (is_unseen(c) || is_lookalike)
+        .fold(Marks::default(), |all, line| all + line)
 }
 
 /// Why the old and new text of `written` weren't compared to the end.
@@ -274,12 +277,37 @@ fn not_compared(why: TooMuch, written: &str) -> CantShow {
 fn too_many_unseen(written: &str) -> CantShow {
     let why = format!(
         "the lines of this change to {written:?} hold more than {} characters that can't be seen \
-         or only look like a space, more than Rook can mark.",
+         or only look like others, more than Rook can mark.",
         grouped(UNSEEN_LIMIT)
     );
     CantShow {
         why,
         advice: CHANGE_LESS,
+    }
+}
+
+fn too_many_apart(written: &str) -> CantShow {
+    let why = format!(
+        "the lines of this change to {written:?} hold more than {} separate groups of tabs or of \
+         right-to-left letters, more than Rook can draw without freezing.",
+        grouped(APART_LIMIT)
+    );
+    CantShow {
+        why,
+        advice: CHANGE_LESS,
+    }
+}
+
+/// The text asked for fits, but not with what Rook keeps of the file's style.
+fn too_large_as_kept(written: &str) -> CantShow {
+    let why = format!(
+        "with the file's Windows line breaks, the new text of {written:?} is over {}, more than \
+         Rook can show.",
+        most_text()
+    );
+    CantShow {
+        why,
+        advice: " Keep the file smaller, or ask the owner to make this change by hand.",
     }
 }
 
