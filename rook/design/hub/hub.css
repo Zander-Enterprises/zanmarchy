@@ -1,6 +1,17 @@
 @font-face{font-family:Geist;src:url(../assets/Geist.ttf);font-weight:100 900;font-display:swap}
 @font-face{font-family:GeistMono;src:url(../assets/GeistMono.ttf);font-weight:100 900;font-display:swap}
 :root{color-scheme:dark;--canvas:#000;--surface:#111;--soft:#191919;--hover:#232323;--edge:#303030;--control:#787878;--secondary:#B5B5B5;--primary:#FAFAFA;--veil:#000b;--focus:2px solid var(--primary);--line:1px solid var(--edge);--outline:1px solid var(--control);--sans:Geist,system-ui,sans-serif;--mono:GeistMono,monospace;--xs:12px;--sm:13px;--base:15px;--lead:18px;--title:26px;--a:4px;--b:8px;--c:12px;--d:16px;--e:20px;--f:24px;--g:32px;--r:8px;--lg:14px;--pill:99px;--shadow:0 16px 50px #0009;--ease:140ms ease;--overlay:10;--popover:20;--tip:30;--hit:34px}
+/* Sizes of the sidebar and bars, and the divider with its grab area on each side. */
+:root{--sidebar:clamp(254px,21vw,308px);--strip:64px;--drawer:284px;--sidebar-top:16px;--row:32px;--nav-inset:12px;--bar-height:52px;--bar-pad:8px;--bar-inset:20px;--status-height:38px;--divider:1px;--grab-before:2px;--grab-after:8px}
+.rook{--divider:9px;--grab-before:0px;--grab-after:0px}
+@media(max-width:1050px){:root{--sidebar:226px;--nav-inset:8px;--bar-inset:16px}}
+@media(max-height:750px){:root{--sidebar-top:8px;--row:29px}}
+/* Touch and narrow windows: 44 px targets. */
+@media(pointer:coarse),(max-width:900px){
+ :root{--hit:44px;--row:44px;--bar-pad:4px;--grab-before:4px;--grab-after:12px}
+ .rook{--divider:17px;--grab-before:0px;--grab-after:0px}
+}
+.narrow,.compact{--hit:44px;--row:44px}
 @media(prefers-reduced-motion:reduce){:root{--ease:0ms}}
 .hub{margin:0;background:var(--canvas);color:var(--primary);font:var(--base)/1.5 var(--sans);accent-color:var(--primary)}
 .hub :where(*, *:after,*:before){box-sizing:border-box}
@@ -41,53 +52,86 @@ html,body{height:100%;scrollbar-color:var(--control) transparent;scrollbar-width
 .hub :where(button,a,input,select){min-height:var(--hit)}
 .hub :where(button,a){cursor:pointer}
 .hub :focus-visible{outline-offset:-2px}
-.hub .brand{display:grid;place-items:center;font-size:18px;letter-spacing:-.06em;font-weight:650;min-height:44px}
-.shell,.work,.desk,.split,.pane,.rail,.locked{display:flex;min-width:0;min-height:0}
+.hub .brand{display:flex;align-items:center;min-height:44px;padding:var(--b) var(--nav-inset);font-size:21px;letter-spacing:-.04em;font-weight:600}
+.shell,.work,.desk,.split,.pane,.side,.locked{display:flex;min-width:0;min-height:0}
 .shell,.locked{height:100dvh}
-.work,.pane,.rail,.vertical,.locked{flex-direction:column}
-.rail{flex:none;width:64px;align-items:center;border-right:var(--line);gap:4px;overflow:auto;padding:6px 0 12px}
-.rail .brand{margin-bottom:12px}
-.hub .item{position:relative;justify-content:start}
-.hub .rail .item{font-size:0;gap:0;width:44px;height:44px;padding:0;justify-content:center;flex:none;color:var(--secondary)}
-.rail .ic{width:20px;height:20px}
-.rail .item.active{color:var(--primary)}
-.rail [data-a="app-Drives"]{margin-top:auto}
-.site-mark{margin-left:auto;color:var(--secondary)}
-.rail .site-mark{position:absolute;right:3px;top:3px;line-height:1}
-.rail .site-mark .ic{width:12px;height:12px;background:var(--canvas);border-radius:2px}
-.rail .item:is(.active,:hover) .site-mark .ic{background:var(--hover)}
-.rail.rail-example{flex-direction:row;flex-wrap:wrap;width:auto;border:0;padding:0}
-.rail-example [data-a="app-Drives"]{margin:0}
+.work,.pane,.side,.vertical,.locked{flex-direction:column}
+
+/* The sidebar, shaped like the one on the owner's Files page. Only its apps scroll; in a
+   window too short for the fixed rows, the whole column does, so nothing is out of reach. */
+.side{flex:none;width:var(--sidebar);gap:var(--b);overflow:auto;padding:var(--sidebar-top) var(--c) var(--b);border-right:var(--line)}
+.side>*{flex:none}
+.side-head{display:flex;align-items:center;justify-content:space-between;gap:var(--a)}
+.hub .side .nav{position:relative;flex-wrap:wrap;gap:2px var(--c);width:100%;min-height:var(--row);padding:var(--a) var(--nav-inset);text-align:left}
+.hub .side .quiet{color:var(--secondary)}
+.side>.side-apps{flex:1;display:flex;flex-direction:column;min-height:calc(var(--row) * 3)}
+.scroller{flex:1;min-height:0;overflow:auto}
+.branch{display:flex;flex-direction:column;margin-left:20px;padding-left:var(--b);border-left:var(--line)}
+.branch>*{flex:none}
+.divide{display:grid;border-top:var(--line);padding-top:var(--b)}
+.side-foot{display:grid;gap:var(--a)}
+.storage{display:grid;gap:var(--a);padding:0 var(--nav-inset) var(--a)}
+.drive{display:flex;align-items:center;gap:var(--c);min-height:var(--row);font-size:var(--sm)}
+.side-actions{gap:var(--b)}
+/* Marks in words. "Running" shows only on an open app. */
+.side .marks{display:flex;margin-left:auto;gap:var(--a);font-size:var(--xs)}
+.side .marks span+span::before{content:"· "}
+.side .run{display:none}
+.side .running .run{display:inline}
+
+/* Collapsed: the icon strip. Names and marks stay for screen readers; marks become shapes. */
+.slim .side{width:var(--strip);align-items:center;gap:var(--a);padding-inline:0}
+.slim .side-head{flex-direction:column}
+.hub .slim .brand{padding-inline:0;font-size:18px}
+.slim .side :is(.label,.marks){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.hub .slim .side :is(.nav,.btn){position:relative;justify-content:center;gap:0;width:44px;height:44px;min-height:44px;padding:0;color:var(--secondary)}
+.hub .slim .side .chosen{color:var(--primary)}
+.slim .side .ic{width:20px;height:20px}
+.slim :is(.side-apps,.scroller){width:100%}
+.slim .side-apps{align-items:center}
+.slim .branch{align-items:center;margin:0;padding:0;border:0}
+.slim .divide{width:calc(100% - var(--d));justify-items:center}
+.slim .side-actions{flex-direction:column}
+.slim .storage{display:none}
+.slim .running::before,.slim .nav:has(.update)::after{content:"";position:absolute;border-radius:4px;background:currentColor}
+.slim .running::before{left:2px;width:3px;height:4px}
+.slim .chosen.running::before{height:18px}
+.slim .nav:has(.update)::after{right:4px;top:4px;width:7px;height:7px}
+
 .hub .primary:focus-visible{outline-color:var(--canvas);outline-offset:-4px}
 .hub .pick input:focus-visible{outline-offset:2px}
 .hub ::placeholder{color:var(--secondary);opacity:1}
 .hub :where(.stack,.center,.page,dialog,.notice){overflow-wrap:anywhere}
 .hub :where(.stack,.center){grid-template-columns:minmax(0,1fr)}
-.running:before,.dot:after{content:"";position:absolute;left:2px;width:3px;height:4px;border-radius:4px;background:currentColor}
-.active.running:before{height:18px}
-.dot:after{left:auto;right:4px;top:4px;width:7px;height:7px}
-#tip{position:fixed;left:62px;padding:7px 12px;font-size:13px;background:var(--soft);border:var(--outline);border-radius:8px;z-index:30;pointer-events:none}
+#tip{position:fixed;left:var(--strip);padding:7px 12px;font-size:13px;background:var(--soft);border:var(--outline);border-radius:8px;z-index:30;pointer-events:none}
 /* Native app views own their body rectangles. Keep Rook hints in the footer. */
-.rook~#tip{top:auto!important;bottom:4px;left:184px}
+.rook~#tip{top:auto!important;bottom:4px;left:184px;padding-block:var(--a)}
 /* Only the desk owns the root size. Children of a split use its live ratio. */
 .work,.desk,.body,.desk>.pane,.desk>.split{flex:1 1 0}
 .body{min-height:0;overflow:auto;position:relative}
-.pane.top{container-name:top}
-.desk{padding:10px 10px 0;overflow:auto}
-.pane{border:var(--line);border-radius:var(--lg);overflow:hidden;position:relative;min-width:320px;min-height:180px;container-type:inline-size}
+.desk{overflow:auto}
+.pane{overflow:hidden;position:relative;min-width:320px;min-height:180px;container-type:inline-size}
 .desk .pane{contain:size}
-.pane.current{border:var(--outline)}
-.rook .pane:has(>.body:focus-visible){outline:var(--focus);outline-offset:1px}
-.current [aria-selected=true]{font-weight:600}
+/* Among several panes, the current one has a bright top edge and a bold, underlined tab. */
+.split .pane.current>.bar{box-shadow:inset 0 2px var(--primary)}
+/* Rook's app view covers the body, so body focus is drawn round the title bar. */
+.rook .pane:has(>.body:focus-visible)>.bar{outline:var(--focus);outline-offset:-2px}
 .split{min-width:min-content;min-height:min-content}
-.gap{flex:none;display:grid;place-items:center;width:10px;cursor:col-resize;touch-action:none}
-.gap:after{content:"";width:2px;height:34px;background:var(--control);border-radius:4px}
-.vertical>.gap{width:auto;height:10px;cursor:row-resize}
-.vertical>.gap:after{width:34px;height:2px}
-.gap:hover:after,.gap:focus:after{background:var(--primary)}
+/* A thin line between panes. Its grab area reaches into the neighbour, except in Rook,
+   where an app view would cover it, so there the divider itself is wider. */
+.gap{flex:none;position:relative;z-index:1;width:var(--divider);cursor:col-resize;touch-action:none}
+.gap::before{content:"";position:absolute;inset:0 calc(-1 * var(--grab-after)) 0 calc(-1 * var(--grab-before))}
+.gap::after{content:"";position:absolute;inset:0 calc(50% - .5px);background:var(--edge)}
+.gap:is(:hover,:focus-visible)::after{inset:0 calc(50% - 1.5px);background:var(--primary)}
+.hub .gap:focus-visible{outline-offset:0}
+.vertical>.gap{width:auto;height:var(--divider);cursor:row-resize}
+.vertical>.gap::before{inset:calc(-1 * var(--grab-before)) 0 calc(-1 * var(--grab-after))}
+.vertical>.gap::after{inset:calc(50% - .5px) 0}
+.vertical>.gap:is(:hover,:focus-visible)::after{inset:calc(50% - 1.5px) 0}
 
-.bar{padding:5px 6px;gap:4px;background:var(--surface);border-bottom:var(--line);flex:none}
-.strip,.tools,.global{display:flex;min-width:0}
+/* The title bar: a pane's tabs and tools. */
+.bar{min-height:var(--bar-height);padding:var(--bar-pad) var(--bar-inset);gap:4px;border-bottom:var(--line);flex:none}
+.strip,.tools{display:flex;min-width:0}
 .strip{gap:2px;flex:1;position:relative;overflow-x:auto;scrollbar-width:none;scroll-padding-inline:16px}
 .strip::-webkit-scrollbar{display:none}
 .strip.fade-start{--start:16px}
@@ -97,16 +141,9 @@ html,body{height:100%;scrollbar-color:var(--control) transparent;scrollbar-width
 }
 .strip button{flex:none;max-width:min(200px,100%);white-space:nowrap;color:var(--secondary)}
 .strip button span,.mobile .grow span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.hub .site-label{flex:none;font-size:var(--xs);font-weight:400}
-.hub .mobile .grow[data-app=Library]:has(.site-label){gap:4px;font-size:var(--sm)}
-@container(max-width:370px){
- .strip button:has(.site-label) .ic{display:none}
- .hub .bar .strip button:has(.site-label){gap:4px;padding-inline:4px}
-}
-@media(max-width:350px){.mobile .grow:has(.site-label) .ic{display:none}}
-.strip [aria-selected=true]{background:var(--hover);color:var(--primary);box-shadow:inset 0 -2px var(--primary)}
-.tools,.global{flex:none}
-.global{border-left:var(--outline);margin-left:4px;padding-left:8px}
+.strip [aria-selected=true]{background:var(--hover);color:var(--primary);box-shadow:inset 0 0 0 1px var(--edge)}
+.current .strip [aria-selected=true]{font-weight:600;box-shadow:inset 0 0 0 1px var(--edge),inset 0 -2px var(--primary)}
+.tools{flex:none}
 .hub .bar .ghost{flex:none;width:var(--hit);padding:0}
 .tools button,.bar .overflow{color:var(--secondary)}
 .tools button:enabled:hover,.bar .overflow:hover{color:var(--primary)}
@@ -116,18 +153,15 @@ html,body{height:100%;scrollbar-color:var(--control) transparent;scrollbar-width
  .tools{display:none}
  .hub .bar .overflow{display:flex}
 }
-@container top (max-width:600px){
- .tools{display:none}
- .hub .bar .overflow{display:flex}
-}
-.drag,.target,.drop>.bar{border:1px dashed var(--primary);border-radius:8px}
+.drag,.target{border:1px dashed var(--primary);border-radius:8px}
 .target{padding:6px}
-.drop>.bar{background:var(--hover)}
+.drop>.bar{background:var(--hover);outline:1px dashed var(--primary);outline-offset:-4px}
 .hub .strip .before{box-shadow:inset 3px 0 var(--primary)}
-.notice{align-self:center;max-width:100%;padding:8px 12px 0}
-.notice .card{padding:8px 12px}
-footer{padding:4px 10px;color:var(--secondary)}
-.mobile{display:none}
+.notice{align-self:center;max-width:100%;padding:8px 12px}
+.toast{padding:var(--c) var(--d);font-size:var(--sm);background:var(--surface);border:var(--outline);border-radius:var(--r);box-shadow:var(--shadow)}
+footer{min-height:var(--status-height);padding:0 calc(var(--bar-inset) - var(--b));border-top:var(--line);font-size:var(--xs);color:var(--secondary)}
+.hub footer .nav{font-size:var(--xs);padding-inline:var(--b)}
+.mobile{display:none;align-items:center;gap:4px;min-height:var(--bar-height);padding:var(--a) var(--c);border-bottom:var(--line)}
 .page{width:min(100%,1040px);margin:auto;padding:clamp(20px,4cqi,48px)}
 
 /* The placeholder occupies exactly the rectangle reserved for the app view. */
@@ -135,73 +169,61 @@ footer{padding:4px 10px;color:var(--secondary)}
 .app-frame .stack{gap:4px;justify-items:center}
 .app-frame .ic{width:32px;height:32px;color:var(--secondary);margin-bottom:8px}
 .sample .app-frame{min-height:220px}
-.launcher{width:min(100%,640px);text-align:center}
+.launcher{width:min(100%,720px);text-align:center}
 .hub .launcher{gap:24px}
-.choices{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr))}
-.hub .choices .item{flex-direction:column;justify-content:center;min-width:0;width:100%;border:var(--line);background:var(--surface);padding:20px 8px;font-size:var(--base);font-weight:550}
-.hub .choices .item:hover{background:var(--hover)}
-.choices .ic{width:20px;height:20px}
-.choices kbd{color:var(--secondary)}
-@container(max-width:580px){
- .choices{grid-template-columns:repeat(2,minmax(0,1fr))}
- .hub .choices .item{padding:12px 4px}
-}
-@container(max-width:420px){.choices kbd{display:none}}
+/* The launcher's tiles: a face over a name, as on the Files page. */
+.choices{display:grid;gap:var(--c);grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:1fr}
+.hub .tile{display:grid;grid-template-rows:auto 1fr;min-width:0;padding:0;overflow:hidden;border:var(--line);border-radius:var(--lg);background:var(--surface);font-size:var(--sm);text-align:left}
+.hub .tile:hover{border-color:var(--control)}
+.face{display:grid;place-items:center;aspect-ratio:4/3;background:var(--soft);color:var(--secondary)}
+.face .ic{width:28px;height:28px}
+.caption{display:flex;flex-wrap:wrap;align-content:center;justify-content:space-between;gap:var(--a) var(--b);padding:var(--b) var(--c)}
+.tile kbd{color:var(--secondary)}
+@container(max-width:580px){.choices{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container(max-width:420px){.tile kbd{display:none}}
 .card,.sample{border:var(--line);border-radius:var(--lg);padding:20px;background:var(--surface);min-width:0}
-.sample{container:top / inline-size;background:var(--canvas);overflow:auto}
+.sample{container-type:inline-size;background:var(--canvas);overflow:auto}
 .sample .pane{min-width:0}
-@container top (max-width:300px){
- .sample .global{margin-left:0;padding-left:4px}
- .sample .bar .strip button{padding-inline:4px}
-}
 
+/* Gallery specimens of the sidebar take their natural height. */
+.sample .side{width:min(100%,var(--sidebar));padding:0;border:0;overflow:visible}
+.sample .side :is(.side-apps,.scroller){flex:none}
+.sample .slim .side{width:var(--strip)}
+.side-pair{align-items:flex-start;gap:var(--f)}
+.side-pair>.side{border-right:var(--line);padding-right:var(--c)}
 .sample [data-spec=tabs]{width:min(100%,320px)}
 .sample:is([data-spec=privacy],[data-spec=library]){background:#000;color:#FAFAFA;--surface:#111;--hover:#232323;--primary:#FAFAFA;--secondary:#B5B5B5;--canvas:#000;--line:1px solid #303030;--outline:1px solid #787878}
 .sample[data-spec=confirm] .confirmation{width:min(100%,420px);margin:auto;background:var(--surface);border:var(--outline);border-radius:var(--lg);padding:20px}
-.sample[data-spec=paneTools] .btn{width:100%;justify-content:start}
-.index,.columns,.stats{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
-.index a{border:var(--line);padding:14px;gap:16px}
+/* Lists are rows with thin lines, values quiet and to the right. */
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--a) var(--c);padding:11px var(--c);border-bottom:var(--line);font-size:var(--sm)}
+.row :is(code,dd){min-width:0;margin-left:auto;text-align:right;color:var(--secondary)}
+.row progress,.row .full{flex-basis:100%}
+.inset{padding:var(--c) var(--c) 0}
+.end{justify-content:flex-end}
+.index,.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+.index{column-gap:var(--f)}
+.hub .index a{gap:var(--d);border-bottom:var(--line);border-radius:0;padding:var(--b) var(--c)}
 .index code{color:var(--secondary);width:26px}
-.stats{grid-template-columns:repeat(4,1fr)}
-.stats strong{display:block}
-.columns{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.columns{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:var(--g) var(--f)}
 
-.page.overview{width:min(100%,1120px);padding:32px}
-.hub .summary{gap:12px;padding-bottom:8px}
+.page.overview{width:min(100%,1120px);gap:var(--f);padding:var(--f) var(--bar-inset)}
+.overview :is(.title,.summary){padding-inline:var(--c)}
+.head{padding:0 var(--c) var(--b);border-bottom:var(--line)}
+.hub .summary{gap:12px}
 .summary .flex{align-items:start;gap:12px}
 .summary .ic{width:24px;height:24px;margin-top:4px}
 .summary h1{line-height:1.25;text-wrap:balance}
 .summary p{margin-top:4px}
 .overview h2 .ic{margin-right:6px}
-.overview .columns{gap:16px}
-.hub .backup{gap:12px}
-.backup .between h2{min-width:0;flex:1 1 124px}
+.backup .head h2{min-width:0;flex:1 1 124px}
 .hub .overview .tag{max-width:100%;white-space:normal}
-.details>div{display:flex;align-items:baseline;gap:4px 16px;flex-wrap:wrap;border-top:var(--line);padding:12px 0;font-size:var(--sm)}
-.details>div:last-child{padding-bottom:0}
-.details dt{color:var(--secondary)}
-.details dd{min-width:0;margin-left:auto;text-align:right;color:var(--primary);font-weight:550}
-.backup .actions{padding-top:4px}
 .actions small{flex:1 1 128px}
 .hub .feedback{align-items:flex-start;color:var(--primary);font-size:var(--sm)}
 .feedback .ic{margin-top:2px}
 .actions .feedback{flex-basis:200px}
 .hub .transfer{gap:4px}
-.health .line{border-top:var(--line);padding:12px 0;font-size:var(--sm)}
-.health .line:last-child{padding-bottom:0}
-.health .grow{text-align:left}
-@container(min-width:900px){
- .overview>.card{grid-template-columns:1fr 2fr 1fr;align-items:center;column-gap:24px;row-gap:4px}
- .overview>.card>:is(.stats,:first-child){grid-row:span 2}
- .overview>.card>.between:first-child{flex-direction:column;align-items:start;gap:4px}
-}
-@container(max-width:760px){
- .columns{grid-template-columns:minmax(0,1fr)}
- .page.overview{padding:20px}
-}
+@container(max-width:760px){.columns{grid-template-columns:minmax(0,1fr)}}
 @container(max-width:540px){
- .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
- .page.overview,.overview .card{padding:16px}
  .summary .flex{gap:8px}
  .summary .ic{width:20px;height:20px;margin-top:6px}
 }
@@ -211,78 +233,58 @@ progress::-webkit-progress-value{background:var(--primary)}
 progress::-moz-progress-bar{background:var(--primary)}
 .center{display:grid;place-items:center;min-height:100%;padding:24px 16px}
 .message{width:min(100%,340px);text-align:center;justify-items:center}
-.message>.ic{width:32px;height:32px}
+.message>.ic{width:28px;height:28px;color:var(--secondary)}
+.hub .message h1{font-size:var(--lead);letter-spacing:-.02em;font-weight:550}
 .message p{margin-top:6px}
-.message label,.message>.primary{width:100%}
-.message label{text-align:left}
-.locked{overflow:auto;align-items:center;justify-content:space-between;padding:20px}
-.locked .center{flex:none;width:100%;min-height:0}
-dialog{background:var(--surface);color:var(--primary);border:var(--outline);border-radius:14px;width:min(420px,94vw);padding:22px;box-shadow:var(--shadow);max-height:92dvh}
+/* Lock screens and the warning: a heading beside its icon over full-width controls. */
+.locked{overflow:auto;align-items:center;justify-content:safe center;gap:var(--e);padding:var(--d)}
+.locked>*{flex:none}
+.hub .locked .gate{width:min(380px,100%);padding:var(--e)}
+.hub .gate h1{font-size:var(--lead);letter-spacing:-.02em;font-weight:550}
+.gate .primary{width:100%}
+.gate [role=alert]{font-size:var(--sm);font-weight:560}
+dialog{background:var(--surface);color:var(--primary);border:var(--outline);border-radius:var(--lg);width:min(470px,calc(100vw - 32px));padding:var(--e);box-shadow:var(--shadow);max-height:92dvh}
 dialog::backdrop{background:var(--veil)}
 dialog .stack{gap:12px}
-dialog .stack>.ghost,dialog .app-list .ghost,.results button,#switches button{width:100%;justify-content:flex-start}
 dialog:is(.drawer,.sheet){height:100dvh;max-height:100dvh;margin:0 0 0 auto;max-width:100vw;border-radius:0}
-dialog.drawer{width:min(320px,90vw);margin:0 auto 0 0}
+/* The drawer is the sidebar, sliding over the dimmed page. */
+dialog.drawer{width:min(var(--drawer),90vw);margin:0 auto 0 0;padding:0;border:0;border-right:var(--line);background:var(--canvas)}
+dialog.drawer[open]{animation:slide var(--ease)}
+@keyframes slide{from{translate:-100%}}
+.drawer .side{width:100%;height:100%;border:0}
 dialog.palette{width:min(540px,94vw)}
-.results{overflow:auto;max-height:52dvh;gap:3px!important}
-.results button{justify-content:space-between;text-align:left;overflow-wrap:anywhere}
+/* Menus and results are lists of rows. */
+.rows{display:grid;align-content:start}
+.hub .rows>button{width:100%;justify-content:flex-start;border:0;border-bottom:var(--line);border-radius:0;padding-inline:var(--c);text-align:left}
+.results{overflow:auto;max-height:52dvh}
+.hub .results>button{justify-content:space-between;overflow-wrap:anywhere}
 .results kbd{flex:none}
 .results button:first-child{background:var(--hover)}
-hr{width:100%;border:0;border-top:var(--line)}
 fieldset{min-width:0;border:var(--line);border-radius:8px}
 .icon-options{display:grid;max-width:236px;grid-template-columns:repeat(auto-fit,44px);gap:4px}
 .pick{display:inline-grid;position:relative;place-items:center;width:44px;height:44px}
 .pick input{appearance:none;position:absolute;inset:0;margin:0;cursor:pointer;border-radius:8px}
 .pick input:checked{border:var(--focus)}
 
-.app-list{display:grid;gap:4px}
-.app-list button,#switches button,dialog .ghost{text-align:left}
-@media(pointer:coarse),(max-width:900px){
- :root{--hit:44px}
- .gap{width:16px}
- .vertical>.gap{height:16px}
-}
-.phone,.compact{--hit:44px}
 .phone{max-width:390px;margin:auto;border-inline:var(--line)}
-@media(max-width:680px){.shell .rail,.desk .bar,.desk .pane:not(.current),.desk .gap,footer button:last-child{display:none}
-.desk .split{display:contents}
-.desk .current{flex:1!important;min-width:0;border:0;border-radius:0}
-.desk{padding:0}
-.mobile{display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:var(--line)}
-.mobile button{font-size:0;gap:0;width:44px;justify-content:center}
-.mobile .ic{width:21px;height:21px}
-footer{border-top:var(--line)}
-}
-.phone{.shell .rail,.desk .bar,.desk .pane:not(.current),.desk .gap,footer button:last-child{display:none}
-.desk .split{display:contents}
-.desk .current{flex:1!important;min-width:0;border:0;border-radius:0}
-.desk{padding:0}
-.mobile{display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:var(--line)}
-.mobile button{font-size:0;gap:0;width:44px;justify-content:center}
-.mobile .ic{width:21px;height:21px}
-footer{border-top:var(--line)}
+/* One pane under a top bar, on a phone or in a narrow window. */
+.narrow{
+ .shell .side,.desk .bar,.desk .pane:not(.current),.desk .gap,footer button:last-child{display:none}
+ .desk .split{display:contents}
+ .desk .current{flex:1!important;min-width:0}
+ .mobile{display:flex}
 }
 .states{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:16px}
 .states small{display:block;margin-top:8px}
 .states .btn{cursor:default}
-.hub .rail .item,.hub .mobile button{gap:0}
-.hub .rail .item{width:44px}
-.hub .mobile button{padding:0}
-.hub .item.dot{padding-right:20px}
-.hub .rail .item.dot{padding:0}
-.hub .rail .brand:focus-visible,.hub .locked a:focus-visible{outline-offset:0}
+.hub .mobile button{font-size:0;gap:0;width:44px;justify-content:center;padding:0}
+.hub .mobile .ic{width:21px;height:21px;flex:none}
+.hub .locked a:focus-visible{outline-offset:0}
 @media(max-width:680px){.hub .page{padding:16px}.hub .sample{padding:8px}.hub .card{padding:14px}.hub .sample .page{padding:4px}.hub .text{font-size:16px}}
-.hub .mobile .grow{display:flex;align-items:center;gap:8px}
+.hub .mobile .grow{display:flex;align-items:center;gap:8px;min-width:0}
 .hub .mobile button,.hub .mobile .grow{white-space:nowrap}
 .hub .compact :where(button,input),.hub .phone :where(button,a){min-height:44px}
-.hub .rail .item:focus-visible,.hub .strip button:focus-visible{outline-offset:-2px}
 .hub .text:focus-visible{outline-offset:2px}
-.hub .gap:focus-visible{outline-offset:-1px}
 .hub .strip button.before{border-left:3px solid var(--primary)}
-@media(max-width:680px){.hub .compact.drawer{padding:16px}}
-.hub .shell .rail a,.hub .shell .rail button{flex-shrink:0}
 .hub .compact [type=search]{font-size:16px}
-.hub .phone .mobile .grow{min-width:0}
-.hub .phone .mobile .ic{flex:none}
 .hub .phone .shell{height:min(844px,100dvh)}
-.hub .phone .desk .pane.current{flex:1!important}
