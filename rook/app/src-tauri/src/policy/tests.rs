@@ -67,7 +67,7 @@ fn closed(policy: &Policy, folder: &Path, path: &Path) -> bool {
 
 /// Every place on the list, below the home folder. Written out again here, so
 /// that an entry can't leave the list unnoticed.
-const LISTED: [&str; 186] = [
+const LISTED: [&str; 187] = [
     ".ssh",
     ".gnupg",
     ".password-store",
@@ -147,6 +147,7 @@ const LISTED: [&str; 186] = [
     ".config/opencode",
     ".config/gcloud",
     ".config/rclone",
+    ".config/configstore/firebase-tools.json",
     ".config/kdeconnect",
     ".config/gpu-screen-recorder",
     ".config/mozilla",
@@ -258,7 +259,7 @@ const LISTED: [&str; 186] = [
 
 /// At least one path in every one of them. Where the sign-in file is closed in
 /// any folder, also one that only this list closes.
-const PRIVATE: [&str; 203] = [
+const PRIVATE: [&str; 204] = [
     ".claude/settings.json",
     ".codex/config.toml",
     ".grok/a",
@@ -304,6 +305,7 @@ const PRIVATE: [&str; 203] = [
     ".config/opencode/opencode.json",
     ".config/gcloud/credentials.db",
     ".config/rclone/rclone.conf",
+    ".config/configstore/firebase-tools.json",
     ".config/mozilla/firefox/a/logins.json",
     ".config/chromium/Default/Cookies",
     ".config/google-chrome/Default/Cookies",
@@ -466,7 +468,7 @@ const PRIVATE: [&str; 203] = [
 ];
 
 /// The variables that move a private place.
-const MOVED: [&str; 7] = [
+const MOVED: [&str; 10] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "GROK_HOME",
@@ -474,6 +476,9 @@ const MOVED: [&str; 7] = [
     "GNUPGHOME",
     "PASSWORD_STORE_DIR",
     "GH_CONFIG_DIR",
+    "DOCKER_CONFIG",
+    "AZURE_CONFIG_DIR",
+    "CLOUDSDK_CONFIG",
 ];
 
 /// One path in every place that is closed in a copy of a home folder too, and
@@ -1013,6 +1018,8 @@ fn a_folder_that_is_no_apps_settings_folder_stays_open_beside_its_sign_in() {
         ".cache/huggingface/hub/a",
         ".cache/git/a",
         ".config/omarchy/themes/a",
+        // Many Node tools share it: only Firebase's file is closed.
+        ".config/configstore/update-notifier.json",
     ] {
         s.file(&s.home().join(name), "x");
         assert!(!refused(&policy, &s.home(), "read", name), "{name}");
@@ -1215,7 +1222,8 @@ fn a_passed_limit_in_the_private_places_names_none_of_them() {
     let why = targets.unwrap_err().to_string();
     assert!(why.contains("a hard link"), "{why}");
     assert!(why.contains("more than 0 files"), "{why}");
-    let way_on = "If it holds no password or key, a copy with one name only needs no such look.";
+    let way_on = "If it holds no password, key, token or other sign-in, a copy with one name \
+                  only needs no such look.";
     assert!(why.ends_with(way_on), "{why}");
     for word in ["forgejo", "smaller folder", "stopped in"] {
         assert!(!why.contains(word), "{why}");
@@ -1382,7 +1390,9 @@ fn a_swapped_path_is_not_what_was_approved() {
     fs::rename(project.join("b/x"), project.join("a/x")).unwrap();
 
     assert!(policy.approve(to_secret).is_err());
-    assert!(policy.approve(to_other).is_err());
+    let why = policy.approve(to_other).unwrap_err().to_string();
+    let owners = "changed place while the card was open, so it is not what you approved";
+    assert!(why.contains(owners), "{why}");
 }
 
 #[test]
@@ -1683,7 +1693,8 @@ fn a_read_outside_the_sessions_folder_gets_no_card() {
     // It says what the owner can do, going by what was named: a path into the
     // folder by way of a link outside it, too.
     let advice = "If it is already in that folder, name it by its path inside it. \
-                  If it holds no password or key, you can put a copy of it there.";
+                  If it holds no password, key, token or other sign-in, you can put a copy of it \
+                  there.";
     let way_in = s.root.join("way-in");
     s.link(&project, &way_in);
     for path in ["/etc/hosts".into(), absolute(&way_in.join("sub/note.txt"))] {
@@ -1693,8 +1704,8 @@ fn a_read_outside_the_sessions_folder_gets_no_card() {
     // A link in the folder that leads out is called that, and its own path
     // inside is no way in. Neither is a path that only goes out and back.
     let by_link = "is or goes through a link that leads outside";
-    let copy_it = "If what it leads to holds no password or key, you can put a copy of it \
-                   in the folder.";
+    let copy_it = "If what it leads to holds no password, key, token or other sign-in, you can \
+                   put a copy of it in the folder.";
     for path in [
         "to-file".into(),
         "to-folder".into(),
@@ -1999,4 +2010,556 @@ fn the_source_code_of_an_electron_app_is_not_a_profile() {
     let view = policy.view(&project, false).unwrap();
     let found = view.survey(&project, false, &|| false).unwrap();
     assert!(found.left_out.is_empty(), "{:?}", found.left_out);
+}
+
+/// What the policy says about a call in a session of `mode`.
+fn judge_in(mode: Mode, policy: &Policy, folder: &Path, tool: &str, path: &str) -> Verdict {
+    let session = Session {
+        mode,
+        ..session(folder)
+    };
+    let input = match tool {
+        "list" => json!({ "paths": [path] }),
+        _ => json!({ "path": path }),
+    };
+    policy.judge(&session, Call::read(&TOOLS, tool, input).unwrap())
+}
+
+/// The call that waits, in a session that reads without asking.
+fn reading(policy: &Policy, folder: &Path, tool: &str, path: &str) -> Approval {
+    match judge_in(Mode::ReadInFolder, policy, folder, tool, path) {
+        Verdict::Ask(approval) => *approval,
+        Verdict::Refuse(why) => panic!("{path}: {why}"),
+    }
+}
+
+/// Whether that mode says yes to it, without a card.
+fn unasked(policy: &Policy, folder: &Path, tool: &str, path: &str) -> bool {
+    reading(policy, folder, tool, path).by_mode()
+}
+
+#[test]
+fn only_reading_and_searching_go_without_a_card_and_only_in_that_mode() {
+    let s = Scratch::new("by-mode");
+    let project = s.project();
+    s.file(&project.join("note.txt"), "x");
+    s.file(&project.join("sub/a.txt"), "x");
+    let policy = s.policy();
+    for (tool, path) in [
+        ("read", "note.txt"),
+        ("read", "missing"),
+        ("read", "."),
+        ("list", "sub"),
+        ("grep", "."),
+        ("grep", "note.txt"),
+    ] {
+        assert!(unasked(&policy, &project, tool, path), "{tool} {path}");
+        let always = judge_in(Mode::AskAlways, &policy, &project, tool, path);
+        assert!(
+            matches!(always, Verdict::Ask(approval) if !approval.by_mode()),
+            "{tool} {path}"
+        );
+    }
+    assert!(!unasked(&policy, &project, "write", "note.txt"));
+    assert!(!unasked(&policy, &project, "write", "new.txt"));
+}
+
+#[test]
+fn the_mode_says_yes_only_inside_a_folder_that_holds_no_home() {
+    let s = Scratch::new("by-mode-where");
+    let project = s.project();
+    let note = "Documents/Projects/app/note.txt";
+    s.file(&s.home().join(note), "x");
+    s.file(&s.home().join("note.txt"), "x");
+    let beside = project.with_file_name("beside");
+    s.file(&beside, "x");
+    // Were a read outside the folder not refused, it would still get a card.
+    let asking = s.policy().asking_outside();
+    assert!(unasked(&asking, &project, "read", "note.txt"));
+    assert!(!unasked(
+        &asking,
+        &project,
+        "read",
+        beside.to_str().unwrap()
+    ));
+
+    let policy = s.policy();
+    let home = s.home();
+    assert!(!unasked(&policy, &home, "read", "note.txt"));
+    assert!(!unasked(&policy, &home, "read", note));
+    let above = format!("home/{note}");
+    assert!(!unasked(&policy, &s.root, "read", &above));
+    assert!(unasked(
+        &policy,
+        &home.join("Documents"),
+        "read",
+        "Projects/app/note.txt"
+    ));
+
+    // Also where HOME leads to the folder by a link.
+    let way = s.root.join("way-home");
+    s.link(&home, &way);
+    let linked = Policy::new(s.var(&[("HOME", way.into())])).unwrap();
+    assert!(!unasked(&linked, &home, "read", "note.txt"));
+    assert!(unasked(&linked, &project, "read", "note.txt"));
+}
+
+/// Files that can hold a sign-in or personal data and stay open to a yes, below
+/// a project.
+/// Written out again here, so that a name can't leave the list unnoticed.
+const STILL_ASKS: &[&str] = &[
+    ".yarnrc",
+    "gradle.properties",
+    "settings.xml",
+    "settings-security.xml",
+    "nuget.config",
+    "auth.json",
+    "pip.conf",
+    "key.properties",
+    "keystore.properties",
+    "credentials",
+    "credentials.json",
+    "credentials.csv",
+    "accessKeys.csv",
+    "token.json",
+    "serviceAccountKey.json",
+    "service-account.json",
+    "my-service-account-key.json",
+    "serviceaccount.json",
+    "my_service_account_key.json",
+    "app-firebase-adminsdk-x1.json",
+    "client_secret.json",
+    "client_secret_1.apps.json",
+    "kubeconfig",
+    "prod.kubeconfig",
+    "kubeconfig.yaml",
+    "prod-kubeconfig-eu.yml",
+    "alice_accessKeys.csv",
+    "db_credentials.csv",
+    "terraform.tfstate.backup",
+    ".dockercfg",
+    ".htpasswd",
+    "secrets.json",
+    "secrets.yaml",
+    "secrets.yml",
+    "secrets.toml",
+    // All that lies below a folder for secrets.
+    "secrets/notes.txt",
+    ".secrets/notes.txt",
+    "deploy/secrets/prod/a.txt",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    // Variables and settings.
+    ".env",
+    ".envrc",
+    ".env.local",
+    ".env_prod",
+    "prod.env",
+    "env.local",
+    "env.example",
+    "env.production",
+    "env.sh",
+    ".dev.vars",
+    "local.settings.json",
+    "wp-config.php",
+    "app/etc/env.php",
+    // By how the name ends.
+    "prod.tfvars",
+    "prod.tfvars.json",
+    "terraform.tfstate",
+    "out.tfplan",
+    "server.pem",
+    "server.key",
+    "AuthKey_1.p8",
+    "cert.p12",
+    "cert.pfx",
+    "deploy.ppk",
+    "private.asc",
+    "home.ovpn",
+    "store.jks",
+    "store.keystore",
+    // Histories.
+    ".bash_history",
+    ".zsh_history",
+    ".zhistory",
+    ".sh_history",
+    "fish_history",
+    ".psql_history",
+    ".mysql_history",
+    ".sqlite_history",
+    ".rediscli_history",
+    ".python_history",
+    ".node_repl_history",
+    ".irb_history",
+    // Copies, also of a copy.
+    ".env~",
+    "#.env#",
+    "server.pem.bak",
+    "id_rsa.old",
+    "credentials.json.orig",
+    ".npmrc.save",
+    "auth.json.backup",
+    "#secrets.yml#.bak.old~",
+    "env.local.bak",
+    // Database files and exports of them, which can hold personal data.
+    "app.db",
+    "app.db3",
+    "app.sqlite",
+    "app.sqlite3",
+    "cache.sqlitedb",
+    "events.duckdb",
+    "events.duckdb.wal",
+    "clients.dbf",
+    "old.mdb",
+    "crm.accdb",
+    "shop.mdf",
+    "users.ibd",
+    "users.MYD",
+    "dump.rdb",
+    "app.realm",
+    "vault.kdbx",
+    "export.bacpac",
+    "backup.dump",
+    "expdat.dmp",
+    "Thumbs.db",
+    // What SQLite keeps beside a database, and copies.
+    "app.db-wal",
+    "app.db-shm",
+    "app.db-journal",
+    "app.sqlite3-wal",
+    "app.db.bak",
+    "app.db-wal.bak",
+    // Git's settings, where a remote's address can hold a token.
+    ".git/config",
+    ".git/config.worktree",
+    ".git/config.bak",
+    ".git/modules/x/config",
+    "project.git/config",
+    "deep/mirror.git/refs/config.worktree",
+    // Names that are closed below the home folder only.
+    ".npmrc",
+    ".yarnrc.yml",
+    ".bundle/config",
+    ".m2/settings.xml",
+    ".cargo/config.toml",
+    ".claude/settings.json",
+    // The engines' own settings.
+    "opencode.json",
+    ".mcp.json",
+    // Whatever the letters' case.
+    "Server.PEM",
+    ".ENV",
+    "Credentials",
+];
+
+#[test]
+fn a_file_on_the_list_by_name_still_gets_a_card() {
+    let s = Scratch::new("may-hold");
+    let project = s.project();
+    let policy = s.policy();
+    for (n, name) in STILL_ASKS.iter().enumerate() {
+        let folder = format!("{n}");
+        if name.starts_with(".git/") {
+            s.repository(&project.join(&folder), "");
+        }
+        let file = format!("{folder}/{name}");
+        s.file(&project.join(&file), "x");
+        assert!(!unasked(&policy, &project, "read", &file), "read {name}");
+        assert!(!unasked(&policy, &project, "grep", &folder), "grep {name}");
+        assert!(!unasked(&policy, &project, "grep", &file), "grep {name}");
+        // A listing reads no file.
+        assert!(unasked(&policy, &project, "list", &folder), "list {name}");
+    }
+    // Also before it exists.
+    assert!(!unasked(&policy, &project, "read", "later/.env"));
+    // A listing of a folder whose own name is on the list does ask.
+    s.file(&project.join("later/secrets/a.txt"), "x");
+    assert!(!unasked(&policy, &project, "list", "later/secrets"));
+
+    // Names that only look alike don't.
+    let ordinary = [
+        "note.txt",
+        "config",
+        "src/config.worktree",
+        "env",
+        "environment.md",
+        "key.txt",
+        "settings.json",
+        "config.json",
+        "secrets.md",
+        "gradle-wrapper.properties",
+        "Cargo.toml",
+        ".gitignore",
+        "git/config",
+        "digit/config",
+        "app.github/config",
+        "my-secrets/a.txt",
+        "secrets-example/a.txt",
+        "id_rsa.pub",
+        "tokens.json",
+        "my-token.json",
+        "service.json",
+        "account-service.json",
+        "service-account.yaml",
+        "firebase-adminsdk.json",
+        "service_account.yaml",
+        "serviceaccounts.json",
+        "kube-config.yaml",
+        "kubeconfig-notes.txt",
+        "accesskeys.md",
+        "credentials.csvx",
+        "environment.php",
+        // How a database is built, and names that only look like one.
+        "schema.sql",
+        "data.sql.bak",
+        "db.py",
+        "db.json",
+        "app.db.md",
+        "app.dbg",
+        "sqlite.rs",
+        "dump.txt",
+        "wal.md",
+        "change-journal",
+        "client.json",
+        "client_secret.ts",
+        "kubeconfig.md",
+        "keys.properties",
+        "local.settings.ts",
+        "bash_history.txt",
+        "history.md",
+        "note.bak",
+        "#notes#",
+        "old",
+        "bold",
+        // Source code, and a copy of it.
+        "dotenv.ts",
+        "env.ts",
+        "env.d.ts",
+        "env.tsx",
+        "env.mts",
+        "env.cts",
+        "env.js",
+        "env.jsx",
+        "env.mjs",
+        "env.cjs",
+        "env.py",
+        "env.rb",
+        "env.go",
+        "env.rs",
+        "env.local.php",
+        "env.java",
+        "env.kt",
+        "env.swift",
+        "env.cs",
+        "env.c",
+        "env.h",
+        "env.cpp",
+        "env.hpp",
+        "env.ts.bak",
+    ];
+    for name in ordinary {
+        let file = format!("ordinary/{name}");
+        s.file(&project.join(&file), "x");
+        assert!(unasked(&policy, &project, "read", &file), "read {name}");
+    }
+    assert!(unasked(&policy, &project, "grep", "ordinary"));
+}
+
+#[test]
+fn a_listed_name_written_with_capitals_still_matches() {
+    let (runs, patterns) = sign_ins::matchers(&["*.PEM", "Env.PHP"]);
+    assert!(sign_ins::fits("server.pem", &patterns[0]));
+    assert!(runs.holds(Path::new("/p/env.php")));
+}
+
+#[test]
+fn the_settings_of_a_git_folder_get_a_card_whatever_it_is_called() {
+    let s = Scratch::new("git-settings");
+    let project = s.project();
+    // A Git folder kept apart, a worktree's own folder, and no Git folder.
+    for file in [
+        "apart/HEAD",
+        "apart/objects/a",
+        "apart/config",
+        "apart/config.worktree",
+        "apart/config.old",
+        "own/HEAD",
+        "own/commondir",
+        "own/config.worktree",
+        "half/HEAD",
+        "half/config",
+    ] {
+        s.file(&project.join(file), "x");
+    }
+    let policy = s.policy();
+    for file in [
+        "apart/config",
+        "apart/config.worktree",
+        "apart/config.old",
+        "own/config.worktree",
+    ] {
+        assert!(!unasked(&policy, &project, "read", file), "{file}");
+    }
+    for folder in ["apart", "own"] {
+        assert!(!unasked(&policy, &project, "grep", folder), "{folder}");
+    }
+    // Only the settings, and a `HEAD` alone makes no Git folder.
+    assert!(unasked(&policy, &project, "read", "apart/HEAD"));
+    assert!(unasked(&policy, &project, "read", "half/config"));
+    assert!(unasked(&policy, &project, "grep", "half"));
+}
+
+#[test]
+fn a_home_named_by_a_link_inside_the_folder_still_counts() {
+    let s = Scratch::new("home-link-inside");
+    let project = s.project();
+    s.file(&project.join("note.txt"), "x");
+    let elsewhere = s.root.join("elsewhere");
+    s.dir(&elsewhere);
+    let home = project.join("home");
+    s.link(&elsewhere, &home);
+    let linked = Policy::new(s.var(&[("HOME", home.into())])).unwrap();
+    assert!(!unasked(&linked, &project, "read", "note.txt"));
+    assert!(unasked(&s.policy(), &project, "read", "note.txt"));
+}
+
+#[test]
+fn a_link_or_a_second_name_doesnt_hide_what_needs_a_card() {
+    let s = Scratch::new("may-hold-links");
+    let project = s.project();
+    for file in [".env", "note.txt", "deep/.env"] {
+        s.file(&project.join(file), "x");
+    }
+    // By the name a link leads to, and by the link's own.
+    s.link(Path::new(".env"), &project.join("shown"));
+    s.link(Path::new("note.txt"), &project.join("key.pem"));
+    s.link(Path::new("../.env"), &project.join("to-real/shown"));
+    s.link(Path::new("../note.txt"), &project.join("to-name/a.env"));
+    s.link(Path::new("../deep"), &project.join("to-folder/in"));
+    s.file(&project.join("two/a"), "x");
+    s.hard_link(&project.join("two/a"), &project.join("two/b"));
+    s.link(Path::new("../two"), &project.join("to-two/in"));
+    // Only the link's own count of names tells: neither name is on a list.
+    s.link(Path::new("../two/a"), &project.join("to-second/shown"));
+    let policy = s.policy();
+    for file in ["shown", "key.pem", "two/a"] {
+        assert!(!unasked(&policy, &project, "read", file), "{file}");
+    }
+    for folder in [
+        "to-real",
+        "to-name",
+        "to-folder",
+        "two",
+        "to-two",
+        "to-second",
+    ] {
+        assert!(!unasked(&policy, &project, "grep", folder), "{folder}");
+    }
+    // A folder has several names by nature.
+    s.file(&project.join("plain/sub/a.txt"), "x");
+    assert!(unasked(&policy, &project, "read", "plain"));
+    assert!(unasked(&policy, &project, "grep", "plain"));
+}
+
+#[test]
+fn a_yes_by_the_mode_passes_only_what_still_needs_no_card() {
+    let s = Scratch::new("by-mode-again");
+    let project = s.project();
+    let note = project.join("note.txt");
+    s.file(&note, "x");
+    let policy = s.policy();
+    let approve = |approval: Approval| policy.approve(approval).map(drop);
+
+    assert!(approve(reading(&policy, &project, "read", "note.txt")).is_ok());
+
+    let search = reading(&policy, &project, "grep", ".");
+    let owners = match judge_in(Mode::AskAlways, &policy, &project, "grep", ".") {
+        Verdict::Ask(approval) => *approval,
+        Verdict::Refuse(why) => panic!("{why}"),
+    };
+    s.file(&project.join(".env"), "x");
+    // No card was shown and the owner approved nothing, so neither is said.
+    let said_of_the_mode = |approval: Approval, what: &str, named: &str| {
+        let why = approve(approval).unwrap_err().to_string();
+        assert!(why.starts_with(what), "{why}");
+        let unread = format!("since Rook looked, so \"{named}\" was not read");
+        assert!(why.contains(&unread), "{why}");
+        assert!(!why.contains("card") && !why.contains("approved"), "{why}");
+    };
+    let came_in = "something that may hold a sign-in or personal data, or has a second name, \
+                   came into what it reads";
+    said_of_the_mode(search, came_in, ".");
+    // The owner's own yes still counts.
+    assert!(approve(owners).is_ok());
+
+    let read = reading(&policy, &project, "read", "note.txt");
+    s.hard_link(&note, &project.join("second-name"));
+    said_of_the_mode(read, came_in, "note.txt");
+
+    // A file swapped for another is refused as after a card.
+    s.file(&project.join("a.txt"), "x");
+    s.file(&project.join("b.txt"), "y");
+    let read = reading(&policy, &project, "read", "a.txt");
+    fs::rename(project.join("b.txt"), project.join("a.txt")).unwrap();
+    said_of_the_mode(read, "a file changed place", "a.txt");
+}
+
+#[test]
+fn what_the_engine_reads_besides_counts_for_the_mode() {
+    let s = Scratch::new("by-mode-also");
+    let project = s.project();
+    s.file(&project.join("note.txt"), "x");
+    let policy = s.policy();
+    let brings = |file: PathBuf| {
+        let mut approval = reading(&policy, &project, "read", "note.txt");
+        approval.brings(vec![project.join("AGENTS.md"), file.clone()]);
+        assert_eq!(approval.also()[1], file);
+        approval.by_mode()
+    };
+    assert!(brings(project.join("sub/AGENTS.md")));
+    assert!(!brings(project.with_file_name("AGENTS.md")));
+    assert!(!brings(project.join("sub/.env")));
+    // It never turns a card into a yes.
+    let Verdict::Ask(mut approval) =
+        judge_in(Mode::AskAlways, &policy, &project, "read", "note.txt")
+    else {
+        panic!("refused");
+    };
+    approval.brings(Vec::new());
+    assert!(!approval.by_mode());
+}
+
+#[test]
+fn no_mode_changes_what_is_refused() {
+    let (s, token) = with_token("by-mode-refused");
+    let project = s.project();
+    let beside = project.with_file_name("beside");
+    s.file(&beside, "x");
+    s.repository(&project, "");
+    s.link(&token, &project.join("to-token"));
+    s.link(&beside, &project.join("to-beside"));
+    s.hard_link(&token, &project.join("sub/also-token"));
+    let policy = s.policy();
+    let token = token.to_str().unwrap();
+    for (tool, path) in [
+        ("read", token),
+        ("read", "../beside"),
+        ("read", "to-token"),
+        ("read", "to-beside"),
+        ("read", "sub/also-token"),
+        ("grep", "."),
+        ("grep", "sub"),
+        ("write", ".git/hooks/pre-commit"),
+        ("write", ".claude/settings.json"),
+        ("write", "sub/also-token"),
+    ] {
+        let refusal = |mode| match judge_in(mode, &policy, &project, tool, path) {
+            Verdict::Refuse(why) => why.to_string(),
+            Verdict::Ask(_) => panic!("{mode:?}: {tool} {path} wasn't refused"),
+        };
+        let [always, in_folder] = Mode::ALL.map(refusal);
+        assert_eq!(always, in_folder, "{tool} {path}");
+    }
 }

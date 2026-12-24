@@ -2,13 +2,14 @@
 //! the errors. The window's side of this is in docs/rook-chat.md, and a test
 //! holds the JSON to it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::policy::{Action, Approval, Target};
+use crate::policy::{Action, Approval, Mode, Target};
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
 
 /// The most of a tool call's input a card can show.
@@ -104,7 +105,7 @@ pub struct Card {
     pub also: Private<Vec<String>>,
 }
 
-/// One file or folder of a card.
+/// One file or folder of a card, or of a read that needed none.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct CardFile {
     /// Where the named path leads, with every link followed.
@@ -128,6 +129,15 @@ impl CardFile {
     }
 }
 
+/// A file or folder that was read without a card.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ReadFile {
+    #[serde(flatten)]
+    pub file: CardFile,
+    /// What the tool did with it.
+    pub action: Action,
+}
+
 /// A real path as the card shows it, or None if it isn't text.
 fn shown(path: &Path) -> Option<String> {
     path.to_str().map(str::to_string)
@@ -143,7 +153,7 @@ impl Card {
         let files = approval.targets.iter().map(CardFile::of);
         let files = files.collect::<Option<_>>();
         let files = files.ok_or("its tool call names a file whose real name isn't text")?;
-        let also = approval.also.iter().map(|path| shown(path));
+        let also = approval.also().iter().map(|path| shown(path));
         let also = also.collect::<Option<_>>();
         let also = also.ok_or("it would also read a file whose real name isn't text")?;
         Ok(Card {
@@ -154,6 +164,19 @@ impl Card {
             files: Private(files),
             also: Private(also),
         })
+    }
+
+    /// Everything the call reads: what it names, and what comes with it, which
+    /// the engine only reads.
+    pub(super) fn into_reads(self) -> Vec<ReadFile> {
+        let action = self.action;
+        let named = self.files.0.into_iter();
+        let named = named.map(|file| ReadFile { file, action });
+        let also = self.also.0.into_iter().map(|path| ReadFile {
+            file: CardFile { path, kind: "file" },
+            action: Action::Read,
+        });
+        named.chain(also).collect()
     }
 
     /// Whether the window may offer a yes. A change or a command needs a view
@@ -197,6 +220,11 @@ pub enum What {
         answer: i64,
         call: Refused,
     },
+    /// The chat's mode lets the engine read these, without a card.
+    Unasked {
+        answer: i64,
+        files: Private<Vec<ReadFile>>,
+    },
     /// The answer waits for the owner.
     Ask {
         answer: i64,
@@ -230,6 +258,12 @@ pub struct ChatView {
     pub card: Option<Card>,
     /// What was refused during the answer being written.
     pub refused: Vec<Refused>,
+    /// Which calls of the next answers need a card, or of the one being written.
+    pub mode: Mode,
+    /// Whether this chat can be set to read without asking.
+    pub can_read_unasked: bool,
+    /// What was read without a card, by answer, since Rook started.
+    pub unasked: Private<BTreeMap<i64, Vec<ReadFile>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

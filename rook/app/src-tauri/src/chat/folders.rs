@@ -160,6 +160,8 @@ impl Chats {
             Some(unused) => unused,
             None => store.create_session(&folder, "")?,
         };
+        // One that is taken again is a new chat too.
+        now.forget_mode(id);
         Ok(id.0)
     }
 
@@ -190,6 +192,8 @@ impl Chats {
         if !store.relink(id, old, new.path())? {
             return refused(changed);
         }
+        // The owner picked the mode for the old folder.
+        now.forget_mode(id);
         // The engine's own memory is of the old folder. A new conversation gets
         // the history from the store. Ending the old one may take a while.
         let kept = now.kept.take_if(|kept| kept.session == id);

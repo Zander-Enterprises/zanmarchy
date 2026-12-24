@@ -79,6 +79,7 @@ pub enum Started {
 struct Running {
     /// Tells this child from a later one with the same name.
     generation: u64,
+    addr: Loopback,
     proc: Proc,
     stderr: Arc<Mutex<VecDeque<String>>>,
     stderr_closed: mpsc::Receiver<()>,
@@ -160,7 +161,7 @@ impl Children {
                     let command =
                         command().map_err(|e| RuntimeError::Start(format!("{name:?}: {e}")))?;
                     let program = command.get_program().to_owned();
-                    let child = self.spawn(command);
+                    let child = self.spawn(command, addr);
                     let child = child.map_err(|e| not_spawned(&program, &e))?;
                     let generation = child.generation;
                     running.insert(name, child);
@@ -232,9 +233,15 @@ impl Children {
     fn end(&self, child: &mut Running) -> Option<ExitStatus> {
         let status = child.proc.stop(self.grace)?;
         // What runs in a sandbox is outside `bwrap`'s group and ends just after
-        // it. All of it holds stderr, so wait until that closes: then its port
-        // is free and nothing uses its folder.
+        // it. All of it holds stderr, so wait until that closes: then nothing
+        // uses its folder.
+        let since = Instant::now();
         let _ = child.stderr_closed.recv_timeout(GONE);
+        // The kernel can free its port a moment later, and a new server is
+        // started on the same one.
+        while answers(child.addr) && since.elapsed() < GONE {
+            std::thread::sleep(TICK);
+        }
         self.stopping.fetch_sub(1, Ordering::SeqCst);
         Some(status)
     }
@@ -245,7 +252,7 @@ impl Children {
 
     /// Starts the program on the spawner thread, with stdin closed, stdout
     /// dropped and the last lines of stderr kept.
-    fn spawn(&self, mut command: Command) -> io::Result<Running> {
+    fn spawn(&self, mut command: Command, addr: Loopback) -> io::Result<Running> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -262,6 +269,7 @@ impl Children {
         });
         Ok(Running {
             generation: self.next_generation.fetch_add(1, Ordering::SeqCst),
+            addr,
             proc: Proc::new(child),
             stderr,
             stderr_closed,

@@ -1,0 +1,199 @@
+//! The files that may hold a sign-in or personal data but stay open: no mode
+//! reads one without a card. See docs/rook-engines.md.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use super::git_side;
+use super::paths;
+use super::secrets::{ENGINE_SETTINGS, HOME_ONLY, Runs};
+
+/// Names of files that can hold a sign-in or personal data, which a project may
+/// have. A name with `*` is matched against the file's own name. Any other
+/// counts wherever it lies in a path, so what is below a folder of that name
+/// counts too. The names of `HOME_ONLY` and `ENGINE_SETTINGS` count as well.
+const NAMES_THAT_ASK: &[&str] = &[
+    // Folders and files named for what they keep.
+    "secrets",
+    ".secrets",
+    "secrets.json",
+    "secrets.yaml",
+    "secrets.yml",
+    "secrets.toml",
+    // Package and build tools.
+    ".yarnrc",
+    "gradle.properties",
+    "settings.xml",
+    "settings-security.xml",
+    "nuget.config",
+    "auth.json",
+    "pip.conf",
+    "key.properties",
+    "keystore.properties",
+    // Cloud, web server and container tools.
+    "credentials",
+    "credentials.json",
+    "credentials.csv",
+    "*credentials.csv",
+    "accesskeys.csv",
+    "*accesskeys.csv",
+    "token.json",
+    "serviceaccount.json",
+    "serviceaccountkey.json",
+    "*service-account*.json",
+    "*service_account*.json",
+    "*-firebase-adminsdk-*.json",
+    "client_secret*.json",
+    "kubeconfig",
+    "*.kubeconfig",
+    "*kubeconfig*.yaml",
+    "*kubeconfig*.yml",
+    ".dockercfg",
+    ".htpasswd",
+    // A project's own variables and settings.
+    ".env*",
+    "*.env",
+    ".dev.vars",
+    "local.settings.json",
+    "wp-config.php",
+    // Magento keeps its database password there, though it is source code.
+    "env.php",
+    // Terraform's files.
+    "*.tfvars",
+    "*.tfvars.json",
+    "*.tfstate",
+    "*.tfplan",
+    // Keys, also SSH keys kept outside `.ssh`.
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "*.pem",
+    "*.key",
+    "*.p8",
+    "*.p12",
+    "*.pfx",
+    "*.ppk",
+    "*.asc",
+    "*.ovpn",
+    // Java's key stores.
+    "*.jks",
+    "*.keystore",
+    // What was typed in a shell or a console, passwords too.
+    ".bash_history",
+    ".zsh_history",
+    ".zhistory",
+    ".sh_history",
+    "fish_history",
+    ".psql_history",
+    ".mysql_history",
+    ".sqlite_history",
+    ".rediscli_history",
+    ".python_history",
+    ".node_repl_history",
+    ".irb_history",
+    // Database files and exports of them, which can hold personal data. `.sql`
+    // files are mostly how a database is built, so they aren't here (#59).
+    "*.db",
+    "*.db3",
+    "*.sqlite",
+    "*.sqlite3",
+    "*.sqlitedb",
+    "*.duckdb",
+    "*.duckdb.wal",
+    "*.dbf",
+    "*.mdb",
+    "*.accdb",
+    "*.mdf",
+    "*.ibd",
+    "*.myd",
+    "*.rdb",
+    "*.realm",
+    "*.kdbx",
+    "*.bacpac",
+    "*.dump",
+    "*.dmp",
+];
+
+/// What the name of a copy ends in.
+const COPY_ENDINGS: &[&str] = &["~", ".bak", ".old", ".orig", ".save", ".backup"];
+
+/// What SQLite adds to a database's name for the files beside it, which hold
+/// parts of its data.
+const SIDE_ENDINGS: &[&str] = &["-wal", "-shm", "-journal"];
+
+/// The endings of source code: `env.ts` is a program, not a file of variables.
+const SOURCE_ENDINGS: &[&str] = &[
+    ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rb", ".go", ".rs",
+    ".php", ".java", ".kt", ".swift", ".cs", ".c", ".h", ".cpp", ".hpp",
+];
+
+/// `listed` made ready to match, all folded: the names, with the usual ones,
+/// apart from the patterns.
+pub(super) fn matchers(listed: &[&str]) -> (Runs, Vec<String>) {
+    let (patterns, names): (Vec<&str>, Vec<&str>) =
+        listed.iter().partition(|name| name.contains('*'));
+    let usual = HOME_ONLY.into_iter().chain(ENGINE_SETTINGS);
+    let folded = |pattern: &str| paths::fold(OsStr::new(pattern));
+    (
+        Runs::new(usual.chain(names)),
+        patterns.into_iter().map(folded).collect(),
+    )
+}
+
+/// Whether the file at `path` is one of those: by its name or that of the file
+/// it belongs to, or as the settings of a Git folder.
+pub fn needs_card_by_name(path: &Path) -> bool {
+    static TABLE: LazyLock<(Runs, Vec<String>)> = LazyLock::new(|| matchers(NAMES_THAT_ASK));
+    let (runs, patterns) = &*TABLE;
+    let mut names = paths::folded_names(path);
+    let Some(own) = names.pop() else {
+        return false;
+    };
+    let file = original_of(&own);
+    names.push(file.to_string());
+    runs.in_names(&names)
+        || patterns.iter().any(|pattern| fits(file, pattern))
+        || is_env_file(file)
+        || is_git_settings(path, &names, file)
+}
+
+/// The name of the file that `name` is a copy of or lies beside, or `name`
+/// itself.
+fn original_of(name: &str) -> &str {
+    // An editor keeps unsaved work as `#name#`.
+    let unsaved = name
+        .strip_prefix('#')
+        .and_then(|rest| rest.strip_suffix('#'));
+    let mut endings = COPY_ENDINGS.iter().chain(SIDE_ENDINGS);
+    match unsaved.or_else(|| endings.find_map(|end| name.strip_suffix(end))) {
+        Some(shorter) if !shorter.is_empty() => original_of(shorter),
+        _ => name,
+    }
+}
+
+/// Whether `name` fits `pattern`, in which `*` stands for any run of characters.
+pub(super) fn fits(name: &str, pattern: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return name == pattern;
+    };
+    name.strip_prefix(start).is_some_and(|left| {
+        let mut cuts = left.char_indices().map(|(at, _)| at).chain([left.len()]);
+        cuts.any(|at| fits(&left[at..], rest))
+    })
+}
+
+/// Whether `name` is `env.` and more, as some name a file of variables.
+fn is_env_file(name: &str) -> bool {
+    name.starts_with("env.") && !SOURCE_ENDINGS.iter().any(|end| name.ends_with(end))
+}
+
+/// Whether `file` at `path` is a Git folder's settings, where a remote's address
+/// can hold a token. Such a folder's name ends in `.git`, or else it is known
+/// by what is in it.
+fn is_git_settings(path: &Path, names: &[String], file: &str) -> bool {
+    ["config", "config.worktree"].contains(&file)
+        && (names.iter().any(|name| name.ends_with(".git"))
+            || path.parent().is_some_and(git_side::is_git_dir))
+}

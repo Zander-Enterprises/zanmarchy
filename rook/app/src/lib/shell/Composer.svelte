@@ -124,5 +124,7 @@
   }
   .actions {
     margin-inline-start: auto;
+    /* The tools wrap instead: a squeezed button breaks its word. */
+    flex-shrink: 0;
   }
 </style>

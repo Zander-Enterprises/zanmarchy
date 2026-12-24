@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { untrack } from "svelte";
+  import Apart from "../chat/Apart.svelte";
   import Button from "../components/Button.svelte";
   import type { Conversation } from "../chat/conversation.svelte";
   import type { Card, CardFile, Decision } from "../chat/protocol";
@@ -35,6 +36,12 @@
   const id = $props.id();
   const card = $derived(conversation.card);
   const number = $derived(card?.number);
+  // What a yes to a read leaves as it was.
+  const after = $derived(
+    conversation.mode === "ask_always"
+      ? "The next one asks again."
+      : "Reads here mostly don't ask. This one asks because something it names may hold a sign-in or personal data, or has a second name.",
+  );
   let region = $state<HTMLElement>();
   let isNew = $state(true);
 
@@ -73,14 +80,8 @@
   }
 </script>
 
-<!-- Each part on its own, so that names in right-to-left letters can't swap places.
-  The expression's group keeps what is between the parts. -->
-{#snippet apart(text: string, between: RegExp)}
-  {#each text.split(between) as part, index (index)}{#if index % 2}{part}{:else}<bdi>{part}</bdi>{/if}{/each}
-{/snippet}
-
 {#snippet path(text: string)}
-  <code dir="ltr">{@render apart(visibleLine(text), /(\/)/)}</code>
+  <code dir="ltr"><Apart text={visibleLine(text)} between={/(\/)/} /></code>
 {/snippet}
 
 {#if card}
@@ -115,13 +116,19 @@
           </ul>
         {/if}
         <p>Tool <code dir="auto">{visibleLine(card.tool)}</code>, called with:</p>
-        <code class="input" dir="ltr">{@render apart(visible(JSON.stringify(card.input, null, 2) ?? ""), /(["\/\n])/)}</code>
+        <code class="input" dir="ltr"
+          ><Apart text={visible(JSON.stringify(card.input, null, 2) ?? "")} between={/(["\/\n])/} /></code
+        >
       </div>
       <p id="{id}-effect">
         {#if card.action === "read"}
-          Allowing lets this one call run{readAlong(card.also.length)}. The next one asks again.
+          Allowing lets this one call run{readAlong(card.also.length)}. {after}
         {:else if card.action === "search"}
           A search only reads: it changes and runs nothing. It can't be allowed here yet.
+          {#if conversation.mode === "read_in_folder"}
+            This one asks because a file it would go through may hold a sign-in or personal data, or has a
+            second name, so a narrower search may run.
+          {/if}
         {:else}
           Rook can't show yet what this would change or run, so it can't be allowed here.
         {/if}

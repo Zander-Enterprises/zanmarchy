@@ -65,6 +65,9 @@ const view = {
   ],
   card: null,
   refused: [],
+  mode: "ask_always",
+  can_read_unasked: false,
+  unasked: {},
 };
 const running = [...view.messages.slice(0, 3), { ...answer, id: 4, state: "running", model: null, text: "Add" }];
 const missing = { ...view, folder: { kind: "project", path: "/home/user/Documents/Projects/gone", missing: true } };
@@ -74,10 +77,27 @@ function asking(named, path, also = []) {
   const card = { number: 1, tool: "read", action: "read", input: { path: named }, files, also };
   return { ...view, messages: running, card };
 }
+/** A project's chat that reads without asking, with a long list of what it read. */
+function reading() {
+  const folder = { kind: "project", path: "/home/user/Documents/Projects/app", missing: false };
+  const read = (path, kind = "file", action = "read") => ({ path: `${folder.path}/${path}`, kind, action });
+  const pages = Array.from({ length: 12 }, (_, at) => read(`src/page-${at + 1}.md`));
+  const files = [
+    read(`${"a-long-folder-name/".repeat(8)}notes.txt`),
+    read("src", "folder"),
+    read("src/gone.txt", "missing"),
+    read("docs", "folder", "search"),
+    ...pages,
+  ];
+  return { ...view, folder, mode: "read_in_folder", can_read_unasked: true, unasked: { 2: files } };
+}
 // The page's address picks one: "/?streaming".
 const views = {
   "": view,
   "?streaming": { ...view, messages: running },
+  "?reading": reading(),
+  // A card in such a chat, which says why this read asks.
+  "?reading-card": { ...reading(), messages: running, card: asking(".env", "/home/user/Documents/Projects/app/.env").card },
   "?permission": asking("notes.txt", "/home/user/notes.txt"),
   "?permission-long": asking(`${"a-long-folder-name/".repeat(12)}notes.txt`, `/home/user/${"a-long-folder-name/".repeat(12)}notes.txt`),
   // A line break and two direction marks, in the path and in the input.
@@ -87,7 +107,7 @@ const views = {
     ...view,
     messages: running,
     folder: { kind: "project", path: "/home/user/Documents/Projects/app", missing: false },
-    refused: [{ tool: "read", why: `"../site/notes.txt" is outside this chat's folder, so Rook refuses it without asking. Only files in that folder can be read. If it is already in that folder, name it by its path inside it. If it holds no password or key, you can put a copy of it there.` }],
+    refused: [{ tool: "read", why: `"../site/notes.txt" is outside this chat's folder, so Rook refuses it without asking. Only files in that folder can be read. If it is already in that folder, name it by its path inside it. If it holds no password, key, token or other sign-in, you can put a copy of it there.` }],
   },
   // Folders named in right-to-left letters, and files the read brings with it.
   "?permission-brought": asking("מסמכים/פרטי/notes.txt", "/home/user/מסמכים/פרטי/notes.txt", [
@@ -706,6 +726,11 @@ try {
   }
   // And once at once, while "Allow this once" is still off.
   await shot("card-1000-permission-new", "/?permission", 1000, 700);
+  // The mode's switch and the list of what it read, then the card that asks all the same.
+  for (const width of [1000, 600]) {
+    await shot(`app-${width}-reading`, "/?reading", width, 700, { top: 0 });
+    await shot(`app-${width}-reading-card`, "/?reading-card", width, 700, { wait: 600 });
+  }
   await shot("app-1000-long-ask", "/?ask", 1000, 500);
   await shot("app-1000-missing-long-ask", "/?missing-ask", 1000, 500);
   await shot("app-1000-long-top", "/?long", 1000, 700, { top: 0 });

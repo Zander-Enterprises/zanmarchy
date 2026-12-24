@@ -37,7 +37,16 @@ export interface CardFile {
   kind: "file" | "folder" | "missing";
 }
 
+/** A file or folder that was read without a card. */
+export interface ReadFile extends CardFile {
+  /** What the tool did with it. */
+  action: Card["action"];
+}
+
 export type Decision = "approve" | "deny";
+
+/** Which tool calls of a chat ask first. */
+export type Mode = "ask_always" | "read_in_folder";
 
 export interface Refused {
   tool: string;
@@ -50,6 +59,8 @@ export type ChatEvent = { session: number; seq: number } & (
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
   | { type: "answered"; answer: number; number: number }
+  /** Files the chat's mode let the engine read, without a card. */
+  | { type: "unasked"; answer: number; files: ReadFile[] }
   | {
       type: "ended";
       answer: number;
@@ -99,6 +110,11 @@ export interface ChatView {
   messages: Message[];
   card: Card | null;
   refused: Refused[];
+  mode: Mode;
+  /** Whether this chat can be set to `read_in_folder`. */
+  can_read_unasked: boolean;
+  /** What was read without a card, by answer. */
+  unasked: Record<number, ReadFile[]>;
 }
 
 /** The part of a rejected command the owner reads. */

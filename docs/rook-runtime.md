@@ -97,10 +97,13 @@ loaded while Rook is closed.
   and still leads that group. If not, nothing is sent and Rook doesn't wait for
   it. The child is reaped last, so its group number can't have been reused by
   another program. No other process is ever signalled. After each child it
-  stops, ComfyUI too, Rook waits up to five seconds until everything that holds
-  the child's standard error has closed it. OpenCode's child is the `bwrap` of
-  its sandbox, which ends at SIGTERM and takes all inside with it, in other
-  groups too, so with that wait its port is free before the next start.
+  stops, ComfyUI too, Rook waits until everything that holds the child's
+  standard error has closed it, and then until nothing answers on its port, five
+  seconds at most for both. OpenCode's child is the `bwrap` of its sandbox, which
+  ends at SIGTERM and takes all inside with it, in other groups too. The second
+  wait is needed: with a real OpenCode the port stayed taken a few milliseconds
+  after standard error closed, and about one new conversation in five then failed
+  to start (#59).
 - **When Rook exits.** Tauri's exit event stops every child, and nothing new
   starts after that. A panic elsewhere in Rook doesn't prevent it.
 - **When Rook crashes.** Each child is started with Linux's parent-death signal
@@ -171,15 +174,16 @@ doesn't change Ollama, so it must match the length Ollama itself uses
   folder. That look and the new launch folder are made without the turn, so
   others may use the GPU and an OpenCode that runs goes on. A stop ends the look.
   Then Rook takes the turn again and replaces the server.
-- **One server.** The owner chose one at a time. A chat in another folder may so
-  end an answer that another chat has at a card, and that one says so. While an
-  answer is being written it holds the turn, so the other chat waits. Requests are
-  numbered in the order they are made, and one that was made earlier never
-  replaces the server of a later one; it is told to send again. That goes for one
-  that was slow to prepare and for one that only waited for the GPU, also if the
-  later chat is idle by then. A server is used again only for the same folder,
-  known by device and inode. A server so serves many chats, and what its sandbox
-  shows is as old as its start (rook-engines.md, "OpenCode").
+- **One server, new for each conversation.** The owner chose one at a time, and
+  (#59) a new one for each new conversation, so that what its sandbox shows is
+  fresh. A new conversation may so end an answer that another chat has at a card,
+  and that one says so. While an answer is being written it holds the turn, so the
+  new conversation waits. Requests are numbered in the order they are made, and
+  one that was made earlier never replaces the server of a later one; it is told
+  to send again. That goes for one that was slow to prepare and for one that only
+  waited for the GPU, also if the later chat is idle by then. A follow-up goes on
+  only in the server its conversation began in, and only while that one's folder
+  is the same one by device and inode (rook-engines.md, "OpenCode").
 
 - **Password.** Each start gets a new one, 256 random bits, through the
   environment: any user can read a command line, only the owner a process's
@@ -379,7 +383,8 @@ children are stand-in servers (the test program itself). The tests cover:
 - children started once, a program already on the port left alone, a child that
   fails to start or never answers explained and cleaned up, a replaced child's
   late caller leaving the new one alone, stderr read to its end whatever it
-  holds, and nothing started while exiting;
+  holds, a stop that returns only once the child's port is free, and nothing
+  started while exiting;
 - children and what they started gone when Rook exits, through Tauri's exit
   event, and after a panic that poisoned the lock; a child and a short command
   gone when Rook ends without cleaning up, as in a crash; a child that ignores
@@ -425,10 +430,10 @@ purpose to see a test fail, except refusing a cloud model or a remote Ollama and
 the end at exit, which older code does.
 
 **Since #34** the stand-in server runs in the sandbox, so these tests need
-`bwrap`. Added: what the sandboxed server can and can't reach, a server per
-folder and for another folder put at the same path, two chats that prepare at
-once, a replaced server's requests, a refusal before the start and from inside, a
-start that never answers, and an end at SIGTERM. A real OpenCode has run in the
+`bwrap`. Added: what the sandboxed server can and can't reach, a server per new
+conversation and for another folder put at the same path, two chats that prepare
+at once, a replaced server's requests, a refusal before the start and from
+inside, a start that never answers, and an end at SIGTERM. A real OpenCode has run in the
 sandbox only for its token gate (see rook-engines.md).
 
 **Since #50:** the turn that ends its wait, and deleting the launch folders with

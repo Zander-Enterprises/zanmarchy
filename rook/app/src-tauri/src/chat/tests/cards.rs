@@ -8,7 +8,7 @@ use super::*;
 use crate::policy::{Action, testing};
 
 /// The cards shown so far, the oldest first.
-fn cards(events: &[ChatEvent]) -> Vec<Card> {
+pub(super) fn cards(events: &[ChatEvent]) -> Vec<Card> {
     let card = |event: &ChatEvent| match &event.what {
         What::Ask { card, .. } => Some(card.clone()),
         _ => None,

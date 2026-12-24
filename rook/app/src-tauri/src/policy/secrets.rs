@@ -18,8 +18,9 @@ use super::view::still_wanted;
 
 /// Below the home folder only: a project may have one of its own, so in a copy
 /// of a home folder only the sign-in files in them are refused
-/// (`COPIED_SIGN_INS`).
-const HOME_ONLY: [&str; 33] = [
+/// (`COPIED_SIGN_INS`). No mode reads one of them without a card, wherever it
+/// lies (`sign_ins`).
+pub(super) const HOME_ONLY: [&str; 33] = [
     // Whole folders: besides the sign-in, their settings can name programs to
     // run and loosen the engine's own permissions.
     ".claude",
@@ -146,8 +147,9 @@ const COPIED_SIGN_INS: [&str; 21] = [
 /// Below `~/.config` and `$XDG_CONFIG_HOME`. An app's whole folder is closed,
 /// also where only some of its files hold a sign-in, so that a sign-in in a
 /// file nobody listed stays closed too. Omarchy's folder is the desktop's own
-/// settings, so only its two sign-in folders are.
-const IN_CONFIG: [&str; 81] = [
+/// settings, so only its two sign-in folders are. `configstore` is shared by
+/// many tools, so only Firebase's file in it is.
+const IN_CONFIG: [&str; 82] = [
     "forgejo",
     "zanmarchy",
     "omarchy/agent-local",
@@ -160,6 +162,7 @@ const IN_CONFIG: [&str; 81] = [
     "opencode",
     "gcloud",
     "rclone",
+    "configstore/firebase-tools.json",
     // Its private key, which pairs a phone with this PC.
     "kdeconnect",
     // Its stream keys.
@@ -364,7 +367,7 @@ const PROFILE_STORE: &str = "Local Storage/leveldb";
 
 /// Variables that move one of the places above. `GEMINI_CLI_HOME` moves the
 /// folder above one, so `Places::from` reads it by itself.
-pub(super) const MOVED_BY: [&str; 7] = [
+pub(super) const MOVED_BY: [&str; 10] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "GROK_HOME",
@@ -372,6 +375,10 @@ pub(super) const MOVED_BY: [&str; 7] = [
     "GNUPGHOME",
     "PASSWORD_STORE_DIR",
     "GH_CONFIG_DIR",
+    // Docker's, Azure's and Google Cloud's, which are closed as a whole.
+    "DOCKER_CONFIG",
+    "AZURE_CONFIG_DIR",
+    "CLOUDSDK_CONFIG",
 ];
 
 /// Variables that move a tool's folder of which only some places are on the
@@ -387,7 +394,7 @@ const MOVED_TOOLS: [(&str, &str); 4] = [
 /// The engines' settings inside a project, which can name programs to run and
 /// loosen an engine's own permissions. Skills, commands and agents can do both
 /// too. They can be read, but not written.
-const ENGINE_SETTINGS: [&str; 7] = [
+pub(super) const ENGINE_SETTINGS: [&str; 7] = [
     "opencode.json",
     "opencode.jsonc",
     ".opencode",
@@ -962,7 +969,7 @@ impl Runs {
     }
 
     /// The same for a path already taken apart.
-    fn in_names(&self, names: &[String]) -> bool {
+    pub(super) fn in_names(&self, names: &[String]) -> bool {
         let starts = |from: &usize| self.firsts.contains(&names[*from]);
         (0..names.len()).filter(starts).any(|from| {
             let upto = names.len().min(from + self.longest);

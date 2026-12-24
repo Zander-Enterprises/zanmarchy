@@ -210,7 +210,7 @@ impl Client {
 }
 
 /// What one OpenCode server is started for.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct Setup {
     model: String,
     context: u32,
@@ -379,8 +379,8 @@ fn foreign_server(addr: Loopback) -> RuntimeError {
 fn gone() -> RuntimeError {
     RuntimeError::Refused(
         "the OpenCode this conversation began in has ended, most often because another chat \
-         needed it for another folder or model, and Rook runs only one. Send your message again \
-         to go on here"
+         began a new conversation, which gets one of its own, and Rook runs only one. Send your \
+         message again to go on here"
             .into(),
     )
 }
@@ -388,8 +388,8 @@ fn gone() -> RuntimeError {
 /// The error for a request that a later one got ahead of.
 fn overtaken() -> RuntimeError {
     RuntimeError::Refused(
-        "another chat, which asked later, has OpenCode now, for another folder or model, and Rook \
-         runs only one. Send your message again to use it here"
+        "another chat, which asked later, has OpenCode now, and Rook runs only one. Send your \
+         message again to use it here"
             .into(),
     )
 }
@@ -404,12 +404,12 @@ fn unheld(why: &str) -> RuntimeError {
 }
 
 impl Runtime {
-    /// OpenCode ready to use `model`, a local Ollama model with `context`
-    /// tokens, and only that, in the sandbox around the folder of `start`.
-    /// Starts it when it isn't running or was started for another model or
-    /// folder, so one server runs at a time, and checks it each time. If a
-    /// check fails, OpenCode is stopped and nothing is sent to it. A request
-    /// that a later one got ahead of doesn't replace its server.
+    /// OpenCode for a new conversation: ready to use `model`, a local Ollama
+    /// model with `context` tokens, and only that, in the sandbox around the
+    /// folder of `start`. It is always a new server, whose sandbox shows the
+    /// folder as it is now, and the one that ran is stopped, so one runs at a
+    /// time. If its check fails, it is stopped and nothing is sent to it. A
+    /// request that a later one got ahead of doesn't replace its server.
     pub fn opencode(
         &self,
         model: &str,
@@ -441,23 +441,17 @@ impl Runtime {
         ended: &dyn Fn() -> bool,
     ) -> Result<OpenCode<'_>, RuntimeError> {
         let setup = self.setup(model, context, start)?;
-        let (turn, running) = self.opencode_turn(&setup, request, ended)?;
-        if let Some(launch) = running {
-            return Ok(self.opencode_held(&launch, turn));
-        }
+        // Waits for an answer that another chat is writing, and refuses a model
+        // that leaves this machine, before all else.
+        drop(self.opencode_turn(&setup.model, ended)?);
         // A later request has a server, so there is nothing to look through a
         // folder for.
         self.refuse_if_overtaken(request)?;
-        // It has to be started. Looking through the folder for that can take
-        // long, so others may use the GPU meanwhile.
-        drop(turn);
+        // Looking through the folder can take long, so others may use the GPU
+        // meanwhile.
         let ready = self.prepare_opencode(setup.clone(), start, ended)?;
-        let (turn, running) = self.opencode_turn(&setup, request, ended)?;
-        // Another chat in this folder may have started it meanwhile.
-        let launch = match running {
-            Some(launch) => launch,
-            None => self.start_opencode(ready, request)?,
-        };
+        let turn = self.opencode_turn(&setup.model, ended)?;
+        let launch = self.start_opencode(ready, request)?;
         Ok(self.opencode_held(&launch, turn))
     }
 
@@ -475,27 +469,15 @@ impl Runtime {
         })
     }
 
-    /// Takes the turn for `setup`, and gives the server that runs for it, if
-    /// any, which then serves the request numbered `request`. Only one caller
-    /// at a time holds the turn, so only one starts, checks or stops OpenCode.
-    fn opencode_turn(
-        &self,
-        setup: &Setup,
-        request: u64,
-        ended: &dyn Fn() -> bool,
-    ) -> Result<(Turn, Option<Launch>), RuntimeError> {
-        let turn = local(self.use_chat_model_unless(&setup.model, ended)?)?;
+    /// Takes the turn to start a server for `model`. Only one caller at a time
+    /// holds the turn, so only one starts, checks or stops OpenCode.
+    fn opencode_turn(&self, model: &str, ended: &dyn Fn() -> bool) -> Result<Turn, RuntimeError> {
+        let turn = local(self.use_chat_model_unless(model, ended)?)?;
         // Ollama may have taken a while to unload another model.
         if ended() {
             return Err(RuntimeError::TurnNotWanted);
         }
-        let running = self
-            .check_running(|launch| launch.setup == *setup)
-            .inspect_err(|_| self.stop_opencode())?;
-        if let Some(launch) = &running {
-            self.note_request(launch, request);
-        }
-        Ok((turn, running))
+        Ok(turn)
     }
 
     /// Starts the server that is `ready` and checks it, unless a later request
@@ -518,19 +500,14 @@ impl Runtime {
         self.opencode_requests.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Notes that the server of `launch` serves the request numbered `request`.
-    fn note_request(&self, launch: &Launch, request: u64) {
+    /// Numbers a new request in a conversation that runs already, before it
+    /// waits for the turn, and notes that the server of `launch` serves it.
+    pub(crate) fn opencode_asked_again(&self, launch: &Launch) -> u64 {
+        let request = self.next_request();
         let mut launched = lock(&self.opencode);
         if let Some(launched) = launched.as_mut().filter(|l| l.launch.is(launch)) {
             launched.latest_request = launched.latest_request.max(request);
         }
-    }
-
-    /// Numbers a new request in a conversation that runs already, before it
-    /// waits for the turn.
-    pub(crate) fn opencode_asked_again(&self, launch: &Launch) -> u64 {
-        let request = self.next_request();
-        self.note_request(launch, request);
         request
     }
 
@@ -589,9 +566,9 @@ impl Runtime {
             ));
         }
         let turn = local(self.use_chat_model_unless(&launch.setup.model, ended)?)?;
-        match self.check_running(|running| running.is(launch)) {
-            Ok(Some(launch)) => Ok(self.opencode_held(&launch, turn)),
-            Ok(None) => Err(gone()),
+        match self.check_running(launch) {
+            Ok(true) => Ok(self.opencode_held(launch, turn)),
+            Ok(false) => Err(gone()),
             Err(error @ RuntimeError::TimedOut(_)) => Err(error),
             Err(error) => {
                 self.stop_opencode();
@@ -699,24 +676,21 @@ impl Runtime {
             .unwrap_or_default()
     }
 
-    /// Checks the OpenCode that runs, if it is the `wanted` one and passed
-    /// before. So nothing in it can still be settling, and any error counts.
-    fn check_running(
-        &self,
-        wanted: impl Fn(&Launch) -> bool,
-    ) -> Result<Option<Launch>, RuntimeError> {
+    /// Checks the server of `launch` again, if it is the one that runs and it
+    /// passed before. So nothing in it can still be settling, and any error
+    /// counts. False if it isn't.
+    fn check_running(&self, launch: &Launch) -> Result<bool, RuntimeError> {
         if !self.children.is_running(Name::OpenCode) {
-            return Ok(None);
+            return Ok(false);
         }
-        let launch = lock(&self.opencode)
+        let passed = lock(&self.opencode)
             .as_ref()
-            .filter(|l| l.version.is_some() && wanted(&l.launch))
-            .map(|l| l.launch.clone());
-        if let Some(launch) = &launch {
+            .is_some_and(|l| l.version.is_some() && l.launch.is(launch));
+        if passed {
             refuse_system_config(&self.config.opencode_system_config)?;
             launch.check(self, self.config.opencode_check_limit)?;
         }
-        Ok(launch)
+        Ok(passed)
     }
 
     /// Makes all ready for a start, without the turn: a new launch folder and

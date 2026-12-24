@@ -4,6 +4,7 @@
 mod cards;
 pub mod engine;
 mod folders;
+mod modes;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -1158,6 +1159,19 @@ fn the_json_is_as_documented() {
             json!({ "type": "ask", "answer": 7, "card": card_json }),
         ),
         (
+            What::Unasked {
+                answer: 7,
+                files: Private(card.clone().into_reads()),
+            },
+            json!({
+                "type": "unasked", "answer": 7,
+                "files": [
+                    { "path": "/a", "kind": "file", "action": "read" },
+                    { "path": "/b/AGENTS.md", "kind": "file", "action": "read" },
+                ],
+            }),
+        ),
+        (
             What::Answered {
                 answer: 7,
                 number: 3,
@@ -1181,6 +1195,13 @@ fn the_json_is_as_documented() {
         };
         assert_eq!(serde_json::to_value(event).unwrap(), expected);
     }
+    let read = ReadFile {
+        file: CardFile {
+            path: "/a".into(),
+            kind: "file",
+        },
+        action: Action::Search,
+    };
     let view = ChatView {
         session: 1,
         seq: 2,
@@ -1193,11 +1214,16 @@ fn the_json_is_as_documented() {
         messages: vec![message],
         card: Some(card),
         refused: vec![call],
+        mode: Mode::ReadInFolder,
+        can_read_unasked: true,
+        unasked: Private([(7, vec![read])].into()),
     };
     let expected = json!({
         "session": 1, "seq": 2,
         "folder": { "kind": "home", "path": "/h", "missing": false },
         "messages": [message_json], "card": card_json, "refused": [call_json],
+        "mode": "read_in_folder", "can_read_unasked": true,
+        "unasked": { "7": [{ "path": "/a", "kind": "file", "action": "search" }] },
     });
     assert_eq!(serde_json::to_value(view).unwrap(), expected);
     let error = ChatError::new(ErrorKind::FolderMissing, "gone");

@@ -95,7 +95,8 @@
   --field-height: 54px;
   /* The most a text box grows to when it shows all of its text. */
   --field-limit: 40dvh;
-  /* Smaller for a card's call, so that the text box and Stop fit a short window. */
+  /* Smaller for a card's call, so that the text box and Stop fit a short window.
+     The list of files read without a card is held to it too. */
   --ask-limit: 25dvh;
   --status-height: 38px;
 }

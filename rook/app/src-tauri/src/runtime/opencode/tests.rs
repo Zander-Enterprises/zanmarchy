@@ -253,7 +253,9 @@ fn fake_opencode() {
     report(ollama, "launch", &launch);
 
     let mut password = env["OPENCODE_PASSWORD"].clone();
+    let shows_other = Path::new(&env["HOME"]).join("other/here").exists();
     match fault.as_str() {
+        "dies in other" if shows_other => give_up("can't start here", 1),
         "tells" => give_up(&password, 1),
         // As the sandbox's own first program ends when it finds a gap.
         "refuses" => give_up("rook-sandbox: refused: x is there", 97),
@@ -399,7 +401,7 @@ fn offer(path: &str, config: &Value, fault: &str) -> Option<Value> {
 }
 
 #[test]
-fn opencode_starts_once_with_a_password_and_only_rooks_model() {
+fn opencode_starts_with_a_password_and_only_rooks_model() {
     crate::test_wall::require();
     let bench = Bench::new("slow");
     let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
@@ -409,10 +411,9 @@ fn opencode_starts_once_with_a_password_and_only_rooks_model() {
     );
     drop(opencode);
     assert_eq!(bench.runtime.opencode_version(), "2.6.6");
-    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
 
     let launches = bench.launches();
-    assert_eq!(launches.len(), 1, "a second use started it again");
+    assert_eq!(launches.len(), 1);
     let password = launches[0]["env"]["OPENCODE_PASSWORD"].as_str().unwrap();
     assert_eq!(password.len(), 64);
     assert!(!launches[0]["args"].to_string().contains(password));
@@ -453,8 +454,8 @@ fn a_launch_reads_nothing_an_earlier_one_left() {
     let database = folder(&bench.launches()[0], "XDG_DATA_HOME").join("opencode.db");
     fs::write(&database, "").unwrap();
 
-    // Another model needs a new launch.
-    assert!(bench.opencode(OTHER, CONTEXT).is_ok());
+    // The next conversation's launch.
+    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
     let second = &bench.launches()[1];
     let config = folder(second, "XDG_CONFIG_HOME").join("opencode");
     assert_eq!(names_in(&config), [CONFIG_FILE]);
@@ -729,33 +730,6 @@ fn an_approval_can_be_answered_and_its_session_read() {
     ] {
         assert!(is_route(method, path), "{method} {path}");
     }
-}
-
-#[test]
-fn another_model_or_context_gets_an_opencode_of_its_own() {
-    crate::test_wall::require();
-    let bench = Bench::new("");
-    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
-    let first = bench.runtime.children.pid(Name::OpenCode).unwrap();
-    let opencode = bench.opencode(OTHER, CONTEXT).ok().unwrap();
-    assert_eq!(opencode.model()["id"], OTHER);
-    assert!(wait_gone(first));
-    assert_eq!(bench.launches().len(), 2);
-    drop(opencode);
-
-    assert!(bench.opencode(OTHER, CONTEXT / 2).is_ok());
-    assert_eq!(bench.launches().len(), 3);
-}
-
-#[test]
-fn a_running_opencode_that_changed_is_stopped_at_once() {
-    crate::test_wall::require();
-    // Its second provider list is empty, and later ones are right again.
-    let bench = Bench::new("empties");
-    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
-    let error = bench.error(CHAT);
-    assert!(matches!(error, RuntimeError::NotReady(_)), "{error:?}");
-    assert!(!bench.is_running());
 }
 
 #[test]

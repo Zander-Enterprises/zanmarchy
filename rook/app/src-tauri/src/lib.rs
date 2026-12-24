@@ -45,6 +45,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::chat_retry,
             chat::app::chat_stop,
             chat::app::chat_decide,
+            chat::app::chat_set_mode,
             chat::app::session_list,
             chat::app::project_list,
             chat::app::session_new,
@@ -182,6 +183,7 @@ mod tests {
             "chat_send",
             "chat_retry",
             "chat_decide",
+            "chat_set_mode",
             "session_new",
             "session_relink",
         ] {

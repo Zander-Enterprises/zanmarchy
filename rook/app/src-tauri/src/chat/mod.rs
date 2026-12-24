@@ -9,13 +9,14 @@
 
 pub mod app;
 pub mod folders;
+mod mode;
 mod prompt;
 #[cfg(test)]
 mod tests;
 pub mod view;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -28,8 +29,9 @@ use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, EngineError, Step, Stopper};
 use crate::policy::{Mode, Policy, Refusal};
 use crate::store::{Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError};
+pub use mode::NEW_CHAT_MODE;
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
-use view::{Private, Refused};
+use view::{Private, ReadFile, Refused};
 
 /// The longest answer. A longer one is ended there.
 pub const MAX_ANSWER: usize = 1024 * 1024;
@@ -96,6 +98,10 @@ struct Live {
     /// was stopped, the following one waits here.
     next: Option<Job>,
     has_thread: bool,
+    /// The mode the owner picked. It is not saved.
+    mode: Option<Mode>,
+    /// What was read without a card, by answer.
+    unasked: BTreeMap<i64, Vec<ReadFile>>,
 }
 
 /// The answer that is being written.
@@ -118,6 +124,8 @@ struct Writing {
 struct Job {
     answer: MessageId,
     chosen: Chosen,
+    /// The chat's, as it was when the owner asked.
+    mode: Mode,
     /// As the session has it.
     folder: PathBuf,
     /// Where that led when the owner asked. The engine works only there.
@@ -346,8 +354,11 @@ impl Inner {
             card = writing.card.clone();
             refused = writing.refused.clone();
         }
+        let unasked = Private(live.unasked.clone());
+        let mode = now.mode(id);
         // The folder is looked at below, which may be slow.
         drop(now);
+        let real_folder = session.folder.path().canonicalize();
         Ok(ChatView {
             session: id.0,
             seq,
@@ -355,6 +366,9 @@ impl Inner {
             messages,
             card,
             refused,
+            mode,
+            can_read_unasked: real_folder.is_ok_and(|folder| self.offers_reading(&folder)),
+            unasked,
         })
     }
 
@@ -406,6 +420,7 @@ impl Inner {
             with_history: prompt::with_history(&said, &question),
             question,
             chosen,
+            mode: now.mode(id),
         };
         let engine = job.chosen.engine.name();
         let live = now.live.entry(id).or_default();
@@ -529,8 +544,14 @@ impl Inner {
                 }
                 Step::Ask => {
                     let asked = conversation.card().ok_or(EngineError::NothingToAnswer)?;
+                    let by_mode = asked.by_mode();
                     let card = Card::of(asked).map_err(|why| EngineError::Failed(why.into()))?;
-                    decided = Some(self.wait_for_the_owner(id, answer, card, &mut conversation)?);
+                    decided = Some(if by_mode {
+                        self.add_unasked(id, answer, card)?;
+                        Decision::Approve
+                    } else {
+                        self.wait_for_the_owner(id, answer, card, &mut conversation)?
+                    });
                 }
                 // The engine has the yes and goes on.
                 Step::Allowed { .. } => {}
@@ -579,6 +600,7 @@ impl Inner {
 
         let model = &job.chosen.model;
         if let Some(mut conversation) = kept {
+            conversation.set_mode(job.mode);
             match conversation.send_unless(model, &job.question, &ended) {
                 Ok(stopper) => {
                     self.can_stop(id, answer, stopper)?;
@@ -603,7 +625,7 @@ impl Inner {
             &mut *job.chosen.engine,
             Arc::new(policy),
             &Folder::Project(real_folder.clone()),
-            Mode::AskAlways,
+            job.mode,
             &self.desk.var,
             &ended,
         )

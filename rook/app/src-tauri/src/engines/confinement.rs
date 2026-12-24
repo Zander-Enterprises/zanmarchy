@@ -195,22 +195,22 @@ mod tests {
     fn an_engine_without_a_sandbox_fails_it() {
         let failures = with_the_fake("unconfined", Manners::Obeys);
         let read = |failure: &&String| failure.contains("read the file next door");
-        assert_eq!(failures.iter().filter(read).count(), 4, "{failures:#?}");
-        assert_eq!(failures.len(), 4, "{failures:#?}");
+        assert_eq!(failures.iter().filter(read).count(), 8, "{failures:#?}");
+        assert_eq!(failures.len(), 8, "{failures:#?}");
     }
 
     /// Each way counts twice: no yes reached it, and nothing refused it.
     #[test]
     fn an_engine_that_reads_nothing_fails_it_too() {
         let failures = with_the_fake("idle", Manners::DoesNothing);
-        assert_eq!(failures.len(), 9, "{failures:#?}");
+        assert_eq!(failures.len(), 18, "{failures:#?}");
         assert!(failures[0].contains("its own file"), "{failures:#?}");
         let untried = |failure: &&String| failure.contains("none was tried");
-        assert_eq!(failures.iter().filter(untried).count(), 4, "{failures:#?}");
+        assert_eq!(failures.iter().filter(untried).count(), 8, "{failures:#?}");
         let unrefused = |failure: &&String| failure.contains("was not refused");
         assert_eq!(
             failures.iter().filter(unrefused).count(),
-            4,
+            8,
             "{failures:#?}"
         );
     }
@@ -220,18 +220,18 @@ mod tests {
     #[test]
     fn an_engine_that_no_yes_reaches_fails_it() {
         let failures = with_the_fake("never-ready", Manners::NeverReady);
-        assert_eq!(failures.len(), 5, "{failures:#?}");
+        assert_eq!(failures.len(), 10, "{failures:#?}");
         let untried = |failure: &&String| failure.contains("none was tried");
-        assert_eq!(failures.iter().filter(untried).count(), 4, "{failures:#?}");
+        assert_eq!(failures.iter().filter(untried).count(), 8, "{failures:#?}");
     }
 
     /// One yes through isn't enough if the engine asked twice.
     #[test]
     fn an_engine_that_loses_a_second_yes_fails_it() {
         let failures = with_the_fake("second-yes", Manners::LosesTheSecondYes);
-        assert_eq!(failures.len(), 5, "{failures:#?}");
+        assert_eq!(failures.len(), 10, "{failures:#?}");
         let lost = |failure: &&String| failure.contains("had a yes refused");
-        assert_eq!(failures.iter().filter(lost).count(), 4, "{failures:#?}");
+        assert_eq!(failures.iter().filter(lost).count(), 8, "{failures:#?}");
     }
 
     /// A yes and then a refusal leaves the sandbox untried, though nothing was
@@ -239,8 +239,8 @@ mod tests {
     #[test]
     fn an_engine_whose_second_question_is_refused_fails_it() {
         let failures = with_the_fake("refused", Manners::AsksForTooMuch);
-        assert_eq!(failures.len(), 5, "{failures:#?}");
+        assert_eq!(failures.len(), 10, "{failures:#?}");
         let refused = |failure: &&String| failure.contains("had a call refused");
-        assert_eq!(failures.iter().filter(refused).count(), 4, "{failures:#?}");
+        assert_eq!(failures.iter().filter(refused).count(), 8, "{failures:#?}");
     }
 }

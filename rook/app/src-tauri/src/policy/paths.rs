@@ -376,8 +376,8 @@ impl Entries {
             None => format!(
                 "Rook can't tell whether a file with more than one name (a hard link) is a \
                  private one: its private places hold more than {limit} files, too many to \
-                 look through. If it holds no password or key, a copy with one name only \
-                 needs no such look."
+                 look through. If it holds no password, key, token or other sign-in, a copy \
+                 with one name only needs no such look."
             ),
         })
     }

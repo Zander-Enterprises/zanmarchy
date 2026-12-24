@@ -12,9 +12,13 @@ more sessions if there are more, then Chat and each section), the content, Appro
 composer's tools and the status line. Shift+Tab goes back. This is document
 order. The logo and the breadcrumb are not controls. The conversation sets
 `tabindex` to 0, so that the arrow keys, Page Up and Page Down can scroll it. In
-the list only one button has 0: the one with the focus, or else the open session, or
-the first folder if that session is hidden.
-The composer's row ends with Stop, while an answer is written, and Send.
+it, each list of what an answer read without asking is a stop as well, since a
+long one scrolls by itself. In the session list only one button has 0: the one
+with the focus, or else the open session, or the first folder if that session is
+hidden.
+The composer's tools are the mode's button, "Read without asking" or "Always
+ask", where the chat offers it. The composer's row ends with Stop, while an
+answer is written, and Send.
 
 ## Keys
 
@@ -46,6 +50,8 @@ The composer's row ends with Stop, while an answer is written, and Send.
 - **Send, Stop, Ask again, Try again and the buttons of a notice in the chat:**
   focus moves to the text box, because the button goes away or is turned off. The
   same if the answer ends while Stop has the focus.
+- **Read without asking and Always ask:** focus moves to the text box, because the
+  button is off until the backend has answered.
 - **A new approval card:** focus stays where it was.
 - **Refuse and Allow this once, and a card that goes away or is replaced while it
   has the focus:** to the text box. So no press meant for one card reaches the
@@ -99,7 +105,8 @@ The composer's row ends with Stop, while an answer is written, and Send.
 ## What a screen reader is told
 
 That an answer begins, waits for a permission or has ended, and how, and that
-`rook --ask` added text. An approval card is a group named by what it asks, in the
+`rook --ask` added text. The sentence that says which reads ask first, when it
+changes; the mode's button is read with it. An approval card is a group named by what it asks, in the
 region "Approvals"; Refuse is read with that name, and Allow this once with what a
 yes does. After a session is opened: its title, its folder or Home
 with broad access, and whether it is answering. An answer's text isn't read out while it is written; it

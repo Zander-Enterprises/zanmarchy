@@ -28,7 +28,8 @@ const articles = () => [...document.querySelectorAll("article")];
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(label));
 const hint = () => document.getElementById(box().getAttribute("aria-describedby") ?? "")?.textContent;
-const news = () => $("section[aria-label=Composer] [role=status]")?.textContent;
+// Beside Stop and Send; the chat's mode has a status of its own.
+const news = () => $("section[aria-label=Composer] .actions [role=status]")?.textContent;
 
 async function show(view: Partial<ChatView> = {}): Promise<Backend> {
   const backend = new Backend(view);

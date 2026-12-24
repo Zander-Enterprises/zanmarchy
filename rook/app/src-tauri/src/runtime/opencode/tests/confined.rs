@@ -1,5 +1,5 @@
 //! The sandbox the stand-in OpenCode is started in: what it reaches from
-//! inside, one server for one folder, and the starts that fail.
+//! inside, one server for each conversation, and the starts that fail.
 
 use std::cell::Cell;
 
@@ -215,27 +215,21 @@ fn two_at_once(bench: &Bench, folder: &str) -> Result<(), RuntimeError> {
 }
 
 #[test]
-fn two_chats_in_one_folder_that_prepare_at_once_share_one_opencode() {
-    crate::test_wall::require();
-    let bench = Bench::new("");
-    assert_eq!(two_at_once(&bench, "project"), Ok(()));
-    assert_eq!(bench.launches().len(), 1);
-    assert_eq!(bench.launch_folders(), 1);
-}
-
-#[test]
 fn an_older_slower_start_never_replaces_a_later_chats_opencode() {
     crate::test_wall::require();
-    let bench = Bench::new("");
-    fs::create_dir(bench.home.join("other")).unwrap();
-    let older = two_at_once(&bench, "other");
-    assert!(
-        matches!(&older, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
-        "{older:?}"
-    );
-    assert!(bench.is_running());
-    assert_eq!(bench.launches().len(), 1);
-    assert_eq!(bench.launch_folders(), 1);
+    // In the same folder too: neither conversation gets the other's server.
+    for folder in ["project", "other"] {
+        let bench = Bench::new("");
+        fs::create_dir(bench.home.join("other")).unwrap();
+        let older = two_at_once(&bench, folder);
+        assert!(
+            matches!(&older, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
+            "{folder}: {older:?}"
+        );
+        assert!(bench.is_running(), "{folder}");
+        assert_eq!(bench.launches().len(), 1, "{folder}");
+        assert_eq!(bench.launch_folders(), 1, "{folder}");
+    }
 }
 
 /// Starts the chat in the project for `request`, and says whether it made a
@@ -290,25 +284,25 @@ fn after_the_later_server_has_crashed_the_older_request_starts() {
 }
 
 #[test]
-fn a_later_chat_that_reuses_the_server_keeps_it_from_an_older_start() {
+fn a_follow_up_keeps_its_server_from_an_older_start() {
     crate::test_wall::require();
     let bench = Bench::new("");
     fs::create_dir(bench.home.join("other")).unwrap();
-    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
+    let first = bench.opencode(CHAT, CONTEXT).ok().unwrap().launch().clone();
     let other = bench.chat_in("other");
-    let reused = Cell::new(false);
-    // While the other folder's start is being prepared, a later chat uses the
-    // server that runs.
+    let asked = Cell::new(false);
+    // While the other folder's start is being prepared, the conversation in the
+    // server that runs sends a later message.
     let ended = || {
-        if !reused.get() && bench.launch_folders() > 1 {
-            reused.set(true);
-            assert!(bench.opencode(CHAT, CONTEXT).is_ok());
+        if !asked.get() && bench.launch_folders() > 1 {
+            asked.set(true);
+            bench.runtime.opencode_asked_again(&first);
         }
         false
     };
     let older = bench.runtime.opencode_unless(CHAT, CONTEXT, &other, &ended);
     let older = older.map(drop);
-    assert!(reused.get());
+    assert!(asked.get());
     assert!(
         matches!(&older, Err(RuntimeError::Refused(m)) if m.contains("asked later")),
         "{older:?}"
@@ -372,31 +366,85 @@ fn what_opencode_prints_reaches_the_owner_without_the_password() {
 }
 
 #[test]
-fn a_chat_in_another_folder_gets_an_opencode_of_its_own() {
+fn each_new_conversation_gets_an_opencode_of_its_own() {
+    crate::test_wall::require();
+    let next = [
+        ("the same folder and model", "project", CHAT, CONTEXT),
+        ("another folder", "other", CHAT, CONTEXT),
+        ("another model", "project", OTHER, CONTEXT),
+        ("another context", "project", CHAT, CONTEXT / 2),
+    ];
+    for (what, folder, model, context) in next {
+        let bench = Bench::new("");
+        fs::create_dir(bench.home.join("other")).unwrap();
+        let first = bench.opencode(CHAT, CONTEXT).ok().unwrap();
+        let launch = first.launch().clone();
+        drop(first);
+        let pid = bench.runtime.children.pid(Name::OpenCode).unwrap();
+
+        let start = bench.chat_in(folder);
+        let second = bench.runtime.opencode(model, context, &start).ok().unwrap();
+        assert_eq!(second.model()["id"], model, "{what}");
+        drop(second);
+        assert!(wait_gone(pid), "{what}");
+        let launches = bench.launches();
+        assert_eq!(launches.len(), 2, "{what}");
+        let password = |launch: &Value| launch["env"]["OPENCODE_PASSWORD"].clone();
+        assert_ne!(password(&launches[0]), password(&launches[1]), "{what}");
+        assert_eq!(bench.launch_folders(), 1, "{what}");
+        // The older chat is told why it can't go on there.
+        let again = bench.runtime.opencode_again(&launch).map(drop);
+        for gone in [bench.runtime.opencode_runs(&launch), again] {
+            assert!(
+                matches!(&gone, Err(RuntimeError::Refused(m)) if m.contains("another chat")),
+                "{what}: {gone:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_conversation_that_cant_be_prepared_leaves_the_server_that_runs() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    fs::create_dir(bench.home.join("other")).unwrap();
-    let first = bench.opencode(CHAT, CONTEXT).ok().unwrap();
-    let launch = first.launch().clone();
-    drop(first);
+    let first = bench.opencode(CHAT, CONTEXT).ok().unwrap().launch().clone();
     let pid = bench.runtime.children.pid(Name::OpenCode).unwrap();
-    // The same folder again keeps the server.
-    assert!(bench.opencode(CHAT, CONTEXT).is_ok());
-    assert_eq!(bench.launches().len(), 1);
-    assert!(bench.runtime.opencode_runs(&launch).is_ok());
-
-    let other = bench.chat_in("other");
-    assert!(bench.runtime.opencode(CHAT, CONTEXT, &other).is_ok());
-    assert!(wait_gone(pid));
-    assert_eq!(bench.launches().len(), 2);
-    // The older chat is told why it can't go on there.
-    let again = bench.runtime.opencode_again(&launch).map(drop);
-    for gone in [bench.runtime.opencode_runs(&launch), again] {
-        assert!(
-            matches!(&gone, Err(RuntimeError::Refused(m)) if m.contains("another chat")),
-            "{gone:?}"
-        );
+    // More entries beside a private file than `bwrap` takes arguments for.
+    let folder = bench.home.join("many");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(".netrc"), "").unwrap();
+    for n in 0..3000 {
+        fs::write(folder.join(n.to_string()), "").unwrap();
     }
+    let start = bench.chat_in("many");
+    let answer = bench.runtime.opencode(CHAT, CONTEXT, &start).map(drop);
+    assert!(
+        matches!(&answer, Err(RuntimeError::Refused(m)) if m.starts_with("a sandbox for")),
+        "{answer:?}"
+    );
+    assert_eq!(bench.runtime.children.pid(Name::OpenCode), Some(pid));
+    assert!(bench.runtime.opencode_runs(&first).is_ok());
+    assert_eq!(bench.launches().len(), 1);
+    assert_eq!(bench.launch_folders(), 1);
+}
+
+#[test]
+fn a_new_conversation_whose_server_fails_to_start_leaves_none_running() {
+    crate::test_wall::require();
+    // The stand-in gives up in a sandbox that shows `other`.
+    let bench = Bench::new("dies in other");
+    let first = bench.opencode(CHAT, CONTEXT).ok().unwrap().launch().clone();
+    let pid = bench.runtime.children.pid(Name::OpenCode).unwrap();
+    fs::create_dir(bench.home.join("other")).unwrap();
+    fs::write(bench.home.join("other/here"), "").unwrap();
+    let start = bench.chat_in("other");
+    let answer = bench.runtime.opencode(CHAT, CONTEXT, &start).map(drop);
+    assert!(matches!(&answer, Err(RuntimeError::Start(_))), "{answer:?}");
+    assert!(wait_gone(pid));
+    assert!(!bench.is_running());
+    assert_eq!(bench.launches().len(), 2);
+    assert_eq!(bench.launch_folders(), 0);
+    assert!(bench.runtime.opencode_runs(&first).is_err());
 }
 
 #[test]

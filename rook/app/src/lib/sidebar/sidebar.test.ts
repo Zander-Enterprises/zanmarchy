@@ -39,7 +39,7 @@ const row = (at: number) => rows()[at] as HTMLButtonElement;
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith(label));
 const notice = () => $("[data-folder-notice]")?.textContent;
-const news = () => $("section[aria-label=Composer] [role=status]")?.textContent;
+const news = () => $("section[aria-label=Composer] .actions [role=status]")?.textContent;
 const trail = () => $("main header")?.textContent;
 
 /** The app with these sessions, the first of them open. */

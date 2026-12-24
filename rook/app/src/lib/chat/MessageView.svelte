@@ -3,8 +3,9 @@
   with `dir`, so that direction marks in it can't reorder the words around it.
 -->
 <script lang="ts">
-  import type { Message, Refused } from "./protocol";
-  import { partsOf, visible } from "./text";
+  import Apart from "./Apart.svelte";
+  import type { Message, ReadFile, Refused } from "./protocol";
+  import { partsOf, visible, visibleLine } from "./text";
   import { modelOf, stateOf } from "./words";
 
   interface Props {
@@ -12,9 +13,18 @@
     /** Whether this answer waits for the owner, at its card. */
     isWaiting: boolean;
     refused: Refused[];
+    /** What the chat's mode let this answer read, without a card. */
+    unasked: ReadFile[];
   }
 
-  let { message, isWaiting, refused }: Props = $props();
+  let { message, isWaiting, refused, unasked }: Props = $props();
+
+  /** What to add to a path, unless a file there was simply read. */
+  function noteOf({ action, kind }: ReadFile): string {
+    if (kind === "missing") return "Nothing was there.";
+    if (action === "search") return `A search of this ${kind}.`;
+    return kind === "folder" ? "A folder's list of files." : "";
+  }
 
   const nameId = $props.id();
   const isAnswer = $derived(message.role === "assistant");
@@ -40,6 +50,24 @@
       <p class="text" dir="auto">{part.text}</p>
     {/if}
   {/each}
+
+  {#if unasked.length > 0}
+    <div class="box">
+      <p id="{nameId}-unasked">Reads allowed without asking ({unasked.length}):</p>
+      <!-- A long list scrolls by itself, so it is focusable for the keyboard. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="long" role="group" aria-labelledby="{nameId}-unasked" tabindex="0">
+        <ul>
+          {#each unasked as file, index (index)}
+            <li>
+              <code dir="ltr"><Apart text={visibleLine(file.path)} between={/(\/)/} /></code>
+              <span class="note">{noteOf(file)}</span>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    </div>
+  {/if}
 
   {#if refused.length > 0}
     <div class="box">
@@ -103,11 +131,16 @@
     gap: var(--b);
     background: var(--surface);
     font-size: var(--sm);
+    overflow-wrap: anywhere;
   }
   .code > code {
     display: block;
   }
   ul {
     padding-inline-start: var(--e);
+  }
+  .long {
+    max-height: var(--ask-limit);
+    overflow: auto;
   }
 </style>

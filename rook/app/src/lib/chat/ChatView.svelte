@@ -142,6 +142,7 @@
             {message}
             isWaiting={message === conversation.running && conversation.card !== null}
             refused={conversation.refused[message.id] ?? []}
+            unasked={conversation.unasked[message.id] ?? []}
           />
         </li>
       {/each}

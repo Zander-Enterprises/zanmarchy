@@ -13,6 +13,8 @@ import {
   type Folder,
   kindOf,
   type Message,
+  type Mode,
+  type ReadFile,
   reasonOf,
   type Refused,
   type SessionView,
@@ -51,6 +53,11 @@ export class Conversation {
   card = $state<Card | null>(null);
   /** Refused calls by answer. The backend forgets them when the answer ends. */
   refused = $state<Record<number, Refused[]>>({});
+  /** Which calls ask first, as the backend has it. */
+  mode = $state<Mode>("ask_always");
+  canReadUnasked = $state(false);
+  /** What was read without a card, by answer. */
+  unasked = $state<Record<number, ReadFile[]>>({});
 
   opening = $state(true);
   /** Why the conversation could not be opened; empty if it could. */
@@ -227,6 +234,24 @@ export class Conversation {
     }
   }
 
+  /** Sets which calls ask first in this chat, then shows what the backend holds. */
+  async setMode(mode: Mode): Promise<void> {
+    const { session } = this;
+    if (session === null) return;
+    this.#forget(session);
+    try {
+      await invoke("chat_set_mode", { session, mode });
+    } catch (error) {
+      this.problem = {
+        session,
+        here: "This chat was not changed.",
+        elsewhere: "Another session was not changed.",
+        why: reasonOf(error),
+      };
+    }
+    if (this.#wanted === session) await this.open();
+  }
+
   /** Takes away the problem if it is one of `session`. */
   #forget(session: number | null): void {
     if (this.problem?.session === session) this.problem = null;
@@ -239,6 +264,9 @@ export class Conversation {
     this.folder = null;
     this.messages = [];
     this.card = null;
+    this.mode = "ask_always";
+    this.canReadUnasked = false;
+    this.unasked = {};
   }
 
   #listen(): Promise<UnlistenFn> {
@@ -304,6 +332,9 @@ export class Conversation {
     this.folder = view.folder;
     this.messages = view.messages;
     this.card = view.card;
+    this.mode = view.mode;
+    this.canReadUnasked = view.can_read_unasked;
+    this.unasked = view.unasked;
     this.opening = false;
     if (this.running) {
       this.refused[this.running.id] = view.refused;
@@ -355,6 +386,9 @@ export class Conversation {
       case "ask":
         this.card = event.card;
         this.news = ASKING;
+        break;
+      case "unasked":
+        this.unasked[answer.id] = [...(this.unasked[answer.id] ?? []), ...event.files];
         break;
       case "answered":
         this.card = null;

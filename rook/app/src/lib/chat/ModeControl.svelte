@@ -1,0 +1,55 @@
+<!-- Which reads ask first in the open chat, and the switch for it (#59). -->
+<script lang="ts">
+  import Button from "../components/Button.svelte";
+  import type { Conversation } from "./conversation.svelte";
+
+  interface Props {
+    conversation: Conversation;
+    /** Moves focus to the text box, when the control that has it goes away. */
+    toTextBox: () => void;
+  }
+
+  let { conversation, toTextBox }: Props = $props();
+
+  const id = $props.id();
+
+  const isReading = $derived(conversation.mode === "read_in_folder");
+  const says = $derived.by(() => {
+    if (isReading) return "Reads in this folder without asking.";
+    if (conversation.folder?.kind === "home") return "Home chats always ask before a read.";
+    return "Asks before each read.";
+  });
+
+  function change() {
+    void conversation.setMode(isReading ? "ask_always" : "read_in_folder");
+    // The button is off until the backend has answered.
+    toTextBox();
+  }
+</script>
+
+{#if conversation.session !== null}
+  <div>
+    <!-- A status, so that a screen reader is told when it changes. -->
+    <p id="{id}-says" role="status">{says}</p>
+    {#if isReading || conversation.canReadUnasked}
+      <Button describedBy="{id}-says" disabled={!conversation.isReady} onclick={change}>
+        {isReading ? "Always ask" : "Read without asking"}
+      </Button>
+    {/if}
+  </div>
+{/if}
+
+<style>
+  div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--b);
+    min-width: 0;
+  }
+  p {
+    padding-inline-start: var(--b);
+    color: var(--secondary);
+    font-size: var(--xs);
+  }
+</style>

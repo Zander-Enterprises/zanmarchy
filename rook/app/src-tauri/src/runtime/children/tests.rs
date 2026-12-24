@@ -139,6 +139,32 @@ fn a_stop_waits_for_what_the_child_left_outside_its_group() {
     let _ = std::fs::remove_file(pid_file);
 }
 
+/// The kernel can free a port a moment after stderr closes. The next server
+/// must not find it taken.
+#[test]
+fn a_stop_waits_until_the_childs_address_is_free() {
+    crate::test_wall::require();
+    let server = fake_program(free_port(), None, false);
+    // The server leaves the child's group and lets go of stderr, so only its
+    // address shows that it still runs. It ends by itself after a second.
+    let mut args: Vec<OsString> = vec![
+        "-c".into(),
+        "setsid timeout --foreground 1 \"$@\" 2>/dev/null & exec sleep 30".into(),
+        "sh".into(),
+        server.command.clone(),
+    ];
+    args.extend(server.args.clone());
+    let program = Program {
+        command: "/bin/sh".into(),
+        args,
+        ..server
+    };
+    let children = Children::default();
+    assert_eq!(children.start(Name::OpenCode, &program), Ok(Started::Now));
+    assert!(children.stop(Name::OpenCode));
+    assert!(!answers(program.addr), "the stop left the address taken");
+}
+
 /// The other half of what keeps a stopped OpenCode's folder while it may run.
 #[test]
 fn a_stop_in_another_thread_is_not_called_done() {

@@ -12,7 +12,7 @@ pinned model, or `qwen3.5:4b-q4_K_M` (#8).
 
 ## For the window
 
-Five commands, and four more about [sessions and folders](#sessions-and-folders).
+Six commands, and four more about [sessions and folders](#sessions-and-folders).
 Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
@@ -22,6 +22,7 @@ Each may take a while and none blocks the window.
 | `chat_retry` | `session: number` | the same |
 | `chat_stop` | `session: number, answer: number` | `true`, or `false` if that answer had ended already |
 | `chat_decide` | `session: number, answer: number, number: number, decision: "approve" \| "deny"` | `true`, or `false` if nothing happened: see [Answering a card](#answering-a-card) |
+| `chat_set_mode` | `session: number, mode: Mode` | nothing: see [Reading without asking](#reading-without-asking) |
 
 A command that fails rejects with a `ChatError`. Then nothing was saved or sent,
 so keep the typed message in the box.
@@ -51,6 +52,7 @@ interface Card {
   also: string[];           // files the engine reads with the call, which it doesn't name
 }
 interface Refused { tool: string; why: string }
+type Mode = "ask_always" | "read_in_folder";
 
 type ChatEvent = { session: number; seq: number } & (
   | { type: "started"; question: Message | null; answer: Message } // null: a retry
@@ -58,6 +60,7 @@ type ChatEvent = { session: number; seq: number } & (
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
   | { type: "answered"; answer: number; number: number }           // that card is gone
+  | { type: "unasked"; answer: number; files: ReadFile[] }         // read without a card
   | { type: "ended"; answer: number; state: State; engine: string | null;
       model: string | null; problem: string | null }
 );
@@ -74,7 +77,13 @@ interface ChatView {
   messages: Message[];      // the oldest first
   card: Card | null;        // of the running answer
   refused: Refused[];       // of the running answer
+  mode: Mode;
+  can_read_unasked: boolean;  // whether this chat can be set to "read_in_folder"
+  unasked: { [answer: number]: ReadFile[] }; // read without a card, by answer
 }
+
+// A file of a card, and what the tool did with it: "read" or "search".
+type ReadFile = Card["files"][number] & { action: Card["action"] };
 
 interface ChatError {
   kind: "busy" | "empty" | "too_long" | "no_session" | "folder_missing" | "refused"
@@ -113,8 +122,8 @@ from a model.** Show it as text, never as live HTML.
 - **Tool calls.** A call that needs the owner is passed on as `ask`, and waits for
   its [answer](#answering-a-card). While a card is open the turn is free for
   others. Rook looks once a second whether the engine behind it still runs. If it
-  crashed, or another chat needed it for another folder or model, the answer ends
-  and says so.
+  crashed, or another chat began a new conversation, which gets an engine server of
+  its own, the answer ends and says so.
 - **The folder.** It is looked at when the owner asks, after the engine has
   started, and once more right before the engine gets the question, when nothing
   waits any more. If it is missing, leads somewhere else than when the owner
@@ -131,8 +140,10 @@ The card is where the owner decides, so what a yes reaches is narrow.
 - **A yes allows one call, once.** It is the call on the card: its tool, its input,
   the files it names, and the files the card lists as read with them. With OpenCode
   those are the `AGENTS.md` files in the folders between the file and the session's
-  folder. The engine's next call asks again, also for the same file. Nothing
-  remembers a yes: there is no "always allow".
+  folder. The engine's next call is judged anew, also for the same file. Nothing
+  remembers a yes: there is no "always allow". Only the chat's
+  [mode](#reading-without-asking), which the owner sets, lets a read go without a
+  card.
 - **A yes does not** widen what the engine can see or do. The deny list and the
   sandbox hold as before. A read of anything outside the session's folder gets no
   card at all, and neither does a private place: Rook refuses it, and the answer
@@ -155,13 +166,52 @@ The card is where the owner decides, so what a yes reaches is narrow.
 - **Only a read can be allowed.** No card can show yet what a change or a command
   would do, so for those `"approve"` returns `false`. A search only reads, and
   changes and runs nothing, but its card can't show yet which files it would go
-  through, so it gets no yes either. `write` comes with #34.
+  through, so it gets no yes from a card either. `write` comes with #34.
 - **Everything else is a "no":** Refuse, Stop, closing Rook, a window that loads
   its page again while the card is open, and an engine that crashed or was
   replaced. A refusal lets the answer go on; the others end it. A stop that comes
   after the yes, while the engine still waits for its turn, keeps the yes from
   being sent. A page that loads again after the owner pressed Allow does not take
   the yes back.
+
+## Reading without asking
+
+Each chat has a mode, which the owner switches beside the text box (#59). In
+`ask_always` every call gets a card. In `read_in_folder` a read or a search in the
+chat's folder gets none. The backend decides; the window only shows the mode and
+asks for another.
+
+- **A new chat starts in "always ask"**, as the owner decided. The mode isn't
+  saved, so after a restart every chat asks again, and so does a chat that was
+  relinked and an unused one that "New session" takes again. A chat with no mode
+  kept asks. The one constant is `NEW_CHAT_MODE` in `chat/mode.rs`.
+- **It changes only between answers.** While one is written, `chat_set_mode` is
+  `busy`, so no open card or running answer changes its mode.
+- **A chat in the home folder, or in a folder that holds it, always asks.** There
+  `read_in_folder` is `refused`: everything the owner has would be one question
+  away from a chat.
+- **Only reading.** A change or a command gets its card in both modes. So far
+  OpenCode reads files and lists folders; it has no search tool yet.
+- **What still gets a card:** a file whose name says it may hold a sign-in, such
+  as `.env` or `.npmrc`, or personal data, such as a database file, a file with
+  more than one name (a hard link, or a link to one), and a call whose files read
+  along include one of these or one outside the folder. The names are listed in
+  [rook-engines.md](rook-engines.md#reading-without-a-card). The list goes by
+  names: a sign-in or personal data in a file with an ordinary name is read
+  without a card, also in an `.sql` export.
+- **Refused stays refused**, without a card, in both modes.
+- **The same checks.** A yes by the mode goes the way of a yes on a card: the
+  engine takes its turn, the policy judges the call again, and the engine lists
+  again what it would read along. If something has changed by then, it is refused
+  and the answer says what, and which path wasn't read, without speaking of a
+  card.
+- **Listed.** Each answer shows under "Reads allowed without asking" what it read
+  that way, also the files read along, with how many they are. A long list
+  scrolls by itself. Each entry says what the tool did, so that a search of a
+  folder isn't taken for a list of its files. A file is listed before the yes
+  goes out, so one that the last judgment refused is in both lists, and the
+  refusal names the path that was not read. After 200 files in one answer it ends
+  as `failed`. The lists last while Rook runs: they aren't saved.
 
 ## Sessions and folders
 
@@ -269,6 +319,7 @@ part of the conversation.
 | A message | what fits the model's context, now 16 KiB | refused as `too_long`, with the limit in its `message` |
 | An answer | 1 MiB | ended there as `failed`, the part is kept |
 | Refused calls in one answer | 200 | ended as `failed` |
+| Files read without a card in one answer | 200 | ended as `failed` |
 | The input on a card | 64 KiB | ended as `failed`: nobody could judge it |
 
 A slow or stuck window holds nothing up. Text that waits for it is joined, so it
@@ -277,6 +328,10 @@ has no limit: `chat_open` sends all of it. The message limit is one byte for eac
 token of the context (`engines/chosen.rs`), an estimate that leaves room for the
 history and the answer. Text that takes a token for nearly every byte, such as
 rare symbols, could still overflow it.
+
+Neither a chat's mode nor the list of files it read without a card is kept over a
+restart of Rook. After one, every chat asks again, and what was read that way is
+no longer shown.
 
 ## Open
 
@@ -318,6 +373,9 @@ files read along (on the card, and again at the yes), right-to-left names, the
 confinement test's count of yeses that reached the engine, and the word a search
 card and a refusal give.
 
+For the mode (#59), the tests are in `policy/tests.rs`, `chat/tests/modes.rs` and
+`lib/chat/mode.test.ts`.
+
 **Not tested:** a chat with a real engine or a real model, offline on the laptop
 or anywhere else; a real window as the listener; a full disk while an answer is
 saved; and the time a very long history takes to open.
@@ -343,6 +401,8 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
   Refuse, on screen as in the document, so that Shift+Tab from the text box reaches
   Refuse first. Allow this once is off for the card's first second. A card shows
   the session on the screen; another session that waits says so in the list.
+- **The mode** of the chat on the screen is written under the text box, in every
+  location, with the button that switches it. A Home chat has no button.
 - **The typed text** leaves the box only once `chat_send` has worked. It belongs to
   its session (`drafts.svelte.ts`): in another session the box holds that one's text,
   and the list says "Unsent text". A window that reloads loses it: it is kept nowhere

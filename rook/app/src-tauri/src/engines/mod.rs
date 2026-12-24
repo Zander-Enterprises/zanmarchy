@@ -265,9 +265,10 @@ pub trait EngineSession: Send {
 #[derive(Debug)]
 pub enum Step {
     Text(String),
-    /// A card is open, in `Conversation::card`, and waits for `decide_unless`.
+    /// A call, in `Conversation::card`, waits for `decide_unless`. Its yes is
+    /// the owner's to give, unless the mode gives it (`Approval::by_mode`).
     Ask,
-    /// The owner approved this call.
+    /// This call was approved.
     Allowed {
         call: Call,
     },
@@ -348,6 +349,11 @@ impl Conversation {
         })
     }
 
+    /// Sets the mode for the calls from now on. One that waits keeps its own.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.session.mode = mode;
+    }
+
     /// Starts a request. What it returns ends this request and no later one,
     /// also while `step` waits in another thread. An open card still needs
     /// `decide_unless`, which then allows nothing.
@@ -417,25 +423,29 @@ impl Conversation {
         }
     }
 
-    /// Opens the card, with what else the engine would read named on it.
+    /// Holds the call for its yes, with what else the engine would read named
+    /// on its card.
     fn ask(&mut self, id: RequestId, mut approval: Box<Approval>) -> Result<Step, EngineError> {
         match self.engine.reads_also() {
-            Ok(also) => approval.also = also,
+            Ok(also) => approval.brings(also),
             Err(why) => {
                 let call = approval.call;
                 return self.refuse(&id, call.tool.clone(), Some(call), why);
             }
         }
+        // A yes by the mode follows at once, so the engine keeps its turn.
+        if !approval.by_mode() {
+            self.engine.asks_the_owner();
+        }
         self.waiting = Some((id, approval));
-        self.engine.asks_the_owner();
         Ok(Step::Ask)
     }
 
-    /// Passes on the owner's answer to the open card. A yes is judged once
-    /// more, so it can still come out as `Step::Refused`. The card is gone
-    /// after this, also after an error: one card gets one answer. The engine
-    /// gets no answer if `ended` says so first. It is asked last, with all
-    /// waiting and judging done.
+    /// Passes on the answer to the call that waits. A yes is judged once more,
+    /// so it can still come out as `Step::Refused`. The card is gone after
+    /// this, also after an error: one card gets one answer. The engine gets no
+    /// answer if `ended` says so first. It is asked last, with all waiting and
+    /// judging done.
     pub fn decide_unless(
         &mut self,
         decision: Decision,
@@ -465,13 +475,13 @@ impl Conversation {
         if let Err(why) = self.engine.ready_for_yes()? {
             return Ok(Err(why));
         }
-        let shown = approval.also.clone();
+        let shown = approval.also().to_vec();
+        // Worded now, while it is known who says yes.
+        let changed = approval.lapsed("what the engine would also read changed");
         Ok(self.policy.approve(approval).and_then(|pass| {
             // Listed last, since judging a folder walks it, which takes long.
             if self.engine.reads_also()? != shown {
-                return Err(Refusal::new(
-                    "what the engine would also read changed while the card was open".into(),
-                ));
+                return Err(changed);
             }
             Ok(pass)
         }))

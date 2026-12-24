@@ -61,6 +61,9 @@ export const viewOf = (more: Partial<ChatView> = {}): ChatView => ({
   messages: [],
   card: null,
   refused: [],
+  mode: "ask_always",
+  can_read_unasked: false,
+  unasked: {},
   ...more,
 });
 

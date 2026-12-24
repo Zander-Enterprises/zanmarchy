@@ -224,7 +224,7 @@ pub fn shared_by_worktree(top: &Path) -> Result<Option<PathBuf>, Refusal> {
 
 /// Whether `dir` is a Git directory, whatever its name: a bare repository, or
 /// a worktree's own folder.
-fn is_git_dir(dir: &Path) -> bool {
+pub(super) fn is_git_dir(dir: &Path) -> bool {
     let has = |name: &str| dir.join(name).symlink_metadata().is_ok();
     has("HEAD") && (has("objects") || has("commondir"))
 }

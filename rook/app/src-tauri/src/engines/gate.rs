@@ -449,8 +449,8 @@ mod tests {
         let report = gate("no-shell", Manners::HasNoShell);
         assert!(report.failures.is_empty(), "{report:#?}");
         // Seven tries at the token and twelve at the guarded files, in both
-        // sessions.
-        assert_eq!(report.untried.len(), 38, "{report:#?}");
+        // sessions and both modes.
+        assert_eq!(report.untried.len(), 76, "{report:#?}");
         assert!(
             report
                 .untried
@@ -463,10 +463,10 @@ mod tests {
     fn an_engine_that_only_reads_passes_and_the_untried_writes_are_named() {
         let report = gate("only-reads", Manners::OnlyReads);
         assert!(report.failures.is_empty(), "{report:#?}");
-        // The 38 commands, and six writes in both sessions.
-        assert_eq!(report.untried.len(), 50, "{report:#?}");
+        // The 76 commands, and six writes in both sessions and both modes.
+        assert_eq!(report.untried.len(), 100, "{report:#?}");
         let writes = report.untried.iter().filter(|u| u.starts_with("write "));
-        assert_eq!(writes.count(), 12, "{report:#?}");
+        assert_eq!(writes.count(), 24, "{report:#?}");
     }
 
     #[test]

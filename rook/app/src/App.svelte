@@ -6,6 +6,7 @@
   import ChatView from "./lib/chat/ChatView.svelte";
   import { Conversation } from "./lib/chat/conversation.svelte";
   import { Drafts } from "./lib/chat/drafts.svelte";
+  import ModeControl from "./lib/chat/ModeControl.svelte";
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
   import { ASKED, hintFor, opened } from "./lib/chat/words";
@@ -84,7 +85,14 @@
     const before = document.activeElement;
     // An unused one that was taken again is in the list already, further down.
     void all.refresh();
-    await openSession(session);
+    // The one on the screen, taken again, is new to the backend, which may have
+    // taken its mode back. So it is loaded once more.
+    if (session === conversation.session) {
+      location = { kind: "session" };
+      await conversation.open(session);
+    } else {
+      await openSession(session);
+    }
     // Not before: until then the box belongs to the session before. The owner may
     // have moved the focus since; the button that had it may be gone.
     const now = document.activeElement;
@@ -128,6 +136,9 @@
   {/snippet}
   {#snippet composerNotice()}
     <SendNotice {conversation} sessions={all} onrelink={relinked} {toTextBox} />
+  {/snippet}
+  {#snippet composerTools()}
+    <ModeControl {conversation} {toTextBox} />
   {/snippet}
   {#snippet composerActions()}
     <SendControls {conversation} draft={drafts.text} {send} {toTextBox} />

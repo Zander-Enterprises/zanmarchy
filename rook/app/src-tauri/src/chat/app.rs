@@ -11,6 +11,7 @@ use super::folders::{FolderPick, Projects, SessionView};
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
 use crate::engines::{Decision, chosen};
+use crate::policy::Mode;
 use crate::runtime::Runtime;
 use crate::store::Store;
 
@@ -126,6 +127,16 @@ pub async fn chat_decide(
         Ok(chats.decide(session, answer, number, decision))
     })
     .await
+}
+
+/// `Chats::set_mode`.
+#[tauri::command]
+pub async fn chat_set_mode(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    mode: Mode,
+) -> Result<(), ChatError> {
+    off_main(chats, move |chats| chats.set_mode(session, mode)).await
 }
 
 /// `Chats::sessions`.
@@ -268,6 +279,40 @@ mod tests {
         page_load(app.handle(), PageLoadEvent::Started);
         assert!(view()["card"].is_null());
         assert_eq!(decide(&second, "deny"), Ok(json!(false)));
+    }
+
+    /// `chat_set_mode`, with the window's names for a chat's two modes. No other
+    /// word is one.
+    #[test]
+    fn the_window_can_set_a_chats_mode() {
+        let room = Room::new("modecommand");
+        let id = room.session();
+        let desk = room.desk();
+        let app = mock_builder()
+            .plugin(plugin_with(move |_| desk))
+            .invoke_handler(tauri::generate_handler![
+                crate::chat::app::chat_open,
+                crate::chat::app::chat_set_mode,
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        let mode = || {
+            let view = call(&window, "chat_open", json!({ "session": id })).unwrap();
+            view["mode"].clone()
+        };
+        let set = |mode: &str| {
+            let arguments = json!({ "session": id, "mode": mode });
+            call(&window, "chat_set_mode", arguments)
+        };
+        assert_eq!(mode(), "ask_always");
+        let error = set("read_anywhere").unwrap_err();
+        assert!(error.to_string().contains("invalid args"), "{error}");
+        assert_eq!(mode(), "ask_always");
+        for wanted in ["read_in_folder", "ask_always"] {
+            assert_eq!(set(wanted), Ok(Value::Null));
+            assert_eq!(mode(), wanted);
+        }
     }
 
     /// The commands for sessions and their folders, with the window's names for

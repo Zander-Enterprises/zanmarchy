@@ -7,6 +7,7 @@ pub mod call;
 mod git_side;
 mod paths;
 mod secrets;
+mod sign_ins;
 #[cfg(test)]
 pub mod testing;
 #[cfg(test)]
@@ -16,7 +17,11 @@ mod view;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use paths::{plain, vet};
@@ -26,6 +31,7 @@ pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};
 use git_side::GitSide;
 use paths::{Budget, Found, Id, Lost, Node};
 use secrets::{EngineSettings, Places, Secrets};
+use sign_ins::needs_card_by_name;
 
 /// Why something is refused, for the owner and the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,15 +52,19 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// How much of a session's work needs a card. No mode changes what is refused.
-/// #59 may add another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// Every tool call asks.
     AskAlways,
+    /// Reading and searching in the session's folder doesn't ask. It still
+    /// does for what may hold a sign-in or personal data, for a file with a
+    /// second name, and in a folder that holds Home.
+    ReadInFolder,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 1] = [Mode::AskAlways];
+    pub const ALL: [Mode; 2] = [Mode::AskAlways, Mode::ReadInFolder];
 }
 
 /// The session a tool call comes from.
@@ -63,6 +73,13 @@ pub struct Session {
     /// The real path of the folder it is bound to.
     pub folder: PathBuf,
     pub mode: Mode,
+}
+
+impl Session {
+    /// Whether the mode lets a read go without a card.
+    fn reads_unasked(&self) -> bool {
+        self.mode == Mode::ReadInFolder
+    }
 }
 
 /// The right to run one judged tool call. Only this module can make one.
@@ -90,15 +107,64 @@ impl Target {
     }
 }
 
-/// A tool call that waits for the owner's answer. Dropping it allows nothing.
+/// A tool call that waits for a yes. Dropping it allows nothing.
 #[derive(Debug)]
 pub struct Approval {
     pub call: Call,
     /// The files and folders it names.
     pub targets: Vec<Target>,
-    /// Files the engine reads with the call, which it doesn't name.
-    pub also: Vec<PathBuf>,
+    /// Files the engine reads with the call, which it doesn't name. Only
+    /// `brings` sets them, so none goes unchecked.
+    also: Vec<PathBuf>,
     session: Session,
+    /// The session's mode says yes, so there is no card.
+    by_mode: bool,
+}
+
+impl Approval {
+    /// Whether the yes comes from the mode rather than the owner.
+    pub fn by_mode(&self) -> bool {
+        self.by_mode
+    }
+
+    /// The files the engine reads with the call.
+    pub(crate) fn also(&self) -> &[PathBuf] {
+        &self.also
+    }
+
+    /// Why this yes no longer holds, in words for whoever gave it. The mode
+    /// showed no card and had no approval of the owner, so the path says which
+    /// read it was.
+    pub(crate) fn lapsed(&self, what: &str) -> Refusal {
+        // A read or a search, which is all the mode says yes to, names one.
+        let named = self.call.paths().join(", ");
+        Refusal::new(match self.by_mode {
+            false => format!("{what} while the card was open, so it is not what you approved"),
+            true => {
+                format!("{what} since Rook looked, so {named:?} was not read. Ask for it again")
+            }
+        })
+    }
+
+    /// Notes what the engine reads besides. The mode says yes only if it would
+    /// for each of these files too.
+    pub(crate) fn brings(&mut self, also: Vec<PathBuf>) {
+        let folder = &self.session.folder;
+        self.by_mode &= also
+            .iter()
+            .all(|file| file.starts_with(folder) && !needs_card_by_name(file));
+        self.also = also;
+    }
+}
+
+/// What a call names, as it is now.
+#[derive(Debug)]
+struct Judged {
+    targets: Vec<Target>,
+    /// Whether it would read something that may hold a sign-in or personal
+    /// data, so that the owner has to say yes. Only looked at where the mode
+    /// could.
+    needs_card: bool,
 }
 
 #[derive(Debug)]
@@ -145,45 +211,65 @@ impl Policy {
     }
 
     pub fn judge(&self, session: &Session, call: Call) -> Verdict {
-        let targets = match self.targets(session, &call, Budget::full()) {
-            Ok(targets) => targets,
+        let judged = match self.targets(session, &call, Budget::full()) {
+            Ok(judged) => judged,
             Err(refusal) => return Verdict::Refuse(refusal),
         };
-        match session.mode {
-            Mode::AskAlways => Verdict::Ask(Box::new(Approval {
-                call,
-                targets,
-                also: Vec::new(),
-                session: session.clone(),
-            })),
-        }
+        let by_mode = self.mode_allows(session, call.action, &judged);
+        Verdict::Ask(Box::new(Approval {
+            call,
+            targets: judged.targets,
+            also: Vec::new(),
+            session: session.clone(),
+            by_mode,
+        }))
     }
 
-    /// Turns the owner's yes into a pass. Everything is judged again, since a
-    /// path may have been swapped while the card was open.
+    /// Turns a yes, the owner's or the mode's, into a pass. Everything is judged
+    /// again, since a path may have been swapped since.
     pub fn approve(&self, approval: Approval) -> Result<Pass, Refusal> {
-        let now = self.targets(&approval.session, &approval.call, Budget::full())?;
-        let same = now.len() == approval.targets.len()
+        let session = &approval.session;
+        let now = self.targets(session, &approval.call, Budget::full())?;
+        let same = now.targets.len() == approval.targets.len()
             && now
+                .targets
                 .iter()
                 .zip(&approval.targets)
                 .all(|(now, shown)| now.is_same(shown));
         if !same {
-            return Err(Refusal::new(
-                "a file changed place while the card was open, so it is not what you approved"
-                    .into(),
+            return Err(approval.lapsed("a file changed place"));
+        }
+        if approval.by_mode && !self.mode_allows(session, approval.call.action, &now) {
+            return Err(approval.lapsed(
+                "something that may hold a sign-in or personal data, or has a second name, came into what it reads",
             ));
         }
         Ok(Pass(()))
     }
 
+    /// Whether the session's mode says yes to a call that isn't refused. Only
+    /// reading in the session's folder ever needs no card.
+    fn mode_allows(&self, session: &Session, action: Action, judged: &Judged) -> bool {
+        session.reads_unasked()
+            && matches!(action, Action::Read | Action::Search)
+            && !judged.needs_card
+            && judged
+                .targets
+                .iter()
+                .all(|target| target.path.starts_with(&session.folder))
+            && !self.holds_home(&session.folder)
+    }
+
+    /// Whether `folder`, a real path, is the home folder or holds it. A chat
+    /// there always asks.
+    pub(crate) fn holds_home(&self, folder: &Path) -> bool {
+        let home = self.places.home();
+        let real = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        home.starts_with(folder) || real.starts_with(folder)
+    }
+
     /// Everything a call names, or why it is refused.
-    fn targets(
-        &self,
-        session: &Session,
-        call: &Call,
-        budget: Budget,
-    ) -> Result<Vec<Target>, Refusal> {
+    fn targets(&self, session: &Session, call: &Call, budget: Budget) -> Result<Judged, Refusal> {
         // A read goes no further than the session's folder. Refused first,
         // before anything outside is looked at.
         if call.action != Action::Write {
@@ -206,6 +292,8 @@ impl Policy {
         for Named { plain, found } in &named {
             secrets.refuse(plain, found)?;
         }
+        // Looking for what needs a card is only for the mode.
+        let mut needs_card = session.reads_unasked() && named.iter().any(Named::may_leak);
         if call.action == Action::Write {
             let settings = EngineSettings::around(&around)?;
             for Named { plain, found } in &named {
@@ -220,7 +308,7 @@ impl Policy {
             let lists = call.action == Action::Read;
             for Named { found, .. } in &named {
                 if let Some(node) = found.node.as_ref().filter(|node| node.is_dir) {
-                    self.search(&secrets, &session.folder, found, node.id, lists)?;
+                    needs_card |= self.search(&secrets, session, found, node.id, lists)?;
                 }
             }
         }
@@ -228,7 +316,10 @@ impl Policy {
             path: found.real,
             node: found.node,
         };
-        Ok(named.into_iter().map(target).collect())
+        Ok(Judged {
+            targets: named.into_iter().map(target).collect(),
+            needs_card,
+        })
     }
 
     /// Where `path` leaves the chat's folder, if it does. Nothing outside is
@@ -272,17 +363,21 @@ impl Policy {
 
     /// Refuses a folder that holds a private place at any depth, or a link to
     /// one: Rook can't tell what a search leaves out. A link out of the chat's
-    /// folder `chat` isn't followed: a listing only names it, and a search,
-    /// which would read through it, is refused.
+    /// folder isn't followed: a listing only names it, and a search, which would
+    /// read through it, is refused. Returns whether, in a chat that reads
+    /// without asking, it would read a file that needs a card.
     fn search(
         &self,
         secrets: &Secrets,
-        chat: &Path,
+        session: &Session,
         found: &Found,
         id: Id,
         lists: bool,
-    ) -> Result<(), Refusal> {
+    ) -> Result<bool, Refusal> {
         let folder = &found.real;
+        // A listing reads no file.
+        let checks_files = !lists && session.reads_unasked();
+        let mut needs_card = false;
         #[cfg(test)]
         testing::searching(folder);
         let within = |refusal: Refusal| {
@@ -292,10 +387,11 @@ impl Policy {
         paths::walk(folder, &secrets.budget.searched, &mut |path, meta| {
             secrets.refuse_entry(path, meta)?;
             if !meta.is_symlink() {
+                needs_card |= checks_files && meta.is_file() && may_leak(path, meta.nlink());
                 let enter = meta.is_dir() && entered.insert(Id::of(meta));
                 return Ok(enter.then(|| path.to_path_buf()));
             }
-            if self.leaving(chat, path).is_some() {
+            if self.leaving(&session.folder, path).is_some() {
                 // Only the link is named, never where it leads.
                 return match lists {
                     true => Ok(None),
@@ -311,13 +407,25 @@ impl Policy {
                 Err(lost) => return Err(lost.refusal(path)),
             };
             secrets.refuse(path, &found)?;
+            let file = found.node.as_ref().filter(|node| !node.is_dir);
+            needs_card |= checks_files
+                && file.is_some_and(|node| {
+                    may_leak(path, node.links) || may_leak(&found.real, node.links)
+                });
             match found.node {
                 Some(node) if node.is_dir && entered.insert(node.id) => Ok(Some(found.real)),
                 _ => Ok(None),
             }
         })
-        .map_err(within)
+        .map_err(within)?;
+        Ok(needs_card)
     }
+}
+
+/// Whether reading this file may put a sign-in or personal data in a chat: its
+/// name says so, or it has other names, one of which could.
+fn may_leak(path: &Path, links: u64) -> bool {
+    links > 1 || needs_card_by_name(path)
 }
 
 /// What the owner is told about the path `text`, which is outside `folder`, by
@@ -328,13 +436,14 @@ fn outside_refusal(text: &str, folder: &Path, ends: [&Path; 2], linked: bool) ->
     let (what, advice) = match linked {
         true => (
             "is or goes through a link that leads outside this chat's folder",
-            " If what it leads to holds no password or key, you can put a copy of it \
-             in the folder.",
+            " If what it leads to holds no password, key, token or other sign-in, you can \
+             put a copy of it in the folder.",
         ),
         false => (
             "is outside this chat's folder",
             " If it is already in that folder, name it by its path inside it. \
-             If it holds no password or key, you can put a copy of it there.",
+             If it holds no password, key, token or other sign-in, you can put a copy of it \
+             there.",
         ),
     };
     // What holds the chat's folder can't be copied into it.
@@ -363,6 +472,14 @@ fn both_ways(folder: &Path, text: &str) -> Result<[PathBuf; 2], Refusal> {
 }
 
 impl Named {
+    /// See `may_leak`, by the name as written and by the real one.
+    fn may_leak(&self) -> bool {
+        let file = self.found.node.as_ref().filter(|node| !node.is_dir);
+        // A folder has several names by nature, and none of them is a second one.
+        let links = file.map_or(1, |node| node.links);
+        may_leak(&self.plain, links) || may_leak(&self.found.real, links)
+    }
+
     fn follow(folder: &Path, text: &str) -> Result<Named, Refusal> {
         let [named, plain] = both_ways(folder, text)?;
         let resolve = |path: &Path| paths::resolve(path).map_err(|lost| lost.refusal(path));

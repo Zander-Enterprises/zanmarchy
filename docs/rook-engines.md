@@ -23,27 +23,21 @@ off. No shell tool is offered until #34. Then, in this order:
 1. **Unknown tool or field: refused.** The adapter lists each tool with every
    field of its input. A field that isn't listed could name a path unseen.
 2. **Shell tool: refused**, should an engine ask anyway. Every command,
-   `gh auth token` included, in the one mode there is and any later one. No card
-   can approve one.
+   `gh auth token` included, in every mode. No card can approve one.
 3. **A private place, the Git side or an engine's settings: refused.** No mode
    and no approval changes that.
 4. **A read or a search outside the session's folder: refused.** See
    [what is refused](#what-is-refused).
 5. **Anything Rook can't tell: refused.**
-6. Otherwise a card opens, for reads too. That is the one mode there is,
-   `AskAlways`.
+6. Otherwise the call needs a yes. In the mode `AskAlways` the owner gives it on
+   a card, for reads too. In the mode `ReadInFolder` some reads need
+   [no card](#reading-without-a-card).
 
 Some of this is still to come:
 
 - **#34** takes over "shell calls ask", which needs its sandbox, and the check of
   a command's text as a second layer behind it. Today every shell call is
   refused.
-- **#59**: the owner decided on a second mode, which the owner can choose and in
-  which files in the session's folder are read without a card. "Always ask" stays,
-  and the deny list holds in both. It is not built yet. Which mode a new chat
-  starts in is not decided.
-- **#59**: the owner also decided that each new conversation gets a new OpenCode
-  server ([what stays open](#opencode)). That is not built yet either.
 - **#59** also wants "Review changes" as a card's default choice, never "Allow".
   That stays open there: it is for a card with a diff, and no card has one yet.
 
@@ -65,15 +59,88 @@ The answer passes through three checks (the window's side is in
    `Pass` to the adapter. The list comes after the judgment because judging a
    folder walks it, which can take long.
 
-**What a yes allows:** this one call, once, with the files its card lists as read
-along. **What it doesn't:** no later call, also not the same one, no other file,
-and nothing the sandbox hides. A change or a command can't be allowed yet,
-because no card can show it, and neither can a search, though it only reads. A
-refused call gets no card, so no yes can reach it.
+A yes by the mode goes through checks 2 and 3 as well.
+
+**What a yes on a card allows:** this one call, once, with the files its card lists
+as read along. **What it doesn't:** no later call, also not the same one, no other
+file, and nothing the sandbox hides. A change or a command can't be allowed yet,
+because no card can show it, and neither can a search from a card, though it only
+reads. A refused call gets no card, so no yes can reach it.
 
 Each request names its model, and its end reports the model that answered, if the
 engine says. Sending one returns a way to stop it, and only it, from another
 thread. An open card then allows nothing.
+
+### Reading without a card
+
+The owner decided (#59) that a chat can be set to read in its folder without
+asking. A new chat starts in "always ask", and so does a chat whose mode Rook no
+longer has: the mode isn't saved ([rook-chat.md](rook-chat.md#reading-without-asking)).
+No mode changes what is refused. A call gets its yes by the mode only if all of
+this holds, when it is judged and again right before the engine gets the yes:
+
+- the session is in `ReadInFolder`, and the call reads or searches. A change or a
+  command never does,
+- everything it names, and everything the engine reads along, is in the session's
+  folder,
+- the session's folder is not the home folder and doesn't hold it,
+- nothing it reads may hold a sign-in or personal data, by the name as written
+  or by the real one,
+- no file it reads has a second name (a hard link). Rook can't tell what that
+  other name is. A folder's count of names doesn't matter.
+
+**What may hold a sign-in or personal data** is decided by `needs_card_by_name`
+in `policy/sign_ins.rs`, mostly from one list of names there. These files stay
+open, since a project has its own, and get a card:
+
+- the names that are closed in the home folder only (`HOME_ONLY`, such as
+  `.npmrc`, `.yarnrc.yml`, `.bundle/config`, `.cargo/config.toml` and everything
+  in `.aws`), and the engines' settings (`ENGINE_SETTINGS`), wherever they turn
+  up,
+- everything below a folder named `secrets` or `.secrets`, and `secrets.json`,
+  `.yaml`, `.yml` and `.toml`,
+- of package and build tools: `.yarnrc`, `gradle.properties`, Maven's
+  `settings.xml` and `settings-security.xml`, `nuget.config`, `auth.json`,
+  `pip.conf`, `key.properties` and `keystore.properties`,
+- of cloud, web server and container tools: `credentials`, `credentials.json`,
+  `*credentials.csv`, `*accesskeys.csv`, `token.json`, `serviceaccount.json`,
+  `serviceAccountKey.json`, `*service-account*.json`, `*service_account*.json`,
+  `*-firebase-adminsdk-*.json`, `client_secret*.json`, `kubeconfig`,
+  `*.kubeconfig`, `*kubeconfig*.yaml`, `*kubeconfig*.yml`, `.dockercfg` and
+  `.htpasswd`,
+- variables and settings: names beginning with `.env`, names ending in `.env`,
+  `.dev.vars`, `local.settings.json` and `wp-config.php`. A name beginning with
+  `env.` counts too, such as `env.local`, unless it ends like source code, such
+  as `env.ts`, `env.d.ts` or `env.py`. `env.php` counts all the same, since
+  Magento keeps its database password there,
+- Terraform's `*.tfvars`, `*.tfvars.json`, `*.tfstate` and `*.tfplan`,
+- keys: SSH keys by their usual names, and files ending in `.pem`, `.key`, `.p8`,
+  `.p12`, `.pfx`, `.ppk`, `.asc`, `.ovpn`, `.jks` or `.keystore`,
+- what was typed in a shell or a console: `.bash_history`, `.zsh_history`,
+  `.zhistory`, `.sh_history`, `fish_history`, and the histories of `psql`, MySQL,
+  SQLite, Redis, Python, Node and Ruby,
+- database files and exports of them, which can hold a lot of personal data:
+  `*.db`, `*.db3`, `*.sqlite`, `*.sqlite3`, `*.sqlitedb`, `*.duckdb` and
+  `*.duckdb.wal`, `*.dbf`, `*.mdb`, `*.accdb`, `*.mdf`, `*.ibd`, `*.myd`,
+  `*.rdb`, `*.realm`, `*.kdbx`, `*.bacpac`, `*.dump` and `*.dmp`, also the files
+  SQLite keeps beside a database (`-wal`, `-shm`, `-journal`),
+- the settings of a Git folder (`config` and `config.worktree`), which can hold a
+  token in a remote's address. A Git folder is one whose name ends in `.git`, or
+  one that holds what Git keeps there, whatever it is called.
+
+A copy of such a file counts like the file: Rook takes `~`, `#…#`, `.bak`,
+`.old`, `.orig`, `.save` and `.backup` off a file's name, also several of them,
+before it looks. Letters' case doesn't matter. `.sql` files are not on the list
+(#59): in a project they mostly describe how a database is built.
+
+A search goes by every file in the folders it names, so a search of a whole Git
+repository gets a card. A listing reads no file, so it gets a card only if the
+folder's own path is on the list, as anything below `secrets` is. **The cost of
+going by names:** a sign-in or personal data in a file with an ordinary name is
+read without a card, so an `.sql` export with data in it is read, and so is a
+database backup named only `.bak`, such as `shop.bak`. So is a sign-in in a
+settings file that a repository's settings include from a file of another name.
+That is the reason "always ask" stays.
 
 ## What is refused
 
@@ -160,9 +227,14 @@ open.
 
 The same places are closed in the folder that `CARGO_HOME`, `GRADLE_USER_HOME`,
 `BUNDLE_USER_HOME` or `HF_HOME` names, as far as Rook's own environment has the
-variable. A value that isn't an absolute path refuses every chat, as for the
-other variables that move a private place. A variable that moves one file, such
-as `BUNDLE_USER_CONFIG` or `HF_TOKEN_PATH`, isn't followed.
+variable. `DOCKER_CONFIG`, `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` are followed
+too, and the folder each names is closed as a whole, as their usual folders are. A
+value that isn't an absolute path refuses every chat, as for the other variables
+that move a private place. A variable that moves one file, such as
+`BUNDLE_USER_CONFIG` or `HF_TOKEN_PATH`, isn't followed.
+
+In `~/.config/configstore`, which many Node tools share, only Firebase's
+`firebase-tools.json` is closed.
 
 Files that lie directly in the home folder or in `~/.config`, such as `~/.netrc`
 or `~/.config/hub`, have no folder of their own to close.
@@ -198,13 +270,13 @@ only the links inside the folder and looks at nothing outside it to decide, so t
 message is the same whether anything is there. A path into the folder by way of a
 link outside it is refused as well. So the message says to name a file that is
 already in the folder by its path inside it, and that a file which holds no
-password or key can be copied there. For a path through a link in the folder that
-leads out, it says that the link leads outside, and only that such a file can be
-copied into the folder. It gives no advice for a path that holds the session's
-folder, such as `..`, or the home folder if the session's folder lies in it. A
-path that is private by name gets the message of the deny list instead. A write
-outside the folder still gets a card, which nothing can allow yet. A Home
-session's folder is the home folder.
+password, key, token or other sign-in can be copied there. For a path through a
+link in the folder that leads out, it says that the link leads outside, and only
+that such a file can be copied into the folder. It gives no advice for a path
+that holds the session's folder, such as `..`, or the home folder if the
+session's folder lies in it. A path that is private by name gets the message of
+the deny list instead. A write outside the folder still gets a card, which
+nothing can allow yet. A Home session's folder is the home folder.
 
 **Writing only**:
 
@@ -247,11 +319,11 @@ holds few files.
 **When the private folders hold too many files**, the walk can't be finished, and
 what needed it is refused with a message that names none of them. With more than
 200,000 there, a chat still starts, but reading a file with several names is
-refused, and so is a search that meets one. The look before a start allows
-2,000,000; with more than that, a chat doesn't start at all in a folder that
-holds a file with several names, such as a built Rust project. A large Flatpak
-Steam library below `~/.var/app` can pass these limits. That folder was on the
-list before #59.
+refused, and so is listing or searching a folder that holds one, at any depth.
+The look before a start allows 2,000,000; with more than that, a chat doesn't
+start at all in a folder that holds a file with several names, such as a built
+Rust project. A large Flatpak Steam library below `~/.var/app` can pass these
+limits. That folder was on the list before #59.
 
 These are refused because they can't be told for sure: `~`, characters
 that can't be shown, names that aren't UTF-8, a `..` that means two different
@@ -299,7 +371,8 @@ and the sandbox closes only some of them:
 - **The rest of a copied home folder.** A project may have its own `.claude`,
   `.codex`, `.azure` or `.npmrc`, so in a backup only the sign-in files Rook
   knows are refused, not the conversations beside them ([what a copy
-  covers](#what-is-refused)).
+  covers](#what-is-refused)). The rest gets a card if its name is one that [may
+  hold a sign-in or personal data](#reading-without-a-card).
 - **A bind mount of part of a private folder.** The folder itself is known under
   another mount by its identity, but a subfolder mounted alone looks like any
   other folder, unless its name is on the list.
@@ -639,16 +712,19 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   that wait. The owner sees a refused step for each.
 - **Failures.** A crash, a restart, a wrong password, another model, or an answer
   Rook doesn't expect ends the request, with "no" for a call that waits.
-- **One server at a time.** OpenCode is started for one model, context length and
-  folder. Using another starts it again, and the new server doesn't know the old
-  conversations. An answer that waits at a card ends and says why. The next
-  message begins a new conversation, with the earlier messages
+- **One server at a time, and a new one for each new conversation** (#59). A
+  server is started for one model, context length and folder. A new conversation
+  stops the one that runs, by the same shutdown as when Rook exits, and starts its
+  own; a follow-up message keeps the conversation and its server. An answer of the
+  old server that waits at a card ends and says why. That chat's next message
+  begins a new conversation, with the earlier messages
   ([rook-chat.md](rook-chat.md)). Only a later request takes the server from an
   earlier one: one that asked before is told to send again, whether it was slower
   to prepare or only waited for the GPU, and also if the later chat is idle by
-  then. A server is used again only for the same folder, not for another one put
-  at its path, and nothing of a replaced server's conversation reaches the newer
-  one.
+  then. A new conversation waits while the old server writes an answer. If it
+  can't be prepared, the old server stays; if its server fails to start, none
+  runs until the next message. A conversation goes on only in the server it began
+  in, and only while that one's folder is still the same folder.
 - **Stop.** A stop and a "yes" can't cross: one of them comes first. A start, a
   prompt or an answer to a card that waits for another conversation's turn is woken
   by a stop, and OpenCode gets nothing of it. Dropping a
@@ -667,20 +743,19 @@ says which version it needs, and has no switch to skip this. The chat (#50,
 
 What stays open:
 
-- **A server's view is as old as its start.** One server answers every chat of
-  its model, context length and folder, new conversations included, until another
-  is needed, it ends or Rook exits. What its sandbox shows was settled at that
-  start, in a Home chat and in a project chat alike. A folder that was rebuilt for
+- **A server's view is as old as its start.** A server lives as long as its
+  conversation, through all its follow-up messages. What its sandbox shows was
+  settled at that start, in a Home chat and in a project chat alike. A folder that was rebuilt for
   a private place (the home folder always is) doesn't show what is made directly
   in it later, so a new file there is missing until the next start, and one that
   was saved by rename keeps its old content. A folder that was shown as a whole
   does show new files, also a private file or a password file made since. Rook's
   rules judge every call as things are at that moment. What an engine reads
   without a call, such as an `AGENTS.md`, is held back by the sandbox alone, and
-  so by the old view. The owner decided on 2026-12-23 that each new conversation
-  gets a new server (#59). That is not built yet. Until it is, a yes lets the call
-  run in the server as it is: it reads what that server was shown at its start,
-  which for a file saved by rename since then is the old content.
+  so by the old view. The owner decided that each new conversation gets a new
+  server (#59), so the view is as old as the conversation. Within it, a yes lets
+  the call run in the server as it is: it reads what that server was shown at its
+  start, which for a file saved by rename since then is the old content.
 - **`AGENTS.md` near a file.** After an approved `read` below the session's
   folder, OpenCode also reads an `AGENTS.md` from the folders between, without
   asking, and gives it to the model. The card names each of them, and a yes is
@@ -790,8 +865,8 @@ The wall has no network, so a real engine can't reach a model from there:
   - the commit, the OpenCode version the tests print, and the date,
   - that `tests/walled --check` passed,
   - each exact command, with `1 passed; 0 failed`,
-  - what the first test asserts: 50 untried commands and writes, the offered tools
-    exactly `read`, and no request from the plugin,
+  - what the first test asserts: 100 untried commands and writes, the offered
+    tools exactly `read`, and no request from the plugin,
   - the counter-check: the plugin's request arrived,
   - that no OpenCode process of the runs was left afterwards.
 
