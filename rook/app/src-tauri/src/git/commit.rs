@@ -8,11 +8,13 @@ use std::time::Duration;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+pub mod last;
+
 use super::confirm::State;
 use super::index::PrivateIndex;
 use super::merge::record::{self, heads};
 use super::read::{Name, Reader, config_pairs, hex, odd, records, text};
-use super::run::{Args, GitError, Options};
+use super::run::{Args, GUARD_REFUSES, GitError, Options};
 use super::status::{Operation, Status};
 
 /// Hooks may run a project's tests, so a commit gets longer than other calls.
@@ -247,25 +249,67 @@ fn commit_within(
     if now.files == 0 && now.merges.is_empty() {
         return Err(CommitError::NothingStaged);
     }
-    let before = reader.head_or_empty()?;
-    let shown = text(index.change(&Args::new("write-tree"))?.trim_ascii_end())?;
+    let args = commit_args(&index, &message)?;
+    let options = commit_options(reader, time_limit, progress);
+    let making = Making {
+        is_merge: !now.merges.is_empty(),
+        is_amend: false,
+        after: reader.head_or_empty()?,
+        must_sign: false,
+    };
+    run_commit(reader, index, &args, options, &making)
+}
 
-    let args = Args::new("commit")
+/// `git commit` with the message from a file, as it was typed.
+fn commit_args(index: &PrivateIndex<'_>, message: &str) -> Result<Args, GitError> {
+    Ok(Args::new("commit")
         .opt("--quiet")
         // The message as it was typed, also a line that starts with `#`.
         .opt("--cleanup=verbatim")
         // With `commit.verbose`, Git cuts it at a line that looks like its own.
         .opt("--no-verbose")
-        .opt_value("--file", index.file(message.as_bytes())?);
-    let options = Options {
+        .opt_value("--file", index.file(message.as_bytes())?))
+}
+
+/// The owner's hooks and signing key, and the time that hooks may take.
+fn commit_options<'a>(
+    reader: &Reader<'_>,
+    time_limit: Duration,
+    progress: Option<&'a mut dyn FnMut(&str)>,
+) -> Options<'a> {
+    Options {
         time_limit,
         cancel: reader.cancel.cloned(),
         progress,
         hooks: true,
         windows: true,
         ..Options::default()
-    };
-    let ran = index.run(&args, options);
+    }
+}
+
+/// What a `git commit` is for, as far as reading back what came of it goes.
+struct Making {
+    is_merge: bool,
+    /// Git copies the old commit's note to the new one.
+    is_amend: bool,
+    /// The commit, or the empty tree, that the new one comes after.
+    after: String,
+    /// It has to be signed, whatever the settings say.
+    must_sign: bool,
+}
+
+/// Runs `git commit` on the copy of the index, and reads back what came of it.
+/// Once there is a commit, that copy becomes the index.
+fn run_commit(
+    reader: &Reader<'_>,
+    index: PrivateIndex<'_>,
+    args: &Args,
+    options: Options<'_>,
+    making: &Making,
+) -> Result<Committed, CommitError> {
+    let before = reader.head_or_empty()?;
+    let shown = text(index.change(&Args::new("write-tree"))?.trim_ascii_end())?;
+    let ran = index.run(args, options);
 
     // Without the owner's cancel, which may just have stopped the commit.
     let after = Reader::new(reader.git, reader.path);
@@ -275,6 +319,9 @@ fn commit_within(
         // A stop can also come after the commit, during a `post-commit` hook.
         let is_made = match &made {
             Ok((head, _)) if *head == before => Some(false),
+            // Git did not move the branch: what is there now, another program
+            // put there.
+            _ if moved_nothing(&e) => Some(false),
             Ok((_, tree)) if *tree == shown => Some(true),
             Ok((_, tree)) => {
                 let staged = index.run(&Args::new("write-tree"), Options::default());
@@ -286,8 +333,14 @@ fn commit_within(
         };
         match is_made {
             Some(true) => {}
-            Some(false) => return Err(refused(&after, e)),
+            Some(false) => return Err(refused(&after, e, making.must_sign)),
             None => return Err(CommitError::Unsure(e)),
+        }
+        // Only Git's own failure tells: a stop's text is all that the hooks printed.
+        if making.is_amend
+            && matches!(&e, GitError::Failed { message, .. } if left_a_note_behind(message))
+        {
+            notes.push(NOTE_LEFT_BEHIND.into());
         }
         notes.push(match e {
             GitError::Failed { message, .. } => message,
@@ -299,15 +352,15 @@ fn commit_within(
     if let Err(e) = index.keep() {
         notes.push(e.to_string());
     }
-    if !now.merges.is_empty() {
+    if making.is_merge {
         record::remove(&after);
     }
     let (commit, changed_by_hook) = match made {
         Ok((head, tree)) => {
             let is_changed = tree != shown;
             if is_changed
-                && now.merges.is_empty()
-                && tree_of(&after, &before).is_ok_and(|parent| parent == tree)
+                && !making.is_merge
+                && tree_of(&after, &making.after).is_ok_and(|parent| parent == tree)
             {
                 notes.push("A hook unstaged everything, so this commit is empty.".into());
             }
@@ -364,12 +417,35 @@ fn written(message: &Message) -> Result<String, CommitError> {
     Ok(whole)
 }
 
-fn refused(reader: &Reader<'_>, e: GitError) -> CommitError {
+/// Whether Git says it could not move the branch: it could not lock `HEAD`,
+/// which is also how it finds the branch moved, or Rook's guard said no. Other
+/// refs are written after the branch, so their failures deny nothing.
+fn moved_nothing(e: &GitError) -> bool {
+    let GitError::Failed { message, .. } = e else {
+        return false;
+    };
+    ["cannot lock ref 'HEAD'", GUARD_REFUSES]
+        .iter()
+        .any(|said| message.contains(said))
+}
+
+const NOTE_LEFT_BEHIND: &str = "The commit was amended, but Git could not copy its note to the new commit. The note is still on the old one.";
+
+/// Whether an amend that was made failed at the old commit's note, which Git
+/// copies after it has moved the branch. A hook's no to it names no ref.
+fn left_a_note_behind(said: &str) -> bool {
+    ["refs/notes/", "reference-transaction hook"]
+        .iter()
+        .any(|named| said.contains(named))
+}
+
+fn refused(reader: &Reader<'_>, e: GitError, must_sign: bool) -> CommitError {
     match e {
         // Git's words when the signature was the problem: it can write the
         // commit only once that is there.
         GitError::Failed { message, .. }
-            if message.contains("failed to write commit object") && signs(reader) =>
+            if message.contains("failed to write commit object")
+                && (must_sign || signs(reader)) =>
         {
             CommitError::NotSigned(message)
         }

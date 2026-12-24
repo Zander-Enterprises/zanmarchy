@@ -7,7 +7,7 @@ import { reasonOf } from "../../chat/protocol";
 import { oneAtATime } from "../oneAtATime";
 import { Watched } from "../watched.svelte";
 import { boxOf, type CommitBox } from "./commit.svelte";
-import type { Area, FileView, Look, Name, Pick } from "./protocol";
+import type { Area, FileView, LastCommit, Look, Name, Pick } from "./protocol";
 import { allStagedWords, AREAS, busyWords, canStage, CLEAR_SEARCH, doneWords, nameOf } from "./words";
 
 /** How diffs are shown, for every file and repository. */
@@ -137,9 +137,22 @@ export class Changes extends Watched {
    * actions are not held back meanwhile: the backend refuses them in words.
    */
   async commit(): Promise<void> {
-    if (!this.look) return;
+    if (this.look) await this.#thenLook(this.box.commit(this.look.number));
+  }
+
+  /** `look` is the one the question was about, which may be old by now. */
+  amend(look: number, token: string, last: LastCommit): Promise<void> {
+    return this.#thenLook(this.box.amend(look, token, last));
+  }
+
+  undo(look: number, token: string, last: LastCommit): Promise<void> {
+    return this.#thenLook(this.box.undo(look, token, last));
+  }
+
+  /** Waits for what the box does, and shows what is true after it. */
+  async #thenLook(done: Promise<void>): Promise<void> {
     this.#clearMessages();
-    await this.box.commit(this.look.number);
+    await done;
     await this.again();
   }
 

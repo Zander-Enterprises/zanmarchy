@@ -1,6 +1,6 @@
 <!--
   The Changes view of the Git page: the changed files, the chosen one line by line,
-  and the commit box. Discard and stash (#112) get their buttons later.
+  the commit box and the last commit. Discard and stash (#112) get their buttons later.
 -->
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
@@ -14,6 +14,7 @@
   import CommitForm from "./CommitForm.svelte";
   import FileDiff from "./FileDiff.svelte";
   import FileList from "./FileList.svelte";
+  import LastCommit from "./LastCommit.svelte";
 
   let { id }: PlaceProps = $props();
 
@@ -82,6 +83,7 @@
     <FileList {changes} look={changes.look} />
     <FileDiff {changes} />
     <CommitForm {changes} box={changes.box} look={changes.look} />
+    <LastCommit {changes} box={changes.box} look={changes.look} />
     <p role="status" class="heard">{changes.opened}</p>
     <!-- Stays in view at the bottom, since the button it answers can be anywhere
          in a long page. Last, so that it is drawn over the lines. -->

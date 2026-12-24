@@ -1,7 +1,8 @@
 <!--
   Title, description and the button that commits what is staged, with the branch and
   the name it goes under. Stop stands beside Commit, so a double click on Commit
-  can't stop it. The last commit, to amend or undo (#111), gets its place below.
+  can't stop it. How an amend or undo of the last commit goes is told here too, but
+  not why an amend failed: its form does that.
 -->
 <script lang="ts">
   import { visible } from "../../chat/text";
@@ -9,13 +10,15 @@
   import { atCtrlEnter } from "../focus";
   import type { Changes } from "./changes.svelte";
   import type { CommitBox } from "./commit.svelte";
+  import Failure from "./Failure.svelte";
+  import MessageFields from "./MessageFields.svelte";
   import type { Look } from "./protocol";
   import { branchOf, nameOf, personOf, toCommitWords, whyNoCommit } from "./words";
 
   let { changes, box, look }: { changes: Changes; box: CommitBox; look: Look } = $props();
 
   const id = $props.id();
-  let title: HTMLInputElement;
+  let titleField = $state<HTMLInputElement>();
   let stop = $state<HTMLElement>();
 
   const branch = $derived(branchOf(look));
@@ -33,55 +36,43 @@
   const beforeCommit = $derived(
     [whyId, holds && `${id}-holds`, isStagedElsewhere && `${id}-elsewhere`].filter(Boolean).join(" "),
   );
-  /** The first line says what went wrong, and the rest what hooks and Git wrote. */
-  const failure = $derived.by(() => {
-    const [first = "", ...rest] = box.failure.split("\n");
-    return { first, output: rest.join("\n").trimEnd() };
-  });
+  /** An amend's form tells its failure, unless it is closed or there is no last commit now. */
+  const failure = $derived(box.isAmendFailure && box.amending && look.last ? "" : box.failure);
+
+  const canStop = $derived(box.isRunning && box.canStop);
 
   // The commit can end while Stop has the focus. Before Stop is taken away.
   $effect.pre(() => {
-    if (!box.isRunning && stop?.contains(document.activeElement)) title.focus();
+    if (!box.isRunning && stop?.contains(document.activeElement)) titleField?.focus();
   });
 
   function commit() {
     if (why || box.isRunning) return;
     void changes.commit();
     // The button is turned off now.
-    title.focus();
+    titleField?.focus();
   }
 
   function hasLooked() {
     box.stagedElsewhere = 0;
     // The button goes away now.
-    title.focus();
+    titleField?.focus();
   }
 
   const pressed = (event: KeyboardEvent) => atCtrlEnter(event, commit);
 </script>
 
 <section aria-label="Commit">
-  <label>
-    <span>Title</span>
-    <input
-      type="text"
-      autocomplete="off"
-      bind:this={title}
-      bind:value={box.title}
-      readonly={box.isRunning}
-      aria-describedby={whyId}
-      onkeydown={pressed}
-    />
-  </label>
-  <label>
-    <span>Description (optional)</span>
-    <textarea
-      bind:value={box.description}
-      readonly={box.isRunning}
-      aria-describedby={whyId}
-      onkeydown={pressed}
-    ></textarea>
-  </label>
+  <MessageFields
+    titleLabel="Title"
+    descriptionLabel="Description (optional)"
+    bind:title={box.title}
+    bind:description={box.description}
+    bind:field={titleField}
+    readonly={box.isRunning}
+    describedBy={whyId}
+    onkeydown={pressed}
+  />
 
   {#if author}
     <p>As {author}{committer === author ? "" : `, committed by ${committer}`}</p>
@@ -108,11 +99,11 @@
     <Button form="primary" disabled={why !== "" || box.isRunning} describedBy={beforeCommit || undefined} onclick={commit}
       >{branch ? `Commit to ${nameOf(branch)}` : "Commit to no branch"}</Button
     >
-    {#if box.isRunning}
+    {#if canStop}
       <span bind:this={stop}><Button describedBy="{id}-stop" onclick={() => box.stop()}>Stop</Button></span>
     {/if}
   </div>
-  {#if box.isRunning}
+  {#if canStop}
     <p id="{id}-stop">
       A hook that is stopped can leave files where it has moved them. Look at your files after a stop.
     </p>
@@ -121,52 +112,21 @@
   {/if}
 
   <p role="status" class="done">
-    {#if box.isStopping}Stopping…{:else if box.isRunning}Committing…{:else}{box.done}{/if}
+    {#if box.isStopping}Stopping…{:else if box.isRunning}{box.doing}{:else}{box.done}{/if}
   </p>
-  {#if box.failure}
-    <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(failure.first)}</p>
-    {#if failure.output}
-      <!-- Focusable, so that the keyboard can scroll it. -->
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="output" role="group" aria-label="What Git and the hooks wrote" tabindex="0">
-        <code>{visible(failure.output)}</code>
-      </div>
-    {/if}
-  {/if}
+  <Failure {failure} />
 </section>
 
 <style>
-  section,
-  label {
+  section {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--b);
-    font-size: var(--sm);
-  }
-  section {
     padding: var(--c);
     border: var(--outline);
     border-radius: var(--r);
     background: var(--surface);
-  }
-  input,
-  textarea {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
-  textarea {
-    height: var(--field-height);
-    max-height: var(--field-limit);
-    resize: vertical;
-  }
-  [readonly] {
-    border-style: dotted;
-    color: var(--secondary);
+    font-size: var(--sm);
   }
   .row {
     display: flex;
@@ -184,12 +144,5 @@
   /* Takes no room, but is there, so that a screen reader hears what comes into it. */
   p:empty {
     position: absolute;
-  }
-  .output {
-    max-height: var(--field-limit);
-    padding: var(--b);
-    overflow-y: auto;
-    border: var(--line);
-    border-radius: var(--r);
   }
 </style>

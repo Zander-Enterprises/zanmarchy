@@ -445,6 +445,11 @@ test("a question is not asked again while an earlier write is on its way", async
   await click("With a merge commit");
   expect(backend.count("git_pull_merge_ask")).toBe(1);
   expect(textIn($(".said"))).toContain("Nothing more was started: Rook is still opening a pull request.");
+  // Once it has ended, the line is no longer true.
+  backend.replies.git_pull_sending = () => null;
+  await backend.ended();
+  await settle();
+  expect(textIn($(".said"))).not.toContain("Nothing more was started");
 });
 
 /** The page with a filled-in form for “topic”, and pull request #7 chosen. */
@@ -466,8 +471,25 @@ test("while a merge question is being read, no opening is sent, and the page say
   expect(textIn($(".said"))).toContain("Rook is still asking about a merge. Press the button again in a moment.");
   slow.resolve(questionOf(FROM_ELSEWHERE));
   await settle();
+  expect(textIn($(".said"))).not.toContain("still asking");
   await agree();
   expect(backend.count("git_pull_merge")).toBe(1);
+});
+
+test("the line about an opening on its way goes once it has ended, also without a result", async () => {
+  setUp([], undefined, "github", PLANET);
+  const slow = later<never>();
+  backend.replies.git_pull_open = () => slow.promise;
+  await open();
+  await click("Open a pull request from “topic”…");
+  await click("Open pull request on GitHub");
+  await click("Open pull request on GitHub");
+  expect(textIn($(".said"))).toContain("Nothing more was started");
+  // This refusal is asked about, and says nothing itself.
+  slow.reject({ kind: "confirm_github_only", message: "Confirm once." });
+  await settle();
+  expect(dialog()).toContain("Does Forgejo really have no copy of Paper Planet?");
+  expect(textIn($(".said"))).not.toContain("Nothing more was started");
 });
 
 test.each(["Open pull request on Forgejo", "Merge…"])(

@@ -1,6 +1,7 @@
 //! The commands of the Git page's Changes view: what changed, the lines of one
-//! file, staging and committing. It keeps what the page was shown, so an action
-//! works on exactly that. The rules are in docs/rook-git.md.
+//! file, staging, committing, and amending or undoing the last commit. It keeps
+//! what the page was shown, so an action works on exactly that. The rules are in
+//! docs/rook-git.md.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -8,8 +9,11 @@ use serde::{Deserialize, Serialize};
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
+use super::commit::last::{self, Amend, LastCommit, LastError};
 use super::commit::{self, CommitError, Committed, Message, ToCommit};
+use super::confirm::Confirmations;
 use super::diff::FileDiff;
+use super::exchange::QuestionView;
 use super::lines::{LineAt, Pick};
 use super::read::{Name, Reader, hex};
 use super::repos::is_protected;
@@ -34,6 +38,8 @@ pub struct Changes {
     tell: Arc<dyn Fn(Changed) + Send + Sync>,
     now: Mutex<Now>,
     ended: Condvar,
+    /// The questions before an amend or an undo.
+    confirmations: Confirmations,
 }
 
 #[derive(Default)]
@@ -65,6 +71,7 @@ struct Look {
     status: Status,
     to_commit: Result<ToCommit, CommitError>,
     on_default_branch: bool,
+    last: Option<LastCommit>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -74,10 +81,11 @@ struct File {
     staged: Option<FileDiff>,
 }
 
-/// An action that changes the repository. Only a commit can be asked to stop.
+/// An action that changes the repository. Only one that runs hooks, a commit or
+/// an amend, can be asked to stop.
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
-    Stage,
+    Quick,
     Commit,
 }
 
@@ -97,6 +105,8 @@ pub struct LookView {
     pub refused: Option<String>,
     /// As far as this PC knows: no server is asked.
     pub on_default_branch: bool,
+    /// None before the first commit.
+    pub last: Option<LastCommit>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +154,16 @@ impl From<CommitError> for Problem {
     }
 }
 
+impl From<LastError> for Problem {
+    fn from(error: LastError) -> Problem {
+        // Not through a `CommitError`, whose words are a commit's.
+        match error {
+            LastError::Git(error) | LastError::Commit(CommitError::Git(error)) => error.into(),
+            error => Problem::other(error),
+        }
+    }
+}
+
 pub(super) fn stale() -> Problem {
     Problem::other(
         "What you see is out of date, so nothing was done. Rook has looked again: check it, and try again.",
@@ -182,6 +202,7 @@ impl Changes {
             tell: Arc::new(tell),
             now: Mutex::default(),
             ended: Condvar::new(),
+            confirmations: Confirmations::new(),
         }
     }
 
@@ -238,6 +259,7 @@ impl Changes {
         let (status, to_commit) = commit::look(&reader)?;
         let look = Look {
             on_default_branch: is_on_default_branch(&reader, &status)?,
+            last: last::last_commit(&reader, &status, &to_commit)?,
             status,
             to_commit,
         };
@@ -252,6 +274,7 @@ impl Changes {
             to_commit,
             refused,
             on_default_branch: look.on_default_branch,
+            last: look.last,
         })
     }
 
@@ -311,7 +334,7 @@ impl Changes {
             Picked::Hunk { hunk } => Pick::Hunk(*hunk),
             Picked::Lines { lines } => Pick::Lines(lines),
         };
-        let working = self.begin(repository, Action::Stage);
+        let working = self.begin(repository, Action::Quick);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(stage::carry_over(&reader, &seen, pick)?)
     }
@@ -334,7 +357,7 @@ impl Changes {
             .flat_map(|file| [file.unstaged, file.staged])
             .flatten()
             .collect();
-        let working = self.begin(repository, Action::Stage);
+        let working = self.begin(repository, Action::Quick);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(stage::stage_all(&reader, &seen, &open)?)
     }
@@ -352,6 +375,92 @@ impl Changes {
         let working = self.begin(repository, Action::Commit);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(commit::commit(&reader, &to_commit, message, None)?)
+    }
+
+    /// The look with this number, and its last commit.
+    fn shown_last(&self, repository: &str, look: u64) -> Result<(Look, LastCommit), Problem> {
+        let look = self.shown_look(repository, look)?;
+        let last = look.last.clone().ok_or_else(stale)?;
+        Ok((look, last))
+    }
+
+    /// The question before `amend`, about what the look with this number showed.
+    fn ask_amend(
+        &self,
+        tools: &Tools,
+        repository: &str,
+        look: u64,
+        message: &Message,
+    ) -> Result<QuestionView, Problem> {
+        let path = tools.repository(repository)?;
+        let (look, last) = self.shown_last(repository, look)?;
+        let amend = Amend {
+            seen: &last,
+            staged: &look.to_commit?,
+            message,
+        };
+        let reader = Reader::new(&tools.git, &path);
+        let question = last::ask_to_amend(&reader, &self.confirmations, &amend)?;
+        Ok(QuestionView::new(question, 0))
+    }
+
+    /// Replaces the last commit as the look with this number showed it, or
+    /// refuses.
+    fn amend(
+        self: &Arc<Self>,
+        tools: &Tools,
+        repository: &str,
+        look: u64,
+        message: &Message,
+        token: &str,
+    ) -> Result<Committed, Problem> {
+        let path = tools.repository(repository)?;
+        let (look, last) = self.shown_last(repository, look)?;
+        let amend = Amend {
+            seen: &last,
+            staged: &look.to_commit?,
+            message,
+        };
+        let working = self.begin(repository, Action::Commit);
+        let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
+        Ok(last::amend(
+            &reader,
+            &self.confirmations,
+            Some(token),
+            &amend,
+        )?)
+    }
+
+    fn ask_undo(
+        &self,
+        tools: &Tools,
+        repository: &str,
+        look: u64,
+    ) -> Result<QuestionView, Problem> {
+        let path = tools.repository(repository)?;
+        let (_, last) = self.shown_last(repository, look)?;
+        let reader = Reader::new(&tools.git, &path);
+        let question = last::ask_to_undo(&reader, &self.confirmations, &last)?;
+        Ok(QuestionView::new(question, 0))
+    }
+
+    fn undo(
+        self: &Arc<Self>,
+        tools: &Tools,
+        repository: &str,
+        look: u64,
+        token: &str,
+    ) -> Result<(), Problem> {
+        let path = tools.repository(repository)?;
+        let (_, last) = self.shown_last(repository, look)?;
+        let working = self.begin(repository, Action::Quick);
+        let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
+        Ok(last::undo(
+            &reader,
+            &self.confirmations,
+            Some(token),
+            &last,
+        )?)
     }
 
     fn shown_look(&self, repository: &str, look: u64) -> Result<Look, Problem> {
@@ -586,6 +695,72 @@ pub async fn git_commit(
     let message = Message { title, description };
     act(desk, changes, repository, move |changes, tools, id| {
         changes.commit(tools, id, look, &message)
+    })
+    .await
+}
+
+/// `Changes::ask_amend`.
+#[tauri::command]
+pub async fn git_amend_ask(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    look: u64,
+    title: String,
+    description: String,
+) -> Result<QuestionView, Problem> {
+    let message = Message { title, description };
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| {
+        changes.ask_amend(tools, &repository, look, &message)
+    })
+    .await
+}
+
+/// `Changes::amend`.
+#[tauri::command]
+pub async fn git_amend(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    look: u64,
+    title: String,
+    description: String,
+    token: String,
+) -> Result<Committed, Problem> {
+    let message = Message { title, description };
+    act(desk, changes, repository, move |changes, tools, id| {
+        changes.amend(tools, id, look, &message, &token)
+    })
+    .await
+}
+
+/// `Changes::ask_undo`.
+#[tauri::command]
+pub async fn git_undo_ask(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    look: u64,
+) -> Result<QuestionView, Problem> {
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| {
+        changes.ask_undo(tools, &repository, look)
+    })
+    .await
+}
+
+/// `Changes::undo`.
+#[tauri::command]
+pub async fn git_undo(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    look: u64,
+    token: String,
+) -> Result<(), Problem> {
+    act(desk, changes, repository, move |changes, tools, id| {
+        changes.undo(tools, id, look, &token)
     })
     .await
 }

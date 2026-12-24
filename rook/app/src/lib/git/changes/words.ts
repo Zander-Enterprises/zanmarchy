@@ -146,7 +146,7 @@ function contentNotice(content: Content, hasOtherChange: boolean, when: NewSide)
       }
       return hasOtherChange ? "" : "No line changed: the file is empty, or only its details changed.";
     case "submodule": {
-      const [old, now] = [content.old, content.new].map((commit) => commit?.slice(0, 10));
+      const [old, now] = [content.old, content.new].map((commit) => commit && shortId(commit));
       if (!old && !now) return "This is a repository of its own inside this one. Git doesn't record it yet.";
       return `This is a repository of its own inside this one. Git records only its commit: ${old ?? "none"} before, ${now ?? "none"} ${when}.`;
     }
@@ -220,9 +220,22 @@ export function whyNoCommit(look: Look, title: string): string {
   return title.trim() === "" ? "Write a title first." : "";
 }
 
-export function committedWords(made: Committed): string {
-  const words = [made.commit ? `Committed as ${made.commit.slice(0, 10)}.` : "The commit was made."];
+/** How a commit is named where there is no room for its whole ID. */
+export const shortId = (commit: string) => commit.slice(0, 10);
+
+/** What became of a commit that was made, after the line that says it was. */
+function madeWords(made: Committed, first: string): string {
+  const words = [first];
   if (made.changed_by_hook) words.push("A hook changed what was staged, so the commit is not exactly what was shown.");
   if (made.note) words.push(made.note);
   return visible(words.join("\n"));
 }
+
+export const committedWords = (made: Committed) =>
+  madeWords(made, made.commit ? `Committed as ${shortId(made.commit)}.` : "The commit was made.");
+
+/** `wayBack` says how to get the commit back that was replaced. */
+export const amendedWords = (made: Committed, wayBack: string) => {
+  const first = made.commit ? `Amended: the last commit is now ${shortId(made.commit)}.` : "The commit was amended.";
+  return `${madeWords(made, first)}\n${visible(wayBack)}`;
+};

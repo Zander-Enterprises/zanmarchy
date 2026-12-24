@@ -9,6 +9,7 @@ import {
   type Diff,
   type FileView,
   type Hunk,
+  type LastCommit,
   type Line,
   type Look,
   type Name,
@@ -54,8 +55,21 @@ export const lookOf = (changes: Change[], more: Partial<Look> = {}, commit: Part
   },
   refused: null,
   on_default_branch: false,
+  // As before the first commit; a test of the last one gives its own.
+  last: null,
   ...more,
 });
+
+export const LAST: LastCommit = {
+  commit: "c0ffee1234567890",
+  branch: named("topic"),
+  title: "Add the parser",
+  description: "It reads one line.",
+  off: null,
+  amend_off: null,
+  way_back:
+    "To get the old commit back, run this in a terminal with topic checked out, before you commit again:\ngit reset --soft c0ffee1234567890",
+};
 
 /** Lines from texts such as "+new", "-old" and " same". */
 export function linesFrom(texts: string[]): Line[] {
@@ -113,6 +127,10 @@ export class ChangesBackend {
     git_changes_stage_all: () => [],
     git_commit: () => ({ commit: "abcdef0123456789", changed_by_hook: false, note: null }),
     git_commit_stop: () => true,
+    git_amend_ask: () => ({ description: "Replace the commit.\nIts way back.", token: "amend-yes", lost: 0 }),
+    git_amend: () => ({ commit: "fedcba9876543210", changed_by_hook: false, note: null }),
+    git_undo_ask: () => ({ description: "Undo the commit.\nIts way back.", token: "undo-yes", lost: 0 }),
+    git_undo: () => null,
   };
 
   constructor(look: Look) {

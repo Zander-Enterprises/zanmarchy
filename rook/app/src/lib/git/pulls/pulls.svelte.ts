@@ -29,8 +29,11 @@ import {
 } from "./protocol";
 import { busyWords, CHECKS_READ, openedWords } from "./words";
 
+/** A refusal that is only true while something is under way: what that is. */
+type Passing = "question" | "write";
+
 /** `isUnsure`: nobody knows yet whether it was done, so it is not offered again. */
-export type PullOutcome = Outcome & { isUnsure?: boolean };
+export type PullOutcome = Outcome & { isUnsure?: boolean; waitsFor?: Passing };
 
 /**
  * What came of the newest opening or merge, by host and repository. It lives
@@ -188,7 +191,9 @@ export class Pulls {
       if (this.#isClosed || this.sending) return;
       const hasEnded = this.earlier !== null && sending === null;
       this.earlier = sending;
-      if (hasEnded) await this.reload();
+      if (!hasEnded) return;
+      this.#noLonger("write");
+      await this.reload();
     } catch (error) {
       this.sendingProblem = reasonOf(error);
     }
@@ -271,7 +276,7 @@ export class Pulls {
   openPull(wanted: Wanted): Promise<void> {
     // Its question would arrive while this is sent, and a yes to it would find the way taken.
     if (this.isAsking) {
-      this.#tell(undefined, "Rook is still asking about a merge. Press the button again in a moment.");
+      this.#tell(undefined, "Rook is still asking about a merge. Press the button again in a moment.", "question");
       return Promise.resolve();
     }
     return this.#send(
@@ -293,7 +298,9 @@ export class Pulls {
     // The button says that Rook is asking.
     if (this.isAsking) return this.#tell(number, changed);
     const underWay = this.sending ?? this.earlier;
-    if (underWay) return this.#tell(number, changed || busyWords(underWay));
+    // Why the question before counted no more stays true when the write has ended.
+    if (underWay && changed) return this.#tell(number, changed);
+    if (underWay) return this.#tell(number, busyWords(underWay), "write");
     this.isAsking = true;
     this.question = null;
     this.outcome = null;
@@ -310,11 +317,17 @@ export class Pulls {
       } else this.#refuse(number, problemOf(error));
     }
     this.isAsking = false;
+    this.#noLonger("question");
   }
 
   /** Why nothing was asked or sent, or why the last yes merged nothing. */
-  #tell(number: number | undefined, why: string): void {
-    if (why) this.#refuse(number, { isProblem: true, text: why });
+  #tell(number: number | undefined, why: string, waitsFor?: Passing): void {
+    if (why) this.#refuse(number, { isProblem: true, text: why, waitsFor });
+  }
+
+  /** Takes back a refusal once what it waited for has ended. */
+  #noLonger(ended: Passing): void {
+    if (this.outcome?.waitsFor === ended) this.outcome = null;
   }
 
   /** Says a refusal, and names its pull request where the owner may have moved on from it. */
@@ -350,7 +363,7 @@ export class Pulls {
     work: () => Promise<PullOutcome>,
     then: { number?: number; confirmed: () => Promise<void>; askAgain?: (why: string) => Promise<void> },
   ): Promise<void> {
-    if (this.sending) return this.#tell(then.number, busyWords(this.sending));
+    if (this.sending) return this.#tell(then.number, busyWords(this.sending), "write");
     this.sending = doing;
     this.outcome = null;
     let changed = "";
@@ -364,6 +377,7 @@ export class Pulls {
       else this.#refuse(then.number, problemOf(error));
     }
     this.sending = null;
+    this.#noLonger("write");
     const askedAgain = changed ? then.askAgain?.(changed) : undefined;
     // After "unknown" the owner looks first, and presses Refresh.
     if (!this.outcome?.isUnsure) await this.reload();

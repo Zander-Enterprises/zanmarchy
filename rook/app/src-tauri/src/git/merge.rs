@@ -653,7 +653,7 @@ fn ended(
 }
 
 /// As they are stored, whatever `refs/replace` says.
-fn parents(reader: &Reader<'_>, commit: &str) -> Result<Vec<String>, GitError> {
+pub(super) fn parents(reader: &Reader<'_>, commit: &str) -> Result<Vec<String>, GitError> {
     let args = Args::new("rev-list")
         .opt("--parents")
         .opt("--max-count=1")

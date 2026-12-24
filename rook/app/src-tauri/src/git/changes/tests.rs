@@ -52,6 +52,10 @@ impl Room {
                 crate::git::changes::git_changes_stage_all,
                 crate::git::changes::git_commit,
                 crate::git::changes::git_commit_stop,
+                crate::git::changes::git_amend_ask,
+                crate::git::changes::git_amend,
+                crate::git::changes::git_undo_ask,
+                crate::git::changes::git_undo,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -445,6 +449,7 @@ fn only_a_listed_repository_is_taken() {
     let arguments = json!({
         "repository": id_of(&outside.canonicalize().unwrap()), "file": "66", "shown": 1,
         "look": 1, "area": "staged", "pick": { "kind": "file" }, "title": "t", "description": "",
+        "token": "none",
     });
     for command in [
         "git_changes_open",
@@ -453,10 +458,56 @@ fn only_a_listed_repository_is_taken() {
         "git_changes_stage",
         "git_changes_stage_all",
         "git_commit",
+        "git_amend_ask",
+        "git_amend",
+        "git_undo_ask",
+        "git_undo",
     ] {
         let error = call(&room.window, command, arguments.clone()).unwrap_err();
         assert_eq!(error["kind"], "no_repository", "{command}");
     }
+}
+
+#[test]
+fn the_last_commit_is_amended_and_undone_as_it_was_shown() {
+    let room = Room::new("changes-last");
+    room.r.write("f", "1\n");
+    room.r.commit_all();
+    room.r.write("f", "2\n");
+    room.r.commit_all();
+    room.open();
+    let look = room.look();
+    assert_eq!(look["last"]["title"], "test");
+    assert_eq!(look["last"]["off"], json!(null));
+    let number = &look["number"];
+
+    let wanted = json!({ "look": number, "title": "amended", "description": "why" });
+    let question = room.call("git_amend_ask", wanted.clone()).unwrap();
+    let described = question["description"].as_str().unwrap();
+    assert!(described.contains("titled “amended”"), "{described}");
+    let mut confirmed = wanted;
+    confirmed["token"] = question["token"].clone();
+    let done = room.call("git_amend", confirmed.clone()).unwrap();
+    assert!(done["commit"].is_string(), "{done}");
+
+    // What was shown is gone with the old commit.
+    assert_stale(room.call("git_amend", confirmed));
+    let look = room.look();
+    assert_eq!(look["last"]["title"], "amended");
+    assert_eq!(look["last"]["description"], "why");
+
+    let number = &look["number"];
+    let question = room
+        .call("git_undo_ask", json!({ "look": number }))
+        .unwrap();
+    let confirmed = json!({ "look": number, "token": question["token"] });
+    room.call("git_undo", confirmed).unwrap();
+    assert_eq!(room.staged("HEAD:f"), "1\n");
+    assert_eq!(room.staged(":f"), "2\n");
+    let look = room.look();
+    let off = look["last"]["off"].as_str().unwrap();
+    assert!(off.contains("first one"), "{off}");
+    assert_eq!(locks(&room.r.repo), Vec::<String>::new());
 }
 
 #[test]

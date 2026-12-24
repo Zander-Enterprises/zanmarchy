@@ -1,12 +1,13 @@
-// Tests for the Changes view: staging and committing by keyboard, what it says
-// when something can't be done, late answers, long lists, and text as only text.
+// Tests for the Changes view: staging, committing, amending and undoing by keyboard,
+// what it says when something can't be done, late answers, long lists, and text as
+// only text.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { later } from "../../chat/fixtures/backend";
 import { display } from "./changes.svelte";
 import ChangesView from "./ChangesView.svelte";
-import { ChangesBackend, changeOf, diffOf, fileOf, lookOf, named, textOf } from "./fixtures/backend";
+import { ChangesBackend, changeOf, diffOf, fileOf, LAST, lookOf, named, textOf } from "./fixtures/backend";
 import type { Change, Content, Diff, FileView, Look, Name } from "./protocol";
 
 let shown: ReturnType<typeof mount> | undefined;
@@ -1020,4 +1021,302 @@ test("says when a hook changed the commit or left it empty", async () => {
   commitButton().click();
   await vi.waitFor(() => expect(statuses()).toContain(note));
   expect(statuses()).toContain("A hook changed what was staged");
+});
+
+const WITH_LAST: Look = { ...STAGED, number: 3, last: LAST };
+/** A field of the amend form. */
+const amendField = (name: string) =>
+  all("label")
+    .find((one) => textIn(one).startsWith(name))
+    ?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea") as HTMLInputElement;
+const question = () => $("dialog");
+
+/** Presses Enter on the button, as the keyboard does. */
+function enter(label: string) {
+  button(label).focus();
+  press("Enter");
+}
+
+test("the last commit is amended by keyboard, after a yes", async () => {
+  await open(WITH_LAST);
+  expect(page()).toContain("Last commit: Add the parser c0ffee1234");
+  enter("Amend");
+  await vi.waitFor(() => expect(document.activeElement).toBe(amendField("New title")));
+  expect(amendField("New title").value).toBe(LAST.title);
+  expect(amendField("New description").value).toBe(LAST.description);
+  // Said before the click.
+  expect(reasonFor(button("Amend commit"))).toContain("1 file staged: amending adds what is staged to the commit.");
+
+  type(amendField("New title"), "A better title");
+  enter("Amend commit");
+  await vi.waitFor(() => expect(question()).not.toBeNull());
+  expect(textIn(question())).toContain("Replace the commit.");
+  expect(textIn(document.activeElement)).toBe("Cancel");
+  const asked = { repository, look: 3, title: "A better title", description: LAST.description };
+  expect(backend.given("git_amend_ask")).toEqual([asked]);
+  expect(backend.given("git_amend")).toEqual([]);
+
+  enter("Yes, amend");
+  await vi.waitFor(() => expect(statuses()).toContain("Amended: the last commit is now fedcba9876."));
+  expect(backend.given("git_amend")).toEqual([{ ...asked, token: "amend-yes" }]);
+  expect(amendField("New title")).toBeUndefined();
+  expect([title().value, description().value]).toEqual(["", ""]);
+});
+
+test("Ctrl+Enter in the new message asks, and Cancel changes nothing", async () => {
+  await open(WITH_LAST);
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  amendField("New description").focus();
+  press("Enter", { ctrlKey: true });
+  await vi.waitFor(() => expect(question()).not.toBeNull());
+  enter("Cancel");
+  expect(question()).toBeNull();
+  expect(backend.given("git_amend")).toEqual([]);
+  expect(amendField("New title").value).toBe(LAST.title);
+  enter("Keep the commit");
+  await vi.waitFor(() => expect(document.activeElement).toBe(button("Amend")));
+  expect(amendField("New title")).toBeUndefined();
+});
+
+test("the last commit is undone by keyboard, and its message fills the empty box", async () => {
+  await open(WITH_LAST);
+  expect(reasonFor(button("Undo"))).toContain("leaves its changes staged");
+  enter("Undo");
+  await vi.waitFor(() => expect(question()).not.toBeNull());
+  expect(textIn(question())).toContain("Undo the commit.");
+  expect(backend.given("git_undo")).toEqual([]);
+
+  enter("Yes, undo");
+  await vi.waitFor(() => expect(statuses()).toContain("Undid the commit “Add the parser”."));
+  expect(backend.given("git_undo")).toEqual([{ repository, look: 3, token: "undo-yes" }]);
+  expect([title().value, description().value]).toEqual([LAST.title, LAST.description]);
+});
+
+test.each([
+  ["a title", "Mine", ""],
+  ["a description", "", "Mine"],
+])("an undo leaves a message with %s as typed", async (_, typedTitle, typedDescription) => {
+  await open(WITH_LAST);
+  type(title(), typedTitle);
+  type(description(), typedDescription);
+  enter("Undo");
+  await vi.waitFor(() => expect(question()).not.toBeNull());
+  enter("Yes, undo");
+  await vi.waitFor(() => expect(statuses()).toContain("Undid the commit"));
+  expect([title().value, description().value]).toEqual([typedTitle, typedDescription]);
+});
+
+test("why Amend and Undo are off can be read", async () => {
+  const off = "A remote already has the last commit (origin/topic).";
+  await open({ ...STAGED, last: { ...LAST, off, amend_off: off } });
+  expect(page()).toContain(off);
+  expect(page()).not.toContain("Amend is off");
+  for (const name of ["Amend", "Undo"]) {
+    expect(button(name).disabled).toBe(true);
+    expect(reasonFor(button(name))).toBe(off);
+  }
+});
+
+test("says what Amend and Undo do, under the last commit", async () => {
+  await open(WITH_LAST);
+  const words =
+    "Amend replaces it with a corrected commit. Undo removes it, keeps your files, and leaves its changes staged.";
+  expect(reasonFor(button("Amend"))).toBe(words);
+  expect(reasonFor(button("Undo"))).toBe(words);
+});
+
+test("the amend form says what goes in when nothing is staged", async () => {
+  await open({ ...lookOf([changeOf("a.ts")]), last: LAST });
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  expect(reasonFor(button("Amend commit"))).toBe(
+    "Nothing is staged, so only what you changed in the message goes in.",
+  );
+});
+
+test("why the amend form's button is off is linked to its fields", async () => {
+  await open(WITH_LAST);
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  type(amendField("New title"), "");
+  for (const field of ["New title", "New description"]) {
+    expect(reasonFor(amendField(field))).toBe("A commit needs a title.");
+  }
+});
+
+test.each([
+  ["an amend", ["Amend", "Amend commit", "Yes, amend"]],
+  ["an undo", ["Undo", "Yes, undo"]],
+])("after %s, the way back to the old commit is shown", async (_, presses) => {
+  await open(WITH_LAST);
+  for (const label of presses) {
+    await vi.waitFor(() => expect(hasButton(label)).toBe(true));
+    enter(label);
+  }
+  await vi.waitFor(() => expect(statuses()).toContain(LAST.way_back.replace("\n", " ")));
+});
+
+test("the way back stays when a later question is answered with Cancel", async () => {
+  await open(WITH_LAST);
+  for (const label of ["Amend", "Amend commit", "Yes, amend"]) {
+    await vi.waitFor(() => expect(hasButton(label)).toBe(true));
+    enter(label);
+  }
+  const wayBack = LAST.way_back.replace("\n", " ");
+  await vi.waitFor(() => expect(statuses()).toContain(wayBack));
+
+  await vi.waitFor(() => expect(button("Undo").disabled).toBe(false));
+  enter("Undo");
+  await vi.waitFor(() => expect(question()).not.toBeNull());
+  enter("Cancel");
+
+  expect(statuses()).toContain(wayBack);
+});
+
+const lastSection = () => $("section[aria-label='Last commit']") as HTMLElement;
+const commitSection = () => $("section[aria-label='Commit']") as HTMLElement;
+const NOT_AMENDED = "The commit was not amended: a hook or Git stopped it.";
+
+async function failAmend(command: "git_amend_ask" | "git_amend") {
+  await open(WITH_LAST);
+  backend.replies[command] = () => Promise.reject({ kind: "other", message: `${NOT_AMENDED}\nno-good` });
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  type(amendField("New title"), "Kept");
+  enter("Amend commit");
+  if (command === "git_amend") {
+    await vi.waitFor(() => expect(question()).not.toBeNull());
+    enter("Yes, amend");
+  }
+  await vi.waitFor(() => expect(alerts()).toContain(NOT_AMENDED));
+}
+
+test.each(["git_amend_ask", "git_amend"] as const)("a refusal of %s is told in the amend form", async (command) => {
+  await failAmend(command);
+  expect(textIn(lastSection())).toContain(NOT_AMENDED);
+  expect(textIn(lastSection())).toContain("no-good");
+  expect(textIn(commitSection())).not.toContain(NOT_AMENDED);
+  expect(amendField("New title").value).toBe("Kept");
+  enter("Keep the commit");
+  await vi.waitFor(() => expect(amendField("New title")).toBeUndefined());
+  expect(alerts()).toBe("");
+});
+
+/** Presses Amend commit, then Keep the commit before the question has come. */
+async function keepWhileAsking() {
+  await open(WITH_LAST);
+  const slow = later<unknown>();
+  backend.replies.git_amend_ask = () => slow.promise;
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  enter("Amend commit");
+  enter("Keep the commit");
+  await vi.waitFor(() => expect(amendField("New title")).toBeUndefined());
+  return slow;
+}
+
+test.each([
+  ["closed", []],
+  ["closed and opened again", ["Amend"]],
+])("no question comes for a form that was %s while it was fetched", async (_, presses) => {
+  const slow = await keepWhileAsking();
+  for (const label of presses) enter(label);
+  slow.resolve({ description: "Replace the commit.", token: "amend-yes", lost: 0 });
+  await new Promise((done) => setTimeout(done));
+  expect(question()).toBeNull();
+});
+
+test("a refusal that comes after the form was closed is told in the commit box", async () => {
+  const slow = await keepWhileAsking();
+  slow.reject({ kind: "other", message: NOT_AMENDED });
+  await vi.waitFor(() => expect(textIn(commitSection())).toContain(NOT_AMENDED));
+});
+
+test("a failed amend is still told when there is no last commit any more", async () => {
+  await failAmend("git_amend");
+  await close();
+  backend.replies.git_changes_look = () => STAGED;
+  show();
+  await vi.waitFor(() => expect(textIn(commitSection())).toContain(NOT_AMENDED));
+});
+
+test("leaving the form focuses the section when Amend has gone off meanwhile", async () => {
+  await open(WITH_LAST);
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  await close();
+  backend.replies.git_changes_look = () => ({ ...WITH_LAST, last: { ...LAST, amend_off: "A conflict." } });
+  show();
+  await vi.waitFor(() => expect(page()).toContain("Amend is off: A conflict."));
+  enter("Keep the commit");
+  await vi.waitFor(() => expect(document.activeElement).toBe(lastSection()));
+});
+
+test("why Amend alone is off can be read before it is pressed, and Undo stays", async () => {
+  const amend_off = "Amending needs Git 2.54 or newer.";
+  await open({ ...STAGED, last: { ...LAST, amend_off } });
+  expect(button("Amend").disabled).toBe(true);
+  expect(reasonFor(button("Amend"))).toBe(`Amend is off: ${amend_off}`);
+  expect(button("Undo").disabled).toBe(false);
+});
+
+test("a refused question is told, and nothing is asked", async () => {
+  await open(WITH_LAST);
+  const message = "The last commit or its branch has changed, so nothing was done.";
+  backend.replies.git_undo_ask = () => Promise.reject({ kind: "other", message });
+  enter("Undo");
+  await vi.waitFor(() => expect(alerts()).toContain(message));
+  expect(question()).toBeNull();
+  // The page looked again.
+  await vi.waitFor(() => expect(backend.given("git_changes_look").length).toBeGreaterThan(1));
+});
+
+test("an amend that fails or is stopped keeps the new message", async () => {
+  await open(WITH_LAST);
+  const slow = later<unknown>();
+  backend.replies.git_amend = () => slow.promise;
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  type(amendField("New title"), "Kept");
+  enter("Amend commit");
+  await vi.waitFor(() => expect(question()).not.toBeNull());
+  enter("Yes, amend");
+  await vi.waitFor(() => expect(statuses()).toContain("Amending…"));
+  expect(button("Amend commit").disabled).toBe(true);
+  expect(amendField("New title").readOnly).toBe(true);
+  enter("Stop");
+  await vi.waitFor(() => expect(statuses()).toContain("Stopping…"));
+  slow.reject({ kind: "other", message: "It was stopped." });
+  await vi.waitFor(() => expect(alerts()).toContain("It was stopped."));
+  expect(amendField("New title").value).toBe("Kept");
+});
+
+test("an undo under way has no Stop", async () => {
+  await open(WITH_LAST);
+  const slow = later<unknown>();
+  backend.replies.git_undo = () => slow.promise;
+  enter("Undo");
+  await vi.waitFor(() => expect(question()).not.toBeNull());
+  enter("Yes, undo");
+  await vi.waitFor(() => expect(statuses()).toContain("Undoing…"));
+  expect(hasButton("Stop")).toBe(false);
+  expect([button("Amend").disabled, button("Undo").disabled]).toEqual([true, true]);
+  slow.resolve(null);
+  await vi.waitFor(() => expect(statuses()).toContain("Undid the commit"));
+});
+
+test("a new message outlives its view, and says when the last commit is another", async () => {
+  await open(WITH_LAST);
+  enter("Amend");
+  await vi.waitFor(() => expect(amendField("New title")).toBeDefined());
+  type(amendField("New title"), "Half written");
+  expect(statuses()).not.toContain("has changed since");
+
+  await close();
+  const other = { ...LAST, commit: "0123456789abcdef", title: "From a terminal" };
+  backend.replies.git_changes_look = () => ({ ...WITH_LAST, last: other });
+  show();
+  await vi.waitFor(() => expect(statuses()).toContain("The last commit has changed since you began writing."));
+  expect(amendField("New title").value).toBe("Half written");
 });

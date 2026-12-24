@@ -60,6 +60,22 @@ export interface ToCommit {
   staged: string;
 }
 
+/** The last commit, which Amend and Undo are about. */
+export interface LastCommit {
+  commit: string;
+  /** The branch it ends; null on no branch. */
+  branch: Name | null;
+  title: string;
+  /** The message below the title. */
+  description: string;
+  /** Why it can't be amended or undone, or null. */
+  off: string | null;
+  /** Why it can't be amended, or null. Set whenever `off` is. */
+  amend_off: string | null;
+  /** How to get this commit back after an amend or undo. */
+  way_back: string;
+}
+
 export interface Look {
   /** What the commands take, to act only on what was shown. */
   number: number;
@@ -68,6 +84,8 @@ export interface Look {
   /** Why nothing can be committed now, if `to_commit` is null. */
   refused: string | null;
   on_default_branch: boolean;
+  /** Null before the first commit. */
+  last: LastCommit | null;
 }
 
 export interface Line {

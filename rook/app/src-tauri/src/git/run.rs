@@ -32,6 +32,39 @@ pub(super) const KNOWS_ATTR_SOURCE: Version = Version(2, 41, 0);
 /// needs. An older Git would push to all of them and to the empty one.
 const PUSH_MINIMUM: Version = Version(2, 46, 0);
 
+/// The first Git that takes a hook from a setting, which `MovesOnly` needs. An
+/// older one runs only hook files, and says nothing about the setting.
+pub(super) const KNOWS_CONFIG_HOOKS: Version = Version(2, 54, 0);
+
+/// What the hook of `MovesOnly` says when it refuses.
+pub(super) const GUARD_REFUSES: &str = "Rook's guard refused this move of a branch";
+
+/// A `reference-transaction` hook for `MovesOnly`. Git asks it with the refs
+/// locked and gives up on a no, so this compares and swaps.
+/// It holds only the Git that Rook started, which it knows by that Git's parent
+/// (`$PPID` is the Git). Any other Git passes: a hook's, or one that a hook
+/// left running. A parent that can't be read is a no, and so is a remote branch
+/// that has the commit by now, or a failing check for one.
+/// No value is part of the text: each comes from the environment. Git adds
+/// `"$@"` to a hook command, so the text ends in the function that takes them.
+/// `unpushed` asks what `held_by_server` in `commit/last.rs` asks first.
+const MOVES_ONLY: &str = r#"unpushed() { holder=$(git for-each-ref --count=1 --format=held --contains="$ROOK_FROM" refs/remotes) && test -z "$holder"; }
+allows() { test "$1" = prepared || return 0
+parent=
+while read -r key value; do
+case $key in PPid:) parent=$value ;; esac
+done < "/proc/$PPID/status"
+test -n "$parent" || return 1
+test "$parent" = "$ROOK_PID" || return 0
+while read -r old _ name; do
+case $name in
+"$ROOK_REF") test "$old" = "$ROOK_FROM" && unpushed || return 1 ;;
+refs/heads/*) return 1 ;;
+esac
+done
+}
+rook() { allows "$@" && return 0; echo "$ROOK_SAYS" >&2; return 1; }; rook"#;
+
 /// How long a call may take unless the caller says otherwise.
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(120);
 
@@ -817,6 +850,33 @@ impl Cancel {
     }
 }
 
+/// While Git runs, among the branches only `reference` may move, and only from
+/// the commit `from` while no remote branch has it; with `from` empty, none
+/// may. Git does not run the hook where the owner switched such hooks off, so
+/// prove it first.
+pub(super) struct MovesOnly {
+    /// The checked-out branch in full, or `HEAD` on no branch.
+    pub(super) reference: OsString,
+    pub(super) from: String,
+}
+
+impl MovesOnly {
+    /// Adds the hook to the settings of a call, and what it compares with to
+    /// its environment.
+    pub(super) fn apply(&self, command: &mut Command, settings: &mut Vec<(String, String)>) {
+        let hook = [
+            ("hook.rook-moves-only.command", MOVES_ONLY),
+            ("hook.rook-moves-only.event", "reference-transaction"),
+        ];
+        settings.extend(hook.map(|(key, value)| (key.into(), value.into())));
+        command
+            .env("ROOK_PID", std::process::id().to_string())
+            .env("ROOK_REF", &self.reference)
+            .env("ROOK_FROM", &self.from)
+            .env("ROOK_SAYS", GUARD_REFUSES);
+    }
+}
+
 pub struct Options<'a> {
     pub time_limit: Duration,
     pub cancel: Option<Cancel>,
@@ -863,6 +923,8 @@ pub struct Options<'a> {
     /// What the program reads from its input, which is otherwise empty. Also
     /// kept out of the arguments for that reason.
     pub(super) input: Option<Vec<u8>>,
+    /// Only an amend sets it, so that it replaces only the commit that was shown.
+    pub(super) moves_only: Option<MovesOnly>,
 }
 
 impl Default for Options<'_> {
@@ -884,6 +946,7 @@ impl Default for Options<'_> {
             one_is_an_answer: false,
             settings: Vec::new(),
             input: None,
+            moves_only: None,
         }
     }
 }
@@ -1205,10 +1268,14 @@ impl Git {
             // Not there. Git writes a hint for any file it can open.
             command.env("GIT_GRAFT_FILE", "/dev/null/none");
         }
-        if !options.settings.is_empty() {
-            command.env("GIT_CONFIG_COUNT", options.settings.len().to_string());
+        let mut settings = options.settings.clone();
+        if let Some(only) = &options.moves_only {
+            only.apply(&mut command, &mut settings);
         }
-        for (i, (key, value)) in options.settings.iter().enumerate() {
+        if !settings.is_empty() {
+            command.env("GIT_CONFIG_COUNT", settings.len().to_string());
+        }
+        for (i, (key, value)) in settings.iter().enumerate() {
             command.env(format!("GIT_CONFIG_KEY_{i}"), key);
             command.env(format!("GIT_CONFIG_VALUE_{i}"), value);
         }

@@ -3,18 +3,35 @@
 // note about what is staged may go with it. Closing Rook loses them.
 import { invoke } from "@tauri-apps/api/core";
 import { reasonOf } from "../../chat/protocol";
-import type { Committed, ToCommit } from "./protocol";
-import { committedWords } from "./words";
+import { visible } from "../../chat/text";
+import type { Question } from "../sync/protocol";
+import type { Committed, LastCommit, ToCommit } from "./protocol";
+import { amendedWords, committedWords } from "./words";
+
+/** The new message of the last commit, while the owner writes it. */
+export interface Amending {
+  /** The commit whose message it began with. */
+  commit: string;
+  title: string;
+  description: string;
+}
 
 export class CommitBox {
   title = $state("");
   description = $state("");
+  amending = $state<Amending | null>(null);
   isRunning = $state(false);
+  /** Says what runs, while something does. */
+  doing = $state("");
+  /** A commit and an amend run hooks, and can be stopped. */
+  canStop = $state(false);
   /** Whether the owner asked it to stop. */
   isStopping = $state(false);
-  /** Why the last commit was not made, with all that hooks and Git said. */
+  /** Why the last commit, amend or undo was not done, with all that hooks and Git said. */
   failure = $state("");
-  /** What became of the last commit that was made. */
+  /** Whether that was an amend, which the amend form tells and not the commit box. */
+  isAmendFailure = $state(false);
+  /** What became of the last one that was done. */
   done = $state("");
   /** How often something else changed what is staged since the owner said they looked. */
   stagedElsewhere = $state(0);
@@ -34,25 +51,83 @@ export class CommitBox {
   }
 
   /** Commits what the look with this number showed as staged. */
-  async commit(look: number): Promise<void> {
-    if (this.isRunning) return;
-    this.isRunning = true;
-    this.failure = "";
-    this.done = "";
+  commit(look: number): Promise<void> {
     const { title, description } = this;
-    const end = this.beginOwn();
-    let isMade = false;
-    try {
+    return this.#run("Committing…", true, async () => {
       const made = await invoke<Committed>("git_commit", { repository: this.#repository, look, title, description });
-      this.done = committedWords(made);
       this.title = "";
       this.description = "";
       this.stagedElsewhere = 0;
-      isMade = true;
+      return committedWords(made);
+    });
+  }
+
+  /** The question before `amend` or `undo`, or null with the reason in `failure`. */
+  async ask(look: number, what: "amend" | "undo"): Promise<Question | null> {
+    this.failure = "";
+    this.isAmendFailure = what === "amend";
+    const message = what === "amend" ? this.#newMessage() : {};
+    try {
+      return await invoke<Question>(`git_${what}_ask`, { repository: this.#repository, look, ...message });
+    } catch (error) {
+      this.failure = reasonOf(error);
+      return null;
+    }
+  }
+
+  /** Replaces the last commit, with the message in `amending`, after a yes. */
+  amend(look: number, token: string, last: LastCommit): Promise<void> {
+    const args = { repository: this.#repository, look, ...this.#newMessage(), token };
+    const work = async () => {
+      const made = await invoke<Committed>("git_amend", args);
+      this.amending = null;
+      this.stagedElsewhere = 0;
+      return amendedWords(made, last.way_back);
+    };
+    return this.#run("Amending…", true, work, true);
+  }
+
+  /** Leaves the amend form, and drops what it said went wrong. */
+  stopAmending(): void {
+    this.amending = null;
+    if (this.isAmendFailure) this.failure = "";
+  }
+
+  /** Takes the last commit off, after a yes. Its message comes back into an empty box. */
+  undo(look: number, token: string, last: LastCommit): Promise<void> {
+    return this.#run("Undoing…", false, async () => {
+      await invoke("git_undo", { repository: this.#repository, look, token });
+      // What the owner has typed since stays.
+      if (this.title === "" && this.description === "") {
+        this.title = last.title;
+        this.description = last.description;
+      }
+      return `Undid the commit “${visible(last.title)}”. What it changed is staged.\n${visible(last.way_back)}`;
+    });
+  }
+
+  #newMessage(): { title: string; description: string } {
+    return { title: this.amending?.title ?? "", description: this.amending?.description ?? "" };
+  }
+
+  /** One at a time. `work` returns what to say once it is done. */
+  async #run(doing: string, canStop: boolean, work: () => Promise<string>, isAmend = false): Promise<void> {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this.doing = doing;
+    this.canStop = canStop;
+    this.failure = "";
+    this.isAmendFailure = isAmend;
+    this.done = "";
+    const end = this.beginOwn();
+    let isDone = false;
+    try {
+      this.done = await work();
+      isDone = true;
     } catch (error) {
       this.failure = reasonOf(error);
     }
-    end(isMade);
+    end(isDone);
     this.isRunning = false;
     this.isStopping = false;
   }

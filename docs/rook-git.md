@@ -157,8 +157,9 @@ is explained in one sentence.
 
 ### Confirmations
 
-`git/confirm.rs`. Force-push, discarding, deleting a branch or a stash, and
-merging into the default branch always ask. There is no "don't ask again".
+`git/confirm.rs`. Force-push, discarding, deleting a branch or a stash,
+merging into the default branch, and amending or undoing the last commit always ask.
+There is no "don't ask again".
 
 1. The first call records the repository, the action (kind and target) and the
    state the owner sees (branch, commit or file content), and returns a
@@ -729,11 +730,13 @@ For the screen (#107): call `look` again after each staging or unstaging. The
   a pinentry that needs one fails. So does an SSH key with a passphrase that is not
   in the SSH agent. A commit that can't be signed is not made (`NotSigned`).
 - **Refused:** nothing staged, a file in conflict, and a half-finished merge,
-  rebase, patch series, cherry-pick or revert. A bisect is fine. A merge is finished
+  rebase, patch series, cherry-pick or revert. A bisect is fine (amending and undoing
+  refuse it, G16). A merge is finished
   with `look_at_merge` in place of `look` (G9), so that no ordinary commit does it by
   surprise.
 - **Stopped too late.** If the time limit or Stop comes while a `post-commit`
-  hook runs, the commit exists. Rook compares HEAD and says that it was made,
+  hook runs, the commit exists. Git can also fail after it has moved the branch (an
+  amend's notes, G16). Rook compares HEAD and says that it was made,
   with a note. Once there is a commit, the private index always becomes the real
   one, and a problem after that is a note, never an error. If the commit can't be
   read back after a stop or a failure, Rook says that it could not tell (`Unsure`), and the
@@ -1367,8 +1370,8 @@ they find in the folder they start in. What an editor does with the file itself 
 
 The page that offers all of this is the merge view (G18, at the end).
 
-For amend and undo (#111): `parents` in `git/merge.rs` reads a commit's parents as they are
-stored, whatever `refs/replace` says. More than one means a merge, which #111 refuses to undo.
+Amend and undo (G16) use `parents` in `git/merge.rs`, which reads a commit's parents as
+they are stored, whatever `refs/replace` says. More than one means a merge, which they refuse.
 
 ### Not tested
 
@@ -1472,7 +1475,8 @@ repositories.
 ## The Changes view (G13)
 
 The view lists the changed files, shows both sides of the chosen one, stages and
-unstages by file, part (hunk) or line, and commits. The page is in
+unstages by file, part (hunk) or line, commits, and amends or undoes the last commit
+(G16, at the end). The page is in
 `rook/app/src/lib/git/changes/`, its commands in `src-tauri/src/git/changes.rs`. Its
 keys are in `rook/app/src/lib/shell/interaction.md`. #117 gives it its design. In a
 narrow window "Side by side" stays one column and says so. What an action did, or why
@@ -1486,13 +1490,14 @@ list and the commit box and scrolls by itself, so the box is near however long i
 | `git_changes_open` | watches this repository instead of the one before; returns a number for `git_changes_close` |
 | `git_changes_close` | ends the watching, unless another view has opened since |
 | `git_changes_refresh` | asks the watch to tell the page, when the window gets the focus |
-| `git_changes_look` | the whole `Status`, what would be committed or why nothing can be, and whether this is the default branch |
+| `git_changes_look` | the whole `Status`, what would be committed or why nothing can be, whether this is the default branch, and the last commit |
 | `git_changes_file` | both sides of one file, found by its ID in a new status; null if it has no changes any more |
 | `git_changes_stage` | stages or unstages the file, a hunk or lines |
 | `git_changes_stage_all` | stages every file of a look, and returns those it left out |
-| `git_commit`, `git_commit_stop` | commits what a look showed as staged; asks that commit to stop |
+| `git_commit`, `git_commit_stop` | commits what a look showed as staged; asks that commit, or an amend, to stop |
+| `git_amend_ask`, `git_amend`, `git_undo_ask`, `git_undo` | amend and undo the last commit (G16) |
 
-None contacts a server itself. A commit runs the owner's hooks, which may.
+None contacts a server itself. A commit or amend runs the owner's hooks, which may.
 
 The event `rook://git-changes` holds the repository's ID and means "look again". It
 also comes after each action, whether it worked or not.
@@ -1536,15 +1541,15 @@ it shows, Commit is off with that reason.
 **The default branch** is worked out without a server: from `refs/remotes/*/HEAD`,
 which a clone notes, or else `main` and `master`. It is only a note beside the button.
 
-**Closing Rook** stops a commit under way and waits up to 15 seconds, so that no
+**Closing Rook** stops a commit or amend under way and waits up to 15 seconds, so that no
 `index.lock` stays (`Changes::shut`). A Rook that is killed can't do that. Logging out, or
 `SIGTERM`, probably skips it too: `shut` runs on Tauri's exit event, and nothing here
 turns that signal into one. This has not been tried.
 
 ### What lives outside the view
 
-The title and description, a commit under way, how the last one ended, what was last seen
-staged and the note about it are kept by repository ID (`commit.svelte.ts`), because the view goes away with every other
+The title and description, the new message of an amend, a commit, amend or undo under way,
+how the last one ended, what was last seen staged and the note about it are kept by repository ID (`commit.svelte.ts`), because the view goes away with every other
 repository or host and with a look that fails. They are gone when Rook closes. A message is
 emptied only once its commit is made.
 
@@ -1553,9 +1558,6 @@ emptied only once its commit is made.
 - `git_changes_look` sends `upstream` with ahead and behind. That is the distance to the
   upstream, which can be another branch than the one Rook pulls and pushes. For those,
   `git_sync_look` (G14, below) has the step.
-- **#111:** the last commit, with Amend and Undo, goes under the commit box, after
-  `CommitForm` in `ChangesView.svelte`. To put the old message back after an undo, take
-  the box with `boxOf(id)` from `commit.svelte.ts`, and only if the owner has typed none.
 - **#112:** discard goes into `FileList.svelte` and `DiffSide.svelte`, but away from Stage
   and Unstage, so that one is not hit for the other. Leftover files are in the list like
   any new file until then.
@@ -1563,7 +1565,7 @@ emptied only once its commit is made.
   control reached with Tab must not end up under it, or the owner can't see where the
   focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is
   one way.
-- **#155:** there is no permission list for the app's own commands yet, so these nine
+- **#155:** there is no permission list for the app's own commands yet, so these thirteen
   have no entry.
 
 **Not tested:** the page in a real window, in WebKitGTK or with a screen reader, and so
@@ -2167,7 +2169,7 @@ About the question:
   "Refresh", also after the owner has left and come back.
 - While a merge question is being read, no opening is sent. While an opening or a merge is
   on its way, no other one is sent and no question is asked. The page says so where a press
-  did nothing.
+  did nothing, and takes that line back once what it waited for has ended.
 - A view that is opened while an earlier one's opening or merge is still on its way
   (`git_pull_sending`) offers no "Merge…" and no form until `rook://git-pulls` says that it
   has ended. Then it reads the host again. If `git_pull_sending` fails, the page says that
@@ -2236,3 +2238,190 @@ tests use stand-ins. Forgejo's field names for merge methods match a real answer
 GitHub's, and how both hosts answer a refused or repeated request, have not been compared
 with one. That GitHub says `blocked` also to an administrator who could override has not
 been seen on a real repository.
+
+## Amending and undoing the last commit (G16)
+
+A commit that no server has is still the owner's alone, so it can be corrected. One that a
+server has is not: replacing or removing it here would leave two histories that no longer
+fit, and the only way out of that is a force-push. So Rook offers **Amend** (replace the
+last commit with a corrected one) and **Undo** (take it off the branch and keep its
+changes) only for a commit that this PC knows of on no server. The rules are in
+`src-tauri/src/git/commit/last.rs`, and the page is `LastCommit.svelte` in the Changes view.
+
+### When they are off
+
+The view shows the last commit under the commit box, with the reason when they are off.
+
+- **A server has it.** "Pushed" means here: a remote-tracking branch (`refs/remotes/…`,
+  this PC's note of a branch on a server) of any remote contains the commit, also when that
+  branch has gone further. Rook contacts no server for this.
+- **It is a merge**, a commit with more than one parent. Neither is offered.
+- **It is the first commit.** There is nothing to go back to. Neither is offered.
+- **Something is half finished** (a merge, rebase, patch series, cherry-pick, revert or
+  bisect) or a file is in conflict. A commit goes through during a bisect (G4); rewriting
+  one does not.
+- **Amend only:** a missing name or email address, which a commit needs too. Undo writes
+  no commit and still works.
+- **Amend only:** Git older than **2.54** (see below). The reason is shown with the commit,
+  before anything is clicked, and Undo still works.
+
+The backend decides all of it once and sends the page `off` and `amend_off`.
+
+On no branch ("detached HEAD") both work, as committing does, and only `HEAD` moves. In a
+linked worktree (`git worktree add`) they work on that worktree's branch and leave the
+others alone. In a shallow clone the oldest commit counts as the first one, so neither is
+offered there.
+
+**What this PC can't know.** The commit can be on a server although Rook offers both: it
+was pushed from another clone or PC, or to an address instead of a named remote; only a tag
+with it was pushed; the remote was removed here since, which removes its remote-tracking
+branches; the remote's settings put its branches elsewhere than `refs/remotes`; this clone
+keeps no remote-tracking branch for that push (a bare clone with worktrees, or a
+single-branch clone); a shallow fetch left out the history that shows it; or somebody
+fetched it straight from this PC. The next normal push of the branch is then refused, or
+the old commit stays on the server beside the new one. After a refused push, the sync
+control does offer a force-push, once it has asked (see Force-push above). Fetch first if
+you are not sure.
+
+In a **submodule** (a repository inside another one), the outer repository records the
+commit ID. After an amend or undo inside, it may still point at the old commit, which only
+this PC has.
+
+### What is checked at the click
+
+Both ask first, with a one-time confirmation that is bound to the branch and the commit,
+and for an amend also to what is staged and the new message. Under `index.lock`, which keeps
+any other Git from staging, committing or switching, Rook then reads the branch, the commit,
+the remote-tracking branches and the half-finished state again and refuses if anything
+differs from what was shown. A yes also counts only for the look it was asked about: a file
+that appears between the question and the yes makes the question out of date, once the page
+has looked again.
+
+`git reset --soft`, `git update-ref` and a few other commands move a branch without that
+lock. So the move itself is a compare-and-swap: Git changes the branch only if it still
+ends at the commit that was shown.
+
+- **Undo** is `git update-ref <branch> <parent> <commit>`, where the third argument is
+  Git's "only if it is still this".
+- **Amend** is `git commit --amend`, so that hooks, signing and the author work as they
+  do in a terminal. Git reads the branch itself there, after Rook's check. So Rook has Git
+  run a **guard**: a `reference-transaction` hook, which Git asks before it moves a branch
+  and obeys when it says no. It comes through the environment of that one call and refuses
+  every branch move but the one from the shown commit on the shown branch. It also looks at
+  the remote-tracking branches again at that moment, because hooks and signing take time:
+  if one has the commit by now, or the look fails, it says no.
+
+**Which Git the guard holds.** Git processes that your hooks start get the same environment,
+and may still move branches. So the guard holds only the Git that Rook started: it reads
+that Git's parent process in `/proc`. If the parent is Rook, the rules apply; if it is any
+other process, the move passes; if it can't be read, the guard says no. A watcher or a dev
+server that a hook leaves running is therefore never held.
+
+The price: if Rook is killed in the middle of an amend, the Git it started loses its parent
+and is no longer guarded. Git's own compare-and-swap is then all that protects the branch,
+so it still moves only from the commit Git read, but that commit is no longer compared with
+the one you saw, or with the remote-tracking branches.
+
+The other design walked up the whole chain of parents to find Rook. It kept guarding such an
+orphan, but it also refused every branch move of a program that outlived its hook, until
+that program was restarted.
+
+**The guard is tried first.** Git says nothing when it does not run a hook. So just before
+the amend, Rook asks for a move that changes nothing (`git update-ref <branch> <commit>
+<commit>`), which the guard must refuse. If Git lets it pass, nothing is amended and Rook
+says so. That happens where a setting switches these hooks off
+(`hook.reference-transaction.enabled`): Rook does not switch them back on, because that
+would run hooks of yours that you have switched off. (That switch covers hooks set up in
+settings. Git 2.56 still runs a file in the hooks folder, at an amend as at any commit.) It
+also happens with a script that
+stands in for `git` and does not `exec` it. Hooks from settings need **Git 2.54**, so with
+an older Git, Rook does not amend at all.
+
+No name from the repository is part of the guard's text: the branch and the commit reach it
+as environment variables, which the shell compares and never runs. Git itself allows no
+space or line break in a branch name.
+
+### What stays as it is
+
+- **A failed amend** says so in the amend form, in its own words: a commit's would tell you
+  to commit again, which would make a second commit. If another program moved the branch
+  meanwhile, Rook says that what you saw has changed instead. Your new message is kept. If
+  you close the form before the question has come, no question comes, and a refusal is told
+  in the commit box.
+- **A failed signature** has words of its own, with a command that tries your key:
+  `git commit-tree -S -m test "HEAD^{tree}"`. It signs a throwaway commit of the files you
+  already have, which no branch points to.
+- **A note that can't be carried over.** A **note** is text attached to a commit with `git
+  notes`. With `notes.rewriteRef` set, Git copies it to the new commit, but only after it
+  has moved the branch. If that copy fails (a lock left behind, or a hook that says no),
+  the amend is made: Rook says so, keeps the index it was made from, and says that the note
+  is still on the old commit. A Stop or the time limit during a `post-commit` hook also ends
+  Git before it copies the note or runs `post-rewrite`, and Rook does not mention the note
+  then.
+- **Undo moves the branch and nothing else.** The index and every file stay byte for byte,
+  so what the commit changed is now staged, beside what you had staged since. Where one
+  file has both, the newer staged version is the one that stays: a file has only one staged
+  version. The commit's own version of it is still in the old commit (`git show <id>:<file>`).
+  The old message goes back into the commit box if the box is empty.
+- **Amend keeps who wrote the commit, and when.** The committer is you, now. What is staged
+  goes into the new commit, and the form says so before the click. It is refused if the new
+  commit would change nothing: undo it instead.
+- **Hooks and signing** run as for a commit (G4), with the same time limit, Stop and error
+  texts. A commit that was signed is signed again, also if no setting signs every commit. A
+  failing hook, a failing signature, the time limit or Stop leave the old commit and the
+  index as they were.
+
+### Getting the old commit back
+
+Git keeps a log of where each branch and `HEAD` have been, the **reflog**. `git reflog`
+lists it. To go back to the commit before an amend or an undo, run, with the same branch
+checked out and before committing again:
+
+```sh
+git reset --soft <id of the old commit>
+```
+
+Both questions name this command with the ID and the branch, and the line under the commit
+box shows it again after the amend or undo. `--soft` changes no file and nothing staged.
+Git keeps a commit that only the reflog knows for about 30 days by default, so this is not
+a backup.
+
+### Commands
+
+| Command | Takes | Does |
+|---|---|---|
+| `git_amend_ask` | `repository`, `look`, `title`, `description` | the question before an amend: `{description, token}` |
+| `git_amend` | the same and `token` | replaces the commit; gives what `git_commit` gives. `git_commit_stop` stops it |
+| `git_undo_ask` | `repository`, `look` | the question before an undo |
+| `git_undo` | `repository`, `look`, `token` | takes the commit off the branch |
+
+`look` is the number of the last `git_changes_look`, whose `last` says what the commit is:
+`{commit, branch, title, description, off, amend_off, way_back}`. `off` is the reason in
+words why neither is offered, or null. `amend_off` is why amend is not offered, or null; it
+is set whenever `off` is. `way_back` says how to get the commit back afterwards.
+
+### What remains open
+
+- A message that is not UTF-8 is shown with replacement characters, and an amend would
+  write it that way. The form shows the text before anything is changed.
+- Another program that detaches `HEAD` by a command that takes no lock, such as `git
+  update-ref --no-deref HEAD <commit>`, in the moment between Rook's check and Git's own
+  reading, is not told apart from the branch. The amend then rewrites whatever commit `HEAD`
+  was put on, on no branch, and Rook says that it amended. No branch moves.
+- When `git commit` fails after `HEAD` has changed, Rook knows that the commit was not made
+  only if Git could not lock `HEAD` or the guard said no. One case slips through, for a
+  commit and for an amend: another program moves the branch to a commit with exactly the
+  same files while Rook is committing, and your own `reference-transaction` hook refuses
+  Git's move before Git or the guard has noticed. Rook then says that the commit was made,
+  although the last commit is the other program's. No file and nothing staged is lost, but
+  the message you typed is cleared.
+- Your own `reference-transaction` hooks are also told of the move that tries the guard: one
+  more update per amend, which is then reported as aborted. They can refuse an amend, as they
+  can any commit.
+- A script that stands in for `git` and hands the guard's trial on with `exec`, but runs the
+  commit as a child, passes the trial and then commits unguarded.
+- Changing older commits, squashing and reverting are not planned.
+
+**Not tested:** real hooks and a real signing key, the page in a real window or with a
+screen reader, submodules, SHA-256 repositories, Rook killed in the middle of an amend, and
+Git versions other than the installed one.

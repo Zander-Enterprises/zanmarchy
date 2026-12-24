@@ -31,12 +31,13 @@ answer is written, and Send.
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |
 | Clone dialog | It opens from the repository list or the page with no repository. Host: the keys of a native select. Typing in the search narrows the list, Tab goes to the repositories, Enter or Space chooses one. Enter held down and the second click of a double click do nothing |
 | Fetch, pull and push | Buttons. In this control and the branch menu, Enter held down and the second click of a double click do nothing |
-| Questions about Git: before a force-push, a deletion, a pull that Forgejo can't be asked about, the first push to GitHub, and closing Rook during a push | Tab moves between the safe choice and the action. Enter on a new question means the safe choice: Cancel, or Keep Rook open |
+| Questions about Git: before a force-push, a deletion, a pull that Forgejo can't be asked about, the first push to GitHub, amending or undoing the last commit, and closing Rook during a push | Tab moves between the safe choice and the action. Enter on a new question means the safe choice: Cancel, or Keep Rook open |
 | Merge view | Buttons, and a native select for the branch in the merge dialog. Stepping through that select with the arrow keys or letters looks at no branch: Enter does, or leaving the select. Ctrl+Enter in the title or description of the merge commit finishes the merge, if the button is on. In the merge view's questions Enter never says yes, also on the yes button: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Right to the file's Stage or Unstage button and Left back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
 | Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
+| Last commit | Amend and Undo are buttons. Amend opens a form with the old message and puts the focus in its title; Ctrl+Enter there asks, if "Amend commit" is on, and "Keep the commit" closes the form and puts the focus on Amend, or on the section if Amend is off by then. Both ask before doing anything, and Enter on a new question means Cancel |
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
 | Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu and the questions about Git: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. Elsewhere it does nothing |
@@ -124,8 +125,11 @@ refused merge did nothing. Finish the merge is read out with the reason why it i
 its Changes view: what
 was staged, that a file is open, changed or has no changes any more, why something was
 refused, that something else changed what is staged, that a commit runs or stops, and
-what became of it. Title, description and Commit are read out with the reason why Commit
-is off, and Commit with what goes into it. Of what a failed hook
+what became of it, the same for an amend and an undo, and that the last commit has changed
+while its new message was being written. Title, description and Commit are read out with the
+reason why Commit is off, and Commit with what goes into it. The amend form's fields and
+button are read out with the reason why it is off, and Amend and Undo with why they are off,
+or with what they do. Of what a failed hook
 wrote only the first line is read out; the rest is a stop of its own. In its History
 view: how many commits are listed, that a commit or file is open, that the history has
 changed (not when only marks did), and whether the identifier was copied.

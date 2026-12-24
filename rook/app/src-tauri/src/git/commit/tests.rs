@@ -29,7 +29,7 @@ fn with_change(r: &TestRepo) {
     r.git(&["add", "f"]);
 }
 
-fn message(title: &str, description: &str) -> Message {
+pub(super) fn message(title: &str, description: &str) -> Message {
     Message {
         title: title.into(),
         description: description.into(),
@@ -45,13 +45,13 @@ fn commit_now(r: &TestRepo) -> Result<Committed, CommitError> {
     commit(&r.reader(), &seen, &message("title", ""), None)
 }
 
-fn hook(r: &TestRepo, name: &str, body: &str) {
+pub(super) fn hook(r: &TestRepo, name: &str, body: &str) {
     let folder = r.repo.join(".git/hooks");
     fs::create_dir_all(&folder).unwrap();
     script(&folder.join(name), body);
 }
 
-fn read(r: &TestRepo, words: &[&'static str]) -> String {
+pub(super) fn read(r: &TestRepo, words: &[&'static str]) -> String {
     let args = words[1..]
         .iter()
         .fold(Args::new(words[0]), |args, &word| args.opt(word));
@@ -59,7 +59,7 @@ fn read(r: &TestRepo, words: &[&'static str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn head(r: &TestRepo) -> String {
+pub(super) fn head(r: &TestRepo) -> String {
     read(r, &["rev-parse", "HEAD"])
 }
 
@@ -77,7 +77,7 @@ fn a_commit_may_open_a_window() {
 }
 
 /// Files that Rook or Git left in the Git folder.
-fn left_behind(r: &TestRepo) -> Vec<PathBuf> {
+pub(super) fn left_behind(r: &TestRepo) -> Vec<PathBuf> {
     let files = r.git_folder().into_keys();
     files
         .filter(|path| {
@@ -551,7 +551,9 @@ fn a_hook_that_ignores_the_stop_is_killed() {
 #[test]
 fn a_stop_after_the_commit_does_not_deny_it() {
     let r = staged("post-commit-hangs");
-    hook(&r, "post-commit", "echo made >&2\nexec sleep 60");
+    // A hook may name the notes, which says nothing about one left behind.
+    let body = "echo refs/notes/commits >&2\necho made >&2\nexec sleep 60";
+    hook(&r, "post-commit", body);
     let cancel = Cancel::new();
     let reader = r.reader().cancel(&cancel);
     let seen = ready(&reader);
@@ -566,8 +568,23 @@ fn a_stop_after_the_commit_does_not_deny_it() {
     let done = commit(&reader, &seen, &title, Some(&mut progress)).unwrap();
     assert_eq!(stops.get(), 1);
     assert_eq!(done.commit.as_deref(), Some(head(&r).trim()));
-    assert_eq!(done.note.as_deref(), Some("Stopped.\nmade\n"));
+    let said = "Stopped.\nrefs/notes/commits\nmade\n";
+    assert_eq!(done.note.as_deref(), Some(said));
     assert_eq!(r.status().total, 0);
+}
+
+/// Only an amend copies a note, whatever Git's words say.
+#[test]
+fn a_commit_that_failed_after_it_was_made_is_not_told_of_a_note() {
+    let r = staged("commit-failed-after");
+    let git = r.git_after(
+        "case \"$*\" in *' commit '*) git \"$@\"; echo refs/notes/commits >&2; exit 1;; esac",
+    );
+    let reader = Reader::new(&git, &r.repo);
+    let seen = ready(&reader);
+    let done = commit(&reader, &seen, &message("title", ""), None).unwrap();
+    assert_eq!(done.commit.as_deref(), Some(head(&r).trim()));
+    assert_eq!(done.note.as_deref(), Some("refs/notes/commits\n"));
 }
 
 #[test]
@@ -674,7 +691,7 @@ fn a_stopped_first_commit_is_known_not_to_be_made() {
 }
 
 /// A `gpg` that notes how it is called, then does `body`.
-fn stand_in_gpg(r: &mut TestRepo, body: &str) -> PathBuf {
+pub(super) fn stand_in_gpg(r: &mut TestRepo, body: &str) -> PathBuf {
     let log = r.root.join("gpg-log");
     let bin = r.stand_ins();
     let body = format!("echo \"$*\" >> '{}'\n{body}", log.display());

@@ -259,6 +259,52 @@ const looks = {
   "?git-conflict": [conflictLook],
   "?git-elsewhere": [changesLook, { ...changesLook, number: 2, to_commit: { ...changesLook.to_commit, staged: "2" } }],
 };
+
+// The last commit under the commit box, with the words of `git/commit/last.rs`.
+const lastCommit = {
+  commit: "c0ffee1234567890",
+  branch: named("main"),
+  title: "Count the tides twice a day",
+  description: "The harbour's table has two high waters.",
+  off: null,
+  amend_off: null,
+  way_back:
+    "To get the old commit back, run this in a terminal with main checked out, before you commit again:\ngit reset --soft c0ffee1234567890",
+};
+const earlierCommit = { ...lastCommit, commit: "beef001234567890", title: "Read the harbour's table", description: "" };
+// Three staged files, as the list above it shows.
+const threeStaged = { ...changesLook, to_commit: { ...changesLook.to_commit, files: 3 } };
+const withLast = (more) => ({ ...threeStaged, last: { ...lastCommit, ...more } });
+looks["?git-last"] = [withLast()];
+const isPushed =
+  "origin/main has the last commit, so it is on a server, or came from one. Rook leaves it as it is: changed here and unchanged there, the two histories would no longer fit. To change something, make a new commit.";
+looks["?git-last-pushed"] = [withLast({ off: isPushed, amend_off: isPushed })];
+looks["?git-last-old"] = [
+  withLast({
+    amend_off:
+      "Amending needs Git 2.54 or newer, and this is Git 2.53.0: an older one can't be told to replace only the commit you saw. Update Git, or amend in a terminal.",
+  }),
+];
+looks["?git-last-undone"] = [withLast(), { ...threeStaged, number: 2, last: earlierCommit }];
+const namedCommit = "the commit “Count the tides twice a day” (c0ffee1234) on main";
+const lastReplies = {
+  git_amend_ask: {
+    description: `Replace ${namedCommit} with a new one.\nWhat is staged is added to it. It keeps who wrote it, and when.\n${lastCommit.way_back}`,
+    token: "1",
+  },
+  git_undo_ask: {
+    description: `Undo ${namedCommit}, and go back to the commit before it.\nYour files stay as they are, and what the commit changed stays staged, and so does what you staged after it. If a file is in both, your newer staged version is kept.\n${lastCommit.way_back}`,
+    token: "1",
+  },
+  git_undo: null,
+};
+const amendFailure = {
+  kind: "other",
+  message: `The commit was not amended: a hook or Git stopped it, and the old commit is as it was. Your new message is kept. Fix what is said below, stage it, and press Amend commit again.
+src/orbit.ts:5: TIDE is not used
+1 problem found
+`,
+};
 /** A part of a diff from texts such as "+new", "-old" and " same". */
 const part = (start, texts) => {
   let [old, now] = [start - 1, start - 1];
@@ -482,6 +528,7 @@ const longBranches = { ...branches, branches: [...branches.branches, branch(`ori
 // The pull requests (G11): "/?git-pulls" has two open ones and a merged one, and
 // "/?git-pulls-unreached" a host that gives no answer.
 for (const state of ["?git-pulls", "?git-pulls-unreached"]) git[state] = git["?git"];
+for (const state of ["?git-last", "?git-last-pushed", "?git-last-old", "?git-last-undone"]) git[state] = git["?git"];
 const onTidesPushed = { branch: named("tides"), theirs: named("origin/tides"), promote: null };
 syncs["?git-pulls"] = syncLook({ kind: "nothing_to_do" }, onTidesPushed);
 const pullBranches = {
@@ -577,6 +624,9 @@ window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(c
   const pullAnswers = ${JSON.stringify(pullAnswers)};
   if (location.search.startsWith("?git-pulls") && pullAnswers[command]) return pullAnswers[command];
   if (location.search === "?git-pulls" && command === "git_branches") return ${JSON.stringify(pullBranches)};
+  const lastReplies = ${JSON.stringify(lastReplies)};
+  if (command in lastReplies) return lastReplies[command];
+  if (command === "git_amend") throw ${JSON.stringify(amendFailure)};
   if (command === "plugin:event|unlisten") return null;
   if (command === "git_changes_open") return 1;
   if (command === "git_changes_look" && looks.length > 0) return looks.length > 1 ? looks.shift() : looks[0];
@@ -706,12 +756,14 @@ await call("Runtime.enable");
  * order), then the first element of each CSS selector in `press`, searches the
  * changed files for `search`, commits with the title `commit`, and chooses `choose` in the first select, if they are given,
  * presses Tab `tabs` times, types `typed` in the text box with an Enter after it,
- * if there is any, scrolls the content to `top`, if it is given, closes the window
+ * if there is any, scrolls the content to `top`, if it is given, or the end of
+ * the element `into` into view, closes the window
  * during a push, if `closes` is true, waits `wait` ms more and saves a picture.
  */
 async function shot(name, path, width, height, options = {}) {
   const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false, wait = 0 } =
     options;
+  const { into = "" } = options;
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   // Through about:blank, so a change of #frame alone still loads the page.
@@ -762,6 +814,10 @@ async function shot(name, path, width, height, options = {}) {
   }
   if (top !== undefined) {
     await evaluate(`document.querySelector("main > section").scrollTop = ${top}`);
+    await pause(200);
+  }
+  if (into) {
+    await evaluate(`document.querySelector(${JSON.stringify(into)}).scrollIntoView({ block: "end" })`);
     await pause(200);
   }
   if (closes) {
@@ -922,6 +978,20 @@ try {
     await shot(`app-${width}-git-pulls-unreached`, "/?git-pulls-unreached", width, 900, { ...inPulls, top: 300 });
   }
   await shot("app-600-git-pulls", "/?git-pulls", 600, 900, { ...inPulls, top: 300 });
+  // The last commit: on, off with the reason, both questions, and after an undo.
+  const lastSection = { into: "[aria-label='Last commit']" };
+  for (const width of [1000, 600]) {
+    const picture = (name, state, click) =>
+      shot(`app-${width}-git-last${name}`, `/?${state}`, width, 900, { click: ["Git", ...click], ...lastSection });
+    await picture("", "git-last", []);
+    await picture("-pushed", "git-last-pushed", []);
+    await picture("-old-git", "git-last-old", []);
+    await picture("-form", "git-last", ["Amend"]);
+    await picture("-amend-question", "git-last", ["Amend", "Amend commit"]);
+    await picture("-amend-failed", "git-last", ["Amend", "Amend commit", "Yes, amend"]);
+    await picture("-undo-question", "git-last", ["Undo"]);
+    await picture("-undone", "git-last-undone", ["Undo", "Yes, undo"]);
+  }
   await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
   // The stand-in knows no chat_send, so this fails.
