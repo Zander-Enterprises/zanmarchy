@@ -260,6 +260,7 @@ impl From<SyncError> for Problem {
         let kind = match &error {
             SyncError::Git(e) => Problem::from(e.clone()).kind,
             SyncError::ConfirmGitHubOnly => ProblemKind::ConfirmGithubOnly,
+            SyncError::Unpushed(_) => ProblemKind::NotPushed,
             SyncError::NotPulled(why) => kind_of_switch(why),
             _ => ProblemKind::Other,
         };

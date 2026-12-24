@@ -167,6 +167,8 @@ pub enum SyncError {
     NotAsShown,
     /// The server had no branch of this name at the last fetch.
     NotOnServer(Name),
+    /// The server's branch is not at the commit here, asked just now.
+    Unpushed(Name),
     /// This setting would make Git do more than Rook asks for.
     Setting(String),
     /// `fetch.bundleURI` is set.
@@ -231,6 +233,13 @@ impl fmt::Display for SyncError {
                 return write!(
                     f,
                     "The server has no branch {}: push it first.",
+                    branch.shown()
+                );
+            }
+            SyncError::Unpushed(branch) => {
+                return write!(
+                    f,
+                    "The server's branch {} is not at the commit you see here, so nothing was opened: push it first, or fetch if someone else pushed.",
                     branch.shown()
                 );
             }
@@ -447,6 +456,14 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// The name on the server of a remote branch as the branch list has it:
+    /// `main` for `origin/main`. None for any other.
+    pub(super) fn name_there<'n>(&self, listed: &'n Name) -> Option<&'n [u8]> {
+        let folder = format!("{}/", self.remote.name);
+        let name = listed.bytes().strip_prefix(folder.as_bytes());
+        name.filter(|name| !name.is_empty())
+    }
+
     /// The server's branch of this name, as this copy knows it.
     pub(super) fn theirs(&self, branch: &Name) -> Place {
         let folder = format!("{}/", self.remote.name);
@@ -652,6 +669,31 @@ impl<'a> Server<'a> {
         let (branch, commit) = on_branch(&self.reader.tracked_status()?)?;
         shown.refuse_other(&branch, &commit)?;
         Ok((branch, commit))
+    }
+
+    /// The current branch, if it is as shown and the server says now that its
+    /// branch of this name is at the same commit. It pushes nothing.
+    pub(super) fn on_server(&self, shown: &Shown) -> Result<Name, SyncError> {
+        let (branch, commit) = self.on_shown(shown)?;
+        let full = Name::new(&[&b"refs/heads/"[..], branch.bytes()].concat());
+        let ask = Args::new("ls-remote").name(&self.remote.name).name(&full);
+        let within = Deadline::new(ASK_LIMIT, self.reader.cancel.cloned());
+        let options = within.options(ASK_LIMIT);
+        let out = self
+            .reader
+            .git
+            .run(self.reader.path, Kind::Read, &ask, options)
+            .map_err(explain)?;
+        // Git also lists names that only end like this one.
+        let mut lines = out.stdout.split(|&byte| byte == b'\n');
+        let is_there = lines.any(|line| {
+            let line = line.strip_prefix(commit.as_bytes());
+            line.and_then(|rest| rest.strip_prefix(&b"\t"[..])) == Some(full.bytes())
+        });
+        if !is_there {
+            return Err(SyncError::Unpushed(branch));
+        }
+        Ok(branch)
     }
 
     /// Why the refused push can't be followed by a force-push, whatever the
@@ -883,7 +925,7 @@ impl<'a> Server<'a> {
     ) -> Result<Option<String>, SyncError> {
         match &ran {
             Ok(_) | Err(GitError::Failed { .. } | GitError::Stopped { .. }) => {}
-            Err(e @ (GitError::LeftLock | GitError::Start(_))) => {
+            Err(e @ (GitError::LeftLock | GitError::Start(_) | GitError::Unfinished(_))) => {
                 return Err(SyncError::MayHaveArrived(e.to_string()));
             }
             // Rook refused, and Git never started.

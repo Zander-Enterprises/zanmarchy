@@ -316,9 +316,17 @@ fn failed(side: Side, error: GitError, folder: &Path) -> CloneError {
                 SyncError::Offline(_) => {
                     format!("{host} can't be reached. Check the connection, then try again.")
                 }
-                SyncError::NoAccess(_) => format!(
-                    "{host} did not give this repository to this PC. Over SSH, check `ssh-add -l` and the key on {host}; over HTTPS, check `gh auth status`."
-                ),
+                SyncError::NoAccess(_) => {
+                    // Forgejo is cloned over SSH only, and `gh` is GitHub's.
+                    let https = if side == Side::GitHub {
+                        "; over HTTPS, check `gh auth status`"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{host} did not give this repository to this PC. Over SSH, check `ssh-add -l` and the key on {host}{https}."
+                    )
+                }
                 _ => format!("Git could not clone it: {}", reason(&message, folder)),
             }
         }

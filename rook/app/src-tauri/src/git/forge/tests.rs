@@ -9,13 +9,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::run::{Cancel, GitError, Options};
-use super::super::test_repo::{TestRepo, script};
+use super::super::test_repo::{TestRepo, real_git, script};
 use super::super::{forgejo, hosts};
 use super::*;
 
 const SIDES: [Side; 2] = [Side::Forgejo, Side::GitHub];
-const HEAD: &str = "1111111111111111111111111111111111111111";
-const EARLIER: &str = "2222222222222222222222222222222222222222";
+pub(super) const HEAD: &str = "1111111111111111111111111111111111111111";
+pub(super) const EARLIER: &str = "2222222222222222222222222222222222222222";
 
 /// Two hosts that know only what a test says, and note each call. Like the
 /// real ones they give an empty page after the last. A call that isn't exactly
@@ -109,7 +109,7 @@ fn web(side: Side) -> &'static str {
 }
 
 /// An open pull request, as the host gives a single one.
-fn pull_json(side: Side, number: u64) -> Value {
+pub(super) fn pull_json(side: Side, number: u64) -> Value {
     let folder = match side {
         Side::Forgejo => "pulls",
         Side::GitHub => "pull",
@@ -134,7 +134,7 @@ fn commit_json(id: &str, message: &str) -> Value {
     json!({ "sha": id, "commit": { "message": message, "author": { "name": "Someone" } } })
 }
 
-fn status_json(side: Side, id: u64, name: &str, word: &str) -> Value {
+pub(super) fn status_json(side: Side, id: u64, name: &str, word: &str) -> Value {
     let key = match side {
         Side::Forgejo => "status",
         Side::GitHub => "state",
@@ -142,18 +142,30 @@ fn status_json(side: Side, id: u64, name: &str, word: &str) -> Value {
     json!({ "id": id, "context": name, key: word })
 }
 
-fn statuses_json(statuses: &[Value]) -> Value {
+pub(super) fn statuses_json(statuses: &[Value]) -> Value {
     json!({ "sha": HEAD, "statuses": statuses, "total_count": statuses.len() })
 }
 
-fn run_json(id: u64, name: &str, status: &str, conclusion: Option<&str>) -> Value {
+pub(super) fn run_json(id: u64, name: &str, status: &str, conclusion: Option<&str>) -> Value {
     json!({
         "id": id, "name": name, "head_sha": HEAD, "status": status, "conclusion": conclusion,
     })
 }
 
-fn runs_json(runs: &[Value]) -> Value {
+pub(super) fn runs_json(runs: &[Value]) -> Value {
     json!({ "check_runs": runs, "total_count": runs.len() })
+}
+
+#[test]
+fn a_hosts_reason_is_read_from_either_shape_and_cut() {
+    let say = |from: Value| answer::reason(from.to_string().as_bytes());
+    let errors = json!(["a", { "message": "b" }, { "code": "c" }]);
+    let both = say(json!({ "message": "No", "errors": errors }));
+    assert_eq!(both.as_deref(), Some("No: a: b"));
+    assert_eq!(say(json!({})), None);
+    assert_eq!(answer::reason(b"<html>"), None);
+    let long = say(json!({ "message": "x".repeat(400) })).unwrap();
+    assert_eq!(long.chars().count(), 300);
 }
 
 #[test]
@@ -335,11 +347,8 @@ fn each_state_of_a_program_has_its_message_and_leaves_the_other_host_alone() {
 #[test]
 fn a_missing_program_is_said_with_what_to_do() {
     let s = TestRepo::new("forge-missing");
-    let path = std::env::var_os("PATH").unwrap();
-    let mut programs = std::env::split_paths(&path).map(|folder| folder.join("git"));
-    let program = programs.find(|git| git.is_file()).unwrap();
     // Nothing is on this PATH.
-    let git = Git::with_env(program, vec![("PATH".into(), s.root.clone().into())]).unwrap();
+    let git = Git::with_env(real_git(), vec![("PATH".into(), s.root.clone().into())]).unwrap();
     let within = Deadline::new(Duration::from_secs(60), None);
     for (side, next) in [
         (Side::Forgejo, "copy `agents/bin/forgejo-api`"),

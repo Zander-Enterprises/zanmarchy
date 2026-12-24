@@ -36,6 +36,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(git::history::plugin())
         .plugin(git::merging::plugin())
         .plugin(git::clone::commands::plugin())
+        .plugin(git::forge::commands::plugin())
         .invoke_handler(tauri::generate_handler![
             version::app_version,
             runtime::runtime_status,
@@ -99,6 +100,9 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::clone::commands::git_clone_choose,
             git::clone::commands::git_clone_start,
             git::clone::commands::git_clone_stop,
+            git::forge::commands::git_pull_open,
+            git::forge::commands::git_pull_merge_ask,
+            git::forge::commands::git_pull_merge,
             //
         ])
 }
@@ -246,6 +250,9 @@ mod tests {
             "git_clone_list",
             "git_clone_choose",
             "git_clone_start",
+            "git_pull_open",
+            "git_pull_merge_ask",
+            "git_pull_merge",
         ] {
             let error = call(&window, command, json!({ "repository": 1 })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");

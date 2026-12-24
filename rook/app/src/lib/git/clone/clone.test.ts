@@ -248,6 +248,28 @@ test("a dialog that is closed any other way goes away and stops the clone", asyn
   expect(document.activeElement).toBe(button("Repository:"));
 });
 
+// The stop can come too late. The page then stays where the owner left it.
+test.each([false, true])("a clone that succeeds after its dialog was closed, submodules %s", async (submodules) => {
+  const backend = new CloneBackend();
+  const answer = later();
+  backend.replies.git_clone_start = () => answer.promise;
+  await open(backend);
+  await use("o/rocket");
+  await use("Clone from Forgejo");
+  $<HTMLDialogElement>("dialog")?.close();
+  await settle();
+  const saved = backend.saved.length;
+  const shownBefore = $("[role=status]")?.textContent;
+  expect(shownBefore).toBe("Moonseed on Forgejo");
+
+  backend.replies.git_look = () => screenOf([MOONSEED, ROCKET], "forgejo", MOONSEED);
+  answer.resolve({ repository: ROCKET.id, has_submodules: submodules });
+  await settle();
+
+  expect($("[role=status]")?.textContent).toBe(shownBefore);
+  expect(backend.saved).toHaveLength(saved);
+});
+
 test("choosing says what is being checked until the answer is there", async () => {
   const backend = new CloneBackend();
   const answer = later();

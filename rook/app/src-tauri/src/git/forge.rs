@@ -1,17 +1,20 @@
 //! Repositories, pull requests and their checks as Forgejo and GitHub show
-//! them, in one form for both. It only reads. `forgejo-api` and `gh` keep the
-//! sign-ins; Rook sees no token. See docs/rook-git.md.
+//! them, in one form for both, and the opening and merging of pull requests
+//! (`forge/write.rs`). `forgejo-api` and `gh` keep the sign-ins; Rook sees no
+//! token. See docs/rook-git.md.
 //!
 //! Everything a `Text` holds was written by others: show it as plain text, and
 //! never use it in a command or as the name of a host or repository.
 
 mod answer;
+pub mod commands;
 mod question;
+mod write;
 
 use std::collections::HashSet;
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::forgejo::{Failure, Trouble};
@@ -118,6 +121,44 @@ pub struct Pull {
     pub mergeable: Option<bool>,
     /// Its page on the host, for the browser.
     pub page: Option<String>,
+    /// The two branches' names exactly as the host wrote them, to compare and
+    /// never to show.
+    #[serde(skip)]
+    pub(super) exact_source: String,
+    #[serde(skip)]
+    pub(super) exact_target: String,
+    /// `owner/name` of the repository it is in, in lower case.
+    #[serde(skip)]
+    pub(super) repository: String,
+    /// GitHub's `mergeable_state`, which it gives only for a single one.
+    #[serde(skip)]
+    pub(super) merge_state: Option<String>,
+}
+
+/// A way to merge a pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// A merge commit.
+    Merge,
+    /// All commits joined into one.
+    Squash,
+    Rebase,
+    /// Forgejo's rebase followed by a merge commit.
+    RebaseMerge,
+    /// Forgejo's, without a new commit.
+    FastForward,
+}
+
+/// What a repository says about merging.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merging {
+    /// Only those it allows.
+    pub methods: Vec<Method>,
+    pub default_branch: String,
+    /// The host deletes a merged branch by itself. GitHub only: Rook tells
+    /// Forgejo to keep it.
+    pub deletes_branch: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -306,6 +347,16 @@ impl<'a> Forge<'a> {
             return Err(self.unusable("it is about another pull request"));
         }
         Ok(pull)
+    }
+
+    /// Which merge methods the repository allows, and its default branch.
+    pub fn merging(&self, repo: &RepoName) -> Result<Merging, Failure> {
+        let answer = self.ask(Question::Repository(repo), 1)?;
+        if self.side == Side::GitHub && answer::hides_merging(&answer) {
+            let why = "GitHub shows how a repository is merged only to an account that may push to it, so merging it here needs push access.";
+            return Err(Failure::new(Trouble::BadAnswer, why));
+        }
+        self.usable(answer::merging(&answer, self.side))
     }
 
     /// The commits of `pull`, the newest first. Fails if the pull request has

@@ -127,6 +127,17 @@ impl TestRepo {
         bin
     }
 
+    /// A `git` whose PATH holds Git and nothing else, so no program for a host
+    /// is found.
+    pub fn git_alone(&self) -> Arc<Git> {
+        let folder = self.root.join("only-git");
+        fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(real_git(), folder.join("git")).unwrap();
+        let mut env = self.env.clone();
+        env.push(("PATH".into(), folder.into()));
+        Arc::new(Git::with_env("git", env).unwrap())
+    }
+
     pub fn config(&self, text: &str) {
         append(&self.repo.join(".git/config"), text);
     }
@@ -169,6 +180,13 @@ impl TestRepo {
         }
         found
     }
+}
+
+/// The `git` on PATH, for a test that leaves PATH or stands in front of it.
+pub fn real_git() -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    let mut programs = std::env::split_paths(&path).map(|folder| folder.join("git"));
+    programs.find(|git| git.is_file()).unwrap()
 }
 
 pub fn script(path: &Path, body: &str) {

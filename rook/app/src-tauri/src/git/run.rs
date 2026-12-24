@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{ErrorKind, Read};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, Write as _};
+use std::os::fd::FromRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -280,7 +282,10 @@ pub enum GitError {
         code: Option<i32>,
         message: String,
     },
+    /// The program never started.
     Start(String),
+    /// It started, and how it ended is not known.
+    Unfinished(String),
 }
 
 impl fmt::Display for GitError {
@@ -349,6 +354,9 @@ impl fmt::Display for GitError {
                 write!(f, "Git failed: {}", line.unwrap_or("no message").trim())
             }
             GitError::Start(why) => write!(f, "Rook could not start Git: {why}."),
+            GitError::Unfinished(why) => {
+                write!(f, "Git ran, and Rook did not learn how it ended: {why}.")
+            }
         }
     }
 }
@@ -852,6 +860,9 @@ pub struct Options<'a> {
     /// environment, because a program's arguments are readable by everyone on
     /// this PC and an address can hold a password.
     pub(super) settings: Vec<(String, String)>,
+    /// What the program reads from its input, which is otherwise empty. Also
+    /// kept out of the arguments for that reason.
+    pub(super) input: Option<Vec<u8>>,
 }
 
 impl Default for Options<'_> {
@@ -872,6 +883,7 @@ impl Default for Options<'_> {
             keep: None,
             one_is_an_answer: false,
             settings: Vec::new(),
+            input: None,
         }
     }
 }
@@ -1227,8 +1239,9 @@ impl Git {
 
     /// Runs a program other than Git: `ssh -G` for the server behind an SSH
     /// alias, `forgejo-api` and `gh` for what a host says. It runs in `folder`,
-    /// without input and with Git's clean environment, so `ssh` is the one that
-    /// Git finds on PATH. The two for a host get some settings more.
+    /// with no input but `Options::input`, and with Git's clean environment, so
+    /// `ssh` is the one that Git finds on PATH. The two for a host get some
+    /// settings more.
     pub(super) fn helper(
         &self,
         program: &'static str,
@@ -1434,6 +1447,24 @@ const HOOK_GRACE: Duration = Duration::from_secs(10);
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
 const TICK: Duration = Duration::from_millis(25);
 
+/// A program's input, as a file that exists only in memory. Nothing has to feed
+/// it through a pipe, so a program that never reads it, or leaves it open to
+/// something it started, holds up no thread of Rook's.
+fn input_file(input: &[u8]) -> std::io::Result<File> {
+    // SAFETY: the name is a C string, and the new descriptor is owned by the
+    // `File` alone.
+    let mut file = unsafe {
+        let descriptor = libc::memfd_create(c"rook-input".as_ptr(), libc::MFD_CLOEXEC);
+        if descriptor == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        File::from_raw_fd(descriptor)
+    };
+    file.write_all(input)?;
+    file.rewind()?;
+    Ok(file)
+}
+
 /// Runs one prepared command with the time limit and cancel. `lock_file` is
 /// Git's index lock, checked when Git had to be killed.
 fn supervise(
@@ -1455,6 +1486,10 @@ fn supervise(
         });
     }
     let lock_was_there = lock_file.is_some_and(Path::exists);
+    if let Some(input) = options.input.take() {
+        let input = input_file(&input).map_err(|e| GitError::Start(e.to_string()))?;
+        command.stdin(input);
+    }
     let mut child = command.spawn().map_err(|e| match e.kind() {
         ErrorKind::NotFound => GitError::Missing,
         _ => GitError::Start(e.to_string()),
@@ -1556,12 +1591,14 @@ fn supervise(
                         // while Git is still an unreaped child, never after.
                         let _ = signal(group, libc::SIGKILL);
                     }
-                    let s = child.wait().map_err(|e| GitError::Start(e.to_string()))?;
+                    let s = child
+                        .wait()
+                        .map_err(|e| GitError::Unfinished(e.to_string()))?;
                     status = Some(s);
                     ended_at = Some(Instant::now());
                 }
                 Ok(false) => {}
-                Err(e) => return Err(GitError::Start(e.to_string())),
+                Err(e) => return Err(GitError::Unfinished(e.to_string())),
             }
         } else if ended_at.is_some_and(|t| t.elapsed() > DRAIN) {
             break;
@@ -1590,7 +1627,7 @@ fn supervise(
     // Something Git started may still hold the pipe; never pass on a part.
     let stdout = out_rx
         .recv_timeout(DRAIN)
-        .map_err(|_| GitError::Start("its output did not end".into()))?;
+        .map_err(|_| GitError::Unfinished("its output did not end".into()))?;
     let is_one = options.one_is_an_answer && status.code() == Some(1);
     if status.success() || is_one {
         return Ok(Output {
@@ -1745,7 +1782,6 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::io::Write as _;
     use std::net::TcpListener;
     use std::thread;
 
@@ -3192,6 +3228,124 @@ mod tests {
                 Options::default(),
             )
             .unwrap();
+    }
+
+    /// Runs `shell` with `input`, as `helper` runs a host's program.
+    fn fed(
+        s: &TestRepo,
+        shell: &str,
+        input: Vec<u8>,
+        options: Options<'_>,
+    ) -> Result<Output, GitError> {
+        let args = [OsStr::new("-c"), OsStr::new(shell)];
+        let options = Options {
+            input: Some(input),
+            ..options
+        };
+        s.git.helper("sh", &args, &s.root, options)
+    }
+
+    /// More than a pipe holds.
+    fn large() -> Vec<u8> {
+        (0..=u8::MAX).cycle().take(1 << 20).collect()
+    }
+
+    #[test]
+    fn a_program_gets_its_whole_input() {
+        let s = sandbox("input-whole");
+        let out = fed(&s, "cat", large(), Options::default()).unwrap();
+        assert_eq!(out.stdout, large());
+    }
+
+    #[test]
+    fn a_program_that_never_reads_its_input_is_stopped_and_gone() {
+        let s = sandbox("input-unread");
+        let pid = s.root.join("pid");
+        let shell = format!("echo $$ > '{}'\nexec sleep 60", pid.display());
+        let limit = Options {
+            time_limit: Duration::from_secs(1),
+            ..Options::default()
+        };
+        let cancel = Cancel::new();
+        let stop = cancel.clone();
+        let cancelled = Options {
+            cancel: Some(cancel),
+            ..Options::default()
+        };
+        for (options, expected) in [
+            (limit, GitError::TimedOut),
+            (cancelled, GitError::Cancelled),
+        ] {
+            let _ = fs::remove_file(&pid);
+            let start = Instant::now();
+            thread::scope(|scope| {
+                if expected == GitError::Cancelled {
+                    scope.spawn(|| {
+                        wait_for(&pid);
+                        stop.cancel();
+                    });
+                }
+                assert_eq!(fed(&s, &shell, large(), options).unwrap_err(), expected);
+            });
+            assert!(start.elapsed() < Duration::from_secs(10));
+            let child = fs::read_to_string(&pid).unwrap();
+            let child = Path::new("/proc").join(child.trim());
+            assert!(!child.exists(), "the program is left");
+        }
+    }
+
+    #[test]
+    fn a_program_that_ends_before_it_has_read_its_input_ends_as_it_said() {
+        let s = sandbox("input-early");
+        fed(&s, "head -c 5 > first", large(), Options::default()).unwrap();
+        assert_eq!(fs::read(s.root.join("first")).unwrap(), large()[..5]);
+        let error = fed(&s, "exit 3", large(), Options::default()).unwrap_err();
+        assert!(
+            matches!(error, GitError::Failed { code: Some(3), .. }),
+            "{error:?}"
+        );
+    }
+
+    /// How many threads of this process have the current one's name, which
+    /// threads started without a name inherit.
+    fn namesakes() -> usize {
+        let own = fs::read_to_string("/proc/thread-self/comm").unwrap();
+        let tasks = fs::read_dir("/proc/self/task").unwrap().flatten();
+        tasks
+            .filter(|task| {
+                fs::read_to_string(task.path().join("comm")).is_ok_and(|name| name == own)
+            })
+            .count()
+    }
+
+    /// A program that ran is never told as one that did not start.
+    #[test]
+    fn a_program_whose_output_never_ends_is_not_told_as_unstarted() {
+        let s = sandbox("output-held");
+        // The sleep keeps the output open after the program has ended.
+        let error = fed(&s, "sleep 5 &", Vec::new(), Options::default()).unwrap_err();
+        assert!(matches!(error, GitError::Unfinished(_)), "{error:?}");
+        assert!(error.to_string().contains("did not learn"), "{error}");
+    }
+
+    #[test]
+    fn input_left_open_to_something_else_leaves_no_thread_behind() {
+        let s = sandbox("input-held");
+        // The sleep holds the input and never reads it. Its output goes
+        // elsewhere, so the call ends.
+        let shell = "exec 3<&0\nsleep 5 >/dev/null 2>&1 &";
+        let named = thread::Builder::new().name("rook-input-test".into());
+        thread::scope(|scope| {
+            let test = named.spawn_scoped(scope, || {
+                fed(&s, shell, large(), Options::default()).unwrap();
+                let start = Instant::now();
+                while namesakes() > 1 {
+                    assert!(start.elapsed() < Duration::from_secs(3), "a thread is left");
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+            test.unwrap().join().unwrap();
+        });
     }
 
     /// Half an address is not known as one, so `redact` would let its token by.

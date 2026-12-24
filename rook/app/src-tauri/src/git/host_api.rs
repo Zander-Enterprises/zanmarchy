@@ -1,7 +1,7 @@
-//! The one way Rook asks Forgejo or GitHub anything: `forgejo-api` or `gh`,
-//! started for a single `GET`. They keep the sign-ins. Rook never asks them
-//! for a token and never starts a sign-in. What went wrong is read here once,
-//! as a kind and a status; nobody decides anything by its text.
+//! The one way Rook talks to the API of Forgejo or GitHub: `forgejo-api` or
+//! `gh`, started for a single request. They keep the sign-ins. Rook never asks
+//! them for a token and never starts a sign-in. What went wrong is read here
+//! once, as a kind and a status; nobody decides anything by its text.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -17,8 +17,11 @@ const LIMIT: Duration = Duration::from_secs(40);
 /// How much of one answer is read. A longer one is cut, and so is no JSON.
 const ANSWER_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Everything the programs get but the path. The method is fixed, so nothing
-/// asked through here can change anything.
+/// A write gets longer: stopping it early only loses the answer.
+const WRITE_LIMIT: Duration = Duration::from_secs(60);
+
+/// Everything `get` gives the programs but the path. The method is fixed, so
+/// nothing asked through it can change anything.
 const FORGEJO_READ: [&str; 1] = ["GET"];
 
 /// Without `--hostname`, `GH_HOST` could name another server.
@@ -53,6 +56,75 @@ pub(super) fn get(
     let out = git.helper(program(side), &args, Path::new("/"), options);
     out.map(|out| out.stdout)
         .map_err(|e| NoAnswer::new(side, &e))
+}
+
+/// Why a write has no good answer.
+#[derive(Debug)]
+pub(super) enum Unwritten {
+    /// It never reached the host.
+    NotSent(String),
+    /// The host said no, with this status and answer.
+    Refused { status: u16, answer: Vec<u8> },
+    /// Nothing says whether it was done.
+    Unanswered(String),
+}
+
+/// One change on `side`. Only `Forge::send` calls it, straight after the push
+/// rule. The body goes to the program's input: every program on this PC can
+/// read another's arguments.
+pub(super) fn send(
+    git: &Git,
+    side: Side,
+    method: &'static str,
+    path: &str,
+    body: Vec<u8>,
+    within: &Deadline,
+) -> Result<Vec<u8>, Unwritten> {
+    if within.is_over() {
+        let why = "there was no time left to ask".into();
+        return Err(Unwritten::NotSent(why));
+    }
+    let words: Vec<&str> = match side {
+        Side::Forgejo => vec![method, path, "-"],
+        Side::GitHub => {
+            let github = ["api", "--hostname", "github.com", "--method"];
+            [&github[..], &[method, path, "--input", "-"]].concat()
+        }
+    };
+    let args: Vec<&OsStr> = words.into_iter().map(OsStr::new).collect();
+    let options = Options {
+        keep: Some(ANSWER_BYTES),
+        input: Some(body),
+        // Both programs end with 1 for a status that is no success, and the
+        // reason is then in their output.
+        one_is_an_answer: true,
+        ..within.options(WRITE_LIMIT)
+    };
+    match git.helper(program(side), &args, Path::new("/"), options) {
+        Ok(out) if !out.is_one => Ok(out.stdout),
+        Ok(out) => Err(refusal(&out.stderr, out.stdout)),
+        Err(error) => Err(failed_write(side, &error)),
+    }
+}
+
+/// Only a status that rules the change out is a no. A server's own error, or a
+/// timeout on the way, can come after the change was made.
+fn refusal(message: &str, answer: Vec<u8>) -> Unwritten {
+    match status(message) {
+        Some(status @ (300..=407 | 409..=499)) => Unwritten::Refused { status, answer },
+        Some(status) => Unwritten::Unanswered(format!("it answered with HTTP {status}")),
+        None => Unwritten::Unanswered("the connection ended without an answer".into()),
+    }
+}
+
+/// For a program that did not end with an HTTP status.
+fn failed_write(side: Side, error: &GitError) -> Unwritten {
+    match (error, side) {
+        (GitError::Failed { code: Some(2), .. }, Side::Forgejo)
+        | (GitError::Failed { code: Some(4), .. }, Side::GitHub)
+        | (GitError::Start(_), _) => Unwritten::NotSent(NoAnswer::new(side, error).why),
+        _ => Unwritten::Unanswered(reason(error)),
+    }
 }
 
 /// How `gh` is set up to clone on this PC: over SSH, or else over HTTPS, its
@@ -137,14 +209,88 @@ fn reason(error: &GitError) -> String {
                 None => "it was stopped from outside".into(),
             }),
         GitError::TimedOut => "it took too long".into(),
-        GitError::Start(why) => why.clone(),
+        GitError::Start(why) | GitError::Unfinished(why) => why.clone(),
         other => other.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_repo::TestRepo;
     use super::*;
+
+    #[test]
+    fn a_write_with_no_time_left_is_not_started() {
+        let mut s = TestRepo::new("write-late");
+        s.stand_ins();
+        let late = Deadline::new(Duration::ZERO, None);
+        let body = Vec::new();
+        let sent = send(
+            &s.git,
+            Side::Forgejo,
+            "POST",
+            "repos/a/b/pulls",
+            body,
+            &late,
+        );
+        assert!(matches!(sent, Err(Unwritten::NotSent(_))), "{sent:?}");
+    }
+
+    #[test]
+    fn a_write_whose_program_never_started_is_not_sent() {
+        let s = TestRepo::new("write-unstarted");
+        let git = s.git_alone();
+        for side in [Side::Forgejo, Side::GitHub] {
+            let within = Deadline::new(LIMIT, None);
+            let sent = send(&git, side, "POST", "repos/a/b/pulls", Vec::new(), &within);
+            assert!(
+                matches!(&sent, Err(Unwritten::NotSent(why)) if why.contains("is not installed")),
+                "{sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_status_that_rules_the_change_out_is_a_no() {
+        let is_no =
+            |message: &str| matches!(refusal(message, Vec::new()), Unwritten::Refused { .. });
+        for status in [301, 401, 403, 404, 405, 409, 422, 429] {
+            assert!(is_no(&format!("forgejo-api: HTTP {status}")), "{status}");
+        }
+        for status in [200, 408, 500, 502, 504] {
+            assert!(!is_no(&format!("gh: HTTP {status}")), "{status}");
+        }
+        assert!(!is_no("error connecting to api.github.com"));
+    }
+
+    #[test]
+    fn a_write_that_was_never_sent_is_told_from_a_lost_answer() {
+        let failed = |code| GitError::Failed {
+            code: Some(code),
+            message: "why".into(),
+        };
+        let is_unsent =
+            |side, error: &GitError| matches!(failed_write(side, error), Unwritten::NotSent(_));
+        assert!(is_unsent(Side::Forgejo, &failed(2)));
+        assert!(is_unsent(Side::GitHub, &failed(4)));
+        assert!(is_unsent(Side::Forgejo, &GitError::Start("why".into())));
+        // The owner is told the reason itself, and not that it was Git's.
+        let lost = failed_write(Side::Forgejo, &GitError::Unfinished("why".into()));
+        assert!(
+            matches!(&lost, Unwritten::Unanswered(reason) if reason == "why"),
+            "{lost:?}"
+        );
+        for (side, error) in [
+            // Each code means this only for its own program.
+            (Side::GitHub, failed(2)),
+            (Side::Forgejo, failed(4)),
+            // `curl`'s timeout.
+            (Side::Forgejo, failed(28)),
+            (Side::GitHub, GitError::TimedOut),
+        ] {
+            assert!(!is_unsent(side, &error), "{error:?}");
+        }
+    }
 
     #[test]
     fn each_ending_has_its_own_meaning() {

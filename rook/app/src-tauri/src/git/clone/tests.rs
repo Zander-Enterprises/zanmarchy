@@ -544,6 +544,15 @@ fn a_failure_is_told_in_plain_words_without_paths_of_this_pc() {
         denied.starts_with("Forgejo did not give this repository"),
         "{denied}"
     );
+    // `gh` is GitHub's, so only a GitHub clone is told to look there.
+    assert!(!denied.contains("gh auth"), "{denied}");
+    let from_github = GitError::Failed {
+        code: Some(128),
+        message: "ERROR: Repository not found.\nfatal: Could not read from remote repository."
+            .into(),
+    };
+    let from_github = failed(Side::GitHub, from_github, folder).to_string();
+    assert!(from_github.contains("`gh auth status`"), "{from_github}");
     let other = git(&format!(
         "Cloning into 'thing'...\nfatal: could not create '{}/thing'",
         folder.display()

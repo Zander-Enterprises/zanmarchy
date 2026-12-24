@@ -1,4 +1,4 @@
-//! Everything a `Forge` asks a host, as the path of a `GET`. Only checked
+//! Everything a `Forge` reads from a host, as the path of a `GET`. Only checked
 //! names, commits and numbers can go into a path, never a text a server sent.
 
 use super::super::rule::Side;
@@ -9,6 +9,8 @@ pub(super) enum Question<'a> {
     /// A small one, to see whether the host answers.
     Connection,
     Repositories,
+    /// One repository, for what it allows.
+    Repository(&'a RepoName),
     Pulls(&'a RepoName, Which),
     Pull(&'a RepoName, u64),
     PullCommits(&'a RepoName, u64),
@@ -35,6 +37,7 @@ impl Question<'_> {
             (Question::Repositories, Side::GitHub) => {
                 format!("user/repos?sort=full_name&direction=asc&{paged}")
             }
+            (Question::Repository(repo), _) => format!("repos/{repo}"),
             // Both hosts list the newest first.
             (Question::Pulls(repo, which), _) => {
                 let state = match which {

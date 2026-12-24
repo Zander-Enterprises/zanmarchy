@@ -6,14 +6,17 @@ use serde_json::Value;
 use super::super::hosts::literal_host;
 use super::super::read::plain;
 use super::super::rule::Side;
+use super::super::run::redact;
 use super::{
-    Check, CheckState, Commit, CommitId, Pull, PullState, RepoName, Repository, Text, is_on,
+    Check, CheckState, Commit, CommitId, Merging, Method, Pull, PullState, RepoName, Repository,
+    Text, is_on,
 };
 
 /// How many characters of others' texts are kept.
 const TITLE: usize = 500;
 const NAME: usize = 255;
 const DESCRIPTION: usize = 65_536;
+const REASON: usize = 300;
 
 type Read<T> = Result<T, String>;
 
@@ -147,14 +150,15 @@ pub(super) fn pull(from: &Value, side: Side) -> Read<Pull> {
     // The source has none once its repository is deleted.
     let repo_of = |end| maybe(end, "/repo/full_name").map(str::to_lowercase);
     let own = repo_of(target).ok_or("it does not say which repository the pull request is in")?;
+    let (from_branch, into_branch) = (text(source, "ref")?, text(target, "ref")?);
     Ok(Pull {
         number: number(from, "number")?,
         title: one_line(text(from, "title")?, TITLE),
         description: many_lines(maybe(from, "/body").unwrap_or_default(), DESCRIPTION),
         author: maybe(from, "/user/login").map(|name| one_line(name, NAME)),
-        source: one_line(text(source, "ref")?, NAME),
-        from_fork: repo_of(source) != Some(own),
-        target: one_line(text(target, "ref")?, NAME),
+        source: one_line(from_branch, NAME),
+        from_fork: repo_of(source).as_ref() != Some(&own),
+        target: one_line(into_branch, NAME),
         head,
         state,
         draft: flag(from, "draft")?,
@@ -165,7 +169,67 @@ pub(super) fn pull(from: &Value, side: Side) -> Read<Pull> {
         page: maybe(from, "/html_url")
             .filter(|url| is_web_page(url, side))
             .map(String::from),
+        exact_source: from_branch.into(),
+        exact_target: into_branch.into(),
+        repository: own,
+        merge_state: maybe(from, "/mergeable_state").map(String::from),
     })
+}
+
+/// GitHub's settings for the ways to merge.
+const GITHUB_WAYS: [(&str, Method); 3] = [
+    ("allow_merge_commit", Method::Merge),
+    ("allow_squash_merge", Method::Squash),
+    ("allow_rebase_merge", Method::Rebase),
+];
+
+/// GitHub leaves all of them out of a repository it shows to an account that
+/// may not push to it.
+pub(super) fn hides_merging(from: &Value) -> bool {
+    let is_left_out = |(key, _): &(&str, Method)| from.get(key).is_none();
+    from.get("default_branch").is_some() && GITHUB_WAYS.iter().all(is_left_out)
+}
+
+/// What a repository allows for a merge.
+pub(super) fn merging(from: &Value, side: Side) -> Read<Merging> {
+    let ways: &[(&str, Method)] = match side {
+        Side::Forgejo => &[
+            ("allow_merge_commits", Method::Merge),
+            ("allow_squash_merge", Method::Squash),
+            ("allow_rebase", Method::Rebase),
+            ("allow_rebase_explicit", Method::RebaseMerge),
+        ],
+        Side::GitHub => &GITHUB_WAYS,
+    };
+    let mut methods = Vec::new();
+    for &(key, method) in ways {
+        if flag(from, key)? {
+            methods.push(method);
+        }
+    }
+    // An older Forgejo does not have this one.
+    let fast_forward = from.get("allow_fast_forward_only_merge");
+    if side == Side::Forgejo && fast_forward == Some(&Value::Bool(true)) {
+        methods.push(Method::FastForward);
+    }
+    Ok(Merging {
+        methods,
+        default_branch: text(from, "default_branch")?.into(),
+        deletes_branch: side == Side::GitHub && flag(from, "delete_branch_on_merge")?,
+    })
+}
+
+/// The reason in a host's answer to a refused change, safe to show.
+pub(super) fn reason(answer: &[u8]) -> Option<String> {
+    let from: Value = serde_json::from_slice(answer).ok()?;
+    let errors = from.get("errors").and_then(Value::as_array);
+    let mut words: Vec<&str> = maybe(&from, "/message").into_iter().collect();
+    // GitHub lists what was wrong, each as a text or with a `message`.
+    for error in errors.into_iter().flatten() {
+        words.extend(error.as_str().or_else(|| maybe(error, "/message")));
+    }
+    let words = one_line(&redact(&words.join(": ")), REASON).text;
+    (!words.is_empty()).then_some(words)
 }
 
 /// Whether the browser may be sent there.

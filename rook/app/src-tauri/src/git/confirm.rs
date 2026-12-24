@@ -25,6 +25,8 @@ pub enum Dangerous {
     MergeIntoDefault,
     /// From GitHub, while Forgejo gives no answer.
     PullUnchecked,
+    /// Merging a pull request on a host.
+    MergePullRequest,
 }
 
 /// One action on one thing: a branch, a stash, a file.
@@ -48,6 +50,14 @@ impl State {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         )
+    }
+
+    /// The names of the parts that differ in `now`, for saying what changed.
+    /// Both must have the same parts.
+    pub(super) fn changed(&self, now: &State) -> Vec<&str> {
+        let both = self.0.iter().zip(&now.0);
+        let differ = both.filter(|(shown, now)| shown != now);
+        differ.map(|((name, _), _)| name.as_str()).collect()
     }
 }
 
@@ -145,6 +155,12 @@ impl Confirmations {
         });
         all.insert(token.clone(), pending);
         Ok(Question { description, token })
+    }
+
+    /// What the question with this token was about, for saying what changed.
+    /// `check` still decides.
+    pub(super) fn state_of(&self, token: &str) -> Option<State> {
+        self.lock().get(token).map(|pending| pending.state.clone())
     }
 
     /// Uses up the token, whatever the outcome, and checks that it was given

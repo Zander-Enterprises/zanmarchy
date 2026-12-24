@@ -957,6 +957,20 @@ fn a_pull_can_be_stopped_until_git_replaces_files_and_not_after() {
     assert!(t.s.repo.join("z.slow").exists());
 }
 
+/// Git ran, so it may have sent the commits before Rook lost track of it.
+#[test]
+fn a_push_whose_end_rook_never_learned_may_have_arrived() {
+    let t = Test::on_forgejo("sync-unfinished");
+    let lost = Err(GitError::Unfinished("its output did not end".into()));
+    let ended = t
+        .forgejo()
+        .after_push(&[], lost, &named("main"), "0", "origin");
+    assert!(
+        matches!(ended, Err(SyncError::MayHaveArrived(_))),
+        "{ended:?}"
+    );
+}
+
 #[test]
 fn a_push_without_an_answer_may_have_arrived() {
     let t = Test::on_forgejo("sync-no-answer");

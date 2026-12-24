@@ -239,8 +239,8 @@ subcommand that sends commits is on the list of reads.
 The screen must call `Rule::refresh` when it starts, or every repository without
 a known Forgejo remote shows as "unknown" until something asks Forgejo.
 
-Pull requests do not go through `git`, so the code that opens, changes or merges
-one (G11) must call `Rule::check` with `Write::PullRequest` first.
+Pull requests do not go through `git`, so the code that opens or merges one
+(G11, below) calls `Rule::check` with `Write::PullRequest` first.
 
 ### Which repositories are listed
 
@@ -1736,7 +1736,7 @@ switch or pull that is still replacing files after 15 seconds at the close.
 A pull request asks for a branch to be merged on a server; checks are the automatic
 tests that run on it. `git/forge.rs` reads both, and the list of repositories, from
 Forgejo and from GitHub in one form, so nothing above it has to know the difference.
-There are no Tauri commands or screens for it yet. All calls wait, so make them on a
+Its only commands so far are those of G11, below. All calls wait, so make them on a
 worker thread (`screen::off_main`). Nothing is stored: each call asks the host anew.
 
 `Forge::new(git, side, within)` is one host for one job, with a shared time limit and
@@ -1750,14 +1750,15 @@ cancel:
 | `pull` | one pull request; only here does GitHub say whether it can be merged |
 | `commits` | its commits, the newest first; nothing uses it yet, it is here for the page of a pull request (#113) |
 | `checks` | the checks of exactly one commit, and all of them in one word |
+| `merging` | which merge methods the repository allows, and its default branch |
 
-### It only reads, and sees no token
+### Reading, and no token
 
-- Both programs are started in one place, `host_api::get`, as `forgejo-api GET <path>` and
+- Every read goes through `host_api::get`, as `forgejo-api GET <path>` and
   `gh api --hostname github.com --method GET <path>`. The caller gives only the path.
-  `Question` (`forge/question.rs`) lists every path a `Forge` asks for. The one other
+  `Question` (`forge/question.rs`) lists every path a `Forge` reads. The one other
   caller is `forgejo::ask`, which reads the names of the repositories for the push rule.
-  Writing (#106) needs a way of its own, after `Rule::check`.
+  Writes have a way of their own (G11).
 - A path holds only fixed text, numbers, a `CommitId` (a whole ID) and a `RepoName`
   (letters, digits, `-`, `_` and `.`). A `RepoName` comes from the address of a remote
   (`RepoName::of`) or from the host's list of repositories, never from a title or a branch.
@@ -1814,9 +1815,6 @@ escapes. So a branch in a `Text` is for showing. It must not become an argument.
 - **Cloning (G7, below):** `Repository::ssh` and `https` are only there if they lead to that
   very repository on that side of the switcher. For Forgejo, "that side" only means "not
   GitHub". `RepoName::name` is the name without the owner.
-- **#106 (open and merge):** merge only with `Pull::head`, after reading `pull` and `checks`
-  for it again. `Pull::from_fork` tells a fork's branch from one of the same name here.
-  Which merge methods a repository allows is not read yet.
 - **#113 (the page):** give the first fetch address of the side's remote to `RepoName::of`.
   `Rule::remote_of` (`rule.rs`) finds that remote. The checks of each pull
   request are a call of their own, and on GitHub that is two to four runs of `gh`; load
@@ -2007,15 +2005,17 @@ was shown, and that number is good only while it is the newest.
 The event `rook://git-clone` carries the progress, as `rook://git-sync` does.
 
 - **The address** is the host's own, from the list (G10): SSH for Forgejo, and for GitHub
-  what `gh config get git_protocol` says, HTTPS unless it says `ssh`. It must be SSH or
-  HTTPS to that host, in printable ASCII, with no sign-in in an HTTPS address and no part
-  that starts with `-`.
+  what `gh config get git_protocol` says, HTTPS unless it says `ssh`. It must be SSH, or
+  for GitHub also HTTPS, in printable ASCII, with no sign-in in an HTTPS address and no
+  part that starts with `-`. A GitHub address must name GitHub. For Forgejo, Rook only
+  checks that it does not name GitHub.
 - **The folder** is the repository's name without the owner: letters, digits, `-`, `_`
   and `.`, not starting with `-`, and not `.`, `..` or `.git`. Nor is it `.cargo`,
   `.claude`, `.hg`, `.mise`, `.mvn`, `.venv` or `node_modules`, in any case of letters:
   Cargo, Claude Code, Mercurial, mise, Maven, uv and Node look for these in the folders above
   the one they work in, so such a repository would act on every project beside it. Other
-  names with a dot, such as `.github`, are fine.
+  names with a dot are allowed, such as `.github`. That includes `.config`, `.jj` and
+  `.svn`, although some tools read these from the folders above too.
 - **Already on this PC** means that a remote of a listed repository (G12) leads to this one
   on this host. A folder that only has the same name does not count.
 - **Forgejo first.** For a GitHub repository, Rook asks Forgejo for its list too. One of the
@@ -2073,3 +2073,97 @@ that clone runs until it ends, its hour is up or Rook closes.
 **Not tested:** a real Forgejo or GitHub, a real `gh`, a clone over HTTPS and its
 credential helper, Git LFS, a full disk, a repository of the size of a real project, and
 the dialog in a real window, in WebKitGTK, in a narrow one or with a screen reader.
+
+## Opening and merging pull requests (G11)
+
+A merge changes the target branch for everyone, and on a default branch it may start a
+deployment. So Rook merges only what the owner was just shown, and never tries a change
+on a host twice. `git/forge/commands.rs` decides, `git/forge/write.rs` sends.
+
+### Commands
+
+`repository` is the repository's ID and `host` is `forgejo` or `github`, as elsewhere.
+
+| Command | Takes | Gives |
+|---|---|---|
+| `git_pull_open` | `repository`, `host`, `wanted`: `{branch, commit, target, title, description}`; `branch` and `commit` as the sync control shows them, `target` the `name.id` of a remote branch of that host from `git_branches` | `{state: "opened", pull}`, `{state: "existing", pull}` when one is open for the branch, or `{state: "unknown", message}` |
+| `git_pull_merge_ask` | `repository`, `host`, `number`, `method` or null | the question: `{pull, into_default, methods, method, checks, deletes_branch, description, token}` |
+| `git_pull_merge` | `repository`, `host`, `number`, `method`, `token` | `{state: "merged", message}` or `{state: "unknown", message}` |
+
+An error means that nothing was written. Its `kind` is `refused` (the push rule),
+`confirm_github_only`, `ask_again` (ask a new question), `not_pushed` (the server's branch
+is not at the commit here) or `other`.
+
+A `method` is `merge`, `squash`, `rebase`, `rebase_merge` or `fast_forward`; only those
+the repository allows are offered. Without one, the question takes the only allowed one,
+or squash on Forgejo. Otherwise `method` and `token` come back null: let the owner choose
+and ask again.
+
+For the page (#113):
+
+- Only the newest merge question of a repository counts. A new one, for any pull request
+  or method, ends the one before it.
+- `description` is the question in lines, to show as it is; the title is the last one.
+- An `existing` pull request may go into another branch than the one chosen: show
+  `pull.target`.
+- `pull.mergeable` alone doesn't mean GitHub allows the merge. Only a question with a
+  `token` does.
+- The commands that list pull requests and read their checks are not there yet; add them
+  to this plugin, over `Forge` (G10).
+
+### What a write needs
+
+- **The push rule** (G2), asked in `Forge::send` at the write itself. It is also asked
+  before a merge question is made and before an opening starts. The remote is read again
+  in `Forge::send`: if it leads to another repository by then, nothing is sent.
+- **One write at a time.** A second click waits, then sees what the first one did.
+- **For an opening:** the current branch and commit are the ones shown, and the server
+  answers `git ls-remote` with that commit for the branch. Rook never pushes here. If one
+  is open from this branch, into any branch, it is shown instead. If there are too many
+  open ones to check them all, nothing is opened.
+- **For a merge:** a one-time token from a question, for every merge. It is bound to the
+  host, repository, number, title, source and target branch, whether the target is the
+  default branch, method, commit, every check and its state, and whether the host deletes
+  the branch. All of it is read again at the yes, and a refusal names what changed.
+- **A last look at the merge:** after the rule and the remote, `Forge::merge_pull` reads
+  the pull request once more. If by then it is no longer open, its title, a branch or the
+  commit differ, it is a draft, or GitHub no longer calls it mergeable, nothing is sent.
+  The commit goes to the host too, so it refuses if the branch moves after that.
+
+### What is sent
+
+- Forgejo: `head_commit_id`, and `force_merge`, `merge_when_checks_succeed` and
+  `delete_branch_after_merge` all `false`.
+- GitHub: `sha` and `merge_method`. GitHub lets an administrator's merge go past a
+  branch's protection, so Rook sends it only when GitHub calls the pull request `clean`,
+  `unstable` or `has_hooks`. A repository set to delete merged branches does so by
+  itself; the question says it.
+- The body goes to the program's standard input, never into its arguments, which every
+  program on this PC can read. Titles, descriptions and branch names are only ever values
+  in that JSON.
+
+### When the answer is lost
+
+A timeout, a broken connection, HTTP 408 or a server error can come after the change was
+made. Rook then asks the host what is there now and says that, or says that it does not
+know. It does not send the change again. A refusal (another 3xx or 4xx status) is shown
+with the host's reason, cut to 300 characters and with sign-ins taken out.
+
+### What is not covered
+
+- The host checks the commit, but nothing else. A target, title or state changed on the
+  host between Rook's last look and the arrival of the merge goes unnoticed: that is
+  about one round trip. Checks, the default branch and the repository's settings are not
+  in the last look, so their window starts with the reads for the yes. On GitHub, a
+  required check that fails later shows as `blocked` in the last look, once GitHub has
+  worked that out.
+- A branch's protection is what stops a merge that must not happen. It stops a GitHub
+  administrator only when "Do not allow bypassing the above settings" is on.
+- A GitHub account without push access is shown no merge methods, so it is told that
+  merging needs that access.
+
+**Not tested:** the real `forgejo-api` and `gh` against a real Forgejo and GitHub; the
+tests use stand-ins. Forgejo's field names for merge methods match a real answer.
+GitHub's, and how both hosts answer a refused or repeated request, have not been compared
+with one. That GitHub says `blocked` also to an administrator who could override has not
+been seen on a real repository.

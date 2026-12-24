@@ -72,6 +72,8 @@ pub enum ProblemKind {
     ConfirmGithubOnly,
     /// What the owner confirmed no longer holds: ask again with the new facts.
     AskAgain,
+    /// The server's branch is not at the commit here: push it first.
+    NotPushed,
     /// Files with the owner's changes are in the way of a switch.
     LocalChanges,
     /// Files that Git ignores or does not track are.
