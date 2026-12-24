@@ -1133,6 +1133,8 @@ fn messages_name_the_branches_and_the_next_step() {
         why: "x".into(),
     };
     assert!(partly.to_string().ends_with("Fix that, then try again."));
+    let heading = "except where the reason above says otherwise";
+    assert!(partly.to_string().contains(heading), "{partly}");
 
     // Rook can't abort this one.
     let heads = [commit_of(&r, "topic"), commit_of(&r, "main")];

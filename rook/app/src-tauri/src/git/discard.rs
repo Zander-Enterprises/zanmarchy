@@ -163,7 +163,7 @@ impl fmt::Display for Partly {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Rook stopped in the middle. {}\n\nThese are discarded, and the others are as they were:\n{}",
+            "Rook stopped in the middle. {}\n\nThese are discarded, except where the reason above says otherwise; the others are as they were:\n{}",
             self.why,
             list(&self.done, false)
         )?;

@@ -11,6 +11,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use super::Refusal;
+use crate::replacer::fd_path;
 
 /// The most entries of each kind in `Budget` Rook walks through to judge one
 /// tool call.
@@ -613,8 +614,4 @@ fn is_proc(file: &File) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     Ok(info.f_type == libc::PROC_SUPER_MAGIC)
-}
-
-fn fd_path(file: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }

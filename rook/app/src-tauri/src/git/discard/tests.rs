@@ -4,6 +4,9 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::replacer::tests::{get, set};
 
 use super::super::confirm::Refused;
 use super::super::diff::Content;
@@ -280,6 +283,67 @@ fn a_file_that_changes_at_the_last_moment_is_put_back() {
         assert_eq!(read(&r, "f").unwrap(), b"newest\n");
         assert_eq!(files_below(&r.repo).len(), 1);
     }
+}
+
+/// The look before the swap: nothing of a file that changed is moved.
+#[test]
+fn a_file_that_changed_since_it_was_planned_is_not_touched() {
+    let r = TestRepo::new("discard-untouched");
+    r.write("f", "mine\n");
+    let reader = r.reader();
+    for after in [After::Gone, After::Lines(b"old\n".to_vec())] {
+        r.write("f", "mine\n");
+        let planned = Planned {
+            name: named("f"),
+            found: look_at(&r.repo.join("f")).unwrap(),
+            after,
+        };
+        let ready = Ready::make(&reader, &planned, None).unwrap();
+        r.write("f", "newest\n");
+        let stopped = ready.swap().err().unwrap();
+        assert!(!stopped.is_changed);
+        assert_eq!(
+            stopped.why,
+            "it changed in the last moment, so it was left as it is"
+        );
+        assert_eq!(read(&r, "f").unwrap(), b"newest\n");
+    }
+}
+
+/// The look after the swap, which alone sees a change made after the other one.
+#[test]
+fn what_came_out_is_looked_at_again() {
+    let r = TestRepo::new("discard-again");
+    r.write("f", "mine\n");
+    let reader = r.reader();
+    for after in [After::Gone, After::Lines(b"old\n".to_vec())] {
+        let planned = Planned {
+            name: named("f"),
+            found: look_at(&r.repo.join("f")).unwrap(),
+            after,
+        };
+        let ready = Ready::make(&reader, &planned, None).unwrap();
+        // It finds something else than was planned.
+        let stopped = ready.swap_with(|_| Ok(Found::Nothing)).err().unwrap();
+        assert!(!stopped.is_changed);
+        assert_eq!(
+            stopped.why,
+            "it changed in the last moment, so Rook took its change back"
+        );
+        assert_eq!(read(&r, "f").unwrap(), b"mine\n");
+    }
+}
+
+/// A file under the heading may be the one that the reason is about.
+#[test]
+fn a_stop_in_the_middle_does_not_call_every_listed_file_done() {
+    let partly = Partly {
+        done: vec![named("f")],
+        copies: Vec::new(),
+        why: "x".into(),
+    };
+    let heading = "except where the reason above says otherwise";
+    assert!(partly.to_string().contains(heading), "{partly}");
 }
 
 /// A program that had the file open can write to it until the end.
@@ -735,4 +799,55 @@ fn the_same_file_twice_and_nothing_are_refused() {
     assert_eq!(twice, DiscardError::Cannot { path, why });
     assert_eq!(confirmed(&r, &[]), Err(DiscardError::NothingChosen));
     assert_eq!(read(&r, "f").unwrap(), b"mine\n");
+}
+
+#[test]
+fn files_left_under_the_name_rook_uses_now_are_found() {
+    let r = TestRepo::new("discard-left-now");
+    r.write(".gitignore", "build\n");
+    r.write("build/mine", "1\n");
+    r.write("build/.rook-write-0a", "1\n");
+    r.write("build/.rook-discard-1b", "1\n");
+    let mut left = leftovers(&r.reader()).unwrap();
+    left.sort();
+    let expected = ["build/.rook-discard-1b", "build/.rook-write-0a"];
+    assert_eq!(left, expected.map(named));
+}
+
+#[test]
+fn a_discarded_file_keeps_its_attributes() {
+    let r = TestRepo::new("discard-attribute-kept");
+    r.write("f", "old\n");
+    r.commit_all();
+    r.write("f", "mine\n");
+    set(&r.repo.join("f"), "user.note", b"mine");
+
+    try_do(&r, "f", Area::Unstaged, &[]).unwrap();
+    assert_eq!(read(&r, "f").unwrap(), b"old\n");
+    assert_eq!(get(&r.repo.join("f"), "user.note"), Some(b"mine".to_vec()));
+}
+
+/// Git's own checkout would lose it too, so this must not stop a discard.
+#[test]
+fn an_attribute_that_cant_be_kept_stops_no_discard() {
+    let r = TestRepo::new("discard-attribute-lost");
+    r.write("f", "old\n");
+    r.commit_all();
+    r.write("f", "mine\n");
+    let file = r.repo.join("f");
+    set(&file, "user.note", b"mine");
+    // A file capability. Only a namespace of its own lets a test set one, and
+    // only an administrator can give it to another file.
+    let made = Command::new("unshare")
+        .args(["--user", "--map-root-user", "setcap", "cap_net_raw+ep"])
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(get(&file, "security.capability").is_some());
+
+    try_do(&r, "f", Area::Unstaged, &[]).unwrap();
+    assert_eq!(read(&r, "f").unwrap(), b"old\n");
+    assert_eq!(get(&file, "security.capability"), None);
+    assert_eq!(get(&file, "user.note"), Some(b"mine".to_vec()));
 }

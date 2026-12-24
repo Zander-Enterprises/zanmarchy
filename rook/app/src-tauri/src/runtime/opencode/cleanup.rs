@@ -14,6 +14,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::replacer::fd_path;
 use crate::store::file;
 
 /// The sign that Rook made a launch folder. It holds the folder's name, and
@@ -272,9 +273,4 @@ fn unlink(dir: &File, name: &OsStr, flags: libc::c_int) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-/// Leads to the opened folder itself, wherever its path leads by now.
-fn fd_path(dir: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
 }

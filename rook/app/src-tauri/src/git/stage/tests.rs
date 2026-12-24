@@ -965,3 +965,15 @@ fn a_hunk_that_does_not_fit_gives_nothing() {
         assert_eq!(merged(old, &hunks, &changes(&hunks)), None, "{hunks:?}");
     }
 }
+
+#[test]
+fn stage_all_takes_no_file_of_rooks_own() {
+    let r = TestRepo::new("stage-all-own");
+    r.write("mine", "1\n");
+    r.write("folder/.rook-write-0a", "the owner's old file\n");
+
+    let left_out = stage_all(&r.reader(), &r.status().changes, &[]).unwrap();
+    assert_eq!(left_out, [Name::new(b"folder/.rook-write-0a")]);
+    let staged: Vec<String> = index(&r).into_iter().map(|(_, name, _)| name).collect();
+    assert_eq!(staged, ["mine"]);
+}

@@ -1,25 +1,25 @@
-//! Replaces, removes or brings back one file of the working folder in one step,
-//! or puts it back as it was. `discard`, `stash` and `merge` change files with
-//! it, inside `trash::copy_then_change`. The rules are in docs/rook-git.md.
+//! What `discard`, `stash` and `merge` make of the working folder's files,
+//! each changed by `crate::replacer`. The rules are in docs/rook-git.md.
 
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File, Permissions};
-use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::Path;
 
 use super::lines::content;
-use super::read::{LINK, Name, Reader, Stamp, failed};
+use super::read::{LINK, Name, Reader, failed};
 use super::run::{Args, GitError, KNOWS_ATTR_SOURCE, Kind, Options};
 use super::trash::{Found, look_at};
-use crate::random::random_hex;
+use crate::replacer::{self, Folder, Mode, New, PREFIX, Seen, Stopped, unchanged};
 
 /// Git's mode for a file that may be run as a program.
 pub(super) const PROGRAM: &str = "100755";
 
-/// How the names of Rook's own files next to the owner's begin.
-const BESIDE: &str = ".rook-discard-";
+/// How the names of the files begin that an older Rook left behind.
+const OLDER: &str = ".rook-discard-";
+
+/// How the names of all files begin that a Rook can leave behind.
+const LEFTOVERS: [&str; 2] = [PREFIX, OLDER];
 
 /// What becomes of one file.
 #[derive(Debug)]
@@ -46,12 +46,14 @@ pub(super) struct Planned {
 /// a change by Rook runs, which has such files of its own.
 pub fn leftovers(reader: &Reader<'_>) -> Result<Vec<Name>, GitError> {
     let _held = reader.git.hold(reader.path)?;
-    // Only this pattern counts as ignored here, not the owner's.
-    let args = Args::new("ls-files")
+    // Only these patterns count as ignored here, not the owner's.
+    let mut args = Args::new("ls-files")
         .opt("--others")
         .opt("--ignored")
-        .opt("--exclude=.rook-discard-*")
         .opt("-z");
+    for begin in LEFTOVERS {
+        args = args.opt_value("--exclude", format!("{begin}*"));
+    }
     let answer = reader.read(&args)?;
     let names = answer.split(|&b| b == 0).filter(|name| !name.is_empty());
     Ok(names.map(Name::new).filter(is_leftover).collect())
@@ -61,7 +63,8 @@ pub fn leftovers(reader: &Reader<'_>) -> Result<Vec<Name>, GitError> {
 /// these out.
 pub fn is_leftover(name: &Name) -> bool {
     let name = name.bytes().rsplit(|&b| b == b'/').next();
-    name.is_some_and(|name| name.starts_with(BESIDE.as_bytes()))
+    let starts = |begin: &&str| name.is_some_and(|name| name.starts_with(begin.as_bytes()));
+    LEFTOVERS.iter().any(starts)
 }
 
 /// Whether one of the files that change is a `.gitattributes`. These decide on
@@ -111,45 +114,34 @@ pub(super) fn checked_out(
     Ok(output.stdout)
 }
 
-/// The folder a file is in, or the nearest one above it that is there: the
-/// others may be gone, or be files that go first.
-fn nearest_folder(reader: &Reader<'_>, name: &Name) -> PathBuf {
+/// The folder a file is in, under the top of the working folder.
+fn folder_of(name: &Name) -> &Path {
     let name: &Path = name.as_ref();
-    let mut folder = reader.path.to_path_buf();
-    for part in name.parent().into_iter().flat_map(Path::components) {
-        let next = folder.join(part);
-        if !next.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-            break;
+    name.parent().unwrap_or(Path::new(""))
+}
+
+/// The permission bits of the new file. A private file stays private.
+fn new_mode(planned: &Planned) -> Mode {
+    let is_program = matches!(&planned.after, After::Stored { mode, .. } if mode == PROGRAM);
+    match (&planned.found, &planned.after) {
+        (Found::File { mode, .. }, After::Lines(_)) => Mode::Exactly(mode & 0o777),
+        (Found::File { mode, .. }, _) if is_program => {
+            Mode::Exactly((mode | ((mode & 0o444) >> 2)) & 0o777)
         }
-        folder = next;
+        (Found::File { mode, .. }, _) => Mode::Exactly(mode & 0o666),
+        // The umask takes the rest, as for a file that Git writes.
+        _ if is_program => Mode::AsNew(0o777),
+        _ => Mode::AsNew(0o666),
     }
-    folder
 }
 
-/// Whether a file is `found`, and nothing wrote to it while `look` read it. A
-/// program that has it open still can.
-fn is_still(path: &Path, found: &Found, look: impl FnOnce(&Path) -> io::Result<Found>) -> bool {
-    let stamp = || path.symlink_metadata().ok().map(|meta| Stamp::of(&meta));
-    let before = stamp();
-    let is_same = look(path).is_ok_and(|now| now == *found);
-    is_same && before.is_some() && stamp() == before
-}
-
-/// A new file next to the one it will replace, whole and on the disk. Dropping
-/// it removes only what it wrote itself.
+/// A new file that waits next to the one it will replace, whole and on the
+/// disk. Dropping it removes only what it wrote itself.
 pub(super) struct Ready<'a> {
     reader: Reader<'a>,
     planned: &'a Planned,
-    full: PathBuf,
-    beside: PathBuf,
-    /// None when the file only goes.
-    new: Option<Found>,
-}
-
-/// Why a file was not swapped, or not wholly.
-pub(super) struct Stopped {
-    pub(super) is_changed: bool,
-    pub(super) why: String,
+    /// With the folder it waits in, under the top. None when the file only goes.
+    new: Option<(std::path::PathBuf, New)>,
 }
 
 /// Where `swap_all` stopped. Nothing was changed when `done` is empty.
@@ -194,12 +186,9 @@ impl<'a> Ready<'a> {
                 planned.name.shown()
             ))
         };
-        let random = random_hex::<8>().map_err(not_made)?;
         let mut ready = Ready {
             reader: *reader,
             planned,
-            full: reader.path.join(&planned.name),
-            beside: nearest_folder(reader, &planned.name).join(format!("{BESIDE}{random}")),
             new: None,
         };
         let bytes = match &planned.after {
@@ -208,13 +197,14 @@ impl<'a> Ready<'a> {
             After::Stored { mode, id } if mode == LINK => content(reader, mode, id)?,
             After::Stored { id, .. } => checked_out(reader, &planned.name, id, attributes)?,
         };
-        if matches!(&planned.after, After::Stored { mode, .. } if mode == LINK) {
-            symlink(OsStr::from_bytes(&bytes), &ready.beside).map_err(not_made)?;
-            ready.new = Some(Found::Link(bytes));
+        // Its folder may be gone, or be a file that goes first.
+        let folder = Folder::nearest(reader.path, folder_of(&planned.name)).map_err(not_made)?;
+        let new = if matches!(&planned.after, After::Stored { mode, .. } if mode == LINK) {
+            New::link(&folder, &bytes)
         } else {
-            write_new(&ready.beside, &bytes, planned).map_err(not_made)?;
-            ready.new = Some(look_at(&ready.beside).map_err(not_made)?);
-        }
+            New::file(&folder, &bytes, new_mode(planned))
+        };
+        ready.new = Some((folder.below().into(), new.map_err(not_made)?));
         Ok(ready)
     }
 
@@ -226,140 +216,67 @@ impl<'a> Ready<'a> {
         self.new.is_none()
     }
 
-    /// Puts the new file in the old one's place in one step, and only then looks
-    /// at the old one, which nothing can reach by its name any more. If it is
-    /// not what was copied, it goes straight back.
+    /// Puts the new file in the old one's place, or takes the old one away. If
+    /// that is not what was copied, it goes straight back.
     pub(super) fn swap(&self) -> Result<(), Stopped> {
         self.swap_with(look_at)
     }
 
-    /// `look` is another one only in tests.
+    /// `look` is what looks at what came out. It is another one only in tests.
     pub(super) fn swap_with(
         &self,
         look: impl FnOnce(&Path) -> io::Result<Found>,
     ) -> Result<(), Stopped> {
-        let unchanged = |e: io::Error| Stopped {
-            is_changed: false,
-            why: e.to_string(),
+        let top = self.reader.path;
+        let name: &Path = self.planned.name.as_ref();
+        let file = name.file_name().unwrap_or_default();
+        let waits = match &self.new {
+            Some((below, new)) => Some((Folder::open(top, below).map_err(unchanged)?, new)),
+            None => None,
         };
-        let how = match (&self.planned.found, &self.new) {
-            (Found::Nothing, _) => {
-                // A link above it would lead out of the repository.
-                if self.reader.is_blocked(&self.planned.name) {
-                    return Err(unchanged(io::Error::other(
-                        "something else is in its place",
-                    )));
-                }
-                if let Some(folder) = self.full.parent() {
-                    fs::create_dir_all(folder).map_err(unchanged)?;
-                }
-                return rename(&self.beside, &self.full, libc::RENAME_NOREPLACE).map_err(unchanged);
+        let waits = waits.as_ref().map(|(folder, new)| (folder, *new));
+        let expected = &self.planned.found;
+        if let (Found::Nothing, Some((from, new))) = (expected, waits) {
+            // A link above it would lead out of the repository. `Folder::make`
+            // refuses one too; this check is kept for its plain message.
+            if self.reader.is_blocked(&self.planned.name) {
+                return Err(unchanged(io::Error::other(
+                    "something else is in its place",
+                )));
             }
-            (_, Some(_)) => {
-                rename(&self.beside, &self.full, libc::RENAME_EXCHANGE).map_err(unchanged)?;
-                libc::RENAME_EXCHANGE
+            let at = Folder::make(top, folder_of(&self.planned.name)).map_err(unchanged)?;
+            return replacer::add(from, new, &at, file);
+        }
+        let at = Folder::open(top, folder_of(&self.planned.name)).map_err(unchanged)?;
+        let target = at.path(file);
+        let go = |old: &Seen| {
+            // A file that changed since it was planned is not touched at all.
+            if !look_at(&target).is_ok_and(|now| now == *expected) {
+                return Err(io::Error::other(
+                    "it changed in the last moment, so it was left as it is",
+                ));
             }
-            (_, None) => {
-                rename(&self.full, &self.beside, libc::RENAME_NOREPLACE).map_err(unchanged)?;
-                libc::RENAME_NOREPLACE
+            // Git's own checkout keeps no group or attribute either, so what
+            // can't be kept stops nothing here. A failed write does.
+            if let Some((folder, new)) = waits {
+                new.keep(folder, old)?;
             }
+            Ok(())
         };
-        if is_still(&self.beside, &self.planned.found, look) {
-            return fs::remove_file(&self.beside).map_err(|e| Stopped {
-                is_changed: true,
-                why: format!(
-                    "the old file could not be removed and is now {}: {e}",
-                    self.beside.display()
-                ),
-            });
-        }
-        match rename(&self.beside, &self.full, how) {
-            Ok(()) => Err(Stopped {
-                is_changed: false,
-                why: "it changed in the last moment, so it was left as it is".into(),
-            }),
-            Err(e) => Err(Stopped {
-                is_changed: true,
-                why: format!(
-                    "it changed in the last moment and could not be put back. It is now {}: {e}",
-                    self.beside.display()
-                ),
-            }),
-        }
+        let came_out = |path: &Path| look(path).is_ok_and(|now| now == *expected);
+        replacer::swap(&at, file, waits, go, came_out)
     }
 }
 
 impl Drop for Ready<'_> {
     fn drop(&mut self) {
-        let Some(new) = &self.new else {
+        let Some((below, new)) = &self.new else {
             return;
         };
-        // After a failed swap, the owner's file can have this name.
-        if look_at(&self.beside).is_ok_and(|there| there == *new) {
-            let _ = fs::remove_file(&self.beside);
+        if let Ok(folder) = Folder::open(self.reader.path, below) {
+            new.remove(&folder);
         }
     }
-}
-
-/// Writes a whole new file, or leaves none.
-fn write_new(path: &Path, bytes: &[u8], planned: &Planned) -> io::Result<()> {
-    let is_program = matches!(&planned.after, After::Stored { mode, .. } if mode == PROGRAM);
-    // A private file stays private.
-    let mode = match (&planned.found, &planned.after) {
-        (Found::File { mode, .. }, After::Lines(_)) => Some(mode & 0o777),
-        (Found::File { mode, .. }, _) if is_program => Some((mode | ((mode & 0o444) >> 2)) & 0o777),
-        (Found::File { mode, .. }, _) => Some(mode & 0o666),
-        _ => None,
-    };
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(match (mode, is_program) {
-            (Some(_), _) => 0o600,
-            // The umask takes the rest, as for a file that Git writes.
-            (None, true) => 0o777,
-            (None, false) => 0o666,
-        })
-        .open(path)?;
-    let mut finish = || {
-        file.write_all(bytes)?;
-        if let Some(mode) = mode {
-            file.set_permissions(Permissions::from_mode(mode))?;
-        }
-        file.sync_all()
-    };
-    let written = finish();
-    if written.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    written
-}
-
-/// A rename that never replaces anything: it swaps the two, or fails when the
-/// new name is taken.
-pub(super) fn rename(from: &Path, to: &Path, how: libc::c_uint) -> io::Result<()> {
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both names end in a NUL and outlive the call.
-    let done = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            how,
-        )
-    };
-    if done == 0 {
-        return Ok(());
-    }
-    let e = io::Error::last_os_error();
-    Err(match e.raw_os_error() {
-        Some(libc::EINVAL) => {
-            io::Error::other("this drive can't replace a file safely, in one step")
-        }
-        _ => e,
-    })
 }
 
 /// The folders a new file was in, up to the first that is not empty.

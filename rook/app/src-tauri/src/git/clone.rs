@@ -3,6 +3,7 @@
 
 pub mod commands;
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind};
@@ -14,12 +15,12 @@ use super::forge::{is_on, is_plain};
 use super::host_api::host_name;
 use super::hosts::{literal_host, path_on_server};
 use super::read::plain;
-use super::replace::rename;
 use super::repos;
 use super::rule::Side;
 use super::run::{Args, Cancel, Git, GitError, Kind, Options};
 use super::sync::{SyncError, explain};
 use crate::random::random_hex;
+use crate::replacer::{Folder, rename};
 
 /// How long a clone may take. The owner can stop it at any time.
 const TIME_LIMIT: Duration = Duration::from_secs(60 * 60);
@@ -195,7 +196,7 @@ pub fn into_projects(
     let own = OwnFolder::make(&projects).map_err(folder)?;
     let target = projects.join(&from.name);
     let cloned = clone_in(git, &own.path, from, cancel, progress)
-        .and_then(|()| move_to(&own.path.join(&from.name), &target, &from.name, cancel));
+        .and_then(|()| move_to(&own.path, &projects, &from.name, cancel));
     match cloned {
         Ok(()) => {
             // Empty now, and `rmdir` removes nothing else.
@@ -283,14 +284,20 @@ fn clone_in(
         .map_err(|error| failed(from.side, error, folder))
 }
 
-/// Moves the finished clone to its name, unless something has taken that.
-fn move_to(clone: &Path, target: &Path, name: &str, cancel: &Cancel) -> Result<(), CloneError> {
+/// Moves the finished clone out of `own` to its name in `projects`, unless
+/// something has taken that.
+fn move_to(own: &Path, projects: &Path, name: &str, cancel: &Cancel) -> Result<(), CloneError> {
     // A stop can come after Git has ended.
     if cancel.is_cancelled() {
         return Err(CloneError::Stopped);
     }
+    let open = |folder| Folder::open(folder, Path::new(""));
     // A plain rename would replace an empty folder.
-    rename(clone, target, libc::RENAME_NOREPLACE).map_err(|e| match e.kind() {
+    let moved = open(own).and_then(|from| {
+        let name = OsStr::new(name);
+        rename(&from, name, &open(projects)?, name, libc::RENAME_NOREPLACE)
+    });
+    moved.map_err(|e| match e.kind() {
         ErrorKind::AlreadyExists => CloneError::Taken(name.into()),
         _ => CloneError::Folder(e.to_string()),
     })

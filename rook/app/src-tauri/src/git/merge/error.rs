@@ -213,7 +213,7 @@ impl fmt::Display for Partly {
         if !self.done.is_empty() {
             write!(
                 f,
-                "\n\nThese are done, and the others are as they were:\n{}",
+                "\n\nThese are done, except where the reason above says otherwise; the others are as they were:\n{}",
                 list(&self.done, false)
             )?;
         }

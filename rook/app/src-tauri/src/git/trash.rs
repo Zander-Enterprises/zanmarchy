@@ -5,7 +5,7 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::mem::{MaybeUninit, zeroed};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use super::read::{Name, Reader, hex};
 use super::run::{Args, GitError, Held};
+use crate::replacer::pour;
 use crate::store::file::data_home;
 
 /// How many bytes of a file's name its copy keeps. A name can have 255, and the
@@ -157,22 +157,6 @@ pub(super) fn open_plain(path: &Path) -> io::Result<Option<File>> {
         .open(path)?;
     let is_file = file.metadata()?.is_file();
     Ok(is_file.then_some(file))
-}
-
-/// Writes all that is left of `from` to `to`, and returns its SHA-256.
-fn pour(mut from: File, to: &mut dyn Write) -> io::Result<[u8; 32]> {
-    let mut hash = Sha256::new();
-    let mut part = vec![0; 64 * 1024];
-    loop {
-        let count = match from.read(&mut part) {
-            Ok(0) => return Ok(hash.finalize().into()),
-            Ok(count) => count,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        hash.update(&part[..count]);
-        to.write_all(&part[..count])?;
-    }
 }
 
 /// A copy that is in the Trash.

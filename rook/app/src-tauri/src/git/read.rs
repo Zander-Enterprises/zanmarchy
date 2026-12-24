@@ -5,13 +5,13 @@ use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
 use super::run::{Args, Cancel, Git, GitError, Kind as CallKind, Options};
+pub(super) use crate::replacer::Stamp;
 
 /// Git's modes for a file that is not there, and for the special kinds.
 pub(super) const NO_FILE: &str = "000000";
@@ -120,28 +120,6 @@ pub(super) fn plain(text: &str, keep_tabs: bool) -> String {
         }
     }
     out
-}
-
-/// What a file looks like from outside. It changes whenever the file does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Stamp([i64; 7]);
-
-impl Stamp {
-    pub(super) fn of(meta: &std::fs::Metadata) -> Stamp {
-        Stamp([
-            i64::from(meta.mode()),
-            meta.ino().cast_signed(),
-            meta.size().cast_signed(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-        ])
-    }
-
-    pub(super) fn bytes(&self) -> Vec<u8> {
-        self.0.iter().flat_map(|n| n.to_be_bytes()).collect()
-    }
 }
 
 /// Reads one repository. `path` is the top of its working folder.

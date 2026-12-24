@@ -1100,9 +1100,10 @@ GitHub's refusals over SSH are only tested as texts.
 
 ## Discarding and stashing (G8)
 
-`git/discard.rs`, `git/trash.rs` and `git/stash.rs`. `git/replace.rs` changes single
-files for them, and `git/lines.rs` picks lines, as for staging. All of it waits for Git
-and the disk, so call it from a worker thread.
+`git/discard.rs`, `git/trash.rs` and `git/stash.rs`. `git/replace.rs` says what becomes
+of each file, `replacer.rs` changes it (see "How one file is replaced"), and
+`git/lines.rs` picks lines, as for staging. All of it waits for Git and the disk, so call
+it from a worker thread.
 
 ### Discarding
 
@@ -1115,12 +1116,10 @@ staged one to the last commit. `discard` takes the same choices with the token.
   `ToDiscard::files` has all of them. The token is void when a diff or any byte or
   permission of the files has changed.
 - **The order:** take the index lock; check everything again; write the new files next
-  to the old ones, as `.rook-discard-<random>`; copy to the Trash; change the files; put
+  to the old ones, as `.rook-write-<random>`; copy to the Trash; change the files; put
   the new index in place. A failure before the first change leaves the files alone.
-- **Each file is swapped in one step** (`renameat2`), and only then does Rook look at
-  the old one once more. If it is not what was copied, or if its size or times changed
-  while Rook read it, it goes back and Rook stops. A drive that can't swap files is
-  refused. A stop at a later file says which are done.
+- **Each file is swapped in one step**, as below. A stop at a later file says which are
+  done.
 - **Filters and line endings** come from the `.gitattributes` on the disk. If one of
   those is itself among the files, they come from the version being gone back to. Git
   before 2.41 can't do that: Rook then refuses it together with other files (`OldGit`),
@@ -1135,9 +1134,72 @@ staged one to the last commit. `discard` takes the same choices with the token.
   `git rm --cached`; a file that would come back where something else is now, ignored or
   not, such as a file in the place of its folder. Ignored files are never touched.
 
-If Rook is killed in the middle, a `.rook-discard-<random>` file can stay. It may be the
-owner's old file, so Rook never deletes it later. Folders that become empty stay after
-a discard; a stash removes them, as Git does.
+A `.rook-write-<random>` file can stay if Rook is killed in the middle, or in the cases
+under "How one file is replaced" (an older Rook named it `.rook-discard-<random>`). It may
+be the owner's old file or another program's, so Rook never deletes it later. Folders that
+become empty stay after a discard; a stash removes them, as Git does.
+
+### How one file is replaced
+
+`replacer.rs` is the one place where Rook writes over a file in the owner's working
+folder, so that its guards are not written twice. Discard, stash, abort and "keep one
+side" use it through `replace::Ready`.
+
+A file is replaced by a new one, never written into, so a stop at any step leaves the old
+file or the new one, whole:
+
+1. The new file is made beside the old one and saved to the disk (`fsync`). If it is to
+   have the old file's permissions, only its owner can open it until step 3.
+2. Rook looks at the old one: which file it is (its inode, the number the drive knows it
+   by), how many names it has, its group and its extended attributes, which include
+   access lists (permissions for single users). The Git page also looks at what the file
+   holds, and leaves one that changed since it was planned untouched. The new file is
+   given the group and those attributes.
+3. The new file is given its permissions, checked to still hold what Rook wrote, and the
+   two swap places in one step (`renameat2`). A file that did not exist is moved in only
+   if its name is still free.
+4. Rook looks again at what came out, which nothing reaches by its name any more: it
+   must hold what was expected, still be as in step 2, and not have been written to while
+   Rook looked. And the folder must still be at its path. If not, the swap is taken back.
+   What stands there by then, if it is not Rook's new file as Rook made it, ends up under
+   Rook's name, and the message says where. Where the file was only to be taken away,
+   what stands at its name stays there, the old file stays under Rook's name, and the
+   message says where.
+5. Then Rook looks at what went in. If it is no longer Rook's new file with its content
+   and permissions (the content only where Rook may read it), another program changed or
+   removed the file at that moment. What it did stays, so that the owner's newest save
+   does not vanish under a hidden name; the old file is kept under Rook's name, and the
+   message says which of the two happened and where the old file is. Nothing is removed.
+   If Rook can't look, because of a drive error for example, the message says that
+   instead.
+6. Otherwise the old file is removed and the folder is saved to the disk.
+
+The folder is opened once, without following a link, and every name is looked up in that
+open folder. So a folder that becomes a link meanwhile can't lead a write elsewhere. A
+new file that was not used is removed only while it is the file Rook made and holds what
+Rook wrote, so it stays behind if another program changed it, or its permissions, if its
+folder was moved or replaced, or if the drive gives files permissions of its own. A drive
+that can't swap files is refused.
+
+What this does not keep or stop:
+
+- A program that has the old file open can still write to it after step 4, and that write
+  is lost.
+- A program that saves or removes the file right after the swap, while Rook is still
+  looking: what it did stays, and not the change. The old file stays as
+  `.rook-write-<random>`, which the message names.
+- A program that replaces or rewrites Rook's waiting file between the check in step 3 and
+  the swap: what it wrote goes in. The old file is kept, as above.
+- The new file belongs to the owner of Rook, and loses the setuid, setgid and sticky
+  bits.
+- A group or an attribute that Rook may not give, such as a file capability, is lost, as
+  with Git's own checkout. `replacer::New::keep` names what is lost; the Git page goes on
+  regardless, so that a discard that worked before is not refused now. If an access list
+  is lost, the group part of the permissions, which with a list is only the most that any
+  entry may have, counts for the whole group. A new file that can't be given its
+  permissions or saved to the disk, or whose attributes a full or failing drive did not
+  take, is not put in place. Nor is one if a failing drive can't read the old file's
+  attributes.
 
 ### The Trash
 
@@ -1217,8 +1279,17 @@ The tests do not cover:
 - a file that is edited while Git restores a stash;
 - files that a changed `.gitattributes` counts for when that one is not among the files
   to discard, and a real Git before 2.41 (only its version number is faked);
-- a Rook or a computer that stops in the middle, a drive that is really full, a drive
-  without `renameat2`, network drives, and how file managers show the copies;
+- a Rook or a computer that stops in the middle (the replacer's tests look at what is on
+  the disk after each step instead), a full drive during a whole discard or stash (the
+  replacer itself is tested on one), a drive without `renameat2`, network drives, and how
+  file managers show the copies;
+- that the replacer's `fsync` calls survive a power cut, or that `swap` really saves the
+  folder at its end; the stops that come after the swap return without saving it;
+- in the replacer: a group really being given to a new file, a group that changes
+  meanwhile, a failing `chmod`, a new file that a failing drive can't read back (only a
+  folder passed off as that file is tried), a disk quota or a drive error while
+  attributes are written (a full drive is tried), and a drive error while the old file's
+  attributes are read (only how that answer is taken is tested);
 - a timeout while putting aside (only a stop is tested, which ends Git the same way),
   and `Unsure`, when Git can't say afterwards which stashes there are;
 - putting thousands of files aside, sparse checkouts, Git LFS, SHA-256 repositories and
