@@ -125,7 +125,7 @@
   bind:location
   folder={conversation.folder}
   sessionTitle={title}
-  composerHint={hintFor(conversation, drafts.hasAsked)}
+  composerHint={hintFor(conversation, drafts.hasAsked, drafts.held)}
   showsWholeDraft={drafts.hasAsked}
   onsend={pressEnter}
 >

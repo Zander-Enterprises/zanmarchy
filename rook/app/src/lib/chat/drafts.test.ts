@@ -3,7 +3,10 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { Drafts } from "./drafts.svelte";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 /** Drafts with a session that a test changes. */
 function made(open: number | null = 1) {
@@ -138,6 +141,30 @@ test("text that came before a session was open moves into the one that opens", (
   at.open = null;
   expect(drafts.text).toBe("");
   expect(drafts.sessions()).toEqual([1]);
+});
+
+test("the hint's hold ends even when its timer fires just before the pause does", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let now = 5000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { at, drafts } = made();
+  drafts.text = "for one";
+  now += 2000;
+  at.open = 2;
+  drafts.arrive();
+  at.open = 1;
+  drafts.arrive();
+  expect(drafts.held).toBe(true);
+  // The timer was set for the end of the pause, but it fires one millisecond early.
+  now += 999;
+  vi.advanceTimersByTime(1000);
+  expect(drafts.held).toBe(true);
+  expect(drafts.isHeld()).toBe(true);
+  // So it waits for the rest instead of ending the hold or keeping it forever.
+  now += 1;
+  vi.advanceTimersByTime(1);
+  expect(drafts.isHeld()).toBe(false);
+  expect(drafts.held).toBe(false);
 });
 
 test("nothing goes out in the first second after a session's text came on the screen", () => {

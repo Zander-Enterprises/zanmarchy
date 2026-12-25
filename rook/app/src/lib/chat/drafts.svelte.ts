@@ -35,6 +35,10 @@ export class Drafts {
   #isTypingOn = false;
   /** Until when nothing may be sent. */
   #heldUntil = -Infinity;
+  /** Whether Send is in that pause; turns itself off when the pause ends. */
+  held = $state(false);
+  /** Ends `held` when the pause has ended. */
+  #unhold: ReturnType<typeof setTimeout> | undefined;
   /** The chat last asked about deleting, and what `add` put in its box since. */
   #asking: { session: number; since: string[] } | null = null;
 
@@ -51,9 +55,9 @@ export class Drafts {
   set text(text: string) {
     const now = performance.now();
     if (now - this.#typedAt >= PAUSE) this.#isTypingOn = false;
-    if (this.#isTypingOn) this.#heldUntil = now + PAUSE;
+    if (this.#isTypingOn) this.#hold(now + PAUSE);
     // An empty box has nothing unread.
-    else if (text === "") this.#heldUntil = now;
+    else if (text === "") this.#hold(now);
     this.#typedAt = now;
     this.#put(this.#place(), { ...this.#here(), text });
   }
@@ -65,6 +69,23 @@ export class Drafts {
   /** Whether the text is so new in the box that nothing may be sent yet. */
   isHeld(): boolean {
     return performance.now() < this.#heldUntil;
+  }
+
+  /** Holds sends until `until`; `held` follows the pause on its own, for the hint. */
+  #hold(until: number): void {
+    const left = until - performance.now();
+    this.#heldUntil = until;
+    this.held = left > 0;
+    clearTimeout(this.#unhold);
+    if (!this.held) return;
+    this.#unhold = setTimeout(() => this.#release(), left);
+  }
+
+  /** Ends `held`; a timer that fired before the pause's end waits for the rest. */
+  #release(): void {
+    const left = this.#heldUntil - performance.now();
+    this.held = left > 0;
+    if (this.held) this.#unhold = setTimeout(() => this.#release(), left);
   }
 
   /** Whether a session has unsent text. */
@@ -98,7 +119,7 @@ export class Drafts {
     if (this.#asking && this.#asking.session === this.#place()) this.#asking.since.push(...texts);
     const text = addToDraft(this.text, texts);
     this.#put(this.#place(), { text, hasAsked: true });
-    this.#heldUntil = performance.now() + PAUSE;
+    this.#hold(performance.now() + PAUSE);
   }
 
   /** The owner pressed Send, so has seen what is in the box. */
@@ -130,7 +151,7 @@ export class Drafts {
     // with its Enter would go out here. So the hold then lasts until they pause.
     const now = performance.now();
     this.#isTypingOn = now - this.#typedAt < PAUSE;
-    this.#heldUntil = this.text !== "" || this.#isTypingOn ? now + PAUSE : now;
+    this.#hold(this.text !== "" || this.#isTypingOn ? now + PAUSE : now);
   }
 
   #here(): Draft {

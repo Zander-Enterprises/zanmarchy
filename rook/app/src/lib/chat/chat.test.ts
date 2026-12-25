@@ -223,7 +223,8 @@ test("text from rook --ask goes out with Send, not with Enter", async () => {
   type("mine");
   await ask(backend, "theirs");
   expect(hint()).toBe(
-    "Another program added text here. Read all of it, scrolling if it is long, then press Send: Enter doesn't send it.",
+    "Another program added text here. Read all of it, scrolling if it is long, then press Send: Enter doesn't send it." +
+      " Send isn't ready yet: the text in the box just changed.",
   );
   expect(news()).toContain("Another program added text here.");
   pass(2000);

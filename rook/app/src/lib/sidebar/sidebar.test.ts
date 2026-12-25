@@ -273,6 +273,16 @@ test("a new session starts in Home unless a project is chosen", async () => {
   expect(select()).toBeNull();
 });
 
+test.each([
+  ["one", 1, "Not offered: 1 entry there that can't be read, or is a link, or has a name that can't be shown."],
+  ["several", 3, "Not offered: 3 entries there that can't be read, or are links, or have a name that can't be shown."],
+] as const)("the note about folders not offered is right for %s", async (_, leftOut, note) => {
+  const backend = await show([entryOf(SESSION)]);
+  backend.replies.project_list = () => projects(["app"], leftOut);
+  click("New session");
+  await vi.waitFor(() => expect(described(select())?.replace(/\s+/g, " ")).toContain(note));
+});
+
 test("Home is asked for by name", async () => {
   const backend = await show([entryOf(SESSION)]);
   backend.replies.session_new = () => OTHER;
@@ -354,6 +364,46 @@ test("a press on Send right after a session with old text was opened doesn't sen
   pass(200);
   click("Send");
   expect(backend.count("chat_send")).toBe(1);
+});
+
+test("right after a switch the hint says Send isn't ready yet, until the pause ends", async () => {
+  const pass = heldClock();
+  const backend = await show(twoSessions());
+  backend.replies.chat_send = () => 2;
+  type("for the first");
+  pass(2000);
+  await goTo(1);
+  pass(2000);
+  await goTo(0);
+  expect(box().value).toBe("for the first");
+  expect(described(box())).toBe("Send isn't ready yet: the text in the box just changed.");
+  click("Send");
+  expect(backend.count("chat_send")).toBe(0);
+  pass(1200);
+  await vi.waitFor(() => expect(described(box())).toBe("Enter sends. Shift+Enter makes a new line."), {
+    timeout: 3000,
+  });
+  click("Send");
+  expect(backend.count("chat_send")).toBe(1);
+});
+
+test("a switch while typing also holds Send, and the hint says so over an empty box", async () => {
+  const pass = heldClock();
+  const backend = await show(twoSessions());
+  backend.replies.chat_send = () => 2;
+  type("still writ");
+  await goTo(1);
+  expect(box().value).toBe("");
+  expect(described(box())).toBe("Send isn't ready yet: the text in the box just changed.");
+  type("ing here");
+  press(box(), "Enter");
+  expect(backend.count("chat_send")).toBe(0);
+  pass(1200);
+  await vi.waitFor(() => expect(described(box())).toBe("Enter sends. Shift+Enter makes a new line."), {
+    timeout: 3000,
+  });
+  press(box(), "Enter");
+  expect(backend.calls.slice(-1)).toEqual([{ command: "chat_send", args: { session: OTHER, text: "ing here" } }]);
 });
 
 test("the owner's own old text isn't sent by an Enter right after the switch either", async () => {

@@ -48,6 +48,9 @@ export function modelOf(answer: Message): string {
   return answer.engine === null ? "model not reported" : `model not reported by ${answer.engine}`;
 }
 
+/** During the send pause; true whether the box changed by a switch, typing or rook --ask. */
+const HELD = "Send isn't ready yet: the text in the box just changed.";
+
 /** Why nothing can go out now; empty if a message can. */
 function whyNot(conversation: Conversation): string {
   if (conversation.openProblem !== "") return "Nothing can be sent until the conversation opens.";
@@ -62,10 +65,11 @@ function whyNot(conversation: Conversation): string {
 
 /**
  * The line under the text box: what sends now, or why nothing can go out.
- * `hasAsked` while text from `rook --ask` waits to be read.
+ * `hasAsked` while text from `rook --ask` waits to be read. `held` while the
+ * pause keeps Send from sending text the owner may not have seen yet.
  */
-export function hintFor(conversation: Conversation, hasAsked: boolean): string {
-  const reason = whyNot(conversation);
+export function hintFor(conversation: Conversation, hasAsked: boolean, held: boolean): string {
+  const reason = whyNot(conversation) || (held ? HELD : "");
   if (hasAsked) return reason === "" ? ASKED : `${ASKED} ${reason}`;
   return reason === "" ? "Enter sends. Shift+Enter makes a new line." : reason;
 }

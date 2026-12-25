@@ -65,8 +65,9 @@
       {#if projects.left_out > 0}
         <p>
           Not offered: {projects.left_out}
-          {projects.left_out === 1 ? "entry" : "entries"} there that can't be read, or are links, or have a name that can't
-          be shown.
+          {projects.left_out === 1
+            ? "entry there that can't be read, or is a link, or has a name that can't be shown."
+            : "entries there that can't be read, or are links, or have a name that can't be shown."}
         </p>
       {/if}
     {/if}
