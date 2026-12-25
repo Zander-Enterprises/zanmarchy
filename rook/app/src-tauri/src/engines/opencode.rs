@@ -157,6 +157,7 @@ impl Engine for Adapter {
             differs: false,
             prompted: false,
             latest_request: None,
+            slow: false,
             next_look: Instant::now(),
             events: VecDeque::new(),
             open: None,
@@ -217,6 +218,8 @@ struct Session {
     prompted: bool,
     /// The number of that request.
     latest_request: Option<u64>,
+    /// A load for this request left the model partly outside the card.
+    slow: bool,
     /// When it may look again, also after a look that found something.
     next_look: Instant,
     events: VecDeque<Event>,
@@ -276,6 +279,7 @@ impl EngineSession for Session {
         let opencode = runtime
             .opencode_again_unless(&self.launch, ended)
             .map_err(failed)?;
+        self.slow = opencode.is_slow();
         self.wait_until_idle(&opencode, ended)?;
         let messages = self.messages(&opencode)?;
         self.before = match messages.first() {
@@ -298,6 +302,10 @@ impl EngineSession for Session {
 
     fn latest_request(&self) -> Option<u64> {
         self.latest_request
+    }
+
+    fn is_slow(&self) -> bool {
+        self.slow
     }
 
     /// Each conversation gets an OpenCode of its own, so ending it ends no
@@ -435,9 +443,12 @@ impl Session {
             return Ok(runtime.opencode_held(&self.launch, turn));
         }
         let ended = || *lock(&self.request) != Request::Runs;
-        runtime
+        let opencode = runtime
             .opencode_again_unless(&self.launch, &ended)
-            .map_err(failed)
+            .map_err(failed)?;
+        // Also after an approval card: the graphics card may have filled meanwhile.
+        self.slow |= opencode.is_slow();
+        Ok(opencode)
     }
 
     /// Waits until there is an event, or an error that ends the request.

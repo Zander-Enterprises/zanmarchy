@@ -640,6 +640,70 @@ fn a_crash_keeps_the_part_says_why_and_the_chat_goes_on() {
     assert_eq!(room.end_of(answer).0, State::Complete);
 }
 
+/// The `slow` and `text` events so far, in order.
+fn slow_and_text(room: &Room) -> Vec<&'static str> {
+    let events = room.events(|_| true);
+    let kind = |event: &ChatEvent| match &event.what {
+        What::Slow { .. } => Some("slow"),
+        What::Text { .. } => Some("text"),
+        _ => None,
+    };
+    events.iter().filter_map(kind).collect()
+}
+
+#[test]
+fn a_slow_model_is_said_before_its_answer_and_stays_under_it() {
+    let room = Room::new("slow");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.has_a_slow_model();
+    room.stage
+        .plays([Does::Wait, Does::Say("there"), Does::Done(Some("m"))]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.events(|events| {
+        let slow = |event: &ChatEvent| matches!(event.what, What::Slow { .. });
+        events.iter().any(slow)
+    });
+    // Saved before the first word, so that a crash keeps it.
+    let part = room.saved(id).pop().unwrap();
+    assert_eq!(part.problem.as_deref(), Some(view::SLOW_WARNING));
+    room.stage.go();
+
+    // Complete, not failed, with the warning under it.
+    let warning = view::SLOW_WARNING.to_string();
+    let end = (State::Complete, Some("m".into()), warning.clone());
+    assert_eq!(room.end_of(answer), end);
+    assert_eq!(slow_and_text(&room), ["slow", "text"]);
+    drop(chats);
+    let view = room.chats().open(Some(id)).unwrap();
+    assert_eq!(view.messages[1].state, State::Complete);
+    assert_eq!(view.messages[1].problem, Some(Private(warning)));
+}
+
+#[test]
+fn a_model_that_turns_slow_in_an_answer_that_fails_has_both_sentences() {
+    let room = Room::new("turns-slow");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([
+        Does::Say("half"),
+        Does::Slow,
+        Does::Say(" more"),
+        Does::Crash,
+    ]);
+    let answer = chats.send(id, "go".into()).unwrap();
+
+    let (state, _, problem) = room.end_of(answer);
+
+    assert_eq!(state, State::Failed);
+    assert!(problem.contains("the engine has crashed"), "{problem}");
+    assert!(problem.ends_with(view::SLOW_WARNING), "{problem}");
+    assert_eq!(problem.matches(view::SLOW_WARNING).count(), 1);
+    assert_eq!(room.saved(id).pop().unwrap().problem, Some(problem));
+    // Said once, before what was written from then on.
+    assert_eq!(slow_and_text(&room), ["text", "slow", "text"]);
+}
+
 #[test]
 fn a_refusal_is_shown_as_it_is() {
     let room = Room::new("refusal");
@@ -1342,6 +1406,13 @@ fn the_json_is_as_documented() {
                 number: 3,
             },
             json!({ "type": "answered", "answer": 7, "number": 3 }),
+        ),
+        (
+            What::Slow {
+                answer: 7,
+                warning: "w",
+            },
+            json!({ "type": "slow", "answer": 7, "warning": "w" }),
         ),
         (
             ended,

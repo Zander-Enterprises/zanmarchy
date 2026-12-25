@@ -126,6 +126,8 @@ struct Writing {
     is_changing: bool,
     /// What the owner is told of files, under the answer: one entry a write.
     owed: Vec<String>,
+    /// The owner was told that its model is slow.
+    slow: bool,
     /// The owner's answer, until the thread takes it.
     decision: Option<Decision>,
     /// None until the engine has the prompt.
@@ -134,9 +136,12 @@ struct Writing {
 }
 
 impl Writing {
-    /// What is owed of files, as one text.
+    /// What stands under the answer however it ends, as one text: that its model
+    /// is slow, and what is owed of files.
     fn owed_words(&self) -> Option<String> {
-        (!self.owed.is_empty()).then(|| self.owed.join(" "))
+        let slow = self.slow.then(|| view::SLOW_WARNING.to_string());
+        let files = (!self.owed.is_empty()).then(|| self.owed.join(" "));
+        sentences(slow, files)
     }
 }
 
@@ -456,6 +461,7 @@ impl Inner {
             card: None,
             is_changing: false,
             owed: Vec::new(),
+            slow: false,
             decision: None,
             stopper: None,
             saved: Instant::now(),
@@ -551,6 +557,8 @@ impl Inner {
     fn talk(&self, id: SessionId, mut job: Job) -> Result<(), EngineError> {
         let mut conversation = self.ask_engine(id, &mut job)?;
         let answer = job.answer;
+        // The model is loaded by now, and has written nothing yet.
+        self.say_if_slow(id, answer, &conversation)?;
         let has_ended = || self.lock().writing(id, answer).is_err();
         // The owner's answer to the card that was shown last.
         let mut decided = None;
@@ -573,6 +581,8 @@ impl Inner {
             if let Some(model) = conversation.model() {
                 self.lock().writing(id, job.answer)?.model = Some(model.to_string());
             }
+            // A model may be loaded again during an answer.
+            self.say_if_slow(id, answer, &conversation)?;
             match step? {
                 Step::Text(text) => self.add_text(id, job.answer, &text)?,
                 Step::Refused { tool, why, .. } => {
@@ -615,6 +625,32 @@ impl Inner {
             // Ending a conversation may take a while, so not under the lock.
             drop(old);
         }
+        Ok(())
+    }
+
+    /// Tells the owner, once for an answer, that its model is slow, and saves
+    /// that under it.
+    fn say_if_slow(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        conversation: &Conversation,
+    ) -> Result<(), EngineError> {
+        if !conversation.is_slow() {
+            return Ok(());
+        }
+        let mut now = self.lock();
+        let writing = now.writing(id, answer)?;
+        if std::mem::replace(&mut writing.slow, true) {
+            return Ok(());
+        }
+        now.save_part(id);
+        let warning = view::SLOW_WARNING;
+        let answer = answer.0;
+        now.tell(id, What::Slow { answer, warning });
+        drop(now);
+        // Now, not with the first word: a slow model takes long to write it.
+        self.changed.notify_all();
         Ok(())
     }
 
@@ -912,7 +948,7 @@ impl Now {
         if let Some(problem) = &mut ending.problem {
             problem.truncate(problem.floor_char_boundary(MAX_NOTE));
         }
-        // What is owed of files goes after it, whole.
+        // What stands under it whatever happens goes after it, whole.
         let owed = writing.owed_words();
         ending.problem = sentences(ending.problem.take(), owed.clone());
         let engine = Some(writing.engine);

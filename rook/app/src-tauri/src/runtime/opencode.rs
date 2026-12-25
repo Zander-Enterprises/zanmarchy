@@ -120,9 +120,16 @@ pub struct OpenCode<'a> {
     runtime: &'a Runtime,
     launch: Launch,
     turn: Turn,
+    slow: bool,
 }
 
 impl OpenCode<'_> {
+    /// Whether the check that gave this found the model partly outside the
+    /// graphics card. False for a turn that was held, which nothing checked.
+    pub(crate) fn is_slow(&self) -> bool {
+        self.slow
+    }
+
     /// The model as OpenCode's API names it: Rook's entry for it.
     pub fn model(&self) -> Value {
         json!({ "providerID": PROVIDER, "id": self.launch.setup.model })
@@ -414,7 +421,7 @@ fn foreign_server(addr: Loopback) -> RuntimeError {
 /// The error for a server whose model has another context now.
 fn resized(model: &str) -> RuntimeError {
     RuntimeError::Refused(Refusal::new(format!(
-        "the room for {model} on the graphics card changed. Send your message again"
+        "the room for {model} on the graphics card or in memory changed. Send your message again"
     )))
 }
 
@@ -449,11 +456,12 @@ fn unheld(why: &str) -> RuntimeError {
 impl Runtime {
     /// OpenCode for a new conversation: ready to use `model`, a local Ollama
     /// model, and only that, in the sandbox around the folder of `start`. The
-    /// model gets as much context as fits on the graphics card, and fewer than
-    /// `least` tokens start nothing. It is always a new server, whose sandbox
-    /// shows the folder as it is now, and the one that ran is stopped, so one
-    /// runs at a time. If its check fails, it is stopped and nothing is sent to
-    /// it. A request that a later one got ahead of doesn't replace its server.
+    /// model gets as much context as fits on the graphics card, or `least`
+    /// tokens slowly; fewer start nothing. It is always a new server, whose
+    /// sandbox shows the folder as it is now, and the one that ran is stopped,
+    /// so one runs at a time. If its check fails, it is stopped and nothing is
+    /// sent to it. A request that a later one got ahead of doesn't replace its
+    /// server.
     pub fn opencode(
         &self,
         model: &str,
@@ -500,20 +508,23 @@ impl Runtime {
         let turn = self.opencode_turn(model, ended)?;
         self.refuse_if_overtaken(request)?;
         // Another chat may have loaded its model meanwhile.
-        self.check_room(&setup, ended)?;
+        let slow = self.check_room(&setup, ended)?;
         let launch = self.start_opencode(ready, request)?;
-        Ok(self.opencode_held(&launch, turn))
+        let mut opencode = self.opencode_held(&launch, turn);
+        opencode.slow = slow;
+        Ok(opencode)
     }
 
-    /// Loads the model again where needed. A server's limit holds only while
-    /// its model has that much context. Called with the turn held.
-    fn check_room(&self, setup: &Setup, ended: &dyn Fn() -> bool) -> Result<(), RuntimeError> {
+    /// Loads the model again where needed, and says whether it is slow now. A
+    /// server's limit holds only while its model has that much context. Called
+    /// with the turn held.
+    fn check_room(&self, setup: &Setup, ended: &dyn Fn() -> bool) -> Result<bool, RuntimeError> {
         let held = Some(setup.context);
         let room = self.fit_context(&setup.source, setup.least, held, ended)?;
         if room.context != setup.context {
             return Err(resized(&setup.source));
         }
-        Ok(())
+        Ok(room.slow)
     }
 
     /// What a server for this request has to be started for.
@@ -634,8 +645,10 @@ impl Runtime {
         let turn = local(self.check_chat_model(&launch.setup.source, ended)?)?;
         match self.check_running(launch) {
             Ok(true) => {
-                self.check_room(&launch.setup, ended)?;
-                Ok(self.opencode_held(launch, turn))
+                let slow = self.check_room(&launch.setup, ended)?;
+                let mut opencode = self.opencode_held(launch, turn);
+                opencode.slow = slow;
+                Ok(opencode)
             }
             Ok(false) => Err(gone()),
             Err(error @ RuntimeError::TimedOut(_)) => Err(error),
@@ -654,6 +667,7 @@ impl Runtime {
             runtime: self,
             launch: launch.clone(),
             turn,
+            slow: false,
         }
     }
 

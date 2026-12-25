@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -97,13 +97,18 @@ fn chunk(text: &str) -> String {
     format!("{:x}\r\n{text}\r\n", text.len())
 }
 
-/// The bytes of every model in the stand-in Ollama.
+/// The bytes of every model's files in the stand-in Ollama.
 const MODEL_BYTES: u64 = 4 << 30;
+/// What a loaded one takes beyond them for each token of context: 4 GiB at
+/// 131,072.
+const TOKEN_BYTES: u64 = 32 << 10;
 
 /// The stand-in Ollama's graphics card and faults, in tokens of context.
 pub struct Card {
     /// The most that lands wholly on the card.
     pub fits: u32,
+    /// What a loaded model takes beyond its files and its context.
+    pub beside: u64,
     /// A load with more than this fails.
     pub loads: u32,
     /// Every load is answered with this status instead.
@@ -131,6 +136,7 @@ impl Default for Card {
     fn default() -> Card {
         Card {
             fits: u32::MAX,
+            beside: 0,
             loads: u32::MAX,
             load_answers: None,
             create_answers: None,
@@ -245,7 +251,7 @@ impl Stand {
         let models: Vec<Value> = catalog
             .iter()
             .map(|(name, extra)| {
-                let mut entry = json!({"name": name, "model": name});
+                let mut entry = json!({"name": name, "model": name, "size": MODEL_BYTES});
                 if let Some(remote) = extra.get("catalog") {
                     entry
                         .as_object_mut()
@@ -276,6 +282,8 @@ impl Stand {
     }
 
     fn ps(&self) -> Value {
+        // Copied, so that no other lock is taken while it is held.
+        let catalog = self.catalog.lock().unwrap().clone();
         let card = self.card.lock().unwrap();
         let placed = self.placed.lock().unwrap();
         let models: Vec<Value> = self
@@ -285,13 +293,19 @@ impl Stand {
             .iter()
             .map(|name| {
                 let (context, whole) = placed.get(name).copied().unwrap_or((4096, true));
+                // As `/api/tags` says for this entry's files.
+                let files = catalog
+                    .get(name)
+                    .and_then(|extra| extra["catalog"]["size"].as_u64())
+                    .unwrap_or(MODEL_BYTES);
+                let size = files + u64::from(context) * TOKEN_BYTES + card.beside;
                 let on_card = match whole {
-                    true => MODEL_BYTES,
+                    true => size,
                     false if card.fits == 0 => 0,
-                    false => MODEL_BYTES / 4 * 3,
+                    false => size / 4 * 3,
                 };
                 let mut entry = json!({
-                    "name": name, "model": name, "size": MODEL_BYTES, "size_vram": on_card,
+                    "name": name, "model": name, "size": size, "size_vram": on_card,
                     "context_length": card.reports.unwrap_or(context),
                 });
                 if let Some((key, said)) = &card.ps_says {
@@ -433,6 +447,18 @@ pub fn temp_file(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("rook-runtime-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     path
+}
+
+/// A stand-in for /proc/meminfo, with `free` bytes of memory available.
+pub fn meminfo(free: u64) -> PathBuf {
+    let path = temp_file("meminfo");
+    set_free_memory(&path, free);
+    path
+}
+
+pub fn set_free_memory(meminfo: &Path, free: u64) {
+    let text = format!("MemTotal: 1 kB\nMemAvailable:   {} kB\n", free >> 10);
+    std::fs::write(meminfo, text).unwrap();
 }
 
 /// Waits for a PID to be written to `path`.

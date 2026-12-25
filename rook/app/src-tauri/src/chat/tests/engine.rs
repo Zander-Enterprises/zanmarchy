@@ -45,6 +45,8 @@ pub enum Does {
     Make(&'static str),
     /// Asks to run a command, this many times.
     Commands(usize),
+    /// From here on its model is slow.
+    Slow,
     Crash,
     Panic,
     /// Completes the answer, by this model.
@@ -61,6 +63,8 @@ struct Script {
     slow_start: bool,
     /// Sending waits for `go`, as for the GPU's turn.
     slow_send: bool,
+    /// The model is partly outside the graphics card.
+    slow_model: bool,
     /// The next prompt does not arrive.
     fails_send: bool,
     /// Getting ready for a yes waits for `go`, as for the GPU's turn.
@@ -139,6 +143,10 @@ impl Stage {
 
     pub fn sends_slowly(&self, slowly: bool) {
         self.lock().slow_send = slowly;
+    }
+
+    pub fn has_a_slow_model(&self) {
+        self.lock().slow_model = true;
     }
 
     pub fn gets_ready_slowly(&self) {
@@ -276,6 +284,10 @@ impl EngineSession for Acting {
         Ok(self.folder.clone())
     }
 
+    fn is_slow(&self) -> bool {
+        self.stage.lock().slow_model
+    }
+
     fn discarder(&self) -> Discarder {
         let (stage, number) = (self.stage.clone(), self.number);
         Arc::new(move || {
@@ -371,6 +383,10 @@ impl EngineSession for Acting {
                         self.steps.push_front(Does::Commands(count - 1));
                     }
                     tool("bash", json!({ "command": "true" }))
+                }
+                Some(Does::Slow) => {
+                    self.stage.has_a_slow_model();
+                    continue;
                 }
                 Some(Does::Panic) => panic!("the stand-in panics on purpose"),
                 Some(Does::Done(model)) => Event::Done {

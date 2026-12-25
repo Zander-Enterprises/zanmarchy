@@ -258,6 +258,12 @@ pub trait EngineSession: Send {
         None
     }
 
+    /// Whether the model was found partly outside the graphics card since the
+    /// last `send`, so that this answer is slow.
+    fn is_slow(&self) -> bool {
+        false
+    }
+
     /// For a chat that the owner deletes. An engine that runs only for this
     /// session is ended, with the copy it keeps. One that another session has
     /// by now is left alone.
@@ -422,6 +428,11 @@ impl Conversation {
     /// See `EngineSession::latest_request`.
     pub fn latest_request(&self) -> Option<u64> {
         self.engine.latest_request()
+    }
+
+    /// See `EngineSession::is_slow`.
+    pub fn is_slow(&self) -> bool {
+        self.engine.is_slow()
     }
 
     /// See `EngineSession::discarder`.

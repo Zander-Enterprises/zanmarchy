@@ -1,22 +1,26 @@
-//! Gives a local model as much context as fits wholly on the graphics card.
-//! OpenCode can't name a length in a request, so Rook keeps an Ollama entry of
-//! its own for the model, with `num_ctx` set. See "Context" in
-//! docs/rook-runtime.md.
+//! Gives a local model as much context as fits wholly on the graphics card, or
+//! the least, slowly, where not even that fits. OpenCode can't name a length in
+//! a request, so Rook keeps an Ollama entry of its own for the model, with
+//! `num_ctx` set. See "Context" in docs/rook-runtime.md.
 
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 use super::children::lock;
 use super::locality::Locality;
-use super::ollama::{self, Ollama};
-use super::{Runtime, RuntimeError};
+use super::ollama::{self, Ollama, Placed};
+use super::{Runtime, RuntimeError, memory};
 use crate::policy::Refusal;
 
 /// How close to the largest size that fits the search gets, in tokens, and how
-/// far above a size the card set it looks for more.
+/// far above a size the room set it looks for more.
 const STEP: u32 = 4096;
-/// After this long, a size that the card set is tried for more.
+/// After this long, a size that the room set is tried for more.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Rook's entry for a model, ready with this much context.
@@ -24,14 +28,18 @@ const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 pub(super) struct Fitted {
     pub(super) entry: String,
     pub(super) context: u32,
+    /// Part of it is in ordinary memory, so its answers are slow.
+    pub(super) slow: bool,
 }
 
 /// The size Rook last found for a model.
 #[derive(Clone, Copy)]
 pub(super) struct Found {
     context: u32,
-    /// The card set it, not the model, so with less else there more may fit.
-    by_card: bool,
+    /// The card or free memory set it, not the model, so more may fit later.
+    by_room: bool,
+    /// The least size, not all of it on the card.
+    slow: bool,
     at: Instant,
 }
 
@@ -40,13 +48,53 @@ impl Found {
     fn held(context: u32) -> Found {
         Found {
             context,
-            by_card: false,
+            by_room: false,
+            slow: false,
             at: Instant::now(),
         }
     }
 
+    fn slow(context: u32) -> Found {
+        Found {
+            slow: true,
+            ..Found::held(context)
+        }
+    }
+
     fn may_be_more(&self) -> bool {
-        self.by_card && self.at.elapsed() > LOOK_AGAIN_AFTER
+        self.by_room && self.at.elapsed() > LOOK_AGAIN_AFTER
+    }
+}
+
+/// What a model's loads that were wholly on the card took.
+#[derive(Clone, Copy)]
+pub(super) struct Measured {
+    /// The latest, for a larger size.
+    last: Took,
+    /// The one with the fewest tokens, for the least size, which a larger one
+    /// would make need far too much.
+    smallest: Took,
+}
+
+/// What Ollama said an entry with `context` tokens took, beyond its model's
+/// files.
+#[derive(Clone, Copy)]
+struct Took {
+    context: u32,
+    /// Not the total: a tag pulled again may have other files.
+    beyond: u64,
+}
+
+impl Took {
+    /// What `context` tokens are taken to need beyond the files: more for more
+    /// tokens (really only part of it grows), rounded up.
+    fn beyond_at(self, context: u32) -> u64 {
+        // Never less for fewer: part of it doesn't shrink with the tokens.
+        let tokens = u128::from(context.max(self.context));
+        let grown = u128::from(self.beyond) * tokens;
+        let grown = grown.div_ceil(u128::from(self.context.max(1)));
+        // More than a u64 holds is more than any PC has.
+        u64::try_from(grown).unwrap_or(u64::MAX)
     }
 }
 
@@ -54,8 +102,12 @@ impl Found {
 enum Tried {
     /// Wholly on the card, with this many tokens.
     Fits(u32),
-    /// Not all on the card, and why, in words for the owner.
-    Over(String),
+    /// Loaded with this many tokens, and not all of it on the card.
+    Partly(u32),
+    /// Ollama couldn't load it, and why, in words for the owner.
+    Failed(String),
+    /// Not loaded: the PC hasn't the ordinary memory for it.
+    Short(RuntimeError),
 }
 
 impl Runtime {
@@ -69,7 +121,9 @@ impl Runtime {
     }
 
     /// Loads Rook's entry for `source` with as much context as fits wholly on
-    /// the card, at least `least` tokens. `held` is the size a server was
+    /// the card, or else with `least` tokens, slowly. No load is made unless the
+    /// PC has the ordinary memory for it: where it lacks that for a larger size,
+    /// a smaller one is used. `held` is the size a server was
     /// started for: it is loaded again, and no more is looked for, as another
     /// size would end its answer. Call it with the turn held, and only for a
     /// model just found local.
@@ -86,6 +140,9 @@ impl Runtime {
             entry: entry_name(&source),
             source,
             ended,
+            meminfo: &self.config.meminfo,
+            measured: &self.measured,
+            refused_for_memory: Cell::new(false),
         };
         model.refuse_a_foreign_entry()?;
         let remembered = lock(&self.contexts).get(&model.source).copied();
@@ -94,18 +151,20 @@ impl Runtime {
             .or(remembered.filter(|found| found.context >= least));
         let found = model.find(least, known).inspect_err(|error| {
             model.unload();
-            // A size that led nowhere isn't tried first again.
-            if matches!(error, RuntimeError::Refused(_)) {
+            // A size that led nowhere isn't tried first again. One that memory
+            // kept from being loaded wasn't tried.
+            if matches!(error, RuntimeError::Refused(_)) && !model.refused_for_memory.get() {
                 lock(&self.contexts).remove(&model.source);
             }
         })?;
-        // A held size that still fits says nothing new.
-        if held != Some(found.context) {
+        // A held size that still fits wholly on the card says nothing new.
+        if held != Some(found.context) || found.slow {
             lock(&self.contexts).insert(model.source.clone(), found);
         }
         Ok(Fitted {
             entry: model.entry,
             context: found.context,
+            slow: found.slow,
         })
     }
 
@@ -125,6 +184,12 @@ struct Model<'a> {
     source: String,
     entry: String,
     ended: &'a dyn Fn() -> bool,
+    /// Where the free memory is read.
+    meminfo: &'a Path,
+    /// What fits of each model took, for the memory check.
+    measured: &'a Mutex<HashMap<String, Measured>>,
+    /// The memory check refused the chat, with nothing tried.
+    refused_for_memory: Cell<bool>,
 }
 
 impl Model<'_> {
@@ -155,39 +220,57 @@ impl Model<'_> {
             // Looked: not again for another while.
             known.at = Instant::now();
         }
-        match self.reuse(known.context)? {
+        match self.reuse(least, known.context)? {
+            // A slow model that fits now: the card has room again.
+            Tried::Fits(got) if got == known.context && known.slow => {
+                // Reloaded by another's request, it may never have been
+                // measured: `search` loads and measures `least` first.
+                if !lock(self.measured).contains_key(&self.source) {
+                    return self.search(least, None);
+                }
+                let most = self.ollama.max_context(&self.source)?;
+                self.climb(least, most, (got, got), None)
+            }
             Tried::Fits(got) if got == known.context => Ok(known),
             // Ollama gives the model less now.
             Tried::Fits(_) => self.search(least, None),
-            // `least` itself just didn't fit.
-            Tried::Over(why) if known.context <= least => Err(self.no_room(least, &why)),
-            Tried::Over(_) => self.search(least, Some(known.context)),
+            // The least size, partly on the card, is the slow way.
+            Tried::Partly(got) if got == least && known.context == least => Ok(Found::slow(least)),
+            // `least` itself just didn't load.
+            Tried::Failed(why) if known.context <= least => Err(self.no_room(least, &why)),
+            Tried::Partly(_) | Tried::Failed(_) | Tried::Short(_) => {
+                self.search(least, Some(known.context))
+            }
         }
     }
 
-    /// Tries one step above a size the card set, and climbs on only if that
-    /// fits, so that a card where nothing changed costs two loads.
+    /// Tries one step above a size the room set, and climbs on only if that
+    /// fits, so that a PC where nothing changed costs at most two loads.
     fn look_above(&self, least: u32, known: u32) -> Result<Option<Found>, RuntimeError> {
         let most = self.ollama.max_context(&self.source)?;
         let next = known.saturating_add(STEP).min(most);
-        match self.try_size(next)? {
+        match self.try_size(least, next)? {
             Tried::Fits(got) => self.climb(least, most, (next, got), None).map(Some),
-            Tried::Over(_) => Ok(None),
+            Tried::Partly(_) | Tried::Failed(_) | Tried::Short(_) => Ok(None),
         }
     }
 
-    /// Loads the size found before, unless the model still has it.
-    fn reuse(&self, known: u32) -> Result<Tried, RuntimeError> {
-        let loaded = self.ollama.placed(&self.entry)?;
-        if loaded.is_some_and(|placed| placed.is_whole() && placed.context == known) {
+    /// Loads the size found before, unless the model still has it: wholly on the
+    /// card, or slowly at `least`.
+    fn reuse(&self, least: u32, known: u32) -> Result<Tried, RuntimeError> {
+        if let Some(placed) = self.ollama.placed(&self.entry)?
+            && placed.context == known
+            && (placed.is_whole() || known == least)
+        {
             self.check_entry()?;
-            return Ok(Tried::Fits(known));
+            return Ok(tried(&placed, known));
         }
-        self.try_size(known)
+        self.try_size(least, known)
     }
 
-    /// The largest size that fits. Each try loads the model: `least` first, and
-    /// `climb` goes on from there. `over` is a size that just didn't fit.
+    /// The largest size that fits, or `least` slowly. Each try loads the model:
+    /// `least` first, and `climb` goes on from there. `over` is a size that just
+    /// didn't fit.
     fn search(&self, least: u32, over: Option<u32>) -> Result<Found, RuntimeError> {
         let most = self.ollama.max_context(&self.source)?;
         if most < least {
@@ -197,10 +280,25 @@ impl Model<'_> {
                 self.source
             )));
         }
-        match self.try_size(least)? {
+        match self.try_size(least, least)? {
             Tried::Fits(got) => self.climb(least, most, (least, got), over),
-            Tried::Over(why) => Err(self.no_room(least, &why)),
+            // Kept at `least`: no larger size is tried.
+            Tried::Partly(got) => self.slowly(least, got),
+            Tried::Failed(why) => Err(self.no_room(least, &why)),
+            // Only here is a load refused for memory: a larger size gives way.
+            Tried::Short(refusal) => {
+                self.refused_for_memory.set(true);
+                Err(refusal)
+            }
         }
+    }
+
+    /// `least`, partly on the card: slow, unless Ollama gave it fewer tokens.
+    fn slowly(&self, least: u32, got: u32) -> Result<Found, RuntimeError> {
+        if got < least {
+            return Err(self.too_few(least, got));
+        }
+        Ok(Found::slow(least))
     }
 
     /// Goes from a size that fit, `asked` for and `got`, to the largest that
@@ -223,16 +321,23 @@ impl Model<'_> {
                 Some(over) if over.saturating_sub(got) <= STEP => break,
                 Some(over) => ((got + (over - got) / 2) / 1024 * 1024).min(twice),
             };
-            match self.try_size(next)? {
+            match self.try_size(least, next)? {
                 Tried::Fits(more) => (asked, got, missed) = (next, more, false),
-                Tried::Over(_) => (over, missed) = (Some(next), true),
+                Tried::Partly(_) | Tried::Failed(_) | Tried::Short(_) => {
+                    (over, missed) = (Some(next), true);
+                }
             }
         }
-        // The entry was last made too large, so it is made again as it fit.
+        // The last try left the entry too large or unloaded, so it is made again
+        // as it fit.
         if missed {
-            got = match self.try_size(asked)? {
+            got = match self.try_size(least, asked)? {
                 Tried::Fits(again) => again,
-                Tried::Over(_) => {
+                // The slow way, as where `least` never fitted.
+                Tried::Partly(again) if asked == least => return self.slowly(least, again),
+                // Memory got short meanwhile: the least, and no higher.
+                Tried::Short(_) => return self.search(least, Some(least)),
+                Tried::Partly(_) | Tried::Failed(_) => {
                     return Err(refused(format!(
                         "the room on the graphics card changed while Rook measured {}. Send your \
                          message again",
@@ -242,22 +347,50 @@ impl Model<'_> {
             };
         }
         if got < least {
-            return Err(self.no_room(least, &format!("Ollama gave it only {got} tokens")));
+            return Err(self.too_few(least, got));
         }
         Ok(Found {
             context: got,
-            by_card: over.is_some() && got == asked,
+            by_room: over.is_some() && got == asked,
+            slow: false,
             at: Instant::now(),
         })
     }
 
+    /// The bytes a load with `context` tokens is taken to need: the files, and
+    /// once a fit was measured, what it took beyond them. An estimate that errs
+    /// high.
+    fn expected(&self, least: u32, context: u32, files: u64) -> u64 {
+        let Some(measured) = lock(self.measured).get(&self.source).copied() else {
+            return files;
+        };
+        if context <= least {
+            return files.saturating_add(measured.smallest.beyond_at(context));
+        }
+        // Nothing beyond the files: Ollama's report doesn't count the context,
+        // so no larger size can be checked. More than any PC has, so none is
+        // taken.
+        if measured.last.beyond == 0 {
+            return u64::MAX;
+        }
+        files.saturating_add(measured.last.beyond_at(context))
+    }
+
     /// Makes the entry with `context` tokens, loads it and looks where it is.
-    fn try_size(&self, context: u32) -> Result<Tried, RuntimeError> {
+    fn try_size(&self, least: u32, context: u32) -> Result<Tried, RuntimeError> {
         if (self.ended)() {
             return Err(RuntimeError::TurnNotWanted);
         }
         // Alone, so that what doesn't fit is this model's doing.
         self.ollama.unload_others(None)?;
+        // Before every load: Rook can't know that the card still has room, and
+        // what doesn't fit there takes ordinary memory. So a model that would
+        // fit is refused too where little is free (#252).
+        let files = self.ollama.size(&self.source)?;
+        let needed = files.map(|files| self.expected(least, context, files));
+        if let Err(refusal) = memory::check(self.meminfo, &self.source, needed) {
+            return Ok(Tried::Short(refusal));
+        }
         let mark = mark(&self.source);
         self.ollama
             .create(&self.entry, &self.source, &mark, context)?;
@@ -268,7 +401,7 @@ impl Model<'_> {
             // still answers has said that.
             Err(RuntimeError::Protocol(why)) => {
                 self.ollama.version()?;
-                return Ok(Tried::Over(format!("Ollama could not load it ({why})")));
+                return Ok(Tried::Failed(format!("Ollama could not load it ({why})")));
             }
             Err(error) => return Err(error),
         }
@@ -276,15 +409,28 @@ impl Model<'_> {
             .ollama
             .placed(&self.entry)?
             .ok_or_else(|| RuntimeError::Protocol(format!("{} did not stay loaded", self.entry)))?;
-        if !placed.is_whole() {
-            return Ok(Tried::Over(format!(
-                "only {} of its {} MiB would be on the graphics card",
-                placed.vram >> 20,
-                placed.size >> 20
-            )));
+        let outcome = tried(&placed, context);
+        if let Tried::Fits(got) = outcome {
+            self.measure(got, &placed, files);
         }
-        // Never more than was asked: the entry holds no more.
-        Ok(Tried::Fits(placed.context.min(context)))
+        Ok(outcome)
+    }
+
+    /// Keeps what a load that fits took, for the memory check. `files` is known
+    /// here, as the check refuses where it isn't.
+    fn measure(&self, context: u32, placed: &Placed, files: Option<u64>) {
+        let Some(files) = files else {
+            return;
+        };
+        let last = Took {
+            context,
+            beyond: placed.size.saturating_sub(files),
+        };
+        let mut measured = lock(self.measured);
+        let fewer = measured.get(&self.source).map(|before| before.smallest);
+        // A new look at as few tokens replaces the old one.
+        let smallest = fewer.filter(|took| took.context < context).unwrap_or(last);
+        measured.insert(self.source.clone(), Measured { last, smallest });
     }
 
     /// After a failure, so that no try that may not fit stays loaded. Only
@@ -308,17 +454,30 @@ impl Model<'_> {
 
     fn no_room(&self, least: u32, why: &str) -> RuntimeError {
         refused(format!(
-            "{} can't be used for a chat: Rook needs room for {least} tokens, and {why}. Use a \
-             smaller model, or close what uses the graphics card, then send your message again. \
-             If Ollama has no graphics card to use on this PC, Rook can't chat with any local \
-             model",
+            "{} can't be used for a chat: Rook needs it loaded with room for {least} tokens, and \
+             {why}. Close other programs, or choose a smaller model, then send your message again",
             self.source
         ))
+    }
+
+    fn too_few(&self, least: u32, got: u32) -> RuntimeError {
+        self.no_room(least, &format!("Ollama gave it only {got} tokens"))
     }
 }
 
 fn refused(why: String) -> RuntimeError {
     RuntimeError::Refused(Refusal::new(why))
+}
+
+/// What a loaded entry made with `context` tokens is like.
+fn tried(placed: &Placed, context: u32) -> Tried {
+    // Never more than was asked: the entry holds no more.
+    let got = placed.context.min(context);
+    if placed.is_whole() {
+        Tried::Fits(got)
+    } else {
+        Tried::Partly(got)
+    }
 }
 
 /// The name of Rook's entry for `source`: readable in `ollama list`, and one

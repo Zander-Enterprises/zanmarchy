@@ -18,6 +18,12 @@ use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreErro
 /// The most of a tool call's input a card can show.
 const MAX_CARD: usize = 64 * 1024;
 
+/// Said before a slow answer, and kept under it. See "Context" in
+/// docs/rook-runtime.md.
+pub const SLOW_WARNING: &str = "This model doesn't fit on the graphics card, so its answer is \
+    slow. For fast answers, close programs that use the card, or choose a smaller model. Without \
+    a graphics card that Rook's models can use, every answer is slow.";
+
 /// Words of a conversation. `Debug` doesn't show them, so they can't reach a
 /// log or a panic message by accident.
 #[derive(Clone, PartialEq, Eq, Default, Serialize)]
@@ -369,6 +375,11 @@ pub enum What {
     Ask {
         answer: i64,
         card: Card,
+    },
+    /// The answer's model is slow. `Ended` has the same words in `problem`.
+    Slow {
+        answer: i64,
+        warning: &'static str,
     },
     /// The owner answered the card with this number, so it is gone.
     Answered {

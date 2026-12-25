@@ -116,6 +116,22 @@ impl Ollama {
         self.call("POST", "/api/show", Some(&json!({ "model": model })))
     }
 
+    /// The catalog's entry for `model`. A model that has gone is refused.
+    fn in_catalog(&self, model: &str) -> Result<(String, Value), RuntimeError> {
+        self.listed(model)?.into_iter().next().ok_or_else(|| {
+            RuntimeError::Refused(Refusal::new(format!(
+                "{model} is no longer in Ollama, and Rook downloads no model. Download it again or \
+                 use another one, then send your message again"
+            )))
+        })
+    }
+
+    /// The bytes of `model`'s files, if Ollama says.
+    pub(super) fn size(&self, model: &str) -> Result<Option<u64>, RuntimeError> {
+        let (_, entry) = self.in_catalog(model)?;
+        Ok(entry["size"].as_u64().filter(|size| *size > 0))
+    }
+
     /// The licences of `model`, or `None` when there is no such entry.
     pub(super) fn license(&self, model: &str) -> Result<Option<String>, RuntimeError> {
         let Some((name, _)) = self.listed(model)?.into_iter().next() else {
@@ -149,12 +165,7 @@ impl Ollama {
     ) -> Result<(), RuntimeError> {
         // Ollama downloads a `from` it doesn't have, so it is looked up each time
         // and named as the catalog spells it.
-        let Some((from, _)) = self.listed(from)?.into_iter().next() else {
-            return Err(RuntimeError::Refused(Refusal::new(format!(
-                "{from} is no longer in Ollama, and Rook downloads no model. Download it again or \
-                 use another one, then send your message again"
-            ))));
-        };
+        let (from, _) = self.in_catalog(from)?;
         let body = json!({
             "model": entry,
             "from": from,

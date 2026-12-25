@@ -47,6 +47,22 @@ test("an answer grows piece by piece, also when the pieces come at once", async 
   expect(backend.count("chat_open")).toBe(1);
 });
 
+test("that a model is slow is shown and said before its answer, and stays with it", async () => {
+  const backend = await opened();
+  await backend.tell({ type: "started", question: question(1, "hi"), answer: answer(2) });
+  await backend.tell({ type: "slow", answer: 2, warning: "Slow." });
+  expect(conversation.running).toMatchObject({ text: "", problem: "Slow." });
+  expect(conversation.news).toBe("Slow. Rook is answering.");
+  await backend.tell(endOf(2, { problem: "Slow." }));
+  expect(conversation.last).toMatchObject({ state: "complete", problem: "Slow." });
+  expect(conversation.news).toBe("Rook's answer has ended. Complete.");
+});
+
+test("a chat opened during a slow answer says that it is slow", async () => {
+  await opened({ messages: [question(1, "hi"), answer(2, { problem: "Slow." })] });
+  expect(conversation.news).toBe("Slow. Rook is answering.");
+});
+
 test("after a reload in the middle of an answer nothing is missing or doubled", async () => {
   const backend = new Backend();
   const view = later<ChatView>();

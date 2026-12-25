@@ -110,6 +110,8 @@ export type ChatEvent = { session: number; seq: number } & (
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
   | { type: "answered"; answer: number; number: number }
+  /** The answer's model doesn't fit on the graphics card. `ended` has it too. */
+  | { type: "slow"; answer: number; warning: string }
   /** Files the chat's mode let the engine read, without a card. */
   | { type: "unasked"; answer: number; files: ReadFile[] }
   | {

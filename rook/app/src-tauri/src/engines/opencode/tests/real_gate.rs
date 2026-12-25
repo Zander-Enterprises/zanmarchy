@@ -124,6 +124,7 @@ fn real_opencode(
     let mut config = Config::from_env();
     config.ollama = Endpoint::parse(&model.addr.to_string(), 11434);
     config.comfyui.addr = Loopback::port(1);
+    config.meminfo = testing::meminfo(64 << 30);
     config.opencode.command = program.into();
     change(&mut config.opencode);
     live_in(&mut config, var);

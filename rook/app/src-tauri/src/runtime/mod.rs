@@ -7,6 +7,7 @@ pub mod comfyui;
 mod context;
 mod http;
 pub mod locality;
+mod memory;
 pub mod ollama;
 pub mod omarchy_models;
 pub mod opencode;
@@ -108,6 +109,8 @@ pub struct Config {
     pub data: Option<PathBuf>,
     /// `omarchy`, with any leading arguments.
     pub omarchy: Vec<OsString>,
+    /// Where the free memory is read, before a model is loaded.
+    pub meminfo: PathBuf,
 }
 
 impl Config {
@@ -133,6 +136,7 @@ impl Config {
                 .ok()
                 .map(|dir| dir.join(file::DIR_NAME)),
             omarchy: vec!["omarchy".into()],
+            meminfo: memory::MEMINFO.into(),
         }
     }
 
@@ -246,6 +250,8 @@ pub struct Runtime {
     opencode_requests: AtomicU64,
     /// The context found for each model, until Rook ends.
     contexts: Mutex<HashMap<String, context::Found>>,
+    /// What fits of each model took, for the memory check.
+    measured: Mutex<HashMap<String, context::Measured>>,
     /// Whether someone has the one `Turn`.
     taken: Arc<AtomicBool>,
     /// How many callers of `turn_unless` found it taken, for tests that need
@@ -264,6 +270,7 @@ impl Runtime {
             opencode: Mutex::new(None),
             opencode_requests: AtomicU64::new(0),
             contexts: Mutex::default(),
+            measured: Mutex::default(),
             taken: Arc::default(),
             #[cfg(test)]
             waited: Default::default(),

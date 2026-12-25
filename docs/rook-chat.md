@@ -39,7 +39,8 @@ interface Message {
   state: State;             // the owner's own are always "complete"
   engine: string | null;
   model: string | null;     // as the engine reported it; null if it didn't, or not yet
-  problem: string | null;   // why it ended early, to show as it is
+  problem: string | null;   // to show as it is: that its model is slow, why it
+                            // ended early, what became of its files
   created_ms: number;
 }
 interface Card {
@@ -81,6 +82,7 @@ type ChatEvent = { session: number; seq: number } & (
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
   | { type: "answered"; answer: number; number: number }           // that card is gone
+  | { type: "slow"; answer: number; warning: string }              // its model is slow
   | { type: "unasked"; answer: number; files: ReadFile[] }         // read without a card
   | { type: "ended"; answer: number; state: State; engine: string | null;
       model: string | null; problem: string | null }
@@ -149,6 +151,13 @@ go on showing them keeps the events.
   An answer whose question still waits for the GPU's turn ends the wait too: the
   engine isn't started for it and gets no prompt. An engine that is just starting
   goes on, but gets no prompt either.
+- **A slow model is said.** A model that doesn't fit on the graphics card still
+  answers ([rook-runtime.md](rook-runtime.md), "Context"). As soon as that is
+  known, usually before the first word, a `slow` event says what is slow and what
+  you can do.
+  The same sentence is saved in the answer's `problem`, so it stands under it
+  when the chat is opened again, also under an answer that is complete. An answer
+  that also fails has both sentences there.
 - **Retry** asks the last question again if its answer isn't complete. The old
   answer stays in the history. If the engine still works on that one, the new
   answer has begun but waits until the old one is over.
@@ -774,8 +783,9 @@ no longer shown.
 ## Open
 
 - **The context length** is set by Rook for each model, as large as fits on the
-  graphics card, and at least 16,384 tokens ("Context" in
-  [rook-runtime.md](rook-runtime.md)). It has not been tried with a real Ollama.
+  graphics card, or 16,384 tokens, slowly, where the card can't hold that
+  ("Context" in [rook-runtime.md](rook-runtime.md)). It has not been tried with a
+  real Ollama.
 - **Provider check for each project folder (#188).** OpenCode is asked for its
   providers only for its own folder. Its switch against a project's settings and
   the check of the model that answered cover the rest.

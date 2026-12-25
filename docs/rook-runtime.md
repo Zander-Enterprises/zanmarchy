@@ -117,10 +117,12 @@ loaded while Rook is closed.
 
 *Context* is how much text a model holds at once, counted in tokens. Ollama cuts
 a longer prompt without an error, and OpenCode's requests can't name a length.
-So Rook sets it itself, as large as fits **wholly on the graphics card**, checks
-what it got, and tells OpenCode that number (`runtime/context.rs`, #246). Parts
-of a model in normal memory would give more room but much slower answers, which
-the owner rejected.
+So Rook sets it itself, as large as fits **wholly on the graphics card** and as
+the PC's free memory allows ("Memory" below), checks what it got, and tells
+OpenCode that number (`runtime/context.rs`, #246). Parts
+of a model in normal memory would give more room but much slower answers, so
+Rook takes no more room that way. Where the card can't hold even 16,384 tokens,
+it chats slowly at that size and says so (#252, "Slow" below).
 
 - **Rook's entry.** For each chat model Rook makes an entry of its own in Ollama,
   `rook-<model>-<8 hex digits>`, with `/api/create`, from the model with
@@ -165,14 +167,15 @@ the owner rejected.
   read in their public source and not measured.**
 - **What it got.** OpenCode's limit is the `context_length` that `/api/ps`
   reports, but never more than Rook asked for.
-- **After a miss** nothing that didn't fit stays loaded: the next try unloads it
-  first, and a search that fails or is stopped unloads Rook's entry, leaving
-  other models alone.
+- **After a miss** nothing that didn't fit stays loaded, except a slow model
+  ("Slow" below): the next try unloads it first, and a search that fails or is
+  stopped unloads Rook's entry, leaving other models alone.
 - **Remembered** until Rook closes. The next chat costs one load, or none while
-  the model is still loaded. If the size no longer fits, Rook searches again, from
-  16,384 up to below it. A follow-up message whose model now gets less starts a
-  new OpenCode, with the earlier messages.
-- **Looking for more.** A size the card set is looked at again when it is more
+  the model is still loaded. If the size no longer fits the card, or memory no
+  longer takes it, Rook searches again, from 16,384 up to below it. A follow-up
+  message whose model now gets less starts a new OpenCode, with the earlier
+  messages.
+- **Looking for more.** A size the card or memory set is looked at again when it is more
   than an hour old and the model isn't loaded, so closing a program that used the
   card pays off without a restart. Rook tries 4,096 tokens more. If that doesn't
   fit, it loads the known size again: two loads, and no further look for an hour.
@@ -180,10 +183,73 @@ the owner rejected.
   Ollama, is kept. **Only the start of a server looks.** A follow-up or a yes on a
   card loads the size its server was started with, since another size would end
   the answer.
-- **No chat.** Below 16,384 tokens nothing starts: a model that takes less, a
-  card without room for it, or a PC where Ollama uses no graphics card. The
-  message names the model, what happened and what to do. Ollama reports a full
-  card and a missing one alike, so the message is worded for both.
+- **Slow.** A model whose 16,384 tokens don't all land on the card, also on a PC
+  where Ollama uses none, is kept at 16,384 with part of it in normal memory, and
+  no larger size is tried. The chat says so before the answer and under it
+  ([rook-chat.md](rook-chat.md)). It gets fast again by itself: the next load
+  that finds it wholly on the card searches higher as above, after loading
+  16,384 once more where Rook never measured it there. Until Ollama lets
+  go of a loaded model (after 5 idle minutes) Rook uses it as it is, so a slow
+  one stays slow until then. A server keeps the size it was started for, so a
+  chat whose server has 16,384 gets more only with its next server.
+- **Memory, before every load.** What doesn't fit on the card takes normal
+  memory, and running out of that can stall the desktop. So right before each
+  load, after unloading the other models, Rook reads `MemAvailable` in
+  `/proc/meminfo` (memory the kernel can free; swap is not counted) and the size
+  of the model's files from Ollama. It loads only if that size and 4 GiB more are
+  free (`runtime/memory.rs`; 4 GiB was chosen, not measured), and more where a
+  load was measured, as below. If either can't be read, it refuses too. The
+  message says how much is needed and free and what to do; the chat stays usable,
+  and the message can be sent again.
+  - **What was measured counts.** A load wholly on the card shows what the model
+    takes beyond its files (`size` in `/api/ps` counts the context). From then on,
+    until Rook closes, a load needs the files, that part and 4 GiB. At 16,384 the
+    part is the one from the load with the fewest tokens, since a larger load's
+    would ask for far more than the model takes there. A figure from more tokens
+    is never shrunk, as part of it doesn't shrink with them. So **a model can be
+    refused at 16,384 where it has just been loaded**: a first load goes by the
+    files alone, and every later one by what a load showed, also the one that puts
+    16,384 back after a larger size didn't fit.
+  - **A larger size takes more.** For more tokens than at the last fit, Rook grows
+    the part beyond the files with the tokens, rounded up. This errs high, as only
+    part of it grows, so a PC with little memory may stay well below what would
+    really fit. Where `size` is no more than the files, as it may be where Ollama
+    can't read what `llama-server` takes, nothing above 16,384 is taken.
+  - **Where memory is short for a larger size,** Rook doesn't refuse: a search
+    stops at the last size that fitted, and a remembered size gives way to a
+    search from 16,384. Where memory got short just before the load that ends a
+    search, that load is 16,384, not the last size that fitted. 16,384 itself is
+    refused where memory doesn't take it either. **So a model can get less context
+    than its graphics card holds**, where little memory is free.
+  - **A running server can't change size.** Where memory no longer takes its
+    size for a follow-up, the chat drops that conversation, starts a new server
+    with the earlier messages and sends the same message, so the owner sees no
+    refusal. They do in two cases: after an approval card in the middle of an
+    answer (the answer ends, and they send again), and where the message with the
+    repeated history is longer in bytes than the smaller room. Apart from these
+    two, a follow-up is refused as any load is where not even 16,384 fits in
+    memory.
+  - **The owner's decision:** a model not loaded since Rook started is refused
+    this way, also one that may fit wholly on the card, since Rook can't know
+    that before it loads it. The rejected way was to try it as before, which can
+    stall the desktop.
+  - **Following from the same reason:** a reload of a model that fitted before is
+    checked the same way, since another program may have filled the card since.
+    A model that is still loaded needs no check.
+  - **Not covered:** another program that takes memory after the check, and a
+    load that OpenCode's own request causes (after Ollama let the model go), which
+    Rook neither sees nor checks. A very short `OLLAMA_KEEP_ALIVE` makes such
+    reloads likely, and a model with a second left of its 5 minutes can expire
+    just after Rook's check. Until a model has been loaded wholly on the card
+    since Rook started, what it takes beyond its files is left to the 4 GiB, so
+    always on a PC whose card never holds it. And where Ollama is updated or
+    restarted with other settings, or the tag is pulled again, while Rook stays
+    open, the next load is still checked against the old measurement, which may
+    then be too low, or so high that Rook refuses until more memory is free or it
+    is restarted.
+- **No chat.** Nothing starts where Ollama can't load the model at all, gives it
+  fewer than 16,384 tokens, or the model takes fewer. The message names the
+  model, what happened and what to do.
 - **The longest message** (`engines/chosen.rs`) is one byte for each token of the
   size Rook last found for the model, and 16 KiB while it has none: before the
   first search, and after a refusal made it forget. A longer one is refused.
@@ -576,6 +642,14 @@ other capitals. **No test** covers:
 - an entry that the locality check finds at another address, which can't happen
   while Ollama's own address is this machine;
 - an error from the unload after a failure, which is dropped.
+
+**The slow way (#252):** the tests stand in for `/proc/meminfo` too. They cover
+the least size kept where the card has no room, fast again once it has, the
+refusal where memory is short or it or the model's size can't be read, what was
+measured counted at 16,384 too, a smaller size where memory is short for a larger
+one, the check on each reload, and the warning told, saved and shown again. Not
+measured: how slow it is, the 4 GiB, or what a real load takes beyond the
+model's files, so also how high the estimate for a larger size errs.
 
 **Not tested: a real Ollama, graphics card or `llama-server`.** If Ollama can't
 read the memory report of its `llama-server`, it goes by the file's size, and may

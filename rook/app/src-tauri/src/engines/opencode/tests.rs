@@ -145,6 +145,33 @@ fn read(path: &str) -> Value {
     json!({ "tool": "read", "input": { "path": path } })
 }
 
+#[test]
+fn an_answer_is_slow_once_its_model_is_loaded_partly_off_the_card() {
+    // From the start.
+    let desk = Desk::new("slow", "");
+    desk.bench.ollama.card.lock().unwrap().fits = 0;
+    assert!(desk.sent(&json!({ "calls": [] })).is_slow());
+
+    // Loaded again after a card, when the graphics card has filled meanwhile.
+    let desk = Desk::new("turns-slow", "");
+    desk.bench.ollama.set_most(CHAT, CONTEXT);
+    let mut talk = desk.sent(&json!({ "calls": [read("note.txt")] }));
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    assert!(!talk.is_slow());
+    desk.bench.ollama.card.lock().unwrap().fits = 0;
+    desk.bench.ollama.loaded.lock().unwrap().clear();
+    talk.decide_unless(Decision::Approve, &|| false).unwrap();
+    assert!(talk.is_slow());
+
+    // The next question starts from what its own load finds.
+    finish(&mut talk, Decision::Approve).unwrap();
+    desk.bench.ollama.card.lock().unwrap().fits = u32::MAX;
+    desk.bench.ollama.loaded.lock().unwrap().clear();
+    let again = json!({ "calls": [] }).to_string();
+    talk.send(CHAT, &again).ok().unwrap();
+    assert!(!talk.is_slow());
+}
+
 /// Whether `step` says that a call of `tool` was refused without a card.
 fn is_refused(step: &Step, tool: &str) -> bool {
     matches!(step, Step::Refused { tool: name, call: None, .. } if name == tool)

@@ -363,7 +363,9 @@ export class Conversation {
     this.opening = false;
     if (this.running) {
       this.#keepRefused(this.running.id, view.refused);
-      this.news = this.card ? ASKING : ANSWERING;
+      const doing = this.card ? ASKING : ANSWERING;
+      // What stands under a running answer, such as that its model is slow.
+      this.news = [this.running.problem, doing].filter(Boolean).join(" ");
     } else if (before !== undefined) {
       const answer = this.messages.find((message) => message.id === before);
       this.news = answer ? ended(answer.state) : "";
@@ -441,6 +443,10 @@ export class Conversation {
       case "answered":
         this.card = null;
         this.news = ANSWERING;
+        break;
+      case "slow":
+        answer.problem = event.warning;
+        this.news = `${event.warning} ${ANSWERING}`;
         break;
       case "ended":
         answer.state = event.state;

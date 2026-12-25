@@ -673,6 +673,19 @@ fn spoil_after_the_move(asking: &Asking) {
 }
 
 #[test]
+fn a_slow_models_warning_and_what_became_of_a_file_each_stand_once() {
+    let asking = Asking::for_file("write-told-slow", "a/new.txt");
+    spoil_after_the_move(&asking);
+    asking.room.stage.has_a_slow_model();
+
+    asking.yes_to_the_end();
+
+    let warning = crate::chat::view::SLOW_WARNING;
+    assert_eq!(times(&asking, warning), 1, "{}", asking.problem());
+    assert_eq!(times(&asking, CANT_TELL), 1, "{}", asking.problem());
+}
+
+#[test]
 fn an_engine_lost_before_the_last_look_leaves_the_owner_told() {
     let asking = Asking::for_file("write-told-early", "new.txt");
 
@@ -902,4 +915,26 @@ fn a_project_replaced_by_a_link_while_rook_writes_gets_nothing() {
         project.join("a")
     );
     asking.refused_saying(&["Rook couldn't put it in its place.", &left]);
+}
+
+/// As after a new server with less room: a yes does not carry over to it.
+#[test]
+fn a_new_conversation_asks_again_before_it_writes_again() {
+    let asking = Asking::for_file("write-resent", "new.txt");
+    assert_eq!(asking.yes_to_the_end(), State::Complete);
+    fs::remove_file(asking.file()).unwrap();
+    asking.room.stage.loses_its_sessions();
+    let again = [Does::Make("new.txt"), Does::Done(None)];
+    asking.room.stage.plays(again);
+
+    let answer = asking.chats.send(asking.id, "again".into()).unwrap();
+
+    // A card of its own, and nothing is written while it waits.
+    asking.room.events(|events| cards(events).len() == 2);
+    let (start, _, _) = asking.room.stage.log().prompts.pop().unwrap();
+    assert_eq!(start, 2);
+    assert!(!asking.file().exists());
+    assert!(asking.chats.stop(asking.id, answer));
+    asking.room.end_of(answer);
+    assert!(!asking.file().exists());
 }

@@ -51,13 +51,31 @@ fn opencode_is_told_exactly_what_ollama_gave() {
 }
 
 #[test]
-fn without_room_on_the_graphics_card_no_opencode_starts() {
+fn without_room_on_the_graphics_card_opencode_starts_and_says_it_is_slow() {
+    crate::test_wall::require();
+    let bench = roomy();
+    bench.ollama.card.lock().unwrap().fits = 0;
+    let opencode = bench.opencode(CHAT, CONTEXT).unwrap();
+    assert!(opencode.is_slow());
+    let launch = opencode.launch().clone();
+    drop(opencode);
+    assert_eq!(limits(&launch)["context"], CONTEXT);
+    assert!(bench.runtime.opencode_again(&launch).unwrap().is_slow());
+
+    // The card has room again: the same server is fast.
+    bench.ollama.card.lock().unwrap().fits = u32::MAX;
+    bench.ollama.loaded.lock().unwrap().clear();
+    assert!(!bench.runtime.opencode_again(&launch).unwrap().is_slow());
+}
+
+#[test]
+fn without_the_memory_for_a_load_no_opencode_starts() {
     crate::test_wall::require();
     let bench = Bench::new("");
-    bench.ollama.card.lock().unwrap().fits = 0;
+    testing::set_free_memory(&bench.runtime.config.meminfo, 1 << 30);
     assert!(is_refused(
         bench.opencode(CHAT, CONTEXT).map(drop),
-        "graphics card"
+        "was not loaded"
     ));
     assert!(bench.launches().is_empty());
     assert_eq!(bench.launch_folders(), 0);

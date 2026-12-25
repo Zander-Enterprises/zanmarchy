@@ -510,7 +510,8 @@ One model is loaded at a time, and the chat model is unloaded before a
 ComfyUI job. Ollama is a system unit, so its server-wide settings
 (`OLLAMA_NO_CLOUD=1`, `OLLAMA_MAX_LOADED_MODELS=1`, flash attention, KV cache)
 are an owner step. The context length is not one: Rook sets it for each model,
-as large as fits on the graphics card (#246).
+as large as fits on the graphics card (#246), or 16,384 tokens, slowly, where
+the card can't hold those (#252).
 The owner may still run omarchy-models separately: R2 detects a running model
 through `omarchy models status --json` (one function with a fixture test) and
 tells the owner instead of stopping it. The security AI (S8) calls Ollama

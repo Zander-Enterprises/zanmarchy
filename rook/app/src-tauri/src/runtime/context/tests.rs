@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
@@ -15,9 +16,10 @@ use crate::runtime::testing::{self, FakeOllama, model_info};
 
 const CHAT: &str = "qwen3.5:4b-q4_K_M";
 const OTHER: &str = "qwen3.5:9b-q4_K_M";
+const GIB: u64 = 1 << 30;
 const LEAST: u32 = 16_384;
 const MOST: u32 = 131_072;
-/// Just past the time after which a size the card set is looked at again.
+/// Just past the time after which a size the room set is looked at again.
 const AN_HOUR: u64 = 3601;
 
 fn model(most: u32) -> Value {
@@ -30,6 +32,7 @@ fn bench_with(catalog: BTreeMap<String, Value>, loaded: &[&str]) -> (Arc<Runtime
     let mut config = Config::from_env();
     config.ollama = Endpoint::parse(&stand.fake.addr.to_string(), ollama::DEFAULT_PORT);
     config.comfyui.addr = Loopback::port(1);
+    config.meminfo = testing::meminfo(64 * GIB);
     (Arc::new(Runtime::new(config)), stand)
 }
 
@@ -109,11 +112,13 @@ fn bounded(stand: &FakeOllama, first: u32, before: Option<u32>) {
     }
 }
 
-/// `found` is the largest size there is room for, to within one step.
+/// `found` is the largest size there is room for, to within one step, or the
+/// least, slowly, where the card has no room for that.
 fn near(found: Result<u32, RuntimeError>, best: u32) {
-    match found {
-        Ok(got) => assert!(got <= best && best - got <= STEP, "{got} of {best}"),
-        Err(why) => assert!(best < LEAST, "{best}: {why}"),
+    let got = found.unwrap();
+    match best < LEAST {
+        true => assert_eq!(got, LEAST),
+        false => assert!(got <= best && best - got <= STEP, "{got} of {best}"),
     }
 }
 
@@ -209,7 +214,7 @@ fn a_remembered_size_is_tried_first_and_the_bound_still_holds() {
             later(&runtime, AN_HOUR);
             stand.tries.lock().unwrap().clear();
             let found = fit(&runtime);
-            // One step more where the card set the size.
+            // One step more where the room set the size.
             let first = if known < MOST { known + STEP } else { known };
             bounded(&stand, first, Some(known));
             near(found, after.min(MOST));
@@ -228,22 +233,491 @@ fn every_other_model_is_unloaded_before_a_load() {
     assert!(at("\"keep_alive\":0") < at("\"keep_alive\":\"5m\""));
 }
 
+fn is_slow(runtime: &Runtime, held: Option<u32>) -> (u32, bool) {
+    let fitted = runtime.fit_context(CHAT, LEAST, held, &|| false).unwrap();
+    (fitted.context, fitted.slow)
+}
+
+fn free(runtime: &Runtime, bytes: u64) {
+    testing::set_free_memory(&runtime.config.meminfo, bytes);
+}
+
 #[test]
-fn without_room_for_the_least_there_is_no_chat() {
-    // Too small a card, and none that Ollama uses.
-    for (fits, on_card) in [(8_000, "3072 of its 4096"), (0, "0 of its 4096")] {
+fn without_room_on_the_card_the_least_is_used_slowly() {
+    // Too small a card, and none that Ollama uses, as on a PC without one.
+    for fits in [8_000, 0] {
         let (runtime, stand) = bench(MOST);
         set_card(&stand, fits);
-        let why = refusal(fit(&runtime));
-        // Also for a PC without a card, which reads the same from Ollama.
-        let no_card = "Ollama has no graphics card to use";
-        for part in [CHAT, "16384", on_card, "smaller model", no_card] {
-            assert!(why.contains(part), "{part}: {why}");
-        }
-        // Nothing larger is tried, and what didn't fit isn't left loaded.
+
+        assert_eq!(is_slow(&runtime, None), (LEAST, true));
+
+        // Nothing larger is tried, and it stays loaded to answer.
         assert_eq!(asked(&stand), [16_384]);
+        assert_eq!(loaded(&stand), [entry_name(CHAT)]);
+        assert_eq!(runtime.context_of(CHAT), Some(LEAST));
+        // Loaded, it is used as it is, also for a server that holds the size.
+        for held in [None, Some(LEAST)] {
+            assert_eq!(is_slow(&runtime, held), (LEAST, true));
+        }
+        assert_eq!(loads(&stand), 1);
+        // Unloaded, it costs one load, still at the least, also once a size the
+        // card set would be looked past again.
+        unload_all(&stand);
+        later(&runtime, AN_HOUR);
+        assert_eq!(is_slow(&runtime, None), (LEAST, true));
+        assert_eq!(asked(&stand), [16_384, 16_384]);
+    }
+}
+
+#[test]
+fn a_slow_model_given_fewer_tokens_at_a_later_load_is_refused() {
+    // Still partly on the card, and with room for all of it again.
+    for fits in [8_000, u32::MAX] {
+        let (runtime, stand) = bench(MOST);
+        set_card(&stand, 8_000);
+        assert_eq!(is_slow(&runtime, None), (LEAST, true));
+        let mut card = stand.card.lock().unwrap();
+        (card.fits, card.reports) = (fits, Some(12_000));
+        drop(card);
+        unload_all(&stand);
+
+        let why = refusal(fit(&runtime));
+        assert!(why.contains("only 12000 tokens"), "{why}");
+        let asked = asked(&stand);
+        assert!(asked.iter().all(|&size| size == 16_384), "{asked:?}");
+    }
+}
+
+#[test]
+fn the_slow_way_asks_for_the_least_even_where_a_larger_size_is_cut_to_it() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 50_000);
+    assert_eq!(fit(&runtime), Ok(49_152));
+    let mut card = stand.card.lock().unwrap();
+    (card.fits, card.reports) = (8_000, Some(LEAST));
+    drop(card);
+    unload_all(&stand);
+
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+    assert_eq!(asked(&stand).last(), Some(&16_384));
+}
+
+#[test]
+fn a_model_that_fits_is_not_slow() {
+    let (runtime, _stand) = bench(MOST);
+    assert_eq!(is_slow(&runtime, None), (MOST, false));
+    assert_eq!(is_slow(&runtime, Some(LEAST)), (LEAST, false));
+}
+
+#[test]
+fn a_slow_model_is_fast_again_once_the_card_has_room() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 8_000);
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+    set_card(&stand, 50_000);
+
+    // Ollama has let it go: the next load finds it whole, and looks higher.
+    unload_all(&stand);
+    assert_eq!(is_slow(&runtime, None), (49_152, false));
+    assert_eq!(runtime.context_of(CHAT), Some(49_152));
+}
+
+#[test]
+fn a_slow_model_reloaded_onto_the_card_is_measured_before_any_larger_size() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 8_000);
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+    set_card(&stand, MOST);
+    // As OpenCode's own request would, after Ollama let the model go.
+    runtime.ollama.load(&entry_name(CHAT)).unwrap();
+    // Enough for the least as it will be measured, and for no larger size.
+    free(&runtime, 8 * GIB + GIB / 2);
+    assert_eq!(is_slow(&runtime, None), (LEAST, false));
+    // No larger size was loaded on the files' size alone.
+    let asked = asked(&stand);
+    assert!(asked.iter().all(|&size| size == 16_384), "{asked:?}");
+}
+
+#[test]
+fn a_slow_model_measured_before_climbs_from_where_it_is_loaded() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    set_card(&stand, 8_000);
+    unload_all(&stand);
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+    set_card(&stand, MOST);
+    runtime.ollama.load(&entry_name(CHAT)).unwrap();
+    let before = asked(&stand).len();
+    assert_eq!(is_slow(&runtime, None), (MOST, false));
+    // The least isn't loaded again.
+    assert_eq!(asked(&stand)[before], 32_768);
+}
+
+#[test]
+fn a_model_still_loaded_is_not_measured_against_a_tag_pulled_since() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    // Still loaded: the old entry, of 4 GiB of files.
+    assert_eq!(fit(&runtime), Ok(MOST));
+    // 2 GiB of files now, 4 for the context as measured, and 4 stay free.
+    free(&runtime, 10 * GIB);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(MOST));
+}
+
+#[test]
+fn a_server_that_holds_the_slow_size_keeps_it_when_the_card_has_room() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 8_000);
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+    set_card(&stand, u32::MAX);
+    unload_all(&stand);
+
+    // The same server: fast, at the size it was started for.
+    assert_eq!(is_slow(&runtime, Some(LEAST)), (LEAST, false));
+    // The next server gets more.
+    assert_eq!(is_slow(&runtime, None), (MOST, false));
+}
+
+#[test]
+fn a_model_that_stopped_fitting_at_all_is_slow() {
+    for held in [None, Some(MOST)] {
+        let (runtime, stand) = bench(MOST);
+        assert_eq!(fit(&runtime), Ok(MOST));
+        set_card(&stand, 8_000);
+        unload_all(&stand);
+
+        assert_eq!(is_slow(&runtime, held), (LEAST, true));
+        assert_eq!(asked(&stand)[4..], [131_072, 16_384]);
+    }
+}
+
+#[test]
+fn a_model_that_would_fit_is_refused_where_memory_is_short() {
+    let (runtime, stand) = bench(MOST);
+    // The stand-in's models take 4 GiB, and 4 more stay for the desktop.
+    free(&runtime, 8 * GIB - 1024);
+
+    let why = refusal(fit(&runtime));
+
+    for part in [
+        CHAT,
+        "8.0 GiB of it free",
+        "7.9 GiB is free",
+        "Close programs",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    assert_eq!(loads(&stand), 0);
+    assert_eq!(loaded(&stand), [""; 0]);
+    assert_eq!(runtime.context_of(CHAT), None);
+    // A first load goes by the files, so it is tried. Loaded, it is seen to
+    // take 0.5 GiB more, and that isn't free.
+    free(&runtime, 8 * GIB);
+    let why = refusal(fit(&runtime));
+    assert!(why.contains("8.5 GiB of it free"), "{why}");
+    assert_eq!(asked(&stand), [16_384]);
+    assert_eq!(loaded(&stand), [""; 0]);
+    // Enough for the least as it was measured; a larger size takes more.
+    free(&runtime, 8 * GIB + GIB / 2);
+    assert_eq!(fit(&runtime), Ok(LEAST));
+}
+
+#[test]
+fn a_remembered_size_that_memory_no_longer_takes_gives_way_to_the_least() {
+    // For a new server, and one that holds the size.
+    for held in [None, Some(MOST)] {
+        let (runtime, stand) = bench(MOST);
+        assert_eq!(fit(&runtime), Ok(MOST));
+        unload_all(&stand);
+        // What the least was measured to take fits, with the desktop. What the
+        // model took at `MOST` doesn't, nor what a size above the least is taken
+        // to need.
+        free(&runtime, 8 * GIB + GIB / 2);
+
+        assert_eq!(is_slow(&runtime, held), (LEAST, false));
+
+        assert_eq!(asked(&stand)[4..], [16_384, 16_384]);
+        assert_eq!(runtime.context_of(CHAT), Some(LEAST));
+
+        // A little less, and the least is refused too.
+        unload_all(&stand);
+        free(&runtime, 8 * GIB + GIB / 2 - 1024);
+        let again = runtime.fit_context(CHAT, LEAST, held, &|| false);
+        let why = refusal(again.map(|fitted| fitted.context));
+        assert!(why.contains("8.5 GiB of it free"), "{why}");
         assert_eq!(loaded(&stand), [""; 0]);
-        assert_eq!(runtime.context_of(CHAT), None);
+    }
+}
+
+#[test]
+fn the_least_size_needs_what_it_was_measured_to_take_beyond_the_files() {
+    // It takes no more than the least, with 17 GiB of files.
+    let (runtime, stand) = bench(LEAST);
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 17 * GIB});
+    assert_eq!(fit(&runtime), Ok(LEAST));
+    // Measured again, it takes 23 GiB: the later look counts.
+    stand.card.lock().unwrap().beside = 11 * GIB / 2;
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(LEAST));
+    unload_all(&stand);
+
+    // The files and the desktop fit. What it takes does not.
+    free(&runtime, 22 * GIB);
+    let why = refusal(fit(&runtime));
+    for part in ["27.0 GiB of it free", "22.0 GiB is free"] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    assert_eq!(loaded(&stand), [""; 0]);
+
+    // Just what it takes and the desktop.
+    free(&runtime, 27 * GIB - 1024);
+    refusal(fit(&runtime));
+    free(&runtime, 27 * GIB);
+    assert_eq!(fit(&runtime), Ok(LEAST));
+}
+
+#[test]
+fn a_figure_from_a_larger_size_is_not_scaled_down_for_the_least() {
+    let (runtime, stand) = bench(MOST);
+    // Twice the least is the fewest tokens measured: 1 GiB beyond the files.
+    let twice = runtime.fit_context(CHAT, 2 * LEAST, None, &|| false);
+    assert_eq!(twice.unwrap().context, MOST);
+    unload_all(&stand);
+
+    // Scaled down, the least would take 8.5 GiB with the desktop.
+    free(&runtime, 9 * GIB - 1024);
+    let why = refusal(fit(&runtime));
+    assert!(why.contains("9.0 GiB of it free"), "{why}");
+    free(&runtime, 9 * GIB);
+    assert_eq!(fit(&runtime), Ok(2 * LEAST));
+}
+
+#[test]
+fn what_is_taken_beyond_the_files_is_never_estimated_low() {
+    let took = Took {
+        context: 3,
+        beyond: 10,
+    };
+    // Fewer tokens: as measured.
+    assert_eq!(took.beyond_at(1), 10);
+    // 13 and a third is 14.
+    assert_eq!(took.beyond_at(4), 14);
+    // Twice the most there is stays the most.
+    let took = Took {
+        context: 1,
+        beyond: u64::MAX,
+    };
+    assert_eq!(took.beyond_at(2), u64::MAX);
+}
+
+#[test]
+fn a_need_too_large_to_count_is_refused() {
+    let (runtime, stand) = bench(LEAST);
+    // Half a GiB short of the most there is.
+    stand.card.lock().unwrap().beside = u64::MAX - 5 * GIB;
+    assert_eq!(fit(&runtime), Ok(LEAST));
+    unload_all(&stand);
+    // Larger files since: with what was measured, more than the most there is.
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 8 * GIB});
+
+    let why = refusal(fit(&runtime));
+
+    assert!(why.contains("was not loaded"), "{why}");
+    assert_eq!(loaded(&stand), [""; 0]);
+}
+
+#[test]
+fn a_search_stops_at_the_last_size_memory_takes() {
+    let (runtime, stand) = bench(MOST);
+    // 4 GiB of files, 2 more at 65,536, and 4 for the desktop.
+    free(&runtime, 10 * GIB);
+    assert_eq!(fit(&runtime), Ok(65_536));
+    assert_eq!(asked(&stand), [16_384, 32_768, 65_536, 65_536]);
+
+    // After an hour a step more is tried, which memory doesn't take.
+    later(&runtime, AN_HOUR);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(65_536));
+    assert_eq!(asked(&stand)[4..], [65_536]);
+}
+
+#[test]
+fn a_remembered_size_needs_what_it_took_and_the_reserve_free_exactly() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    // It took 8 GiB, and 4 stay for the desktop.
+    free(&runtime, 12 * GIB);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    assert_eq!(asked(&stand)[4..], [131_072]);
+
+    free(&runtime, 12 * GIB - 1024);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(126_976));
+}
+
+#[test]
+fn a_size_never_measured_is_checked_by_the_files_alone() {
+    let (runtime, _stand) = bench(MOST);
+    free(&runtime, 8 * GIB);
+    assert_eq!(is_slow(&runtime, Some(MOST)), (MOST, false));
+}
+
+#[test]
+fn a_size_below_the_one_measured_needs_all_that_one_took() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    unload_all(&stand);
+    // 32,768 takes 5 GiB, but 8 were measured at `MOST`, and that isn't shrunk.
+    free(&runtime, 10 * GIB);
+    assert_eq!(is_slow(&runtime, Some(32_768)), (28_672, false));
+}
+
+#[test]
+fn a_report_that_doesnt_count_the_context_keeps_the_least() {
+    let (runtime, stand) = bench(MOST);
+    // Just the files' size, whatever the context.
+    stand.card.lock().unwrap().ps_says = Some(("size", json!(4 * GIB)));
+    assert_eq!(fit(&runtime), Ok(LEAST));
+    assert_eq!(asked(&stand), [16_384, 16_384]);
+}
+
+#[test]
+fn a_model_pulled_again_with_larger_files_needs_them_beside_what_the_context_took() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 8 * GIB});
+    // 8 GiB of files now, 4 for the context as measured, and 4 stay free.
+    free(&runtime, 16 * GIB - 1024);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(126_976));
+}
+
+/// A search on a card with room for 32,768 that has only `left` bytes of memory
+/// free once its last larger size is being tried.
+fn short_before_the_last_load(left: u64) -> (Result<u32, RuntimeError>, Vec<u64>) {
+    let (runtime, stand) = bench(MOST);
+    let meminfo = runtime.config.meminfo.clone();
+    let done = AtomicUsize::new(0);
+    let mut card = stand.card.lock().unwrap();
+    card.fits = 33_000;
+    card.on_load = Some(Box::new(move || {
+        if done.fetch_add(1, Ordering::SeqCst) == 5 {
+            testing::set_free_memory(&meminfo, left);
+        }
+    }));
+    drop(card);
+    (fit(&runtime), asked(&stand))
+}
+
+#[test]
+fn what_a_try_off_the_card_took_is_not_kept() {
+    // Just what 32,768 took, and the reserve. The larger tries took more.
+    let (answer, asked) = short_before_the_last_load(9 * GIB);
+    assert_eq!(answer, Ok(32_768));
+    assert_eq!(
+        asked,
+        [16_384, 32_768, 65_536, 49_152, 40_960, 36_864, 32_768]
+    );
+}
+
+#[test]
+fn memory_that_runs_short_before_the_last_load_gives_the_least_or_refuses() {
+    let (answer, asked) = short_before_the_last_load(9 * GIB - 1024);
+    assert_eq!(answer, Ok(LEAST));
+    assert_eq!(asked[6..], [16_384]);
+
+    let (answer, asked) = short_before_the_last_load(7 * GIB);
+    let why = refusal(answer);
+    assert!(why.contains("was not loaded"), "{why}");
+    assert_eq!(asked.len(), 6);
+}
+
+#[test]
+fn a_last_load_at_the_least_that_is_partly_off_the_card_is_slow() {
+    let (runtime, stand) = bench(MOST);
+    let mut card = stand.card.lock().unwrap();
+    (card.fits, card.shrinks) = (20_000, Some((4, 8_000)));
+    drop(card);
+
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+
+    assert_eq!(asked(&stand), [16_384, 32_768, 24_576, 20_480, 16_384]);
+    assert_eq!(loaded(&stand), [entry_name(CHAT)]);
+}
+
+#[test]
+fn a_held_size_found_slow_is_looked_past_by_the_next_server_at_once() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 20_000);
+    assert_eq!(fit(&runtime), Ok(LEAST));
+    set_card(&stand, 8_000);
+    unload_all(&stand);
+    assert_eq!(is_slow(&runtime, Some(LEAST)), (LEAST, true));
+
+    set_card(&stand, u32::MAX);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(MOST));
+}
+
+/// `create` looks the model up itself: Ollama downloads one it doesn't have.
+#[test]
+fn no_entry_is_made_from_a_name_that_is_not_in_the_catalog() {
+    let (runtime, stand) = bench(MOST);
+    let made = runtime
+        .ollama
+        .create(&entry_name(CHAT), "gone:latest", "A mark", LEAST);
+    let why = made.unwrap_err().to_string();
+    assert!(why.contains("no longer in Ollama"), "{why}");
+    assert_eq!(posted(&stand, "/api/create"), [] as [Value; 0]);
+}
+
+#[test]
+fn a_load_is_refused_where_the_memory_or_the_size_cant_be_read() {
+    let (runtime, stand) = bench(MOST);
+    std::fs::remove_file(&runtime.config.meminfo).unwrap();
+    let why = refusal(fit(&runtime));
+    assert!(why.contains("couldn't read"), "{why}");
+    assert_eq!(loads(&stand), 0);
+
+    for size in [json!(null), json!(0)] {
+        let mut unsized_model = model(MOST);
+        unsized_model["catalog"] = json!({ "size": size });
+        let (runtime, stand) = bench_with(BTreeMap::from([(CHAT.into(), unsized_model)]), &[]);
+        let why = refusal(fit(&runtime));
+        assert!(why.contains("didn't say how large"), "{why}");
+        assert_eq!(loads(&stand), 0);
+    }
+}
+
+#[test]
+fn every_reload_checks_the_memory_and_a_loaded_model_needs_no_more() {
+    // Fast and slow, for a new server and one that holds its size.
+    for fits in [u32::MAX, 8_000] {
+        for hold in [false, true] {
+            let (runtime, stand) = bench(MOST);
+            set_card(&stand, fits);
+            let (context, slow) = is_slow(&runtime, None);
+            let held = hold.then_some(context);
+            free(&runtime, GIB);
+
+            // Still loaded: nothing more is taken.
+            assert_eq!(is_slow(&runtime, held), (context, slow));
+            let made = loads(&stand);
+            unload_all(&stand);
+            let again = runtime.fit_context(CHAT, LEAST, held, &|| false);
+            let why = refusal(again.map(|fitted| fitted.context));
+            assert!(why.contains("was not loaded"), "{why}");
+            assert_eq!(loads(&stand), made);
+            // The size wasn't tried, so it stays: a long message still goes.
+            assert_eq!(runtime.context_of(CHAT), Some(context));
+
+            // With memory free again, the next message works.
+            free(&runtime, 64 * GIB);
+            assert_eq!(is_slow(&runtime, held), (context, slow));
+        }
     }
 }
 
@@ -299,6 +773,11 @@ fn the_size_ollama_reports_counts_but_never_more_than_asked() {
     let why = refusal(answer);
     assert!(why.contains("only 8000 tokens"), "{why}");
     assert_eq!((asks, held), (vec![16_384], vec![]));
+    // Also partly on the card: too few is not the slow way.
+    let (answer, asks, held) = reporting(8000, 4000);
+    let why = refusal(answer);
+    assert!(why.contains("only 8000 tokens"), "{why}");
+    assert_eq!((asks, held), (vec![16_384], vec![]));
 }
 
 #[test]
@@ -342,7 +821,7 @@ fn a_size_that_led_nowhere_is_not_tried_first_again() {
         fit(&runtime).unwrap();
         let made = asked(&stand).len();
         let known = u64::from(runtime.context_of(CHAT).unwrap());
-        set_card(&stand, 8_000);
+        stand.card.lock().unwrap().loads = 8_000;
         unload_all(&stand);
 
         refusal(fit(&runtime));
@@ -711,11 +1190,11 @@ fn a_loaded_model_is_looked_at_again() {
     assert_eq!(fit(&runtime), Ok(20_000));
     assert_eq!(runtime.context_of(CHAT), Some(20_000));
 
-    // It is no longer all on the card, and a new load is no better.
+    // It is no longer all on the card, and a new load is no better: slow.
     let (runtime, stand) = fitted();
     stand.card.lock().unwrap().ps_says = Some(("size_vram", json!(1)));
-    let why = refusal(fit(&runtime));
-    assert!(why.contains("graphics card"), "{why}");
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+    assert_eq!(asked(&stand)[4..], [u64::from(MOST), u64::from(LEAST)]);
 
     // Its entry has come to be served from another machine.
     let (runtime, stand) = fitted();
@@ -737,13 +1216,13 @@ fn a_size_below_what_is_asked_now_is_not_reused() {
     let (runtime, stand) = bench(MOST);
     set_card(&stand, 20_000);
     assert_eq!(fit(&runtime), Ok(LEAST));
-    let answer = runtime.fit_context(CHAT, 2 * LEAST, None, &|| false);
-    let why = refusal(answer.map(|fitted| fitted.context));
-    assert!(why.contains("room for 32768"), "{why}");
+    let fitted = runtime.fit_context(CHAT, 2 * LEAST, None, &|| false);
+    let fitted = fitted.unwrap();
+    assert_eq!((fitted.context, fitted.slow), (2 * LEAST, true));
 }
 
 #[test]
-fn an_ollama_that_does_not_say_where_a_model_is_is_refused() {
+fn what_ollama_does_not_say_about_a_model_is_never_taken_as_fitting() {
     let saying = |said| {
         let (runtime, stand) = bench(MOST);
         stand.card.lock().unwrap().ps_says = Some(said);
@@ -761,9 +1240,10 @@ fn an_ollama_that_does_not_say_where_a_model_is_is_refused() {
         );
         assert_eq!(held, [""; 0]);
     }
-    // Nothing is on the card unless Ollama says so.
-    let why = refusal(saying(("size_vram", Value::Null)).0);
-    assert!(why.contains("0 of its 4096"), "{why}");
+    // Nothing is on the card unless Ollama says so, so it is slow.
+    let (runtime, stand) = bench(MOST);
+    stand.card.lock().unwrap().ps_says = Some(("size_vram", Value::Null));
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
 
     let (runtime, stand) = bench(MOST);
     stand.card.lock().unwrap().forgets = true;
