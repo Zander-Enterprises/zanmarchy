@@ -1,0 +1,46 @@
+{
+  "frame": "h15",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/apps",
+    "body": null
+  },
+  "status": 200,
+  "answer": "apps_answer",
+  "body": {
+    "schema_version": 1,
+    "checked_at": "2026-05-30T16:30:00Z",
+    "apps": [
+      {
+        "id": "notes",
+        "name": "Notes",
+        "state": "healthy"
+      },
+      {
+        "id": "mail",
+        "name": "Mail",
+        "state": "restarting"
+      },
+      {
+        "id": "git",
+        "name": "Git",
+        "state": "healthy"
+      },
+      {
+        "id": "photos",
+        "name": "Photos",
+        "state": "healthy"
+      },
+      {
+        "id": "books",
+        "name": "Books",
+        "state": "stopped"
+      },
+      {
+        "id": "passwords",
+        "name": "Passwords",
+        "state": "healthy"
+      }
+    ]
+  }
+}

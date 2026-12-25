@@ -1,0 +1,331 @@
+#!/usr/bin/python3 -I
+"""Check the hub server API's samples against its schema and the rules in
+docs/hub-api.md. Reads this checkout only: it starts nothing and writes nothing."""
+import json
+import re
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+API = REPO / "server/hub-api"
+# The samples each design frame needs: the answer, and the state of its first backup drive.
+FRAMES = {
+    "h14": {("drives_answer", "healthy")},
+    "h15": {("server_answer", None), ("apps_answer", None)},
+    "h16": {("confirm_answer", None)},
+    "h17": {("error_answer", None)},
+    "h21": {("drives_answer", "copying")},
+    "h22": {("drives_answer", "failed")},
+    "h23": {("drives_answer", "overdue")},
+    "h24": {("drives_answer", "not_connected")},
+    "h25": {("drives_answer", "not_set_up")},
+    "h26": {("drives_answer", "failing")},
+    "h27": {("drives_answer", "unknown")},
+}
+# The method, path, body fields and status that go with each answer that isn't an error.
+ANSWERS = {
+    "server_answer": ("GET", "/api/v1/server", None, 200),
+    "apps_answer": ("GET", "/api/v1/apps", None, 200),
+    "drives_answer": ("GET", "/api/v1/drives", None, 200),
+    "confirm_answer": ("POST", "/api/v1/drives/{id}/backup", [], 200),
+    "started_answer": ("POST", "/api/v1/drives/{id}/backup", ["confirmation"], 202),
+}
+STATUS_OF_ERROR = {"bad_request": 400, "unauthorized": 401, "not_found": 404, "method_not_allowed": 405,
+                   "backup_blocked": 409, "confirmation_invalid": 409, "unavailable": 503}
+KNOWN_KEYWORDS = {"$ref", "anyOf", "const", "enum", "type", "required", "additionalProperties", "properties",
+                  "items", "maxItems", "minLength", "maxLength", "pattern", "minimum", "maximum"}
+TYPES = {"object": dict, "array": list, "string": str, "integer": int, "null": type(None)}
+DROP = object()
+
+schema = json.loads((API / "schema.json").read_text())
+problems = []
+
+
+# --- The part of JSON Schema that schema.json uses
+
+def errors(value, rule, where="body"):
+    """What is wrong with `value` under `rule`."""
+    unknown = set(rule) - KNOWN_KEYWORDS
+    if unknown:
+        return [f"{where}: this check doesn't know the schema words {sorted(unknown)}"]
+    if len(rule) > 1 and rule.keys() & {"$ref", "anyOf"}:
+        return [f"{where}: this check ignores what stands beside $ref or anyOf"]
+    if "$ref" in rule:
+        return errors(value, schema["$defs"][rule["$ref"].removeprefix("#/$defs/")], where)
+    if "anyOf" in rule:
+        tried = [errors(value, option, where) for option in rule["anyOf"]]
+        return [] if [] in tried else tried[0]
+    if "const" in rule and (value != rule["const"] or type(value) is not type(rule["const"])):
+        return [f"{where}: {value!r} is not {rule['const']!r}"]
+    if "enum" in rule and value not in rule["enum"]:
+        return [f"{where}: {value!r} is not one of {rule['enum']}"]
+    if "type" not in rule:
+        return []
+    if not isinstance(value, TYPES[rule["type"]]) or isinstance(value, bool):
+        return [f"{where}: {value!r} is not of type {rule['type']}"]
+    return CHECKS[rule["type"]](value, rule, where)
+
+
+def object_errors(value, rule, where):
+    found = [f"{where}: {name} is missing" for name in rule["required"] if name not in value]
+    found += [f"{where}: {name} is not in the schema" for name in value if name not in rule["properties"]]
+    for name in value.keys() & rule["properties"].keys():
+        found += errors(value[name], rule["properties"][name], f"{where}.{name}")
+    return found
+
+
+def array_errors(value, rule, where):
+    found = [f"{where}: too long"] if len(value) > rule["maxItems"] else []
+    return found + [error for at, item in enumerate(value) for error in errors(item, rule["items"], f"{where}[{at}]")]
+
+
+def string_errors(value, rule, where):
+    fits = rule.get("minLength", 0) <= len(value) <= rule.get("maxLength", len(value))
+    return [] if fits and re.fullmatch(rule.get("pattern", ".*"), value) else [f"{where}: {value!r} doesn't fit"]
+
+
+def integer_errors(value, rule, where):
+    return [] if rule["minimum"] <= value <= rule.get("maximum", value) else [f"{where}: {value} is out of range"]
+
+
+CHECKS = {"object": object_errors, "array": array_errors, "string": string_errors, "integer": integer_errors,
+          "null": lambda *_: []}
+
+
+# --- The rules between fields, which the schema can't say
+
+def moment(text):
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def is_recent(drive, checked_at):
+    """Whether the last good copy is at most 36 hours old, and not in the future."""
+    if drive["last_good_at"] is None:
+        return False
+    age = moment(checked_at) - moment(drive["last_good_at"])
+    return timedelta(0) <= age <= timedelta(hours=36)
+
+
+def result_of(record):
+    return record["result"] if record else None
+
+
+def expected_state(drive, checked_at):
+    """The state docs/hub-api.md gives a backup drive: the first that applies."""
+    health, run, check = drive["hardware"]["health"], result_of(drive["last_run"]), result_of(drive["read_check"])
+    order = [
+        ("not_set_up", drive["connection"] == "not_set_up"),
+        ("not_connected", drive["connection"] == "not_connected"),
+        ("failing", health == "failing"),
+        ("read_errors", check == "errors_found"),
+        ("copying", drive["copy"] is not None),
+        ("failed", run == "failed"),
+        ("overdue", not is_recent(drive, checked_at)),
+        ("incomplete", run == "completed_with_warnings"),
+        ("unknown", "unknown" in (health, run, check)),
+    ]
+    return next((state for state, applies in order if applies), "healthy")
+
+
+def allowed_blocks(drive, copying):
+    """What backup_blocked may be: the first reason the other fields show, or one they can't show."""
+    if drive["connection"] != "connected":
+        return {drive["connection"]}
+    if drive["hardware"]["health"] == "failing":
+        return {"failing"}
+    if copying:
+        return {"copy_running"}
+    unseen, space = {"copy_running", "read_check_running"}, drive["space"]
+    if space and (space["total_bytes"] - space["used_bytes"]) * 100 < space["total_bytes"]:
+        return unseen | {"no_space"}
+    return unseen | {"too_soon", None}
+
+
+def drive_errors(drive, checked_at, copying):
+    found, run = [], drive["last_run"]
+    expected = expected_state(drive, checked_at)
+    if drive["state"] != expected:
+        found.append(f"{drive['id']}: state is {drive['state']}, the rules give {expected}")
+    if drive["backup_blocked"] not in allowed_blocks(drive, copying):
+        found.append(f"{drive['id']}: backup_blocked can't be {drive['backup_blocked']}")
+    if result_of(run) in ("completed", "completed_with_warnings") and run["finished_at"] != drive["last_good_at"]:
+        found.append(f"{drive['id']}: the last run completed, but isn't the last good copy")
+    if run and (run["reason"] is None) != (run["result"] in ("completed", "unknown")):
+        found.append(f"{drive['id']}: a run has a reason exactly when something went wrong")
+    return found
+
+
+def drives_errors(body):
+    drives = body["backups"]
+    copying = any(drive["copy"] for drive in drives)
+    found = [error for drive in drives for error in drive_errors(drive, body["checked_at"], copying)]
+    if len({drive["id"] for drive in drives}) != len(drives):
+        found.append("two drives have the same id")
+    return found
+
+
+def error_errors(fixture):
+    error, found = fixture["body"]["error"], []
+    if fixture["status"] != STATUS_OF_ERROR[error["code"]]:
+        found.append(f"{error['code']} has status {fixture['status']}")
+    if (error["code"] == "backup_blocked") != (error["blocked"] is not None):
+        found.append("blocked is filled in exactly when the code is backup_blocked")
+    request = fixture["request"]
+    asks_for_backup = request["method"] == "POST" and re.fullmatch(r"/api/v1/drives/[^/]+/backup", request["path"])
+    if error["code"] in ("bad_request", "backup_blocked", "confirmation_invalid") and not asks_for_backup:
+        found.append(f"{error['code']} answers only a request for a backup")
+    if error["code"] == "confirmation_invalid" and "confirmation" not in (request["body"] or {}):
+        found.append("confirmation_invalid answers a request without a confirmation")
+    return found
+
+
+def request_errors(fixture):
+    """An answer belongs to its request: the right method, body and status, and the drive in the path."""
+    request, body = fixture["request"], fixture["body"]
+    drive_id = body.get("drive_id") or body.get("drive", {}).get("id")
+    method, path, fields, status = ANSWERS[fixture["answer"]]
+    sent = None if request["body"] is None else list(request["body"])
+    if (request["method"], request["path"], sent, fixture["status"]) != (method, path.format(id=drive_id), fields, status):
+        return [f"{fixture['answer']} has the wrong request or status"]
+    if sent and errors(request["body"]["confirmation"], {"$ref": "#/$defs/confirmation"}):
+        return ["the request's confirmation doesn't fit"]
+    return []
+
+
+# --- The samples
+
+def fixture_errors(fixture):
+    """Everything that is wrong with one sample."""
+    if set(fixture) != {"frame", "request", "status", "answer", "body"}:
+        return ["the sample's own fields are wrong"]
+    found = errors(fixture["body"], {"$ref": f"#/$defs/{fixture['answer']}"})
+    if found:
+        return found
+    if fixture["answer"] == "error_answer":
+        return error_errors(fixture)
+    found += request_errors(fixture)
+    if fixture["answer"] == "drives_answer":
+        found += drives_errors(fixture["body"])
+    return found
+
+
+def frame_errors(fixtures):
+    """Each frame's samples are the ones it needs."""
+    shown = {}
+    for fixture in fixtures.values():
+        drives = fixture["body"].get("backups")
+        shown.setdefault(fixture["frame"], set()).add((fixture["answer"], drives[0]["state"] if drives else None))
+    shown.pop(None, None)
+    return [f"frame {frame}: the samples show {shown.get(frame)}, it needs {FRAMES.get(frame)}"
+            for frame in sorted(FRAMES.keys() | shown.keys()) if shown.get(frame) != FRAMES.get(frame)]
+
+
+def coverage_errors(fixtures):
+    """Every answer, drive state and error code has a sample."""
+    bodies = [fixture["body"] for fixture in fixtures.values()]
+    wanted = {
+        "answer": ({name for name in schema["$defs"] if name.endswith("_answer")},
+                   {fixture["answer"] for fixture in fixtures.values()}),
+        "state": (set(schema["$defs"]["backup_drive"]["properties"]["state"]["enum"]),
+                  {drive["state"] for body in bodies for drive in body.get("backups", [])}),
+        "error": (set(schema["$defs"]["error_answer"]["properties"]["error"]["properties"]["code"]["enum"]),
+                  {body["error"]["code"] for body in bodies if "error" in body}),
+    }
+    return [f"no sample for the {kind} {name}" for kind, (needed, shown) in wanted.items()
+            for name in sorted(needed - shown)]
+
+
+# --- Proof that the checks above refuse what they should
+
+def changed(fixture, *changes):
+    """A copy of the sample with some fields changed. A path is written with dots."""
+    copy = json.loads(json.dumps(fixture))
+    for path, value in changes:
+        *parents, last = [int(step) if step.isdigit() else step for step in path.split(".")]
+        place = copy
+        for step in parents:
+            place = place[step]
+        if value is DROP:
+            del place[last]
+        else:
+            place[last] = value
+    return copy
+
+
+def wrong_samples(fixtures):
+    """Wrong samples by what is wrong with them, each a right one with fields changed."""
+    healthy, copying = fixtures["drives-healthy"], fixtures["drives-copying"]
+    unplugged, blocked = fixtures["drives-not-connected"], fixtures["backup-ask-blocked"]
+    confirm = fixtures["backup-confirm"]
+    drive = "body.backups.0."
+    never_ran = (drive + "last_run", None)
+    many = [{**healthy["body"]["backups"][0], "id": f"backup-{at}"} for at in range(17)]
+    return {
+        "another version": (healthy, ("body.schema_version", 2)),
+        "true as the version": (healthy, ("body.schema_version", True)),
+        "a missing field": (healthy, ("body.checked_at", DROP)),
+        "an extra field": (healthy, ("body.main.serial", "made-up")),
+        "a wrong type": (healthy, ("body.main.hardware.hours_on", "4280")),
+        "a number out of range": (healthy, ("body.main.hardware.wear_percent", 256)),
+        "a time without its zone": (healthy, ("body.checked_at", "2026-05-30T16:30:00")),
+        "a line break after an id": (healthy, (drive + "id", "backup-a\n")),
+        "an id with a path in it": (healthy, (drive + "id", "../a")),
+        "text that is too long": (healthy, ("body.main.name", "x" * 201)),
+        "an unknown state": (healthy, (drive + "state", "fine")),
+        "too many drives": (healthy, ("body.backups", many)),
+        "one id twice": (healthy, ("body.backups.1.id", "backup-a")),
+        "failed after a good run": (healthy, (drive + "state", "failed")),
+        "healthy after 36 hours and a second": (healthy, (drive + "last_good_at", "2026-05-29T04:29:59Z"), never_ran),
+        "healthy with a copy from the future": (healthy, (drive + "last_good_at", "2026-05-30T16:30:01Z"), never_ran),
+        "healthy when the last run can't be read": (healthy, (drive + "last_run.result", "unknown")),
+        "healthy when the read check can't be read": (healthy, (drive + "read_check.result", "unknown")),
+        "healthy with files left out": (healthy, (drive + "last_run.result", "completed_with_warnings"),
+                                        (drive + "last_run.reason", "some_files_unreadable")),
+        "a skipped run as the last one": (fixtures["drives-failed"], (drive + "last_run.result", "skipped")),
+        "a good run with a reason": (healthy, (drive + "last_run.reason", "no_space")),
+        "a failed run without a reason": (fixtures["drives-failed"], (drive + "last_run.reason", None)),
+        "copying on a failing drive": (copying, (drive + "hardware.health", "failing"),
+                                       (drive + "backup_blocked", "failing")),
+        "a failing drive that can be backed up to": (fixtures["drives-failing"], (drive + "backup_blocked", None)),
+        "a full drive that can be backed up to": (fixtures["drives-failed"], (drive + "backup_blocked", None)),
+        "a second copy during a copy": (copying, ("body.backups.1.backup_blocked", None)),
+        "an unplugged drive blocked for a copy": (unplugged, (drive + "backup_blocked", "copy_running")),
+        "a good run that isn't the last good copy": (healthy, (drive + "last_good_at", "2026-05-30T01:00:00Z")),
+        "a start with status 200": (confirm, ("status", 200)),
+        "a start without a confirmation": (confirm, ("request.body", {})),
+        "a start with a made-up confirmation": (confirm, ("request.body.confirmation", "yes")),
+        "a start of another drive": (confirm, ("body.drive_id", "backup-b")),
+        "a question about another drive": (fixtures["backup-ask"], ("body.drive.id", "backup-b")),
+        "an answer to another request": (healthy, ("request.path", "/api/v1/apps")),
+        "an error with the wrong status": (blocked, ("status", 200)),
+        "a block without its reason": (blocked, ("body.error.blocked", None)),
+        "a block of a read": (blocked, ("request.method", "GET")),
+        "a wrong confirmation that wasn't sent": (fixtures["backup-confirm-invalid"], ("request.body", {})),
+    }
+
+
+def checker_errors(fixtures):
+    found = [f"the check accepts {name}" for name, (fixture, *changes) in wrong_samples(fixtures).items()
+             if not fixture_errors(changed(fixture, *changes))]
+    at_the_limit = changed(fixtures["drives-healthy"], ("body.backups.0.last_good_at", "2026-05-29T04:30:00Z"),
+                           ("body.backups.0.last_run", None))
+    if fixture_errors(at_the_limit):
+        found.append("the check refuses a copy that is exactly 36 hours old")
+    swapped = {**fixtures, "drives-failed": changed(fixtures["drives-failed"], ("frame", "h23")),
+               "drives-overdue": changed(fixtures["drives-overdue"], ("frame", "h22"))}
+    if not frame_errors(swapped):
+        found.append("the check accepts two samples with each other's frames")
+    return found
+
+
+fixtures = {path.stem: json.loads(path.read_text()) for path in sorted((API / "fixtures").glob("*.json"))}
+for name, fixture in fixtures.items():
+    problems += [f"{name}: {error}" for error in fixture_errors(fixture)]
+problems += frame_errors(fixtures) + coverage_errors(fixtures) + checker_errors(fixtures)
+
+for problem in problems:
+    print(f"FAIL  {problem}")
+if not problems:
+    print(f"ok    {len(fixtures)} samples fit the hub server API's schema and rules")
+sys.exit(bool(problems))

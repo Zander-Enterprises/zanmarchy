@@ -1,0 +1,17 @@
+{
+  "frame": null,
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/files",
+    "body": null
+  },
+  "status": 404,
+  "answer": "error_answer",
+  "body": {
+    "schema_version": 1,
+    "error": {
+      "code": "not_found",
+      "blocked": null
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "frame": null,
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/drives/backup-a/backup",
+    "body": {
+      "confirmation": "made-up-confirmation-000000000000"
+    }
+  },
+  "status": 409,
+  "answer": "error_answer",
+  "body": {
+    "schema_version": 1,
+    "error": {
+      "code": "confirmation_invalid",
+      "blocked": null
+    }
+  }
+}

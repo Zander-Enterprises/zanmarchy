@@ -1,0 +1,729 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub server API v1. docs/hub-api.md says what each field means.",
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "time": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "time_of_day": {
+      "type": "string",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "confirmation": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32,64}$"
+    },
+    "percent": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "space": {
+      "type": "object",
+      "required": [
+        "used_bytes",
+        "total_bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "used_bytes": {
+          "$ref": "#/$defs/bytes"
+        },
+        "total_bytes": {
+          "$ref": "#/$defs/bytes"
+        }
+      }
+    },
+    "gpu": {
+      "type": "object",
+      "required": [
+        "name",
+        "used_percent",
+        "memory"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "used_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/space"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "app": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "state": {
+          "enum": [
+            "healthy",
+            "restarting",
+            "stopped",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "hardware": {
+      "type": "object",
+      "required": [
+        "model",
+        "health",
+        "temperature_c",
+        "hours_on",
+        "wear_percent"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "health": {
+          "enum": [
+            "passed",
+            "failing",
+            "unknown"
+          ]
+        },
+        "temperature_c": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -50,
+              "maximum": 150
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hours_on": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wear_percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "main_drive": {
+      "type": "object",
+      "required": [
+        "name",
+        "hardware",
+        "space"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "hardware": {
+          "$ref": "#/$defs/hardware"
+        },
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/space"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "result",
+        "reason",
+        "started_at",
+        "finished_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "result": {
+          "enum": [
+            "completed",
+            "completed_with_warnings",
+            "failed",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "some_files_unreadable",
+                "no_space",
+                "drive_too_small",
+                "drive_unavailable",
+                "other"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "copy": {
+      "type": "object",
+      "required": [
+        "started_at",
+        "progress_percent"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "started_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progress_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "kept_copies": {
+      "type": "object",
+      "required": [
+        "count",
+        "oldest_at",
+        "newest_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldest_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "newest_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "read_check": {
+      "type": "object",
+      "required": [
+        "result",
+        "finished_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "result": {
+          "enum": [
+            "passed",
+            "errors_found",
+            "unknown"
+          ]
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "blocked": {
+      "enum": [
+        "not_set_up",
+        "not_connected",
+        "failing",
+        "copy_running",
+        "read_check_running",
+        "no_space",
+        "too_soon"
+      ]
+    },
+    "backup_drive": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "daily_at",
+        "state",
+        "connection",
+        "hardware",
+        "space",
+        "last_good_at",
+        "last_run",
+        "copy",
+        "kept_copies",
+        "read_check",
+        "backup_blocked"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "daily_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time_of_day"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_set_up",
+            "not_connected",
+            "failing",
+            "read_errors",
+            "copying",
+            "failed",
+            "overdue",
+            "incomplete",
+            "unknown",
+            "healthy"
+          ]
+        },
+        "connection": {
+          "enum": [
+            "connected",
+            "not_connected",
+            "not_set_up"
+          ]
+        },
+        "hardware": {
+          "$ref": "#/$defs/hardware"
+        },
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/space"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_good_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/run"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/copy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kept_copies": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/kept_copies"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "read_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/read_check"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "backup_blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/blocked"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "server_answer": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "checked_at",
+        "uptime_seconds",
+        "cpu_percent",
+        "memory",
+        "disk",
+        "gpu"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "checked_at": {
+          "$ref": "#/$defs/time"
+        },
+        "uptime_seconds": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cpu_percent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/percent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/space"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/space"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/gpu"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "apps_answer": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "checked_at",
+        "apps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "checked_at": {
+          "$ref": "#/$defs/time"
+        },
+        "apps": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/app"
+          }
+        }
+      }
+    },
+    "drives_answer": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "checked_at",
+        "main",
+        "backups"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "checked_at": {
+          "$ref": "#/$defs/time"
+        },
+        "main": {
+          "$ref": "#/$defs/main_drive"
+        },
+        "backups": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/backup_drive"
+          }
+        }
+      }
+    },
+    "confirm_answer": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "confirmation",
+        "expires_at",
+        "drive"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "confirmation": {
+          "$ref": "#/$defs/confirmation"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/time"
+        },
+        "drive": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "last_good_at"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "name": {
+              "$ref": "#/$defs/text"
+            },
+            "last_good_at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "started_answer": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "drive_id",
+        "requested_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "drive_id": {
+          "$ref": "#/$defs/id"
+        },
+        "requested_at": {
+          "$ref": "#/$defs/time"
+        }
+      }
+    },
+    "error_answer": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "error"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "code",
+            "blocked"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "bad_request",
+                "unauthorized",
+                "not_found",
+                "method_not_allowed",
+                "backup_blocked",
+                "confirmation_invalid",
+                "unavailable"
+              ]
+            },
+            "blocked": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/blocked"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

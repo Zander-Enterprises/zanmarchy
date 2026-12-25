@@ -1,0 +1,102 @@
+{
+  "frame": "h23",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/drives",
+    "body": null
+  },
+  "status": 200,
+  "answer": "drives_answer",
+  "body": {
+    "schema_version": 1,
+    "checked_at": "2026-05-30T16:30:00Z",
+    "main": {
+      "name": "Main SSD",
+      "hardware": {
+        "model": "Slate S2",
+        "health": "passed",
+        "temperature_c": 38,
+        "hours_on": 4280,
+        "wear_percent": 6
+      },
+      "space": {
+        "used_bytes": 640000000000,
+        "total_bytes": 1000000000000
+      }
+    },
+    "backups": [
+      {
+        "id": "backup-a",
+        "name": "Backup A",
+        "daily_at": "02:00",
+        "state": "overdue",
+        "connection": "connected",
+        "hardware": {
+          "model": "Slate H2",
+          "health": "passed",
+          "temperature_c": 34,
+          "hours_on": 2160,
+          "wear_percent": null
+        },
+        "space": {
+          "used_bytes": 1300000000000,
+          "total_bytes": 2000000000000
+        },
+        "last_good_at": "2026-05-29T02:30:00Z",
+        "last_run": {
+          "result": "completed",
+          "reason": null,
+          "started_at": "2026-05-29T02:00:00Z",
+          "finished_at": "2026-05-29T02:30:00Z"
+        },
+        "copy": null,
+        "kept_copies": {
+          "count": 29,
+          "oldest_at": "2026-05-01T02:00:00Z",
+          "newest_at": "2026-05-29T02:00:00Z"
+        },
+        "read_check": {
+          "result": "passed",
+          "finished_at": "2026-05-01T06:00:00Z"
+        },
+        "backup_blocked": null
+      },
+      {
+        "id": "backup-b",
+        "name": "Backup B",
+        "daily_at": "14:00",
+        "state": "healthy",
+        "connection": "connected",
+        "hardware": {
+          "model": "Slate H2",
+          "health": "passed",
+          "temperature_c": 34,
+          "hours_on": 2160,
+          "wear_percent": null
+        },
+        "space": {
+          "used_bytes": 1100000000000,
+          "total_bytes": 2000000000000
+        },
+        "last_good_at": "2026-05-30T14:30:00Z",
+        "last_run": {
+          "result": "completed",
+          "reason": null,
+          "started_at": "2026-05-30T14:00:00Z",
+          "finished_at": "2026-05-30T14:30:00Z"
+        },
+        "copy": null,
+        "kept_copies": {
+          "count": 30,
+          "oldest_at": "2026-05-01T14:00:00Z",
+          "newest_at": "2026-05-30T14:00:00Z"
+        },
+        "read_check": {
+          "result": "passed",
+          "finished_at": "2026-05-01T06:00:00Z"
+        },
+        "backup_blocked": null
+      }
+    ]
+  }
+}

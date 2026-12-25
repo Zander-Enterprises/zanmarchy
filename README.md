@@ -20,6 +20,7 @@ The creator's own setup is the default: a fresh install looks and behaves like i
 | `models/` | Model list and lockfile (weights are never stored here) |
 | `os/omarchy/` | Hooks and plugins that plug into Omarchy |
 | `share/` | Files for `~/.local/share` (wallpaper portal D-Bus service) |
+| `server/` | What your own server and Rook agree on; nothing in it runs yet (`docs/hub-api.md`) |
 | `tests/` | Checks to run before committing |
 | `docs/` | How it all fits together |
 

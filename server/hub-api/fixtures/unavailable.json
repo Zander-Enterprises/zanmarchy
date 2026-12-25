@@ -1,0 +1,17 @@
+{
+  "frame": null,
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/drives",
+    "body": null
+  },
+  "status": 503,
+  "answer": "error_answer",
+  "body": {
+    "schema_version": 1,
+    "error": {
+      "code": "unavailable",
+      "blocked": null
+    }
+  }
+}

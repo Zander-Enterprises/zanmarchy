@@ -162,3 +162,10 @@ holds no name, is accepted, and is withheld once you connect another server.
 
 **The API token is for the server API alone.** It is never sent to, or made
 available to, any app's address.
+
+## The server API (HB3)
+
+Rook's Drives and Server screens will read facts from a small service on your
+server, and "Back up now" will be the one thing they can start there.
+[The server API](hub-api.md) says what the two exchange. Neither the service (#160)
+nor Rook's side (#161) is built yet, so Rook doesn't send the API token anywhere.

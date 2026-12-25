@@ -1,0 +1,32 @@
+{
+  "frame": "h15",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/server",
+    "body": null
+  },
+  "status": 200,
+  "answer": "server_answer",
+  "body": {
+    "schema_version": 1,
+    "checked_at": "2026-05-30T16:30:00Z",
+    "uptime_seconds": 1569600,
+    "cpu_percent": 18,
+    "memory": {
+      "used_bytes": 12000000000,
+      "total_bytes": 32000000000
+    },
+    "disk": {
+      "used_bytes": 640000000000,
+      "total_bytes": 1000000000000
+    },
+    "gpu": {
+      "name": "Slate G8",
+      "used_percent": 24,
+      "memory": {
+        "used_bytes": 3000000000,
+        "total_bytes": 8000000000
+      }
+    }
+  }
+}

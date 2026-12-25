@@ -1,0 +1,17 @@
+{
+  "frame": null,
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/drives",
+    "body": null
+  },
+  "status": 405,
+  "answer": "error_answer",
+  "body": {
+    "schema_version": 1,
+    "error": {
+      "code": "method_not_allowed",
+      "blocked": null
+    }
+  }
+}
