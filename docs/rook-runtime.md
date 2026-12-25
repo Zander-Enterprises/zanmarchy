@@ -182,7 +182,8 @@ it chats slowly at that size and says so (#252, "Slow" below).
   If it fits, Rook climbs from there. A size set by the model's maximum, or by
   Ollama, is kept. **Only the start of a server looks.** A follow-up or a yes on a
   card loads the size its server was started with, since another size would end
-  the answer.
+  the answer. The one exception is a model whose files got smaller since. Once
+  Ollama has let it go, a size above 16,384 is searched for anew, as below.
 - **Slow.** A model whose 16,384 tokens don't all land on the card, also on a PC
   where Ollama uses none, is kept at 16,384 with part of it in normal memory, and
   no larger size is tried. The chat says so before the answer and under it
@@ -209,7 +210,13 @@ it chats slowly at that size and says so (#252, "Slow" below).
     is never shrunk, as part of it doesn't shrink with them. So **a model can be
     refused at 16,384 where it has just been loaded**: a first load goes by the
     files alone, and every later one by what a load showed, also the one that puts
-    16,384 back after a larger size didn't fit.
+    16,384 back after a larger size didn't fit. **A figure is dropped once the
+    model's files are smaller than when it was measured**, as after a pull of a
+    smaller version, since it may ask for more than the new files need. The search
+    then starts anew at 16,384, which goes by the files alone again, as a first
+    load does. Nothing larger is taken before a load there has measured the model.
+    Larger files don't drop a figure: 16,384 would then go by the files alone too,
+    which asks for less memory than with the figure.
   - **A larger size takes more.** For more tokens than at the last fit, Rook grows
     the part beyond the files with the tokens, rounded up. This errs high, as only
     part of it grows, so a PC with little memory may stay well below what would
@@ -222,9 +229,10 @@ it chats slowly at that size and says so (#252, "Slow" below).
     refused where memory doesn't take it either. **So a model can get less context
     than its graphics card holds**, where little memory is free.
   - **A running server can't change size.** Where memory no longer takes its
-    size for a follow-up, the chat drops that conversation, starts a new server
-    with the earlier messages and sends the same message, so the owner sees no
-    refusal. They do in two cases: after an approval card in the middle of an
+    size for a follow-up, or a search after the model's files got smaller gives
+    another size, larger or not, the chat drops that conversation, starts a new
+    server with the earlier messages and sends the same message, so the owner sees
+    no refusal. They do in two cases: after an approval card in the middle of an
     answer (the answer ends, and they send again), and where the message with the
     repeated history is longer in bytes than the smaller room. Apart from these
     two, a follow-up is refused as any load is where not even 16,384 fits in
@@ -243,10 +251,11 @@ it chats slowly at that size and says so (#252, "Slow" below).
     just after Rook's check. Until a model has been loaded wholly on the card
     since Rook started, what it takes beyond its files is left to the 4 GiB, so
     always on a PC whose card never holds it. And where Ollama is updated or
-    restarted with other settings, or the tag is pulled again, while Rook stays
-    open, the next load is still checked against the old measurement, which may
-    then be too low, or so high that Rook refuses until more memory is free or it
-    is restarted.
+    restarted with other settings, or the tag is pulled again with files of the
+    same size or larger, while Rook stays open, several loads can still be
+    checked against the old measurement, until a new measurement replaces it or
+    Rook closes. That measurement may then be too low, or so high that Rook
+    refuses until more memory is free or it is restarted.
 - **No chat.** Nothing starts where Ollama can't load the model at all, gives it
   fewer than 16,384 tokens, or the model takes fewer. The message names the
   model, what happened and what to do.

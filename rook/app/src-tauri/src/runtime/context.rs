@@ -44,7 +44,8 @@ pub(super) struct Found {
 }
 
 impl Found {
-    /// The size a server was started for. It is never looked past.
+    /// The size a server was started for. It is loaded again, unless it is above
+    /// the least and its figure was dropped.
     fn held(context: u32) -> Found {
         Found {
             context,
@@ -81,11 +82,18 @@ pub(super) struct Measured {
 #[derive(Clone, Copy)]
 struct Took {
     context: u32,
+    /// The model's files when this was measured.
+    files: u64,
     /// Not the total: a tag pulled again may have other files.
     beyond: u64,
 }
 
 impl Took {
+    /// Whether the files haven't become smaller since this was measured.
+    fn still_counts(self, files: u64) -> bool {
+        files >= self.files
+    }
+
     /// What `context` tokens are taken to need beyond the files: more for more
     /// tokens (really only part of it grows), rounded up.
     fn beyond_at(self, context: u32) -> u64 {
@@ -108,6 +116,16 @@ enum Tried {
     Failed(String),
     /// Not loaded: the PC hasn't the ordinary memory for it.
     Short(RuntimeError),
+    /// Not loaded: a larger size isn't taken before a new measurement.
+    Unmeasured,
+}
+
+/// What a load with a size is taken to need before it is made.
+enum Need {
+    /// The bytes it is taken to need.
+    Bytes(u64),
+    /// A larger size than the least, not taken until the model is measured.
+    Unmeasured,
 }
 
 impl Runtime {
@@ -125,8 +143,8 @@ impl Runtime {
     /// PC has the ordinary memory for it: where it lacks that for a larger size,
     /// a smaller one is used. `held` is the size a server was
     /// started for: it is loaded again, and no more is looked for, as another
-    /// size would end its answer. Call it with the turn held, and only for a
-    /// model just found local.
+    /// size would end its answer, unless its figure was dropped by smaller files.
+    /// Call it with the turn held, and only for a model just found local.
     pub(super) fn fit_context(
         &self,
         source: &str,
@@ -238,6 +256,8 @@ impl Model<'_> {
             Tried::Partly(got) if got == least && known.context == least => Ok(Found::slow(least)),
             // `least` itself just didn't load.
             Tried::Failed(why) if known.context <= least => Err(self.no_room(least, &why)),
+            // A dropped figure gives way to a search with no upper limit.
+            Tried::Unmeasured => self.search(least, None),
             Tried::Partly(_) | Tried::Failed(_) | Tried::Short(_) => {
                 self.search(least, Some(known.context))
             }
@@ -251,6 +271,8 @@ impl Model<'_> {
         let next = known.saturating_add(STEP).min(most);
         match self.try_size(least, next)? {
             Tried::Fits(got) => self.climb(least, most, (next, got), None).map(Some),
+            // A dropped figure needs a fresh search, not a look marked done.
+            Tried::Unmeasured => self.search(least, None).map(Some),
             Tried::Partly(_) | Tried::Failed(_) | Tried::Short(_) => Ok(None),
         }
     }
@@ -290,6 +312,9 @@ impl Model<'_> {
                 self.refused_for_memory.set(true);
                 Err(refusal)
             }
+            // Never for `least`, which needs no measurement. An error, as a new
+            // search from here would not end.
+            Tried::Unmeasured => Err(self.no_room(least, "Rook has not measured it")),
         }
     }
 
@@ -323,6 +348,7 @@ impl Model<'_> {
             };
             match self.try_size(least, next)? {
                 Tried::Fits(more) => (asked, got, missed) = (next, more, false),
+                Tried::Unmeasured => return self.search(least, None),
                 Tried::Partly(_) | Tried::Failed(_) | Tried::Short(_) => {
                     (over, missed) = (Some(next), true);
                 }
@@ -337,6 +363,7 @@ impl Model<'_> {
                 Tried::Partly(again) if asked == least => return self.slowly(least, again),
                 // Memory got short meanwhile: the least, and no higher.
                 Tried::Short(_) => return self.search(least, Some(least)),
+                Tried::Unmeasured => return self.search(least, None),
                 Tried::Partly(_) | Tried::Failed(_) => {
                     return Err(refused(format!(
                         "the room on the graphics card changed while Rook measured {}. Send your \
@@ -357,23 +384,32 @@ impl Model<'_> {
         })
     }
 
-    /// The bytes a load with `context` tokens is taken to need: the files, and
-    /// once a fit was measured, what it took beyond them. An estimate that errs
-    /// high.
-    fn expected(&self, least: u32, context: u32, files: u64) -> u64 {
+    /// What a load with `context` tokens is taken to need: the files, and once
+    /// a fit was measured, what it took beyond them. An estimate that errs high.
+    fn expected(&self, least: u32, context: u32, files: u64) -> Need {
         let Some(measured) = lock(self.measured).get(&self.source).copied() else {
-            return files;
+            return Need::Bytes(files);
         };
         if context <= least {
-            return files.saturating_add(measured.smallest.beyond_at(context));
+            let smallest = measured.smallest;
+            if !smallest.still_counts(files) {
+                return Need::Bytes(files);
+            }
+            return Need::Bytes(files.saturating_add(smallest.beyond_at(context)));
+        }
+        let last = measured.last;
+        // A dropped figure wasn't a size that didn't fit: it needs a new
+        // measurement before any larger size is taken.
+        if !last.still_counts(files) {
+            return Need::Unmeasured;
         }
         // Nothing beyond the files: Ollama's report doesn't count the context,
         // so no larger size can be checked. More than any PC has, so none is
         // taken.
-        if measured.last.beyond == 0 {
-            return u64::MAX;
+        if last.beyond == 0 {
+            return Need::Bytes(u64::MAX);
         }
-        files.saturating_add(measured.last.beyond_at(context))
+        Need::Bytes(files.saturating_add(last.beyond_at(context)))
     }
 
     /// Makes the entry with `context` tokens, loads it and looks where it is.
@@ -387,7 +423,11 @@ impl Model<'_> {
         // what doesn't fit there takes ordinary memory. So a model that would
         // fit is refused too where little is free (#252).
         let files = self.ollama.size(&self.source)?;
-        let needed = files.map(|files| self.expected(least, context, files));
+        let needed = match files.map(|files| self.expected(least, context, files)) {
+            Some(Need::Bytes(bytes)) => Some(bytes),
+            Some(Need::Unmeasured) => return Ok(Tried::Unmeasured),
+            None => None,
+        };
         if let Err(refusal) = memory::check(self.meminfo, &self.source, needed) {
             return Ok(Tried::Short(refusal));
         }
@@ -424,12 +464,16 @@ impl Model<'_> {
         };
         let last = Took {
             context,
+            files,
             beyond: placed.size.saturating_sub(files),
         };
         let mut measured = lock(self.measured);
         let fewer = measured.get(&self.source).map(|before| before.smallest);
-        // A new look at as few tokens replaces the old one.
-        let smallest = fewer.filter(|took| took.context < context).unwrap_or(last);
+        // A new look at as few tokens replaces the old one, and a figure from
+        // larger files doesn't survive a smaller pull.
+        let smallest = fewer
+            .filter(|took| took.context < context && took.still_counts(files))
+            .unwrap_or(last);
         measured.insert(self.source.clone(), Measured { last, smallest });
     }
 

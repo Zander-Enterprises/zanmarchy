@@ -498,6 +498,7 @@ fn a_figure_from_a_larger_size_is_not_scaled_down_for_the_least() {
 fn what_is_taken_beyond_the_files_is_never_estimated_low() {
     let took = Took {
         context: 3,
+        files: 0,
         beyond: 10,
     };
     // Fewer tokens: as measured.
@@ -507,6 +508,7 @@ fn what_is_taken_beyond_the_files_is_never_estimated_low() {
     // Twice the most there is stays the most.
     let took = Took {
         context: 1,
+        files: 0,
         beyond: u64::MAX,
     };
     assert_eq!(took.beyond_at(2), u64::MAX);
@@ -593,6 +595,132 @@ fn a_model_pulled_again_with_larger_files_needs_them_beside_what_the_context_too
     free(&runtime, 16 * GIB - 1024);
     unload_all(&stand);
     assert_eq!(fit(&runtime), Ok(126_976));
+}
+
+#[test]
+fn a_model_pulled_again_with_smaller_files_is_loaded_at_the_least() {
+    let (runtime, stand) = bench(LEAST);
+    assert_eq!(fit(&runtime), Ok(LEAST));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    // 2 GiB of files now, 4 stay free. With the old 0.5 GiB figure the check
+    // refuses; by the files alone it fits.
+    free(&runtime, 6 * GIB);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(LEAST));
+}
+
+#[test]
+fn a_measurement_after_a_smaller_pull_replaces_the_old_one() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    // Measured again at 32,768: 1 GiB beyond 2 GiB of files, and 4 stay free.
+    free(&runtime, 7 * GIB);
+    unload_all(&stand);
+    let again = runtime.fit_context(CHAT, 2 * LEAST, None, &|| false);
+    assert_eq!(again.map(|fitted| fitted.context), Ok(2 * LEAST));
+    unload_all(&stand);
+
+    // The new 1 GiB figure counts at 16,384 too, not the old 0.5 GiB.
+    free(&runtime, 6 * GIB + GIB / 2);
+    let why = refusal(fit(&runtime));
+    assert!(why.contains("7.0 GiB of it free"), "{why}");
+
+    // With the old files' size back, the old 0.5 GiB figure doesn't return.
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 4 * GIB});
+    free(&runtime, 9 * GIB - GIB / 4);
+    let why = refusal(fit(&runtime));
+    assert!(why.contains("9.0 GiB of it free"), "{why}");
+}
+
+#[test]
+fn a_model_pulled_again_with_smaller_files_starts_measuring_at_the_least() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    // 2 GiB of files now, 4 for the context at `MOST`, and 4 stay free.
+    free(&runtime, 10 * GIB);
+    unload_all(&stand);
+    let made = asked(&stand).len();
+    let fitted = fit(&runtime);
+    assert_eq!(asked(&stand)[made], 16_384);
+    assert_eq!(fitted, Ok(MOST));
+}
+
+#[test]
+fn a_held_size_after_a_smaller_pull_searches_without_its_old_limit() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 32_768);
+    assert_eq!(fit(&runtime), Ok(32_768));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    set_card(&stand, u32::MAX);
+    // 2 GiB of files, 4 for the context at `MOST`, and 4 stay free.
+    free(&runtime, 10 * GIB);
+    unload_all(&stand);
+    assert_eq!(is_slow(&runtime, Some(32_768)), (MOST, false));
+}
+
+#[test]
+fn a_look_above_after_a_smaller_pull_searches_without_the_old_limit() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 50_000);
+    assert_eq!(fit(&runtime), Ok(49_152));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    set_card(&stand, u32::MAX);
+    free(&runtime, 10 * GIB);
+    later(&runtime, AN_HOUR);
+    unload_all(&stand);
+    let made = asked(&stand).len();
+    let fitted = fit(&runtime);
+    assert_eq!(asked(&stand)[made], 16_384);
+    assert_eq!(fitted, Ok(MOST));
+}
+
+#[test]
+fn a_look_above_the_least_after_a_smaller_pull_starts_a_fresh_search() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 20_000);
+    assert_eq!(fit(&runtime), Ok(LEAST));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    set_card(&stand, MOST);
+    free(&runtime, 10 * GIB);
+    later(&runtime, AN_HOUR);
+    unload_all(&stand);
+    assert_eq!(fit(&runtime), Ok(MOST));
+}
+
+#[test]
+fn a_slow_model_loaded_again_after_a_smaller_pull_measures_it_anew() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(fit(&runtime), Ok(MOST));
+    set_card(&stand, 8_000);
+    unload_all(&stand);
+    assert_eq!(is_slow(&runtime, None), (LEAST, true));
+    stand.catalog.lock().unwrap().get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+    set_card(&stand, MOST);
+    // As OpenCode's own request would, after Ollama let the model go.
+    runtime.ollama.load(&entry_name(CHAT)).unwrap();
+    free(&runtime, 10 * GIB);
+    assert_eq!(is_slow(&runtime, None), (MOST, false));
+}
+
+#[test]
+fn files_that_get_smaller_during_a_search_start_it_afresh() {
+    let (runtime, stand) = bench(MOST);
+    set_card(&stand, 33_000);
+    // Just before 32,768 is loaded again, as nothing larger fitted.
+    let search = [16_384, 32_768, 65_536, 49_152, 40_960, 36_864];
+    let pull = || {
+        if asked(&stand) == search {
+            let mut catalog = stand.catalog.lock().unwrap();
+            catalog.get_mut(CHAT).unwrap()["catalog"] = json!({"size": 2 * GIB});
+        }
+        false
+    };
+    let fitted = runtime.fit_context(CHAT, LEAST, None, &pull).unwrap();
+    assert_eq!((fitted.context, fitted.slow), (32_768, false));
+    assert_eq!(asked(&stand)[..6], search);
+    assert_eq!(asked(&stand)[6], 16_384);
 }
 
 /// A search on a card with room for 32,768 that has only `left` bytes of memory
