@@ -6,12 +6,21 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
   import { reasonOf } from "../chat/protocol";
+  import { idsOf } from "../components/aria";
   import Button from "../components/Button.svelte";
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Spinner from "../components/Spinner.svelte";
   import { atEnter, dropRepeat, hasNoFocus } from "../git/focus";
   import Question from "../git/Question.svelte";
   import { type DisconnectQuestion, REFUSED_ADDRESS, REFUSED_TOKEN, type Status } from "./protocol";
+  import "./block.css";
+
+  interface Props {
+    /** Called after each reading with the address of the server that can be used, or null. */
+    onserver: (address: string | null) => void;
+  }
+
+  let { onserver }: Props = $props();
 
   const id = $props.id();
   let status = $state.raw<Status | null>(null);
@@ -56,6 +65,7 @@
     } catch (error) {
       unread = reasonOf(error);
     }
+    onserver(unread ? null : (status?.address ?? null));
   }
 
   /** What had the focus can be gone: it then goes to the line that says how things stand. */
@@ -157,9 +167,6 @@
       field.value = "";
     };
   }
-
-  /** The IDs that apply, as `aria-describedby` wants them. */
-  const idsOf = (...ids: (string | false | null | undefined)[]) => ids.filter(Boolean).join(" ") || undefined;
 </script>
 
 {#snippet disconnect()}
@@ -175,6 +182,7 @@
 <!-- The rest of a double click and Enter held down do nothing on a button. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
+  class="hub-block"
   aria-labelledby="{id}-title"
   bind:this={section}
   onkeydowncapture={dropRepeat}
@@ -276,41 +284,3 @@
     </Question>
   {/if}
 </section>
-
-<style>
-  section {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--c);
-    padding: var(--d);
-    border: var(--line);
-    border-radius: var(--lg);
-    background: var(--surface);
-    overflow-wrap: anywhere;
-  }
-  label {
-    font-size: var(--sm);
-  }
-  input {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
-  input[readonly] {
-    border-style: dotted;
-    color: var(--secondary);
-  }
-  .note {
-    color: var(--secondary);
-    font-size: var(--sm);
-  }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--b);
-  }
-</style>

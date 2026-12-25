@@ -1,5 +1,5 @@
-//! "Connect a server" for the window: what it may know and do. Of what goes in,
-//! only the server's address comes back: never the token or an app's address.
+//! The hub for the window: what it may know and do. The server's address and
+//! each app's come back to it, to be shown and corrected; the token never does.
 //! The answers are typed in src/lib/hub/protocol.ts.
 
 use std::ffi::OsString;
@@ -50,13 +50,16 @@ pub struct DisconnectQuestion {
     pub token: String,
 }
 
-/// One app, without its address.
+/// One app as the window sees it.
 #[derive(Serialize)]
 pub struct AppView {
     pub id: String,
     pub name: String,
     pub icon: Icon,
     pub has_address: bool,
+    /// The saved address, also one that can't be used, so it can be corrected.
+    /// None if there is none, or it may hold a name or password.
+    pub address: Option<String>,
     /// Why the address can't be used, such as after the server changed.
     pub problem: Option<String>,
 }
@@ -82,11 +85,15 @@ impl AppView {
     fn new(app: App, server: &Url) -> AppView {
         let has_address = !app.address.is_empty();
         let is_refused = has_address && address::app(&app.address, server).is_none();
+        // Refused ones only: an accepted address holds no name or password.
+        let is_withheld = is_refused && address::may_hold_sign_in(&app.address);
+        let is_shown = has_address && !is_withheld;
         AppView {
             id: app.id,
             name: app.name,
             icon: app.icon,
             has_address,
+            address: is_shown.then_some(app.address),
             problem: is_refused.then(|| HubError::BadAddress.to_string()),
         }
     }
@@ -374,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn of_what_goes_in_only_the_servers_address_comes_back() {
+    fn the_token_never_comes_back_and_no_message_holds_an_address() {
         let home = Home::new();
         let (_app, window) = app(&home);
         connect(&window, SERVER);
@@ -387,7 +394,7 @@ mod tests {
         let listed = apps(&window);
         let library = json!({
             "id": id, "name": "Library", "icon": "books",
-            "has_address": true, "problem": null,
+            "has_address": true, "address": LIBRARY, "problem": null,
         });
         assert_eq!(listed.last(), Some(&library));
         assert_eq!(listed.len(), 7);
@@ -400,11 +407,12 @@ mod tests {
         let bad_server = call(&window, "hub_connect", pathed).unwrap_err();
         let question = ask(&window);
 
-        // Everything but the status, which alone holds the server's address.
-        let shown = format!("{listed:?}{refused}{bad_token}{bad_server}{question}");
+        // The status and the list are where addresses belong.
+        let messages = format!("{refused}{bad_token}{bad_server}{question}");
         for private in [TOKEN, "hub.example.invalid", "/library/", "shelf.example"] {
-            assert!(!shown.contains(private), "{private} in {shown}");
+            assert!(!messages.contains(private), "{private} in {messages}");
         }
+        assert!(!format!("{listed:?}").contains(TOKEN), "{listed:?}");
     }
 
     #[test]
@@ -443,6 +451,21 @@ mod tests {
             ),
         ] {
             let error = call(&window, "hub_connect", arguments).unwrap_err();
+            assert!(error.as_str().unwrap().starts_with(words), "{error}");
+        }
+
+        connect(&window, SERVER);
+        for (arguments, words) in [
+            (
+                json!({ "name": "Shelf", "icon": "shelf", "address": "nowhere" }),
+                "That address isn't valid",
+            ),
+            (
+                json!({ "name": " ", "icon": "shelf", "address": "" }),
+                "An app needs a name",
+            ),
+        ] {
+            let error = call(&window, "hub_app_add", arguments).unwrap_err();
             assert!(error.as_str().unwrap().starts_with(words), "{error}");
         }
     }
@@ -591,17 +614,106 @@ mod tests {
         let listed = apps(&window);
         assert_eq!(listed[0]["name"], json!("Jots"));
         assert_eq!(listed[0]["has_address"], json!(true));
+        assert_eq!(listed[0]["address"], json!("/notes/"));
         assert_eq!(listed[0]["problem"], Value::Null);
-        assert_eq!(
-            listed[1]["problem"],
-            json!(HubError::BadAddress.to_string())
-        );
+        // One at the old server still comes back, to be corrected.
+        let old = json!("https://hub.example.invalid:8080/");
+        let refused = json!(HubError::BadAddress.to_string());
+        assert_eq!(listed[1]["address"], old);
+        assert_eq!(listed[1]["problem"], refused);
         assert_eq!(listed[2]["has_address"], json!(false));
+        assert_eq!(listed[2]["address"], Value::Null);
         assert_eq!(listed[2]["problem"], Value::Null);
+
+        // Renaming it doesn't fail for that, and keeps it.
+        let rename = json!({ "id": "mail", "name": "Post", "address": null });
+        assert_eq!(call(&window, "hub_app_edit", rename), Ok(Value::Null));
+        let renamed = apps(&window);
+        assert_eq!(renamed[1]["name"], json!("Post"));
+        assert_eq!(renamed[1]["address"], old);
 
         let remove = json!({ "id": "mail" });
         assert_eq!(call(&window, "hub_app_remove", remove), Ok(Value::Null));
         assert_eq!(apps(&window).len(), 5);
+    }
+
+    #[test]
+    fn an_address_with_a_name_or_password_is_kept_from_the_window() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        connect(&window, SERVER);
+        let listed_as = |address: &str| {
+            let app = json!([{ "id": "a", "name": "A", "icon": "git", "address": address }]);
+            home.put("apps.json", &app.to_string());
+            apps(&window).remove(0)
+        };
+        let refused = json!(HubError::BadAddress.to_string());
+        // Made from parts, so that tests/privacy-check finds no e-mail address.
+        let host = "hub.example.invalid";
+        let other = "other.example.invalid";
+
+        for typed in [
+            format!("https://someone:made-up-secret@{host}/"),
+            format!("https://someone@{host}/"),
+            format!("https://:made-up-secret@{host}/"),
+            format!("http://someone:made-up-secret@{other}/"),
+            // The `/` puts the `@` where a path seems to be.
+            format!("https://someone:made/up@{host}/"),
+            // An `@` escaped, full-width and small.
+            format!("https://someone:made-up-secret%40{host}/"),
+            format!("https://someone:made-up-secret\u{FF20}{host}/"),
+            format!("https://someone:made-up-secret\u{FE6B}{host}/"),
+            // Not web addresses, but each still reads as holding one.
+            format!("someone:made-up-secret@{host}"),
+            format!("//someone:made-up-secret@{host}/"),
+            format!("https:\\\\someone:made-up-secret@{host}"),
+        ] {
+            let listed = listed_as(&typed);
+            assert_eq!(listed["has_address"], json!(true), "{typed}");
+            assert_eq!(listed["address"], Value::Null, "{typed}");
+            assert_eq!(listed["problem"], refused, "{typed}");
+            let shown = listed.to_string();
+            assert!(!shown.contains("someone"), "{shown}");
+            assert!(!shown.contains("made"), "{shown}");
+        }
+        // An `@` in the path of a good address, and a bad one without any.
+        for (typed, problem) in [("/notes/@me", &Value::Null), ("notes", &refused)] {
+            let listed = listed_as(typed);
+            assert_eq!(listed["address"], json!(typed));
+            assert_eq!(&listed["problem"], problem, "{typed}");
+        }
+
+        // The hidden one stays on disk when only the name changes.
+        let hidden = format!("https://someone:made-up-secret@{host}/");
+        listed_as(&hidden);
+        let rename = json!({ "id": "a", "name": "B" });
+        assert_eq!(call(&window, "hub_app_edit", rename), Ok(Value::Null));
+        let kept = fs::read_to_string(home.hub().join("apps.json")).unwrap();
+        assert!(kept.contains(&hidden), "the address was not kept");
+    }
+
+    #[test]
+    fn an_accepted_address_with_an_at_sign_is_withheld_once_the_server_changes() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        connect(&window, SERVER);
+        let typed = json!(format!("{SERVER}/@me"));
+        let edit = json!({ "id": "notes", "name": "Notes", "address": typed });
+        assert_eq!(call(&window, "hub_app_edit", edit), Ok(Value::Null));
+        assert_eq!(apps(&window)[0]["address"], typed);
+
+        // Refused now, so Rook can't tell it from one with a name in it.
+        connect(&window, "https://other.example.invalid");
+        let listed = apps(&window).remove(0);
+        assert_eq!(listed["has_address"], json!(true));
+        assert_eq!(listed["address"], Value::Null);
+        assert_eq!(listed["problem"], json!(HubError::BadAddress.to_string()));
+
+        // It is kept, and shown again with its own server.
+        let rename = json!({ "id": "notes", "name": "Jots" });
+        assert_eq!(call(&window, "hub_app_edit", rename), Ok(Value::Null));
+        connect(&window, SERVER);
+        assert_eq!(apps(&window)[0]["address"], typed);
     }
 
     #[test]

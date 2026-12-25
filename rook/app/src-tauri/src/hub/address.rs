@@ -24,6 +24,17 @@ pub fn app(text: &str, server: &Url) -> Option<Url> {
     full(text).filter(|url| url.host_str() == server.host_str())
 }
 
+/// Whether refused `text` may hold a name or password: they stand before an `@`,
+/// written plainly, escaped or as a look-alike. The whole text is searched, as a
+/// password with a `/` in it puts the `@` where a path seems to be. So it errs
+/// toward yes, and is not for an address that was accepted.
+pub fn may_hold_sign_in(text: &str) -> bool {
+    // U+FF20 and U+FE6B are the full-width and the small `@`.
+    ["@", "%40", "\u{FF20}", "\u{FE6B}"]
+        .iter()
+        .any(|sign| text.contains(sign))
+}
+
 /// The address without the space around it. A parser drops line breaks and
 /// reads `\` as `/`, so text with either could lead elsewhere than it reads.
 fn typed(text: &str) -> Option<&str> {

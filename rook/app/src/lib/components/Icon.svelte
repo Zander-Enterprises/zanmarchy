@@ -1,8 +1,11 @@
 <!-- An outline icon. Decoration only: the text beside it is its name. -->
 <script lang="ts">
-  import { icons, type IconName } from "./icons";
+  import type { Icon } from "../hub/protocol";
+  import { appIcons, icons, type IconName } from "./icons";
 
-  let { name }: { name: IconName } = $props();
+  /** One of Rook's own icons, or one of a hub app's. */
+  let props: { name: IconName; app?: never } | { app: Icon; name?: never } = $props();
+  const drawing = $derived(props.app ? appIcons[props.app] : icons[props.name]);
 </script>
 
 <svg
@@ -12,7 +15,7 @@
   stroke-width="1.65"
   stroke-linecap="round"
   stroke-linejoin="round"
-  aria-hidden="true"><path d={icons[name]} /></svg
+  aria-hidden="true"><path d={drawing} /></svg
 >
 
 <style>

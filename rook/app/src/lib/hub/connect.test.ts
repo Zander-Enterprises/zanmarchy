@@ -1,81 +1,41 @@
 // Tests for "Connect a server" in Settings: what it shows, what it sends to the
 // backend, what it forgets and where the focus goes.
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
-import { later } from "../chat/fixtures/backend";
-import Settings from "../settings/Settings.svelte";
 import { sections } from "../shell/navigation";
 import Shell from "../shell/Shell.svelte";
 import { HubBackend, OFF, QUESTION, SERVER, statusOf, TOKEN } from "./fixtures/backend";
+import {
+  $,
+  alerts,
+  all,
+  button,
+  buttons,
+  cleanUp,
+  describing,
+  elsewhereButton,
+  found,
+  held,
+  labelled,
+  leave,
+  open,
+  press,
+  settle,
+  show,
+  textIn,
+  type,
+  use,
+} from "./fixtures/screen";
 
-let shown: ReturnType<typeof mount> | undefined;
+afterEach(cleanUp);
 
-async function leave() {
-  if (shown) await unmount(shown);
-  shown = undefined;
-}
-
-afterEach(async () => {
-  await leave();
-  await settle();
-  clearMocks();
-  document.body.replaceChildren();
-});
-
-const settle = async () => {
-  for (let turns = 0; turns < 8; turns++) await new Promise((done) => setTimeout(done));
-  flushSync();
-};
-const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector);
-const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
-const textIn = (element: Element | null | undefined) => element?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+/** The Connect a server block, the first one. */
 const block = () => $("section[aria-labelledby]") as HTMLElement;
 const words = () => textIn(block());
-const alerts = () => all("[role=alert]").map(textIn);
 const stateLine = () => $("p[tabindex='-1']") as HTMLElement;
-const found = (label: string) => all("button").find((one) => textIn(one) === label) as HTMLButtonElement | undefined;
-const button = (label: string) => {
-  const one = found(label);
-  if (!one) throw new Error(`no button "${label}" in ${all("button").map(textIn).join(", ")}`);
-  return one;
-};
-const labelled = (label: string) => {
-  const name = all("label").find((one) => textIn(one) === label) as HTMLLabelElement | undefined;
-  return (name && document.getElementById(name.htmlFor)) as HTMLInputElement | null;
-};
 const addressField = () => labelled("Server address") as HTMLInputElement;
 const tokenField = () => labelled("API token (optional)") as HTMLInputElement;
-/** What a screen reader reads about a field, beside its name. */
-const describing = (field: HTMLElement) =>
-  (field.getAttribute("aria-describedby")?.split(" ") ?? []).map((id) => textIn(document.getElementById(id)));
-
-function type(field: HTMLInputElement, value: string) {
-  field.value = value;
-  field.dispatchEvent(new Event("input", { bubbles: true }));
-  flushSync();
-}
-
-/** A key as a browser handles it, which turns Enter on a button into a click. */
-function press(key: string, more: KeyboardEventInit = {}) {
-  const focused = document.activeElement;
-  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more });
-  focused?.dispatchEvent(event);
-  if (key === "Enter" && !event.defaultPrevented && focused instanceof HTMLButtonElement) focused.click();
-  flushSync();
-}
-
-async function use(label: string) {
-  button(label).focus();
-  press("Enter");
-  await settle();
-}
-
-async function open(backend = new HubBackend()) {
-  shown = mount(Settings, { target: document.body, props: {} });
-  await settle();
-  return backend;
-}
 
 const connected = (status = statusOf()) => open(new HubBackend(status));
 
@@ -90,20 +50,10 @@ async function connect(address: string, token = "", label = "Connect") {
 const unavailable = (...labels: string[]) =>
   labels.map((label) => button(label).getAttribute("aria-disabled") === "true");
 
-/** A button outside the section, to move the focus to. */
-const elsewhereButton = () => document.body.appendChild(document.createElement("button"));
-
-/** A reply that the test gives later. */
-function held(backend: HubBackend, command: string) {
-  const reply = later<unknown>();
-  backend.replies[command] = () => reply.promise;
-  return reply;
-}
-
 test("Settings is the sidebar's last section and holds Connect a server", async () => {
   new HubBackend();
   expect(sections[sections.length - 1]).toMatchObject({ id: "settings", label: "Settings", icon: "settings" });
-  shown = mount(Shell, { target: document.body, props: {} });
+  show(Shell);
   flushSync();
   const item = all("nav[aria-label=Sections] button").find((one) => textIn(one) === "Settings");
   item?.click();
@@ -141,7 +91,7 @@ test("connecting sends both fields, then shows the address and never the token",
   expect(document.activeElement).toBe(stateLine());
   expect(all("input")).toEqual([]);
   expect(field.value).toBe("");
-  expect(all("button").map(textIn)).toEqual(["Change connection…", "Disconnect…"]);
+  expect(buttons(block())).toEqual(["Change connection…", "Disconnect…"]);
   await use("Change connection…");
   expect(tokenField().value).toBe("");
 });
@@ -201,7 +151,7 @@ test("a connect that is running is not sent again, nor changed or cancelled", as
 
   reply.resolve(null);
   await settle();
-  expect($("[role=status]")).toBeNull();
+  expect(block().querySelector("[role=status]")).toBeNull();
   expect(all("input")).toEqual([]);
 });
 
@@ -372,7 +322,7 @@ test("changing starts from the saved address and an empty token", async () => {
   expect(tokenField().value).toBe("");
   expect(document.activeElement).toBe(addressField());
   expect(describing(tokenField())).toEqual(["Leaving this empty removes the saved token."]);
-  expect(all("button").map(textIn)).toEqual(["Save", "Cancel"]);
+  expect(buttons(block())).toEqual(["Save", "Cancel"]);
 
   await use("Save");
   expect(backend.args("hub_connect")).toEqual([{ address: SERVER, token: "" }]);

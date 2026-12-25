@@ -1,5 +1,7 @@
-// Drawings from the handoff (rook/design/assets). Kept as path data so an icon
-// takes the colour of its text; tokens.test.ts compares them with the handoff.
+// Drawings from the handoff (rook/design/assets and rook/design/hub/assets).
+// Kept as path data so an icon takes the colour of its text; tokens.test.ts
+// compares them with the handoff.
+import type { Icon as HubIcon } from "../hub/protocol";
 
 /** Outline icons, on a 24 × 24 grid. */
 export const icons = {
@@ -18,6 +20,20 @@ export const icons = {
 } as const;
 
 export type IconName = keyof typeof icons;
+
+/** The icons an app of the hub may have, by the names apps.json uses. */
+export const appIcons: Record<HubIcon, string> = {
+  notes: "M5 3H19V15L13 21H5Z M13 21V15H19M9 8H15M9 11H13",
+  mail: "M3 5H21V19H3Z M3 6L12 13L21 6",
+  git: "M6 3a2 2 0 1 0 .01 0M6 7V17M6 17a2 2 0 1 0 .01 0M18 5a2 2 0 1 0 .01 0M18 9Q18 16 8 16",
+  photos: "M3 3H21V21H3Z M3 18L9 12L13 16L17 11L21 15M9 6a2 2 0 1 0 .01 0",
+  books: "M3 4Q8 3 12 6Q16 3 21 4V20Q16 19 12 21Q8 19 3 20Z M12 6V21",
+  passwords: "M11 10a5.5 5.5 0 1 1 3 3L11 16H8V19H5V21H3V18Z M17 7h.01",
+  shelf: "M3 20H21 M4 16V4H8V16Z M8 16V6H12V16Z M14 5L17.5 4L21 15L17.5 16Z",
+  globe: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M3 12H21 M12 3C7 7 7 17 12 21C17 17 17 7 12 3Z",
+  drives: "M2 14L6 5H18L22 14V20H2Z M2 14H22M6 17H7M10 17H11",
+  server: "M3 3H21V10H3Z M3 14H21V21H3Z M7 6V7M7 17V18",
+};
 
 /** The bird and tower, on a 32 × 32 grid; also the left part of the lockup. */
 export const mark =

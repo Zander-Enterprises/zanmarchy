@@ -1,11 +1,21 @@
 <!-- The Settings page: one block for each thing that can be set. -->
 <script lang="ts">
   import ConnectServer from "../hub/ConnectServer.svelte";
+  import HubApps from "../hub/HubApps.svelte";
+
+  /** The address of the connected server while it can be used. */
+  let server = $state<string | null>(null);
 </script>
 
 <div class="page">
   <h1>Settings</h1>
-  <ConnectServer />
+  <ConnectServer onserver={(address) => (server = address)} />
+  {#if server}
+    <!-- Anew for each server, so nothing of the last one stays. -->
+    {#key server}
+      <HubApps />
+    {/key}
+  {/if}
 </div>
 
 <style>

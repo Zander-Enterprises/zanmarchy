@@ -36,6 +36,7 @@ answer is written, and Send.
 | Merge view | Buttons, and a native select for the branch in the merge dialog. Stepping through that select with the arrow keys or letters looks at no branch: Enter does, or leaving the select. Ctrl+Enter in the title or description of the merge commit finishes the merge, if the button is on. In the merge view's questions Enter never says yes, also on the yes button: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Connect a server, in Settings | Enter in a field of the form does what its button does, once however long it is held. Buttons: Enter held down and the second click of a double click do nothing |
 | Question before a disconnect | As the questions about Git: Enter on a new one means Cancel, and Escape does too |
+| Apps, in Settings | Buttons: Enter held down and the second click of a double click do nothing. In the form, Enter in a field or on an icon does what its button does, once however long it is held. The icons are radio buttons: one stop for Tab, and the arrow keys choose. Escape in the form is Cancel, unless a save is running. The question before a removal is as the one before a disconnect |
 | Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Right to the file's Stage or Unstage button and Left back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
@@ -44,7 +45,7 @@ answer is written, and Send.
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
 | Card for a change | Its buttons are Review changes and Refuse; no key and no button allows the change yet. A change with no lines to review, because nothing would change or Rook can't show it, has only Refuse. Review changes is off for the first second. In the review, Shift+Tab from the text box leads to Refuse, then to Show more lines if it is there, then to the lines, then to Back, then to the summary. The lines are one stop, which the arrow keys, Page Up and Page Down scroll. Enter on them does nothing |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
-| Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu, the questions about Git, the one about deleting a chat and the one before a disconnect: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. Elsewhere it does nothing |
+| Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu, the questions about Git, the one about deleting a chat, the one before a disconnect and the one before removing an app: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. In the form that adds or changes a hub app it is Cancel, unless a save is running. Elsewhere it does nothing |
 
 ## Where focus goes
 
@@ -94,6 +95,14 @@ answer is written, and Send.
 - **Connect a server, when the setting can't be read:** after a connect or a disconnect,
   focus goes to the heading of the block. After "Try again" it goes to the line that says
   how the setting stands, or stays on "Try again" if reading fails once more.
+- **Apps:** Edit… and Add an app… lead to the name, and Cancel and a save back to the
+  button. While a form is open the other buttons of the block are gone. A refused name or
+  address takes focus to its field. The question before a removal starts on Cancel, and
+  Cancel and Escape lead back to Remove…, as does a removal that fails. A removal leads to
+  Edit… of the app now in its place, of the last app if that place is gone, or to Add an
+  app… if none is left. A button that waits for something to run looks disabled and keeps
+  the focus. If focus has moved elsewhere meanwhile, it stays there. After "Try again" it
+  goes to the heading of the block, or stays on "Try again" if reading fails once more.
 - **The clone dialog:** to the search. A chosen repository takes it to its name, Back to
   the list to the search, a running clone to the line that says what is cloned, and a
   clone with submodules to Close. Try again goes to the search once its button has gone.
@@ -165,7 +174,10 @@ On the Settings page: that the setting is being read, connected or disconnected;
 line that takes the focus then says how it stands. Why something failed, and why a
 saved connection can't be used. The notes about an unencrypted address and about
 removing the saved token are read with their fields, and the first also with the
-line that says which server is connected.
+line that says which server is connected. Under Apps: that a save or a removal runs,
+then the app's name and that it is saved or removed, from a live region that is there
+before its words change; and why something failed. What an address may be, what emptying
+it does and that the saved one can't be used are read with the address field.
 
 ## Motion
 

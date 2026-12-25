@@ -2,10 +2,11 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  let { children }: { children: Snippet } = $props();
+  /** `silent` where a live region that was there before says the same. */
+  let { children, silent = false }: { children: Snippet; silent?: boolean } = $props();
 </script>
 
-<p role="status"><span aria-hidden="true"></span>{@render children()}</p>
+<p role={silent ? undefined : "status"}><span aria-hidden="true"></span>{@render children()}</p>
 
 <style>
   p {

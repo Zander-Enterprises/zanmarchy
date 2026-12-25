@@ -1,7 +1,8 @@
 <!--
   The dialog of every question on the Git page, of deleting a chat, and of
-  Disconnect in Settings. It starts on the safe choice, and Escape means the same.
-  Make a new one for each question. It is no approval card of an engine.
+  Disconnect and removing a hub app in Settings. It starts on the safe choice, and
+  Escape means the same. Make a new one for each question. It is no approval card
+  of an engine.
 -->
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";

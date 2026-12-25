@@ -1,6 +1,6 @@
-// What the window gets for "Connect a server", as docs/rook-hub.md has it. No
-// answer holds the API token or an app's address; only the status holds the
-// server's. A failed command rejects with a message for the owner.
+// What the window gets from the hub's commands, as docs/rook-hub.md has it. No
+// answer holds the API token; the status holds the server's address and the app
+// list each app's. A failed command rejects with a message for the owner.
 
 /** The design's icons. Any app may take any of them. */
 export type Icon =
@@ -44,6 +44,12 @@ export interface App {
   name: string;
   icon: Icon;
   has_address: boolean;
+  /** The saved address; null if there is none, or it may hold a name or password. */
+  address: string | null;
   /** Why the address can't be used, such as after the server changed. */
   problem: string | null;
 }
+
+/** How `hub_app_add` and `hub_app_edit` begin a message about one field. */
+export const REFUSED_APP_ADDRESS = "That address isn't valid";
+export const REFUSED_NAME = "An app needs a name";

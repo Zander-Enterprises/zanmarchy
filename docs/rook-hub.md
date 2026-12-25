@@ -106,10 +106,21 @@ Two cases turn Rook off and leave something for you to delete:
 
 ### The apps
 
-There is no screen for the app list yet. The list starts with Notes, Mail, Git,
-Photos, Books and Passwords, on your server, with no addresses. Drives and Server
-are Rook's own screens and are not in it. The backend's commands can add apps,
-remove any of them, and change a name or an address.
+The list starts with Notes, Mail, Git, Photos, Books and Passwords, on your
+server, with no addresses. Drives and Server are Rook's own screens and are not
+in it.
+
+While a server is connected and its saved connection can be used, **Settings**
+lists the apps under **Apps** (`rook/app/src/lib/hub/HubApps.svelte`), each with
+its address. There you can give an app its address, rename it, add one with an
+icon, and remove any of them. Removing asks first; it takes away only Rook's
+entry, and deletes nothing on the server.
+
+Changing an app, the form starts with its saved name and address. Emptying the
+address removes it. An address that is no longer valid is filled in too, so you
+can correct it, and renaming alone leaves it as it is. The exception is an
+address that may hold a name or password: its field starts empty, and leaving it
+empty keeps the saved one (see [What stays private](#what-stays-private)).
 
 ### Addresses
 
@@ -137,9 +148,17 @@ at the old server is marked as no longer valid until you change it.
 
 ### What stays private
 
-The window gets the connected server's address, to show it and to fill in the
-form that changes the connection. It learns whether a token is set, never its
-value, and gets no app's address. No message or log holds an address or a token.
+Rook's main window, and no other, gets the connected server's address and each
+app's, to show them and to fill in the forms that change them. It learns whether
+a token is set, never its value. No message or log holds an address or a token.
+
+One exception: a refused app address with an `@` in it, plain, escaped (`%40`)
+or as a look-alike (`＠`, `﹫`), may hold a name or password, so it is not sent
+to the window. The window only says that it can't be used; leaving the field
+empty keeps it, and typing a new address replaces it. Rook searches the whole
+address, so this errs toward hiding. A hand edit of `apps.json` can leave such
+an address, and so can a change of server: `https://hub.example.invalid/@me`
+holds no name, is accepted, and is withheld once you connect another server.
 
 **The API token is for the server API alone.** It is never sent to, or made
 available to, any app's address.

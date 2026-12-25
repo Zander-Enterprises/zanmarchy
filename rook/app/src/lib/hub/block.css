@@ -1,0 +1,45 @@
+/* The look that the hub's blocks in Settings share. */
+.hub-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--c);
+  padding: var(--d);
+  border: var(--line);
+  border-radius: var(--lg);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  /* Keeps what is only heard inside the page that scrolls. */
+  position: relative;
+}
+.hub-block .heard {
+  position: absolute;
+  width: var(--hidden);
+  height: var(--hidden);
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.hub-block label {
+  font-size: var(--sm);
+}
+.hub-block :is(input[type="text"], input[type="password"]) {
+  min-height: var(--hit);
+  padding: var(--a) var(--b);
+  border: var(--outline);
+  border-radius: var(--r);
+  background: var(--canvas);
+  color: inherit;
+  font: inherit;
+}
+.hub-block input[readonly] {
+  border-style: dotted;
+  color: var(--secondary);
+}
+.hub-block .note {
+  color: var(--secondary);
+  font-size: var(--sm);
+}
+.hub-block .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--b);
+}

@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { icons, mark, wordmark } from "../components/icons";
+import { appIcons, icons, mark, wordmark } from "../components/icons";
 
 const src = join(import.meta.dirname, "../..");
 const design = join(src, "../../design");
@@ -261,6 +261,24 @@ test("the drawings are the handoff's", () => {
     expect([name, path]).toEqual([name, drawing(read(design, "assets", files[name as keyof typeof icons]))]);
   }
   expect(drawing(read(design, "assets/icon0.svg"))).toBe(mark + wordmark);
+});
+
+test("the app icons are the hub handoff's", () => {
+  const files: Record<keyof typeof appIcons, string> = {
+    notes: "notes.svg",
+    mail: "mail.svg",
+    git: "git.svg",
+    photos: "photos.svg",
+    books: "books.svg",
+    passwords: "key.svg",
+    shelf: "shelf.svg",
+    globe: "globe.svg",
+    drives: "drive.svg",
+    server: "server.svg",
+  };
+  for (const [name, path] of Object.entries(appIcons)) {
+    expect([name, path]).toEqual([name, drawing(read(design, "hub/assets", files[name as keyof typeof appIcons]))]);
+  }
 });
 
 function luminance(hex: string): number {

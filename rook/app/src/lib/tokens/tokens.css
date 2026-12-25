@@ -89,6 +89,8 @@
   /* Breadcrumb items before the last one. */
   --ancestors: block;
   --page: 934px;
+  /* An app's words in Settings: with less room than this beside them, its buttons move below. */
+  --app-words: 192px;
   --gutter: var(--g);
   --page-top: var(--f);
   --dock-text: var(--base);

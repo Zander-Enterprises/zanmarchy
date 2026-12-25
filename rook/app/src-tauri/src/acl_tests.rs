@@ -135,7 +135,9 @@ fn each_command_and_listening_are_granted_to_the_main_webview_alone() {
 // would change anything if it ran.
 #[test]
 fn the_running_app_refuses_every_other_webview() {
-    let app = crate::register(mock_builder()).build(context()).unwrap();
+    // A hub without a home, so `hub_apps` could read no file even if let through.
+    let builder = mock_builder().manage(crate::hub::commands::Hub::new(|_| None));
+    let app = crate::register(builder).build(context()).unwrap();
     let main = main_window(&app);
     let hub = WebviewWindowBuilder::new(&app, "hub-test", Default::default())
         .build()
@@ -151,6 +153,8 @@ fn the_running_app_refuses_every_other_webview() {
             "plugin:event|unlisten",
             "plugin:event|emit",
             "plugin:window|close",
+            // It answers with the apps' addresses.
+            "hub_apps",
         ] {
             let error = call_from(webview, url, command, json!({}))
                 .unwrap_err()

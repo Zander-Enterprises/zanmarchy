@@ -1,9 +1,18 @@
 // A stand-in for the hub's backend in tests, on Tauri's mockIPC, with a made-up
-// server. It keeps the setting as the real one would, unless a test replies.
+// server. It keeps the setting and the app list as the real one would, unless a
+// test replies.
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { DisconnectQuestion, Status } from "../protocol";
+import type { App, DisconnectQuestion, Status } from "../protocol";
 
 type Reply = (args: Record<string, unknown>) => unknown;
+
+/** `app` with an address that the backend accepted, or with none. */
+const withAddress = (app: App, address: string): App => ({
+  ...app,
+  has_address: address !== "",
+  address: address || null,
+  problem: null,
+});
 
 export const SERVER = "https://hub.example.invalid";
 export const TOKEN = "made-up-token-123";
@@ -22,9 +31,29 @@ export const QUESTION: DisconnectQuestion = {
   token: "made-up-confirmation",
 };
 
+export const BAD_ADDRESS = "That address isn't valid. Use a path like /jellyfin/.";
+
+export const appOf = (id: string, name: string, more: Partial<App> = {}): App => ({
+  id,
+  name,
+  icon: "globe",
+  has_address: Boolean(more.address),
+  address: null,
+  problem: null,
+  ...more,
+});
+
+/** One app with an address, one without, and one whose address can't be used. */
+export const APPS: App[] = [
+  appOf("notes", "Notes", { icon: "notes", address: "/notes/" }),
+  appOf("mail", "Mail", { icon: "mail" }),
+  appOf("photos", "Photos", { icon: "photos", address: "https://old.example.invalid/", problem: BAD_ADDRESS }),
+];
+
 export class HubBackend {
   calls: { command: string; args: Record<string, unknown> }[] = [];
   status: Status;
+  apps = APPS;
   replies: Record<string, Reply>;
 
   constructor(status: Status = OFF) {
@@ -38,6 +67,24 @@ export class HubBackend {
       hub_ask_disconnect: () => QUESTION,
       hub_disconnect: () => {
         this.status = OFF;
+        return null;
+      },
+      hub_apps: () => (this.status.connected ? this.apps : []),
+      hub_app_add: ({ name, icon, address }) => {
+        const added = appOf("app-added", name as string, { icon: icon as App["icon"] });
+        this.apps = [...this.apps, withAddress(added, address as string)];
+        return added.id;
+      },
+      hub_app_edit: ({ id, name, address }) => {
+        const changed = (app: App) => {
+          const renamed = { ...app, name: name as string };
+          return address === null ? renamed : withAddress(renamed, address as string);
+        };
+        this.apps = this.apps.map((app) => (app.id === id ? changed(app) : app));
+        return null;
+      },
+      hub_app_remove: ({ id }) => {
+        this.apps = this.apps.filter((app) => app.id !== id);
         return null;
       },
     };
