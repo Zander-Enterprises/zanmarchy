@@ -19,6 +19,26 @@ Without it, each would invent its own style.
   so `hub.css` loads the ones in `../assets/` instead of a second copy.
 - **The light theme is for the web hub.** Rook stays dark.
 
+## The web hub's tokens
+
+`tokens.css` holds only the design tokens: colour, type, spacing, radius, motion,
+focus and layers, in dark and light. The web hub on a server takes it to look like
+Rook (#158). Without it, the web hub would keep a copy that nothing checks, and the
+two would drift apart. Rook's app has the dark ones in `rook/app/src/lib/tokens/`.
+
+- **Where the values come from:** the dark ones from `../rook.css`, the light ones
+  and the taller controls for touch from `hub.css`. Change them there first, then
+  here. A test in Rook's app (`rook/app/src/lib/tokens/tokens.test.ts`) fails while
+  they differ.
+- **How a web hub takes it:** put the file's text in a `<style>` element, in place
+  of the page's own `:root` and light-theme colours. Any left later in the page
+  would win over it. Linking the file works too, if the server serves it.
+- **Fonts:** the file names Geist and GeistMono but does not load them. A page
+  without its own `@font-face` rules for them shows the device's fonts instead.
+- **Choosing a theme:** `data-theme="light"` or `data-theme="dark"` on the `html`
+  element. Without either, the device's own choice counts.
+- **Not in it:** the sizes of the sidebar, rows and bars, which stay in `hub.css`.
+
 ## Only hosted apps
 
 On 2026-12-24 the owner decided that the hub shows only apps hosted and running on

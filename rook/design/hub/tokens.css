@@ -1,0 +1,106 @@
+/* The web hub's design tokens: the dark values of ../rook.css and the light ones
+   of hub.css. README.md says how a web hub takes this file. */
+:root {
+  color-scheme: dark;
+
+  /* Colour */
+  --canvas: #000;
+  --surface: #111;
+  --soft: #191919;
+  --hover: #232323;
+  --edge: #303030;
+  --control: #787878;
+  --secondary: #B5B5B5;
+  --primary: #FAFAFA;
+  --veil: #000b;
+  --shadow: 0 16px 50px #0009;
+
+  /* Focus and lines */
+  --focus: 2px solid var(--primary);
+  --line: 1px solid var(--edge);
+  --outline: 1px solid var(--control);
+
+  /* Type */
+  --sans: Geist,system-ui,sans-serif;
+  --mono: GeistMono,monospace;
+  --xs: 12px;
+  --sm: 13px;
+  --base: 15px;
+  --lead: 18px;
+  --title: 26px;
+
+  /* Spacing and the height of controls */
+  --a: 4px;
+  --b: 8px;
+  --c: 12px;
+  --d: 16px;
+  --e: 20px;
+  --f: 24px;
+  --g: 32px;
+  --hit: 34px;
+
+  /* Radius */
+  --r: 8px;
+  --lg: 14px;
+  --pill: 99px;
+
+  /* Motion */
+  --ease: 140ms ease;
+
+  /* Layers */
+  --overlay: 10;
+  --popover: 20;
+  --tip: 30;
+}
+
+/* Light, when it is chosen. */
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #fff;
+  --surface: #f6f6f6;
+  --soft: #eee;
+  --hover: #e4e4e4;
+  --edge: #d4d4d4;
+  --control: #737373;
+  --secondary: #555;
+  --primary: #111;
+  --veil: #0007;
+  --shadow: 0 16px 50px #0002;
+  /* Again, so they take these colours on an element inside the page too. */
+  --focus: 2px solid var(--primary);
+  --line: 1px solid var(--edge);
+  --outline: 1px solid var(--control);
+}
+
+/* Light, when the device asks for it and dark isn't chosen. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --canvas: #fff;
+    --surface: #f6f6f6;
+    --soft: #eee;
+    --hover: #e4e4e4;
+    --edge: #d4d4d4;
+    --control: #737373;
+    --secondary: #555;
+    --primary: #111;
+    --veil: #0007;
+    --shadow: 0 16px 50px #0002;
+    --focus: 2px solid var(--primary);
+    --line: 1px solid var(--edge);
+    --outline: 1px solid var(--control);
+  }
+}
+
+/* Touch and narrow windows: larger controls. */
+@media (pointer: coarse), (max-width: 900px) {
+  :root {
+    --hit: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ease: 0ms;
+  }
+}

@@ -167,6 +167,53 @@ test("reduced motion changes the tokens the handoff changes", () => {
   expect(properties(inMedia(tokensCss, query))).toEqual(handoff);
 });
 
+/** What the rule with exactly this selector declares, with `color-scheme`. */
+function ruleOf(css: string, selector: string): Record<string, string> {
+  const text = withoutComments(css).replace(/\s+/g, " ").replace(/ ?([{}:;,]) ?/g, "$1");
+  const rule = text.split("}").find((one) => one.trim().startsWith(`${selector}{`)) ?? "";
+  const declared = rule.slice(rule.indexOf("{") + 1).split(";").filter(Boolean);
+  return Object.fromEntries(declared.map((one) => [one.slice(0, one.indexOf(":")), one.slice(one.indexOf(":") + 1)]));
+}
+
+test("the web hub's tokens are Rook's in dark and the hub design's in light", () => {
+  const shared = read(design, "hub/tokens.css");
+  const hub = read(design, "hub/hub.css");
+  const [light, chosen, device] = ["prefers-color-scheme:light", '[data-theme="light"]', ':root:not([data-theme="dark"])'];
+  const still = "prefers-reduced-motion:reduce";
+
+  const dark = ruleOf(handoffCss, ":root");
+  expect(Object.keys(dark).length).toBeGreaterThan(30);
+  expect(ruleOf(shared, ":root")).toEqual(dark);
+
+  const designed = ruleOf(hub, chosen);
+  expect(designed["--canvas"]).toBe("#fff");
+  expect(ruleOf(shared, chosen)).toEqual(designed);
+  expect(ruleOf(inMedia(shared, light), device)).toEqual(ruleOf(inMedia(hub, light), device));
+  expect(ruleOf(inMedia(shared, light), device)).toEqual(designed);
+
+  expect(properties(inMedia(shared, still))).toEqual(properties(inMedia(handoffCss, still)));
+  const touch = "pointer:coarse),(max-width:900px";
+  const taller = properties(inMedia(hub, touch)).get("--hit");
+  expect(taller).toBe("44px");
+  expect(Object.fromEntries(properties(inMedia(shared, touch)))).toEqual({ "--hit": taller });
+});
+
+// A rule added or moved in the web hub's tokens could override those compared above.
+test("the web hub's tokens have only the rules they need, in this order", () => {
+  const css = withoutComments(read(design, "hub/tokens.css"));
+  const selectors = [...css.matchAll(/([^{};]+)\{/g)].map(([, selector = ""]) => selector.trim());
+  expect(selectors).toEqual([
+    ":root",
+    '[data-theme="light"]',
+    "@media (prefers-color-scheme: light)",
+    ':root:not([data-theme="dark"])',
+    "@media (pointer: coarse), (max-width: 900px)",
+    ":root",
+    "@media (prefers-reduced-motion: reduce)",
+    ":root",
+  ]);
+});
+
 // The handoff changes rules at these sizes, not tokens: each token's value
 // beside the rule it comes from.
 test.each([
