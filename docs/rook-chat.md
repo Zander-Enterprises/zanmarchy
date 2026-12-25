@@ -170,7 +170,10 @@ go on showing them keeps the events.
   started, and once more right before the engine gets the question, when nothing
   waits any more. If it is missing, leads somewhere else than when the owner
   asked, or Rook's rules refuse it, nothing is sent. No other folder takes its
-  place, and a project whose real folder is the home folder is refused.
+  place, and a project whose real folder is the home folder is refused. If the
+  conversation is relinked to another folder while a send, a retry or a mode
+  change is under way, the command is refused and nothing is done. It can be
+  tried again in the new folder.
 - **Attribution.** `model` is only what the engine reports. OpenCode's adapter
   checks it before it passes on the first text, so a stopped or failed answer with
   text has one too.

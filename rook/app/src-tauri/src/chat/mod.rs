@@ -424,8 +424,8 @@ impl Inner {
         let chosen = (inner.desk.engine)(session.pinned_model.as_deref());
 
         let mut now = inner.lock();
-        // Another request may have been quicker.
-        now.may_ask(&inner.desk, id)?;
+        // Another request, a relink, a delete or the end of Rook may have been quicker.
+        now.may_ask_again(&inner.desk, id, &session)?;
         let store = now.store(&inner.desk)?;
         let mut said = store.messages(id)?;
         let is_retry = text.is_none();
@@ -877,6 +877,23 @@ impl Now {
         }
         let session = self.store(desk)?.session(id)?;
         session.ok_or(ChatError::no_session(id))
+    }
+
+    /// Asks again, and refuses if the session has another folder than `session`.
+    fn may_ask_again(
+        &mut self,
+        desk: &Desk,
+        id: SessionId,
+        session: &Session,
+    ) -> Result<(), ChatError> {
+        let current = self.may_ask(desk, id)?;
+        if current.folder == session.folder {
+            return Ok(());
+        }
+        Err(ChatError::new(
+            ErrorKind::Refused,
+            "this conversation has another folder now, so nothing was done. Try again",
+        ))
     }
 
     /// `answer`, if it is still being written. If not, the owner or the end of

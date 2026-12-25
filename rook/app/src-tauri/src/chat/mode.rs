@@ -29,8 +29,8 @@ impl Chats {
             ));
         }
         let mut now = inner.lock();
-        // An answer may have begun since.
-        now.may_ask(&inner.desk, id)?;
+        // An answer or a relink may have come since.
+        now.may_ask_again(&inner.desk, id, &session)?;
         now.live.entry(id).or_default().mode = Some(mode);
         Ok(())
     }

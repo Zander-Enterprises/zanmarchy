@@ -274,6 +274,49 @@ fn an_answer_that_begins_while_the_folder_is_looked_at_keeps_the_mode() {
 }
 
 #[test]
+fn a_relink_while_the_mode_looks_at_the_folder_refuses_the_mode() {
+    let room = Room::new("modes-relinklook");
+    let old = room.home().join("Documents/Projects/old");
+    room.scratch.dir(&old);
+    room.scratch
+        .file(&room.scratch.project().join("note.txt"), "x");
+    // The next variable read says so and waits: that is the look at the folder.
+    let armed = Arc::new(AtomicBool::new(false));
+    let (looking, looked) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let mut desk = room.desk();
+    let (var, hold, wait) = (desk.var, Arc::clone(&armed), Mutex::new(wait));
+    desk.var = Box::new(move |name| {
+        if hold.swap(false, Ordering::SeqCst) {
+            looking.send(()).unwrap();
+            let waiting = wait.lock().unwrap();
+            waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        var(name)
+    });
+    let chats = Chats::new(desk).unwrap();
+    let id = room.session_in(old.clone());
+    armed.store(true, Ordering::SeqCst);
+    thread::scope(|scope| {
+        let change = scope.spawn(|| chats.set_mode(id, Mode::ReadInFolder));
+        looked.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The old folder must be gone to relink, and comes back before the second look.
+        fs::remove_dir(&old).unwrap();
+        let from = old.display().to_string();
+        chats.relink(id, &from, "app").unwrap();
+        fs::create_dir(&old).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(kind(change.join().unwrap()), ErrorKind::Refused);
+    });
+    assert_eq!(chats.open(Some(id)).unwrap().mode, Mode::AskAlways);
+    // The chat in the new folder still asks for each read.
+    room.stage.plays(one_read());
+    chats.send(id, "go".into()).unwrap();
+    room.events(|events| !cards(events).is_empty());
+    assert!(room.stage.log().answers.is_empty());
+}
+
+#[test]
 fn a_home_chat_always_asks() {
     let chat = Chat::new("modes-home");
     chat.room

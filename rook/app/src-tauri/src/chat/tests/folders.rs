@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::sync::mpsc;
 
 use super::super::folders::{FolderPick, SessionView};
 use super::*;
@@ -245,6 +246,60 @@ fn a_relink_goes_on_in_the_new_folder_with_the_whole_history() {
     let (start, _, prompt) = log.prompts.last().unwrap();
     assert_eq!(*start, 2);
     assert!(prompt.contains("the question") && prompt.contains("the answer"));
+}
+
+#[test]
+fn a_send_that_a_relink_overtakes_saves_and_asks_nothing() {
+    let room = Room::new("relinksend");
+    let old = room.makes("old");
+    let new = room.makes("new");
+    let stage = room.stage.clone();
+    let (reached, at_engine) = mpsc::channel();
+    let (go, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    // The engine is picked between the two looks at the session.
+    let chats = Chats::new(Desk {
+        engine: Box::new(move |pinned| {
+            reached.send(()).unwrap();
+            wait.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            stage.chosen(pinned)
+        }),
+        ..room.desk()
+    })
+    .unwrap();
+    let id = chats.create(&named("old"), &[]).unwrap();
+    let error = thread::scope(|scope| {
+        let send = scope.spawn(|| chats.send(id, "go".into()));
+        at_engine.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The old folder must be gone to relink, and comes back before the second look.
+        fs::remove_dir(&old).unwrap();
+        chats.relink(id, &text(&old), "new").unwrap();
+        fs::create_dir(&old).unwrap();
+        go.send(()).unwrap();
+        send.join().unwrap().unwrap_err()
+    });
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert_eq!(
+        error.message,
+        "this conversation has another folder now, so nothing was done. Try again"
+    );
+    assert!(room.saved(id).is_empty());
+    assert!(room.events(|_| true).is_empty());
+    assert!(room.stage.log().starts.is_empty());
+    assert!(room.stage.log().prompts.is_empty());
+
+    // Nothing holds this one up.
+    go.send(()).unwrap();
+    room.stage.plays(complete("yes"));
+    let answer = chats.send(id, "again".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    let log = room.stage.log();
+    assert_eq!(log.starts, [new]);
+    assert_eq!(room.saved(id).len(), 2);
+    assert_eq!(room.saved(id)[0].content, "again");
 }
 
 #[test]

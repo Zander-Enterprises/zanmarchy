@@ -468,7 +468,7 @@ pub enum ErrorKind {
     TooLong,
     NoSession,
     FolderMissing,
-    /// Rook's rules don't allow this session's folder.
+    /// Rook's rules don't allow this session's folder, or it has another one now.
     Refused,
     /// The last answer is complete, or there is none.
     NothingToRetry,
