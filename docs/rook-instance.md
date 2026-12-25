@@ -23,6 +23,12 @@ An emoji made of joined parts is written out as its parts for the same reason, a
 so are the joiners inside Persian and Indic words. One mark stays as it is, U+FE0F:
 ordinary emoji are written with it.
 
+In a path, Rook refuses these characters, all but U+FE0F: a model can't read or write
+a file or folder whose name holds one, and the project list leaves such a folder out.
+That catches some real names too: Persian and Indic ones with a joiner, emoji made of
+joined parts, Mongolian ones with U+180E and Japanese ones with a variation selector
+(U+E0100 and up).
+
 | Exit code | Meaning |
 |---|---|
 | 0 | The running Rook took the request, or this call was the running Rook and was closed |

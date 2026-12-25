@@ -772,6 +772,10 @@ fn a_token_stays_closed_however_it_is_spelled() {
     assert!(token.exists());
     assert!(!refused(&policy, &project, "read", "notes.txt"));
     assert!(!refused(&policy, &project, "write", "new/file.txt"));
+    // Real names with a mark nobody sees: a Mongolian one and a Japanese one.
+    for name in ["\u{182e}\u{180e}\u{1820}", "\u{8fbb}\u{e0100}"] {
+        assert!(refused(&policy, &project, "write", name), "{name:?}");
+    }
     // Ordinary Hangul, also in single letters, Mongolian, and an emoji.
     for name in [
         "한글",
