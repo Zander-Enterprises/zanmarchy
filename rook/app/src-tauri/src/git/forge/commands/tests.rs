@@ -1726,11 +1726,10 @@ fn a_merge_on_its_way_is_waited_for_and_never_sent_twice() {
     merged["state"] = json!("closed");
     merged["merged"] = json!(true);
     fs::write(room.file("merged.json"), merged.to_string()).unwrap();
-    let is_sent = room.file("is-sent");
-    // The host calls it merged only a while after the request came in.
+    // The host calls it merged only once the test makes `go`.
     room.on_write(&format!(
-        "touch '{}'\nsleep 2\ncp '{}' '{}'",
-        is_sent.display(),
+        "{}\ncp '{}' '{}'",
+        room.held(),
         room.file("merged.json").display(),
         file.display()
     ));
@@ -1744,9 +1743,15 @@ fn a_merge_on_its_way_is_waited_for_and_never_sent_twice() {
     });
     let window = room.window.clone();
     let click = std::thread::spawn(move || call(&window, "git_pull_merge", arguments));
-    wait_for(&is_sent);
+    wait_for(&room.file("is-held"));
     // Asked again, and agreed to, while the first one is on its way.
     let second = room.ask(Value::Null).unwrap();
+    let go = room.file("go");
+    std::thread::spawn(move || {
+        // Time for a second merge to go out, if nothing held it back.
+        std::thread::sleep(Duration::from_millis(500));
+        fs::write(go, "").unwrap();
+    });
     let refused = room.yes(&second).unwrap_err();
     assert_says(message(&refused), "already merged");
     assert_eq!(click.join().unwrap().unwrap()["state"], "merged");

@@ -7,7 +7,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use super::super::diff::Content;
 use super::super::patch::LineKind;
 use super::super::status::Change;
-use super::super::test_repo::TestRepo;
+use super::super::test_repo::{TestRepo, script};
 use super::*;
 
 fn seen(r: &TestRepo, name: &[u8], area: Area) -> FileDiff {
@@ -526,12 +526,10 @@ fn staging_runs_only_the_hook_for_a_changed_index() {
     r.commit_all();
     r.write("f", "1\n2\n");
     let ran = r.root.join("ran");
-    let note = r.script(
-        "note",
-        &format!("echo \"${{0##*/}} $GIT_INDEX_FILE\" >> '{}'", ran.display()),
-    );
+    let body = format!("echo \"${{0##*/}} $GIT_INDEX_FILE\" >> '{}'", ran.display());
+    let note = r.script("note", &body);
     for hook in ["post-index-change", "pre-commit", "reference-transaction"] {
-        fs::copy(&note, r.repo.join(".git/hooks").join(hook)).unwrap();
+        script(&r.repo.join(".git/hooks").join(hook), &body);
     }
     r.config(&format!("[core]\n\tfsmonitor = {}\n", note.display()));
     for (area, lines) in [

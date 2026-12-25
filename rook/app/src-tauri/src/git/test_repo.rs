@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -190,7 +191,24 @@ pub fn real_git() -> PathBuf {
 }
 
 pub fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    // Written by a child: a file this process has open for writing passes to what
+    // another test thread starts, and Linux won't run it meanwhile (ETXTBSY).
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let text = format!("#!/bin/sh\n{body}\n");
+    let sent = writer.stdin.take().unwrap().write_all(text.as_bytes());
+    let wrote = writer.wait_with_output().unwrap();
+    assert!(
+        wrote.status.success() && sent.is_ok(),
+        "could not write {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&wrote.stderr)
+    );
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -208,4 +226,22 @@ pub fn wait_for(path: &Path) {
 fn append(file: &Path, text: &str) {
     let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
     file.write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+fn a_script_runs_while_other_threads_start_programs() {
+    let room = TestRepo::new("script-race");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..500 {
+                    Command::new("/bin/true").status().unwrap();
+                }
+            });
+        }
+        for turn in 0..300 {
+            let script = room.script(&format!("turn-{turn}"), "exit 0");
+            assert!(Command::new(script).status().unwrap().success());
+        }
+    });
 }
