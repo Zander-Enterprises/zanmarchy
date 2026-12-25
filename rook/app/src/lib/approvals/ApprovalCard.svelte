@@ -200,7 +200,7 @@
         />
       {/if}
       <!-- Outside what scrolls, so that it is never out of sight. -->
-      <!-- In a few words beside the lines, which a short window would else have no room for. -->
+      <!-- Beside the lines the warning is shorter, or a short window would have no room for them. -->
       {#if shown?.starts_programs}
         <p id="{id}-warning" class="warning">
           Warning: this file can start programs later{#if isReviewing}.{:else}, for example when you build,

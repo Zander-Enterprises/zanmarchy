@@ -290,10 +290,10 @@ The owner sees exactly what a change would do before they can allow it. Rook rea
   moves the focus to the lines, scroll to their end with the arrow keys or End,
   wait a second, then press Tab to reach the button and Space to press it. From
   the text box, Shift+Tab reaches **Refuse** first and the button next.
-- **A short window.** Beside the lines, the warning and the sentence under it are
-  said in fewer words, and the box of lines is smaller, so that the name, the
-  lines and Refuse are all in sight at 500 px. The box is never lower than about
-  three buttons, so that the yes can't be reached where it can't be seen.
+- **A short window.** Beside the lines, the warning is said in fewer words,
+  and the box of lines is smaller, so that the name, the lines and Refuse are all
+  in sight at 500 px. The box is never lower than about three buttons, so that the
+  yes can't be reached where it can't be seen.
 - **What can't be seen is marked.** A character that is invisible or reorders
   text is written out, as `\u{202e}`, in a box. A screen reader says
   "hidden character U+202E" for it, and hovering shows the same. So are spaces

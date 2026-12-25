@@ -387,6 +387,28 @@ test("right after a switch the hint says Send isn't ready yet, until the pause e
   expect(backend.count("chat_send")).toBe(1);
 });
 
+test("during the pause after a switch, an answer is said over Send isn't ready yet", async () => {
+  const pass = heldClock();
+  const backend = await show(twoSessions(), {
+    [OTHER]: { messages: [question(1, "hi"), answer(2)] },
+  });
+  await goTo(1);
+  type("for the second");
+  pass(2000);
+  await goTo(0);
+  await goTo(1);
+  expect(box().value).toBe("for the second");
+  expect(described(box())).toBe("Rook is answering. You can type now and send when it has ended.");
+  // Ending the answer before the pause ends shows Send is still held at that moment.
+  await backend.send({ session: OTHER, seq: 1, ...endOf(2) });
+  flushSync();
+  expect(described(box())).toBe("Send isn't ready yet: the text in the box just changed.");
+  pass(1200);
+  await vi.waitFor(() => expect(described(box())).toBe("Enter sends. Shift+Enter makes a new line."), {
+    timeout: 3000,
+  });
+});
+
 test("a switch while typing also holds Send, and the hint says so over an empty box", async () => {
   const pass = heldClock();
   const backend = await show(twoSessions());
