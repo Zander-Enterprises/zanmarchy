@@ -19,6 +19,7 @@
     "allow-session-new",
     "allow-session-relink",
     "allow-session-delete",
+    "allow-session-kept-files",
     "allow-git-look",
     "allow-git-ask-forgejo",
     "allow-git-remember",

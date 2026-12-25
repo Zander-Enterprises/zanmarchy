@@ -71,11 +71,11 @@ file, and nothing the sandbox hides. The window can't say yes to a change yet, n
 to a command, because no card shows what it would do, or to a search, though it
 only reads. A refused call gets no card, so no yes can reach it.
 
-**An engine never gets a `Pass` for a change.** The part behind a yes to a new file
-is there ahead of the window's: `Policy::approve_change` turns it into an order
-that only Rook's writer can carry out, and the engine hears `Answer::Wrote`, with a
-receipt that only the writer can make, or a refusal that says why
-([writing a new file](rook-chat.md#writing-a-new-file)). OpenCode is offered no
+**An engine never gets a `Pass` for a change.** The part behind a yes to a file,
+new or there already, is there ahead of the window's: `Policy::approve_change`
+turns it into an order that only Rook's writer can carry out, and the engine hears
+`Answer::Wrote`, with a receipt that only the writer can make, or a refusal that
+says why ([writing a file](rook-chat.md#writing-a-file)). OpenCode is offered no
 tool that changes files, and its adapter has no reply for `Answer::Wrote` yet.
 
 **A change that gets a card** was first read by Rook itself (`change/mod.rs`),

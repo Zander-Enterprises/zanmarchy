@@ -84,9 +84,12 @@ impl Form {
 }
 
 /// The file that is there, as Rook read it for the card.
+#[derive(Clone)]
 pub struct Before {
     /// SHA-256 of its bytes, to know at a yes that it is unchanged.
     pub hash: [u8; 32],
+    /// How many bytes it has.
+    pub size: u64,
     /// Its permission bits.
     pub mode: u32,
     pub form: Form,
@@ -108,7 +111,7 @@ pub enum Change {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Unshown {
     pub why_unshown: String,
-    /// The reason is that Rook could never make the change.
+    /// The reason is that Rook can't make the change.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_impossible: bool,
 }
@@ -401,6 +404,7 @@ fn read(target: &Target, written: &str) -> Result<(Vec<u8>, Option<Before>), Can
     }
     let before = Before {
         hash: Sha256::digest(&bytes).into(),
+        size: bytes.len() as u64,
         mode: meta.permissions().mode() & 0o7777,
         form: Form::of(&bytes),
         file: identity(&meta),

@@ -25,6 +25,34 @@
   let failed = $state("");
   let stays: string | null = null;
   const isAnswering = $derived(entry.doing !== "nothing");
+  /** Its number alone, so that a list read again asks for no files. */
+  const session = $derived(entry.session);
+  /** The files Rook may have left in the folder. Null until Rook has said. */
+  let kept = $state<string[] | null>(null);
+  /** Why Rook couldn't say. */
+  let unsaid = $state("");
+
+  // An answer can leave a file, so they are asked for each time the chat stops
+  // answering, and there is no yes until the list is in.
+  $effect(() => {
+    kept = null;
+    unsaid = "";
+    if (isAnswering) return;
+    let isOld = false;
+    sessions.keptFiles(session).then(
+      (files) => {
+        if (!isOld) kept = files;
+      },
+      (error) => {
+        if (isOld) return;
+        unsaid = reasonOf(error);
+        kept = [];
+      },
+    );
+    return () => {
+      isOld = true;
+    };
+  });
 
   async function remove(): Promise<boolean> {
     failed = "";
@@ -43,7 +71,7 @@
 <div onclickcapture={dropRepeat} onkeydowncapture={dropRepeat}>
   <Question
     title="Delete this chat?"
-    yes={isAnswering ? null : "Delete chat"}
+    yes={isAnswering || !kept ? null : "Delete chat"}
     form="danger"
     byEnter={false}
     prepare={remove}
@@ -58,7 +86,20 @@
     {:else if isAnswering}
       <p>Stop the answer first: this chat is still answering. Open it to press Stop.</p>
     {:else}
-      <p>Its messages are deleted, and Rook can't bring them back. Files in its folder stay.</p>
+      <p>
+        Its messages are deleted, and Rook can't bring them back. So are the old versions Rook kept of files changed
+        in it. The files in its folder stay as they are.
+      </p>
+      {#if kept?.length}
+        <p>
+          Rook may have left these files there. They can hold your own text, so look before you remove them. After this
+          Rook can't name them again:
+        </p>
+        <ul>
+          {#each kept as file}<li><bdi>{visible(file)}</bdi></li>{/each}
+        </ul>
+      {/if}
+      {#if unsaid}<p role="alert">Rook couldn't look for files it may have left there: {visible(unsaid)}</p>{/if}
       {#if hasDraft}<p>The unsent text in its box is lost too.</p>{/if}
     {/if}
     {#snippet problem()}

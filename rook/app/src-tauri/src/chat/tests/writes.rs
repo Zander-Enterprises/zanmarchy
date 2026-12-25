@@ -1,8 +1,9 @@
-//! A yes to a new file (#59): through the chat, the real decision path and the
-//! stand-in engine. The window can't give that yes yet, so these tests put it
-//! where the window would. Nothing here starts a process.
+//! A yes to a change (#59), here to a new file: through the chat, the real
+//! decision path and the stand-in engine. The window can't give that yes yet, so
+//! these tests put it where the window would. Nothing here starts a process.
 
 mod recovery;
+mod replace;
 
 use std::os::unix::fs::symlink;
 use std::sync::mpsc;
@@ -439,20 +440,6 @@ fn without_a_record_nothing_is_written() {
     assert!(!asking.project().join("a").exists());
     asking.refused_saying(&["Rook couldn't record the change first.", "no room"]);
     assert_eq!(asking.told(), (0, vec![false]));
-}
-
-#[test]
-fn a_file_that_is_there_is_not_changed_yet() {
-    let room = Room::new("write-there");
-    let note = room.scratch.project().join("note.txt");
-    room.scratch.file(&note, "x");
-    let asking = Asking::in_room(room, "note.txt", []);
-
-    assert_eq!(asking.yes_to_the_end(), State::Complete);
-
-    assert_eq!(fs::read_to_string(&note).unwrap(), "x");
-    assert!(asking.changes().is_empty());
-    asking.refused_saying(&["Rook can't make a change yet"]);
 }
 
 #[test]

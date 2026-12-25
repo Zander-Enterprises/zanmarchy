@@ -76,6 +76,11 @@ export class Sessions {
     return invoke<number>("session_new", { folder, drafts: this.#drafts() });
   }
 
+  /** The files Rook may have left in the folder of a session. */
+  keptFiles(session: number): Promise<string[]> {
+    return invoke<string[]>("session_kept_files", { session });
+  }
+
   /** Deletes a chat, and takes it off the list at once. Says what of it stays. */
   async delete(session: number): Promise<string | null> {
     const stays = await invoke<string | null>("session_delete", { session });

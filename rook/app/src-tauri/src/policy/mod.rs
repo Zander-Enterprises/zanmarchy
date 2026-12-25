@@ -31,7 +31,7 @@ pub(crate) use changes::{START_MARK, starts_programs};
 pub(crate) use paths::{ASK_AGAIN, is_unseen, open_real_folder, plain, vet};
 pub use secrets::SignIn;
 pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};
-pub(crate) use write::{NewFile, WriteOrder, not_written, system_said};
+pub(crate) use write::{FileOrder, WriteOrder, not_written, said_by_system, with_system_words};
 
 use changes::Changes;
 use git_side::GitSide;

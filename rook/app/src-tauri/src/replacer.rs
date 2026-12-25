@@ -198,11 +198,20 @@ impl Folder {
 
     /// A folder that is there already is left as it is. False then.
     fn add_folder(&self, name: &OsStr) -> io::Result<bool> {
+        self.add_folder_saved_by(name, || self.sync())
+    }
+
+    /// `add_folder`, which has `save` put a new folder's name on the disk.
+    fn add_folder_saved_by(
+        &self,
+        name: &OsStr,
+        save: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
         let c_name = c_string(name)?;
         // SAFETY: the folder is open and the name outlives the call.
         match done(unsafe { libc::mkdirat(self.handle.as_raw_fd(), c_name.as_ptr(), 0o777) }) {
             // One that can't be saved is taken away: the caller never knew of it.
-            Ok(()) => self.sync().map(|()| true).inspect_err(|_| {
+            Ok(()) => save().map(|()| true).inspect_err(|_| {
                 let _ = self.remove_folder(name);
             }),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
@@ -664,6 +673,29 @@ pub(crate) fn swap(
     go: impl FnOnce(&Seen) -> io::Result<()>,
     is_expected: impl FnOnce(&Path) -> bool,
 ) -> Result<(), Stopped> {
+    swapped(at, name, new, go, is_expected, false)
+}
+
+/// As `swap`, but the old file stays if it changed after the look at what came
+/// out: a program that had it open may have written to it.
+pub(crate) fn swap_watching(
+    at: &Folder,
+    name: &OsStr,
+    new: Option<(&Folder, &New)>,
+    go: impl FnOnce(&Seen) -> io::Result<()>,
+    is_expected: impl FnOnce(&Path) -> bool,
+) -> Result<(), Stopped> {
+    swapped(at, name, new, go, is_expected, true)
+}
+
+fn swapped(
+    at: &Folder,
+    name: &OsStr,
+    new: Option<(&Folder, &New)>,
+    go: impl FnOnce(&Seen) -> io::Result<()>,
+    is_expected: impl FnOnce(&Path) -> bool,
+    is_watched: bool,
+) -> Result<(), Stopped> {
     // Look at the old file.
     let old = see(at, name).map_err(unchanged)?;
     go(&old).map_err(unchanged)?;
@@ -682,6 +714,7 @@ pub(crate) fn swap(
 
     // Look again at what came out, then at the folder.
     let path = aside.path(&own);
+    let looked = stamp(&path);
     let is_old = is_still(&path, || {
         is_expected(&path) && see(aside, &own).is_ok_and(|now| now == old)
     });
@@ -695,6 +728,7 @@ pub(crate) fn swap(
     // Not as expected, or the folder moved: take it back.
     if let Some(cause) = cause {
         let back = rename(aside, &own, at, name, how);
+        // Each name in these words is relied on: `Store::kept_files` looks for it.
         let stays = format!("the old file is now {}", aside.shown(&own));
         return Err(taken_back(back, cause, &stays, aside, &own, new));
     }
@@ -704,7 +738,23 @@ pub(crate) fn swap(
         check_in_place(new, at, name, Some((aside, &own)))?;
     }
 
-    // Remove the old file and save the folder.
+    // A test can write to the old file here.
+    #[cfg(test)]
+    crate::writer::testing::reached(&at.top, crate::writer::Point::Looked);
+    if is_watched && stamp(&path) != looked {
+        // The message names the file: `Store::kept_files` finds it by that.
+        return Err(Stopped {
+            is_changed: true,
+            why: format!(
+                "the new file is in its place, but the old file changed at the same moment, \
+                 so it was kept at {}",
+                aside.shown(&own)
+            ),
+        });
+    }
+
+    // Remove the old file and save the folder. `Store::kept_files` relies on the
+    // name in the words.
     aside.remove(&own).map_err(|e| Stopped {
         is_changed: true,
         why: format!(
@@ -738,6 +788,7 @@ fn check_in_place(
         Ok(_) => "the file was changed at the same moment and was left as it is",
     }
     .to_string();
+    // `Store::kept_files` finds the old version by its name in these words.
     if let Some((folder, own)) = old {
         why = format!("{why}; the old version is now at {}", folder.shown(own));
     }
@@ -766,6 +817,7 @@ fn taken_back(
     }
     // The way back can bring out what a third program put there meanwhile.
     let why = if new.is_some_and(|new| !new.is_at(aside, own, true)) {
+        // `Store::kept_files` finds the file by its name in these words.
         let there = aside.shown(own);
         format!("{cause}, so Rook took its change back. What was there instead is now {there}")
     } else {
@@ -815,13 +867,17 @@ impl Stamp {
     }
 }
 
+/// The stamp of the file at `path`, if it can be looked at.
+fn stamp(path: &Path) -> Option<Stamp> {
+    path.symlink_metadata().ok().map(|meta| Stamp::of(&meta))
+}
+
 /// Whether `look` holds, and nothing wrote to the file while it looked. A
 /// program that has the file open still can afterwards.
 fn is_still(path: &Path, look: impl FnOnce() -> bool) -> bool {
-    let stamp = || path.symlink_metadata().ok().map(|meta| Stamp::of(&meta));
-    let before = stamp();
+    let before = stamp(path);
     let holds = look();
-    holds && before.is_some() && stamp() == before
+    holds && before.is_some() && stamp(path) == before
 }
 
 /// Writes all that is left of `from` to `to`, and returns its SHA-256.

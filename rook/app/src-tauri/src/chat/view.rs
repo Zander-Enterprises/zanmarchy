@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::change::{Change, Form, Kept, Proposal, Unshown};
 use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
+use crate::store::changes::NO_ROOM;
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
 
 /// The most of a tool call's input a card can show.
@@ -119,12 +120,27 @@ pub enum CardChange {
     Unshown(Unshown),
 }
 
-impl From<&Change> for CardChange {
-    fn from(change: &Change) -> CardChange {
+impl CardChange {
+    /// What a card shows of `change`, where `room` bytes of old versions still
+    /// fit: a file that is larger can't be changed, and its card says so.
+    fn of(change: &Change, room: u64) -> CardChange {
         match change {
+            _ if old_size(change).is_some_and(|size| size > room) => CardChange::Unshown(Unshown {
+                why_unshown: NO_ROOM.to_string(),
+                is_impossible: true,
+            }),
             Change::Shown(proposal) => CardChange::Lines(proposal.as_ref().into()),
             Change::Unshown(unshown) => CardChange::Unshown(unshown.clone()),
         }
+    }
+}
+
+/// The size of the old version `change` would keep: none unless it shows the
+/// replacing of a file.
+pub(super) fn old_size(change: &Change) -> Option<u64> {
+    match change {
+        Change::Shown(proposal) => proposal.before.as_ref().map(|before| before.size),
+        Change::Unshown(_) => None,
     }
 }
 
@@ -203,9 +219,13 @@ fn shown(path: &Path) -> Option<String> {
 
 impl Card {
     /// The card for `approval`, still without a number, with what it would
-    /// change. An error says why the call can't be shown whole: then nobody
-    /// could judge it.
-    pub(super) fn of(approval: &Approval, change: Option<&Change>) -> Result<Card, &'static str> {
+    /// change, where `room` bytes of old versions still fit. An error says why
+    /// the call can't be shown whole: then nobody could judge it.
+    pub(super) fn of(
+        approval: &Approval,
+        change: Option<&Change>,
+        room: u64,
+    ) -> Result<Card, &'static str> {
         // A change is shown by its diff, which has limits of its own, or by why
         // there is none.
         let input = match change {
@@ -228,7 +248,7 @@ impl Card {
             input: Private(input),
             files: Private(files),
             also: Private(also),
-            change: change.map(|change| Private(change.into())),
+            change: change.map(|change| Private(CardChange::of(change, room))),
         })
     }
 

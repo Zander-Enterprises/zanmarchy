@@ -22,7 +22,8 @@ impl Journal for Ledger<'_> {
         let store = now.store(&self.inner.desk);
         let store = store.map_err(|error| Unrecorded::Failed(error.message))?;
         let recorded = store.record_change(self.session, self.answer, planned);
-        recorded.map_err(|error| Unrecorded::Failed(error.to_string()))
+        let recorded = recorded.map_err(|error| Unrecorded::Failed(error.to_string()))?;
+        recorded.ok_or(Unrecorded::Full)
     }
 
     fn record_folder(&self, change: ChangeId, inode: u64) -> Result<(), String> {

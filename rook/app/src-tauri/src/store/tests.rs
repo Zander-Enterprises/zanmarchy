@@ -1,9 +1,10 @@
 //! Tests for the conversation store. Each one uses its own temporary data
 //! folder and never reads the real HOME or XDG variables.
 
+use super::changes::{COPIES_LIMIT, ChangeId, ChangeState, OldVersion, Planned};
 use super::*;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -695,4 +696,134 @@ fn a_value_this_rook_cannot_read_counts_as_damage() {
         )
         .unwrap();
     assert!(matches!(store.messages(id), Err(StoreError::Damaged(_))));
+}
+
+/// A change of `session`'s that replaces a file holding `old`.
+fn record(store: &mut Store, session: SessionId, answer: MessageId, old: &[u8]) -> ChangeId {
+    let old = OldVersion {
+        hash: [1; 32],
+        bytes: old,
+    };
+    let planned = Planned {
+        folder: Path::new("/p"),
+        path: Path::new("a/note.txt"),
+        temp: OsStr::new(".rook-write-1"),
+        old: Some(old),
+        new_hash: [2; 32],
+        made_folders: &[],
+        added: 1,
+        removed: 1,
+    };
+    let recorded = store.record_change(session, answer, &planned);
+    recorded.unwrap().unwrap()
+}
+
+/// A store with a chat and an answer in it.
+fn chat_in(store: &mut Store) -> (SessionId, MessageId) {
+    let session = store.create_session(&project("c"), "c").unwrap();
+    let (_, answer) = store.begin_answer(session, Some("why?")).unwrap();
+    (session, answer.id)
+}
+
+#[test]
+fn only_a_change_that_didnt_write_gives_up_its_old_version() {
+    let scratch = Scratch::new("copies");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    let states = [
+        ChangeState::Written,
+        ChangeState::Unknown,
+        ChangeState::NotWritten,
+        ChangeState::Planned,
+    ];
+    for (at, state) in states.into_iter().enumerate() {
+        let id = record(&mut store, session, answer, b"old");
+        store.settle_change(id, state, None).unwrap();
+        let kept = [3, 6, 6, 9][at];
+        let room = store.room_for_copies().unwrap();
+        assert_eq!(room, COPIES_LIMIT - kept, "{state:?}");
+    }
+}
+
+/// Words and states for a row that isn't there would be lost without a word.
+#[test]
+fn an_update_of_one_row_fails_where_there_is_none() {
+    let scratch = Scratch::new("one-row");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    let id = record(&mut store, session, answer, b"old");
+    store.record_folder(id, 7).unwrap();
+    store.settle_change(id, ChangeState::Written, None).unwrap();
+    store.tell_owner(answer, "words").unwrap();
+
+    let (no_change, no_answer) = (ChangeId(id.0 + 1), MessageId(answer.0 + 1));
+    let updates = [
+        store.record_folder(no_change, 7),
+        store.settle_change(no_change, ChangeState::Written, None),
+        store.tell_owner(no_answer, "words"),
+    ];
+    for update in updates {
+        let error = update.unwrap_err().to_string();
+        assert!(error.contains("changed 0 rows"), "{error}");
+    }
+}
+
+#[test]
+fn words_that_stand_under_an_answer_already_are_not_added_again() {
+    let scratch = Scratch::new("told");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    for words in ["One.", "One.", "Two.", "One."] {
+        store.tell_owner(answer, words).unwrap();
+    }
+    let problem = store.messages(session).unwrap().pop().unwrap().problem;
+    assert_eq!(problem.as_deref(), Some("One. Two."));
+}
+
+#[test]
+fn the_files_rook_may_have_left_are_those_it_told_of_and_those_it_never_settled() {
+    let scratch = Scratch::new("kept");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    let (other, its_answer) = chat_in(&mut store);
+    let told = "Rook left /p/a/.rook-write-1 there.";
+    // The note, the noted folder, and whether it ended.
+    let cases = [
+        (session, answer, Some(told), None, true, true),
+        (session, answer, Some("Rook did it."), None, true, false),
+        (session, answer, None, Some(7), false, true),
+        (session, answer, None, None, false, false),
+        (session, answer, None, Some(7), true, false),
+        (other, its_answer, Some(told), None, true, false),
+    ];
+    let file = PathBuf::from("/p/a/.rook-write-1");
+    for (at, (chat, answer, note, inode, ends, is_named)) in cases.into_iter().enumerate() {
+        store.conn.execute("DELETE FROM changes", []).unwrap();
+        let id = record(&mut store, chat, answer, b"old");
+        if let Some(inode) = inode {
+            store.record_folder(id, inode).unwrap();
+        }
+        if ends {
+            store.settle_change(id, ChangeState::Unknown, note).unwrap();
+        }
+        let named = if is_named { vec![file.clone()] } else { vec![] };
+        assert_eq!(store.kept_files(session).unwrap(), named, "case {at}");
+    }
+}
+
+#[test]
+fn an_old_hash_of_the_wrong_length_makes_its_change_unreadable() {
+    let scratch = Scratch::new("old-hash");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    record(&mut store, session, answer, b"old");
+    let read = |store: &Store| store.unsettled_changes().unwrap().pop().unwrap().1;
+    assert_eq!(read(&store).unwrap().old_hash, Some([1; 32]));
+
+    store
+        .conn
+        .execute("UPDATE changes SET old_hash = x'00'", [])
+        .unwrap();
+
+    assert!(read(&store).is_err());
 }

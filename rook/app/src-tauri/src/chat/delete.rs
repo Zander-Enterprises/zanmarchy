@@ -5,6 +5,15 @@ use super::{Chats, Now};
 use crate::store::SessionId;
 
 impl Chats {
+    /// The files Rook may have left in this chat's folder, which deleting it
+    /// leaves there. Some can hold the owner's text.
+    pub fn kept_files(&self, id: i64) -> Result<Vec<String>, ChatError> {
+        let mut now = self.inner.lock();
+        let kept = now.store(&self.inner.desk)?.kept_files(SessionId(id))?;
+        let kept = kept.iter().map(|path| path.to_string_lossy().into_owned());
+        Ok(kept.collect())
+    }
+
     /// Deletes a chat with its messages, and forgets what Rook holds of it. Not
     /// while it answers. One that is gone already is no error. The chat is
     /// deleted also if the engine's copy of it stays; then this says so.

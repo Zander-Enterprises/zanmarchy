@@ -1,5 +1,6 @@
-//! Rook's one way to make a file at the owner's yes (#59). The store records it
-//! first, so that after a crash Rook can still tell what happened to it. See
+//! Rook's one way to write a file at the owner's yes (#59): a new one, or one
+//! that replaces a file whose old version is kept. The store records it first,
+//! so that after a crash Rook can still tell what happened to it. See
 //! docs/rook-chat.md.
 
 mod recover;
@@ -7,14 +8,20 @@ mod recover;
 pub(crate) mod testing;
 
 use std::ffi::OsStr;
-use std::io;
+use std::fmt::Display;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::policy::{NewFile, Refusal, WriteOrder, not_written, system_said};
-use crate::replacer::{self, Folder, Mode, New, Stopped};
-use crate::store::changes::{ChangeId, ChangeState, Planned};
+use crate::change::{Before, SIZE_LIMIT, why_impossible_in};
+use crate::policy::{
+    FileOrder, Refusal, WriteOrder, not_written, said_by_system, with_system_words,
+};
+use crate::replacer::{self, Folder, Mode, New, Seen, Stopped, fd_path, identity};
+use crate::store::changes::{ChangeId, ChangeState, NO_ROOM, OldVersion, Planned};
 
 pub(crate) use recover::recover;
 #[cfg(test)]
@@ -42,6 +49,8 @@ pub trait Journal {
 pub enum Unrecorded {
     /// The answer has ended.
     Stopped,
+    /// The old version doesn't fit in the room for them.
+    Full,
     Failed(String),
 }
 
@@ -69,8 +78,10 @@ pub(crate) enum Point {
     /// Just after the last look at whether the file is still wanted.
     LastLook,
     /// Between the move to its place and the look at what stands there.
-    #[cfg(test)]
     Moved,
+    /// After the look at the file that came out, before it is removed.
+    #[cfg(test)]
+    Looked,
     /// The file is in its place.
     Added,
     Settled,
@@ -83,24 +94,44 @@ fn reached(_: &Path, _: Point) {}
 enum Ended {
     In,
     Unwanted,
-    /// Why not, as a sentence for the model too, and what the system said, for
-    /// the owner alone: it can name paths.
-    Failed(&'static str, String),
+    /// Why not, as a sentence for the model too, and more of it for the owner
+    /// alone, such as what the system said: that can name paths.
+    NotIn(&'static str, Option<String>),
     /// Something changed, and Rook can't tell what. For the owner alone.
     Unsure(String),
 }
 
+/// Not in, since the system gave `error`.
+fn failed(why: &'static str, error: impl Display) -> Ended {
+    Ended::NotIn(why, Some(said_by_system(&error)))
+}
+
+/// Why a file Rook couldn't ask about isn't changed.
+const UNCHECKED: &str = "Rook couldn't check whether it can change this file safely.";
+
 /// Why a file that couldn't be recorded isn't written.
 const UNRECORDED: &str = "Rook couldn't record the change first.";
 
-/// Creates the file of `order`, and never overwrites one. `still_there` says
-/// whether the engine can still be answered.
+/// Why a file that could not be swapped in isn't written.
+const NOT_REPLACED: &str = "Rook couldn't replace it.";
+
+/// Writes the file of `order`. A new one never overwrites a file, and one that
+/// is there goes only if it is still what the card was made from.
+/// `still_there` says whether the engine can still be answered.
 pub(crate) fn write(
     order: &WriteOrder,
     journal: &dyn Journal,
     still_there: &mut dyn FnMut() -> bool,
 ) -> Outcome {
     let file = order.file();
+    let old_bytes = match first_look(file) {
+        Ok(bytes) => bytes,
+        Err(ended) => return how_it_ended(&file.asked_path, ended, None).1,
+    };
+    let old = old_bytes.as_deref().map(|bytes| OldVersion {
+        hash: Sha256::digest(bytes).into(),
+        bytes,
+    });
     // Record it, with the temporary name and the folders it will make.
     let named = replacer::own_name();
     #[cfg(test)]
@@ -117,6 +148,7 @@ pub(crate) fn write(
         folder: &file.chat_folder,
         path: &file.below,
         temp: &temp,
+        old,
         new_hash: Sha256::digest(&file.bytes).into(),
         made_folders: &made_folders,
         added: file.added,
@@ -125,6 +157,9 @@ pub(crate) fn write(
     let change = match journal.record(&planned) {
         Ok(change) => change,
         Err(Unrecorded::Stopped) => return Outcome::Stopped,
+        Err(Unrecorded::Full) => {
+            return Outcome::NotWritten(not_written(&file.asked_path, NO_ROOM));
+        }
         Err(Unrecorded::Failed(error)) => {
             return Outcome::NotWritten(refused(file, UNRECORDED, &error));
         }
@@ -137,7 +172,7 @@ pub(crate) fn write(
     let (ended, left) = put(file, &temp, &note_folder, &mut wanted);
 
     // Save how it ended. The owner is told first, as in recovery: a crash in
-    // between says it twice rather than never.
+    // between can't lose the words.
     let left = left_words(&left);
     let (state, outcome) = how_it_ended(&file.asked_path, ended, left.clone());
     let note = match &outcome {
@@ -161,8 +196,12 @@ fn how_it_ended(asked_path: &str, ended: Ended, left: Option<String>) -> (Change
     match ended {
         Ended::In => (ChangeState::Written, Outcome::Written(Written(()))),
         Ended::Unwanted => (ChangeState::NotWritten, Outcome::Stopped),
-        Ended::Failed(why, error) => {
-            let why = system_said(not_written(asked_path, why), &error, left);
+        Ended::NotIn(why, detail) => {
+            let why = not_written(asked_path, why);
+            let why = match sentences(detail, left) {
+                Some(detail) => Refusal::with_detail(why.to_string(), detail),
+                None => why,
+            };
             (ChangeState::NotWritten, Outcome::NotWritten(why))
         }
         Ended::Unsure(found) => {
@@ -189,8 +228,56 @@ fn unsure(asked_path: &str, found: &str, left: Option<String>) -> Refusal {
     Refusal::with_detail(why, detail.unwrap_or_default())
 }
 
+/// What is asked before anything is recorded or made. Gives the bytes of the
+/// old version to keep, and none for a new file.
+fn first_look(file: &FileOrder) -> Result<Option<Vec<u8>>, Ended> {
+    match &file.before {
+        Some(before) => read_old_version(file, before).map(Some),
+        None => ask_place(file, None).map(|()| None),
+    }
+}
+
+/// Whether Rook can change `held` safely where it is, or make a new file there.
+fn ask_place(file: &FileOrder, held: Option<&File>) -> Result<(), Ended> {
+    match why_impossible_in(&file.folder, held, &file.home) {
+        Ok(None) => Ok(()),
+        Ok(Some(why)) => Err(Ended::NotIn(why, None)),
+        Err(error) => Err(failed(UNCHECKED, error)),
+    }
+}
+
+/// The bytes of the file that is there, if it is still the one the card was
+/// made from and Rook may still replace it.
+fn read_old_version(file: &FileOrder, before: &Before) -> Result<Vec<u8>, Ended> {
+    let refusal = |why| Err(Ended::NotIn(why, None));
+    let unchecked = |error: io::Error| failed(UNCHECKED, error);
+    // Held, so that each question below is about the same file.
+    let held = file.folder.hold(&file.name).map_err(unchecked)?;
+    let meta = held.metadata().map_err(unchecked)?;
+    if identity(&meta) != before.file {
+        return refusal("Another file is there now.");
+    }
+    ask_place(file, Some(&held))?;
+    if meta.nlink() != 1 {
+        return refusal("It has a second name now.");
+    }
+    if meta.mode() & 0o7777 != before.mode {
+        return refusal("Its permissions were changed since you were asked.");
+    }
+    let mut bytes = Vec::new();
+    // One byte more than a card shows, so that a longer file never passes.
+    let most = SIZE_LIMIT as u64 + 1;
+    File::open(fd_path(&held))
+        .and_then(|opened| opened.take(most).read_to_end(&mut bytes))
+        .map_err(unchecked)?;
+    if <[u8; 32]>::from(Sha256::digest(&bytes)) != before.hash {
+        return refusal("It was changed since you were asked.");
+    }
+    Ok(bytes)
+}
+
 /// The folders still to make, below the chat's folder, the outermost first.
-fn missing_folders(file: &NewFile) -> Vec<PathBuf> {
+fn missing_folders(file: &FileOrder) -> Vec<PathBuf> {
     let mut below = file.folder.below().to_path_buf();
     let folders = file.missing.iter().map(|name| {
         below.push(name);
@@ -205,7 +292,7 @@ type NoteFolder<'a> = dyn Fn(u64) -> Result<(), String> + 'a;
 /// Puts the file in. If it does not go in, takes away what was made and returns
 /// what stays of it.
 fn put(
-    file: &NewFile,
+    file: &FileOrder,
     temp: &OsStr,
     note_folder: &NoteFolder<'_>,
     wanted: &mut dyn FnMut() -> bool,
@@ -228,14 +315,13 @@ fn put(
 /// The steps of `put`. `entered` gets each folder on the way, held open, and
 /// `made` those of them that Rook made.
 fn put_into(
-    file: &NewFile,
+    file: &FileOrder,
     temp: &OsStr,
     entered: &mut Vec<Folder>,
     made: &mut Vec<PathBuf>,
     note_folder: &NoteFolder<'_>,
     wanted: &mut dyn FnMut() -> bool,
 ) -> Ended {
-    let failed = |why, error: io::Error| Ended::Failed(why, error.to_string());
     // Make the missing folders.
     for name in &file.missing {
         match entered.last().unwrap_or(&file.folder).make_one(name) {
@@ -253,32 +339,115 @@ fn put_into(
     let folder = entered.last().unwrap_or(&file.folder);
     let inode = folder.inode().map_err(|error| error.to_string());
     if let Err(error) = inode.and_then(note_folder) {
-        return Ended::Failed(UNRECORDED, error);
+        return failed(UNRECORDED, error);
     }
 
-    // Write it beside its place, saved on the disk.
-    let mode = Mode::AsNew(0o666);
+    // Write it beside its place, saved on the disk. A replaced file's
+    // permissions stay, a new one gets what any new file gets.
+    let mode = match &file.before {
+        Some(before) => Mode::Exactly(before.mode),
+        None => Mode::AsNew(0o666),
+    };
     let new = match New::file_named(folder, temp.into(), &file.bytes, mode) {
         Ok(new) => new,
         Err(error) => return failed("Rook couldn't write it.", error),
     };
     reached(&file.chat_folder, Point::Temporary);
-    if !wanted() {
-        new.remove(folder);
-        return Ended::Unwanted;
-    }
-    reached(&file.chat_folder, Point::LastLook);
 
-    // Move it to its place, which must still be free.
-    let Err(stopped) = replacer::add(folder, &new, folder, &file.name) else {
-        reached(&file.chat_folder, Point::Added);
-        return Ended::In;
+    // Move it to its place, and take it away if it didn't go.
+    let ended = match &file.before {
+        Some(before) => replace(file, before, folder, &new, wanted),
+        None => add(file, folder, &new, wanted),
     };
-    let ended = not_added(stopped, folder.hold(&file.name).is_ok());
-    if matches!(ended, Ended::Failed(..)) {
+    if !matches!(ended, Ended::In | Ended::Unsure(_)) {
         new.remove(folder);
     }
     ended
+}
+
+/// Moves `new` to its place, which must still be free.
+fn add(file: &FileOrder, folder: &Folder, new: &New, wanted: &mut dyn FnMut() -> bool) -> Ended {
+    if !wanted() {
+        return Ended::Unwanted;
+    }
+    reached(&file.chat_folder, Point::LastLook);
+    let Err(stopped) = replacer::add(folder, new, folder, &file.name) else {
+        reached(&file.chat_folder, Point::Added);
+        return Ended::In;
+    };
+    not_added(stopped, folder.hold(&file.name).is_ok())
+}
+
+/// Swaps `new` for the file that is there, and puts that one back if what came
+/// out isn't the one the card was made from.
+fn replace(
+    file: &FileOrder,
+    before: &Before,
+    folder: &Folder,
+    new: &New,
+    wanted: &mut dyn FnMut() -> bool,
+) -> Ended {
+    let mut refusal = None;
+    let go = |seen: &Seen| {
+        refusal = last_look(file, before, new, seen, wanted).err();
+        if refusal.is_some() {
+            return Err(io::Error::other("it may no longer be replaced"));
+        }
+        reached(&file.chat_folder, Point::LastLook);
+        Ok(())
+    };
+    let came_out = |path: &Path| {
+        reached(&file.chat_folder, Point::Moved);
+        is_the_old_one(folder, path.file_name().unwrap_or_default(), before)
+    };
+    // Watched, so that what a program writes to the old file late is kept.
+    let swapped = replacer::swap_watching(folder, &file.name, Some((folder, new)), go, came_out);
+    match swapped {
+        Ok(()) => {
+            reached(&file.chat_folder, Point::Added);
+            Ended::In
+        }
+        Err(stopped) if stopped.is_changed => Ended::Unsure(stopped.why),
+        // The last look's reason, or else the swap's: the system's words or its own.
+        Err(stopped) => refusal.unwrap_or_else(|| {
+            let why = format!("Why: {}.", stopped.why);
+            Ended::NotIn(NOT_REPLACED, Some(why))
+        }),
+    }
+}
+
+/// What is asked just before the swap: the file itself, whether `new` can take
+/// over what it has besides its text, and whether the change is still wanted.
+fn last_look(
+    file: &FileOrder,
+    before: &Before,
+    new: &New,
+    seen: &Seen,
+    wanted: &mut dyn FnMut() -> bool,
+) -> Result<(), Ended> {
+    read_old_version(file, before)?;
+    let lost = new.keep(&file.folder, seen);
+    let lost = lost.map_err(|error| failed(NOT_REPLACED, error))?;
+    #[cfg(test)]
+    let lost = testing::lost_unless_asked(&file.chat_folder, lost);
+    if let Some(lost) = lost {
+        let why = "Rook can't keep all that the file has besides its text.";
+        return Err(Ended::NotIn(why, Some(format!("{lost}."))));
+    }
+    if !wanted() {
+        return Err(Ended::Unwanted);
+    }
+    Ok(())
+}
+
+/// Whether what came out, `name` in `folder`, holds and allows what was read.
+/// Which file it is, the swap looks at itself.
+fn is_the_old_one(folder: &Folder, name: &OsStr, before: &Before) -> bool {
+    let meta = folder.path(name).symlink_metadata();
+    meta.is_ok_and(|meta| meta.mode() & 0o7777 == before.mode)
+        && folder
+            .hash(name)
+            .is_ok_and(|hash| hash == Some(before.hash))
 }
 
 /// What became of a file that could not be moved into its place. `is_taken`
@@ -291,7 +460,7 @@ fn not_added(stopped: Stopped, is_taken: bool) -> Ended {
         true => "Another program made something there first.",
         false => "Rook couldn't put it in its place.",
     };
-    Ended::Failed(why, stopped.why)
+    failed(why, stopped.why)
 }
 
 /// Removes those of `folders`, below `chat_folder` and the outermost first,
@@ -313,7 +482,7 @@ fn remove_folders(chat_folder: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// What the owner is told of files and folders that stay, since Rook can't
-/// prove that they are only its own.
+/// prove that they are only its own. `Store::kept_files` relies on the names.
 fn left_words(left: &[PathBuf]) -> Option<String> {
     let named: Vec<_> = left.iter().map(|path| format!("{path:?}")).collect();
     (!named.is_empty())
@@ -327,6 +496,6 @@ pub(crate) fn sentences(first: Option<String>, second: Option<String>) -> Option
 }
 
 /// The refusal for a file that wasn't written, with what the system said.
-fn refused(file: &NewFile, why: &str, error: &str) -> Refusal {
-    system_said(not_written(&file.asked_path, why), &error, None)
+fn refused(file: &FileOrder, why: &str, error: &str) -> Refusal {
+    with_system_words(not_written(&file.asked_path, why), &error)
 }

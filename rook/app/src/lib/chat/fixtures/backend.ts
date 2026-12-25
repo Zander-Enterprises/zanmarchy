@@ -107,6 +107,7 @@ export class Backend {
     chat_open: () => viewOf(),
     chat_stop: () => true,
     session_list: () => [],
+    session_kept_files: () => [],
     project_list: () => ({ path: PROJECTS, real: PROJECTS, names: [], left_out: 0 }),
   };
   /** The commands about sessions and folders but the two that only look. */

@@ -28,6 +28,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::change::Change;
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::policy::{Action, Mode, Policy, Refusal};
@@ -584,7 +585,9 @@ impl Inner {
                 Step::Ask => {
                     let asked = conversation.card().ok_or(EngineError::NothingToAnswer)?;
                     let by_mode = asked.by_mode();
-                    let card = Card::of(asked, conversation.change())
+                    let change = conversation.change();
+                    let room = self.room_for_copies(change)?;
+                    let card = Card::of(asked, change, room)
                         .map_err(|why| EngineError::Failed(why.into()))?;
                     decided = Some(if by_mode {
                         self.add_unasked(id, answer, card)?;
@@ -761,6 +764,18 @@ impl Inner {
         drop(now);
         self.changed.notify_all();
         Ok(())
+    }
+
+    /// How large an old version the card of `change` may promise to keep. The
+    /// store is asked only if one would be kept, so that its failing ends no
+    /// other answer.
+    fn room_for_copies(&self, change: Option<&Change>) -> Result<u64, EngineError> {
+        if change.and_then(view::old_size).is_none() {
+            return Ok(u64::MAX);
+        }
+        let mut now = self.lock();
+        let room = now.store(&self.desk).and_then(|s| Ok(s.room_for_copies()?));
+        room.map_err(|error| EngineError::Failed(error.message))
     }
 
     /// Shows the card and waits for the owner's answer. Without one it ends with

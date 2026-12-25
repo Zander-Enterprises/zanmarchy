@@ -46,10 +46,14 @@ pub(super) fn why_impossible(
     }
 }
 
-/// The same for a new file, asked of the folder that is held open to write it.
-/// The error is the system's, and can name a path.
-pub(crate) fn why_impossible_in(folder: &Folder, home: &Path) -> io::Result<Option<&'static str>> {
-    let place = Place::look(folder, None, home)?;
+/// The same at a yes, asked of what is held open to write: the folder, and the
+/// file that is there. The error is the system's, and can name a path.
+pub(crate) fn why_impossible_in(
+    folder: &Folder,
+    file: Option<&File>,
+    home: &Path,
+) -> io::Result<Option<&'static str>> {
+    let place = Place::look(folder, file, home)?;
     Ok(place.why_impossible(uid()))
 }
 

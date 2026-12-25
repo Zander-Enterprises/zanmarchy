@@ -589,29 +589,145 @@ async function showDeletable(views: Record<number, Partial<ChatView>> = {}) {
   return { list, backend };
 }
 
-/** Presses the Delete button of the chat with this title. */
-function askToDelete(title: string) {
+/** Presses the Delete button of the chat with this title, and lets the question fill. */
+async function askToDelete(title: string) {
   // A backslash in a written-out title would be an escape in the selector.
   const found = named(`Delete chat: ${title.replace(/\\/g, "\\\\")}`);
   if (!found) throw new Error(`no chat "${title}"`);
   found.focus();
   found.click();
   flushSync();
+  await new Promise((done) => setTimeout(done));
+  flushSync();
 }
+
+test("the question names the files Rook may have left, and offers no yes before it can", async () => {
+  const { backend } = await showDeletable();
+  const said = later<string[]>();
+  backend.replies.session_kept_files = () => said.promise;
+  await askToDelete("Read this");
+  expect(button("Delete chat")).toBeUndefined();
+  expect($("dialog ul")).toBeNull();
+
+  said.resolve(["/p/.rook-write-1", "/p/a\u202eb"]);
+
+  await vi.waitFor(() => expect(button("Delete chat")).toBeDefined());
+  expect($("dialog")?.textContent).toContain("So are the old versions Rook kept");
+  expect($("dialog")?.textContent?.replace(/\s+/g, " ")).toContain(
+    "Rook may have left these files there. They can hold your own text, so look before you remove them.",
+  );
+  expect([...document.querySelectorAll("dialog li bdi")].map((file) => file.textContent)).toEqual([
+    "/p/.rook-write-1",
+    "/p/a\\u{202e}b",
+  ]);
+});
+
+test("the question says so when Rook can't look for its files, and still takes a yes", async () => {
+  const { backend } = await showDeletable();
+  backend.replies.session_kept_files = () => Promise.reject({ kind: "store", message: "no \u202estore" });
+  await askToDelete("Read this");
+  expect($("dialog [role=alert]")?.textContent).toBe(
+    "Rook couldn't look for files it may have left there: no \\u{202e}store",
+  );
+  expect($("dialog ul")).toBeNull();
+  expect(button("Delete chat")).toBeDefined();
+});
+
+/** Has the window read the list again, with the chat "a" as `entry` says. */
+function listAnew(list: SessionView[], entry: Partial<SessionView> = {}) {
+  list[0] = entryOf(SESSION, { title: "a", ...entry });
+  window.dispatchEvent(new Event("focus"));
+}
+
+/** Lets an answer begin in the chat "a", with its question open, and end. */
+async function answerAndEnd(list: SessionView[]) {
+  listAnew(list, { doing: "answering" });
+  await vi.waitFor(() => expect($("dialog")?.textContent).toContain("still answering"));
+  listAnew(list);
+}
+
+test("the files are asked for again whenever an answer ends, and only then", async () => {
+  const list = [entryOf(SESSION, { title: "a", doing: "answering" })];
+  const backend = await show(list);
+  const listed = () => $("dialog li")?.textContent;
+  const look = vi.fn((): string[] | Promise<string[]> => []);
+  backend.replies.session_kept_files = look;
+  await askToDelete("a");
+
+  // The file appears while the answer goes on, after the question opened.
+  look.mockReturnValue(["/p/.rook-write-late"]);
+  listAnew(list);
+  await vi.waitFor(() => expect(listed()).toBe("/p/.rook-write-late"));
+  expect(button("Delete chat")).toBeDefined();
+  expect(look).toHaveBeenCalledTimes(1);
+
+  // A list read again asks nothing.
+  listAnew(list, { title: "b" });
+  await vi.waitFor(() => expect($("dialog p")?.textContent).toContain("“b”"));
+  expect(look).toHaveBeenCalledTimes(1);
+  expect(button("Delete chat")).toBeDefined();
+
+  // Another answer can leave more: no yes until the list is in again.
+  const more = later<string[]>();
+  look.mockReturnValue(more.promise);
+  await answerAndEnd(list);
+  await vi.waitFor(() => expect(look).toHaveBeenCalledTimes(2));
+  expect(button("Delete chat")).toBeUndefined();
+  expect($("dialog ul")).toBeNull();
+  more.resolve(["/p/.rook-write-more"]);
+  await vi.waitFor(() => expect(listed()).toBe("/p/.rook-write-more"));
+});
+
+test.each<[string, (old: ReturnType<typeof later<string[]>>) => void]>([
+  ["list", (old) => old.resolve(["/p/old"])],
+  ["failure", (old) => old.reject({ kind: "store", message: "late" })],
+])("a late %s of an earlier look at the files replaces nothing", async (_, arrive) => {
+  const list = [entryOf(SESSION, { title: "a" })];
+  const backend = await show(list);
+  const old = later<string[]>();
+  backend.replies.session_kept_files = () => old.promise;
+  await askToDelete("a");
+  // An answer begins and ends while the first reply is still out.
+  backend.replies.session_kept_files = () => ["/p/new"];
+  await answerAndEnd(list);
+  await vi.waitFor(() => expect($("dialog li")?.textContent).toBe("/p/new"));
+
+  arrive(old);
+  await new Promise((done) => setTimeout(done));
+  flushSync();
+
+  expect($("dialog li")?.textContent).toBe("/p/new");
+  expect($("dialog [role=alert]")).toBeNull();
+});
+
+test("what a failed look at the files said goes with the next look", async () => {
+  const list = [entryOf(SESSION, { title: "a" })];
+  const backend = await show(list);
+  backend.replies.session_kept_files = () => Promise.reject({ kind: "store", message: "no store" });
+  await askToDelete("a");
+  expect($("dialog [role=alert]")).not.toBeNull();
+
+  backend.replies.session_kept_files = () => [];
+  await answerAndEnd(list);
+
+  await vi.waitFor(() => expect(button("Delete chat")).toBeDefined());
+  expect($("dialog [role=alert]")).toBeNull();
+});
 
 test("deleting a chat asks first, and only a meant yes deletes", async () => {
   const backend = await show([
     entryOf(SESSION, { title: "a\u202eb" }),
     entryOf(OTHER, { title: "Read this", folder: project("a\u202epp") }),
   ]);
-  askToDelete("Read this");
+  await askToDelete("Read this");
   expect($("dialog h2")?.textContent).toBe("Delete this chat?");
   expect($("dialog p")?.textContent).toBe("“Read this” in a\\u{202e}pp");
   expect([...document.querySelectorAll("dialog p bdi")].map((part) => part.textContent)).toEqual([
     "Read this",
     "a\\u{202e}pp",
   ]);
-  expect($("dialog")?.textContent).toContain("Rook can't bring them back. Files in its folder stay.");
+  expect($("dialog")?.textContent).toContain("The files in its folder stay as they are.");
+  expect($("dialog ul")).toBeNull();
   expect($("dialog")?.textContent).not.toContain("unsent text");
   expect(document.activeElement).toBe(button("Cancel"));
   // Enter on the yes button, the rest of a double click and a held Enter do nothing.
@@ -626,7 +742,7 @@ test("deleting a chat asks first, and only a meant yes deletes", async () => {
   expect(backend.changes).toEqual([]);
   click("Cancel");
   expect($("dialog")).toBeNull();
-  askToDelete("a\\u{202e}b");
+  await askToDelete("a\\u{202e}b");
   expect($("dialog bdi")?.textContent).toBe("a\\u{202e}b");
   press($("dialog"), "Escape");
   expect($("dialog")).toBeNull();
@@ -643,7 +759,7 @@ test("a yes deletes that chat and its unsent text, and leaves the open one alone
   await goTo(0);
   type("of the first");
   const opens = backend.count("chat_open");
-  askToDelete("Read this");
+  await askToDelete("Read this");
   expect($("dialog")?.textContent).toContain("The unsent text in its box is lost too.");
   click("Delete chat");
   await vi.waitFor(() => expect(news()).toBe("Deleted the chat Read this."));
@@ -666,7 +782,7 @@ test("deleting the open chat shows the one used last, with nothing of the delete
   const { backend } = await showDeletable({ [SESSION]: { messages } });
   expect($("main")?.textContent).toContain("a secret");
   type("typed");
-  askToDelete("Fix the bar");
+  await askToDelete("Fix the bar");
   click("Delete chat");
   await vi.waitFor(() => expect(news()).toContain("Deleted the chat Fix the bar. Opened Read this"));
   flushSync();
@@ -683,7 +799,7 @@ test("a delete that fails or is refused says why and leaves the chat", async () 
   type("typed");
   backend.replies.session_delete = () => Promise.reject({ kind: "store", message: "the disk is \u202efull" });
   const asking = vi.spyOn(Drafts.prototype, "asking");
-  askToDelete("Fix the bar");
+  await askToDelete("Fix the bar");
   click("Delete chat");
   const alert = () => $("dialog [role=alert]")?.textContent;
   await vi.waitFor(() => expect(alert()).toContain("Nothing was deleted: the disk is \\u{202e}full"));
@@ -708,12 +824,12 @@ test("what a delete leaves on this PC is said until the next question", async ()
     return "The chat is deleted, but a copy stays \u202ehere";
   };
   const said = () => $("p.failed[role=alert]")?.textContent;
-  askToDelete("Read this");
+  await askToDelete("Read this");
   click("Delete chat");
   await vi.waitFor(() => expect(said()).toContain("The chat is deleted, but a copy stays \\u{202e}here"));
   expect($("dialog")).toBeNull();
   expect(rows().length).toBe(1);
-  askToDelete("Fix the bar");
+  await askToDelete("Fix the bar");
   expect(said()).toBeUndefined();
 });
 
@@ -727,14 +843,14 @@ test("a chat that answers or waits for a permission can't be confirmed", async (
     ["b", "this chat is waiting for your answer. Open it to answer or to press Stop."],
     ["a", "this chat is still answering. Open it to press Stop."],
   ] as const) {
-    askToDelete(title);
+    await askToDelete(title);
     expect($("dialog p")?.textContent).toBe(`“${title}” in Home`);
     expect($("dialog")?.textContent).toContain(`Stop the answer first: ${why}`);
     expect(button("Delete chat")).toBeUndefined();
     click("Cancel");
   }
   // The answer ends while the question is open.
-  askToDelete("a");
+  await askToDelete("a");
   list[0] = entryOf(SESSION, { title: "a" });
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(button("Delete chat")).toBeDefined());
@@ -764,7 +880,7 @@ test.each([
   };
   type("mine");
   await arrives("before", "mine\n\nbefore");
-  askToDelete("Fix the bar");
+  await askToDelete("Fix the bar");
   await arrives("asked", "mine\n\nbefore\n\nasked");
   click("Delete chat");
   await arrives("deleting", "mine\n\nbefore\n\nasked\n\ndeleting");
@@ -782,7 +898,7 @@ test.each([
 
 test("the question doesn't call text that rook --ask adds after it opened lost", async () => {
   const { backend } = await showDeletable();
-  askToDelete("Fix the bar");
+  await askToDelete("Fix the bar");
   const waiting = [["theirs"]];
   backend.replies.take_asks = () => waiting.shift() ?? [];
   await emit("rook://ask");
@@ -805,7 +921,7 @@ test.each([
     );
     return null;
   };
-  askToDelete(deleted);
+  await askToDelete(deleted);
   click("Delete chat");
   await vi.waitFor(() => expect(rows().length).toBe(2));
   await vi.waitFor(() => expect(document.activeElement?.querySelector(".name")?.textContent).toBe(next));
@@ -814,7 +930,7 @@ test.each([
 test("a focus the owner has moved meanwhile stays where it is after a delete", async () => {
   const { list, backend } = await showDeletable();
   const read = later<SessionView[]>();
-  askToDelete("Read this");
+  await askToDelete("Read this");
   backend.replies.session_list = () => read.promise;
   click("Delete chat");
   await vi.waitFor(() => expect($("dialog")).toBeNull());
@@ -829,7 +945,7 @@ test("a focus the owner has moved meanwhile stays where it is after a delete", a
 
 test("a chat that went meanwhile is no error", async () => {
   const { list, backend } = await showDeletable();
-  askToDelete("Read this");
+  await askToDelete("Read this");
   list.splice(1, 1);
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(rows().length).toBe(1));

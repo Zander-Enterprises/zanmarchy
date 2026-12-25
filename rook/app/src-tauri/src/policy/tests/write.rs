@@ -103,7 +103,7 @@ fn a_file_outside_the_chats_folder_writes_nothing() {
 }
 
 #[test]
-fn a_file_that_was_there_at_the_card_is_not_written_yet() {
+fn the_order_for_a_file_that_is_there_holds_what_the_card_read_of_it() {
     let s = Scratch::new("order-there");
     let project = s.project();
     s.file(&project.join("note.txt"), "x");
@@ -111,14 +111,24 @@ fn a_file_that_was_there_at_the_card_is_not_written_yet() {
     let card = ask(&policy, &project, "write", "note.txt");
     let proposal = Proposal {
         before: Some(Before {
-            hash: [0; 32],
-            mode: 0o644,
+            hash: [7; 32],
+            size: 1,
+            mode: 0o640,
             form: proposal().form,
-            file: (0, 0),
+            file: (1, 2),
         }),
         ..proposal()
     };
-    assert_eq!(refused(&policy, card, &proposal), NO_CHANGE);
+    let order = policy.approve_change(card, &proposal).unwrap();
+    let file = order.file();
+    let before = file.before.as_ref().unwrap();
+    assert_eq!(
+        (before.hash, before.mode, before.file),
+        ([7; 32], 0o640, (1, 2))
+    );
+    assert_eq!(file.home, policy.home());
+    assert_eq!(file.name, OsString::from("note.txt"));
+    assert!(file.missing.is_empty());
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::test_wall;
+use crate::writer::{Point, testing};
 
 const OLD: &[u8] = b"old\n";
 const NEW: &[u8] = b"new\n";
@@ -735,6 +736,34 @@ fn the_permissions_the_drive_gives_are_the_ones_looked_for() {
     assert!(holds(&scene.f(), NEW));
 }
 
+/// Only a watched swap keeps an old file that changed after the look: `swap`,
+/// which the Git page uses, removes it as before.
+#[test]
+fn only_a_watched_swap_keeps_an_old_file_written_to_late() {
+    for is_watched in [false, true] {
+        let scene = Scene::new("watched");
+        let folder = scene.folder();
+        let new = new_text(&folder);
+        let old = scene.path("folder").join(&new.name);
+        let late = old.clone();
+        testing::at(&scene.top, Point::Looked, move || {
+            fs::write(late, b"written late").unwrap();
+        });
+        let waits = Some((&folder, &new));
+        let go = |_: &Seen| Ok(());
+
+        let done = match is_watched {
+            true => swap_watching(&folder, OsStr::new("f"), waits, go, is_old),
+            false => swap(&folder, OsStr::new("f"), waits, go, is_old),
+        };
+
+        assert!(holds(&scene.f(), NEW));
+        assert_eq!(holds(&old, b"written late"), is_watched);
+        assert_eq!(old.exists(), is_watched);
+        assert_eq!(done.is_err(), is_watched);
+    }
+}
+
 #[test]
 fn an_added_file_that_cant_be_taken_back_is_named_where_it_is() {
     let scene = Scene::new("stuck");
@@ -779,6 +808,24 @@ fn a_folder_that_cant_be_saved_is_reported_and_one_with_nothing_to_save_is_left(
     // The system's own folder of processes answers that there is nothing to do.
     let system = Folder::open(Path::new("/proc"), Path::new("")).unwrap();
     worked(saved(&system));
+}
+
+#[test]
+fn a_new_folder_that_cant_be_saved_is_taken_away_again() {
+    let scene = Scene::new("unsaved-folder");
+    let folder = scene.folder();
+    let name = OsStr::new("made");
+    let path = folder.path(name);
+    let mut was_there = false;
+
+    let added = folder.add_folder_saved_by(name, || {
+        was_there = path.is_dir();
+        Err(io::Error::other("the disk is full"))
+    });
+
+    assert!(was_there);
+    assert_eq!(added.unwrap_err().to_string(), "the disk is full");
+    assert!(!path.exists());
 }
 
 #[test]

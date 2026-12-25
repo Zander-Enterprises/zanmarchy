@@ -312,6 +312,27 @@ fn a_project_replaced_by_a_link_after_a_crash_is_left_alone() {
     assert_eq!(asking.changes(), ["unknown"]);
     assert!(problem.contains("can't tell"), "{problem}");
     assert!(!problem.contains("Rook left"), "{problem}");
+    // The temporary file may be there still, so it is named.
+    let may = format!("A file Rook was writing may be left: {temp:?}");
+    assert!(problem.contains(&may), "{problem}");
+}
+
+/// Without a noted folder nothing of the file was written, so none is named.
+#[test]
+fn no_file_is_said_to_be_left_where_none_was_written() {
+    let mut asking = crashed("write-crash-none", Point::Folders);
+    let project = asking.project();
+    let moved = project.with_file_name("moved");
+    fs::rename(&project, &moved).unwrap();
+    symlink(&moved, &project).unwrap();
+
+    reopen(&mut asking);
+
+    let problem = asking.problem();
+    fs::remove_file(&project).unwrap();
+    fs::rename(&moved, &project).unwrap();
+    assert!(problem.contains("can't tell"), "{problem}");
+    assert!(!problem.contains("may be left"), "{problem}");
 }
 
 #[test]
@@ -351,6 +372,9 @@ fn a_recovery_that_fails_leaves_the_chats_open_and_the_change_for_later() {
     assert_eq!(asking.changes(), ["planned"]);
     let problem = asking.problem();
     assert!(problem.contains(UNCHECKED), "{problem}");
+    // The next start finds the same, and says it no second time.
+    reopen(&mut asking);
+    assert_eq!(asking.problem(), problem);
 
     db.execute_batch("DROP TRIGGER stuck").unwrap();
     reopen(&mut asking);

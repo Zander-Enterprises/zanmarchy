@@ -172,6 +172,15 @@ pub async fn session_relink(
     off_main(chats, move |chats| chats.relink(session, &from, &name)).await
 }
 
+/// `Chats::kept_files`.
+#[tauri::command]
+pub async fn session_kept_files(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+) -> Result<Vec<String>, ChatError> {
+    off_main(chats, move |chats| chats.kept_files(session)).await
+}
+
 /// `Chats::delete`.
 #[tauri::command]
 pub async fn session_delete(

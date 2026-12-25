@@ -7,14 +7,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{Action, Approval, Policy, Refusal};
-use crate::change::{Proposal, why_impossible_in};
+use crate::change::{Before, Proposal};
 use crate::replacer::Folder;
 
-/// The right to create one file with exactly the bytes its card showed.
-pub(crate) struct WriteOrder(NewFile);
+/// The right to write one file with exactly the bytes its card showed.
+pub(crate) struct WriteOrder(FileOrder);
 
 /// What the order says, for the writer to read.
-pub(crate) struct NewFile {
+pub(crate) struct FileOrder {
+    /// The file to replace, as the card read it. None for a new one.
+    pub(crate) before: Option<Before>,
+    /// The home folder: a change is made only on its drive.
+    pub(crate) home: PathBuf,
     /// The chat's folder, and the file's path below it.
     pub(crate) chat_folder: PathBuf,
     pub(crate) below: PathBuf,
@@ -32,15 +36,15 @@ pub(crate) struct NewFile {
 }
 
 impl WriteOrder {
-    pub(crate) fn file(&self) -> &NewFile {
+    pub(crate) fn file(&self) -> &FileOrder {
         &self.0
     }
 }
 
 impl Policy {
-    /// Turns the owner's yes to a new file into the order to create it. The call
-    /// is judged again as for `approve`, then its folder is opened through no
-    /// link and asked what the card asked. A file that is there is not changed yet.
+    /// Turns the owner's yes to a change into the order to write it. The call is
+    /// judged again as for `approve`, then its folder is opened through no link.
+    /// Whether a change can be made there at all, the writer asks.
     pub(crate) fn approve_change(
         &self,
         approval: Approval,
@@ -53,7 +57,7 @@ impl Policy {
         let ([target], [written]) = (approval.targets.as_slice(), approval.call.paths()) else {
             return Err(no_change());
         };
-        if !is_write || proposal.before.is_some() {
+        if !is_write {
             return Err(no_change());
         }
         let chat_folder = approval.session.folder.clone();
@@ -62,20 +66,14 @@ impl Policy {
             return Err(no_change());
         };
         let parent = below.parent().unwrap_or(Path::new(""));
-        let failed = |why, error: io::Error| system_said(not_written(written, why), &error, None);
+        let failed = |why, error: io::Error| with_system_words(not_written(written, why), &error);
         let folder = Folder::real(&chat_folder).and_then(|top| top.down_while_there(parent));
         let folder = folder.map_err(|error| failed("Rook can't open its folder.", error))?;
-        match why_impossible_in(&folder, self.home()) {
-            Ok(None) => {}
-            Ok(Some(why)) => return Err(not_written(written, why)),
-            Err(error) => {
-                let why = "Rook couldn't check whether it can change this file safely.";
-                return Err(failed(why, error));
-            }
-        }
         let missing = parent.strip_prefix(folder.below()).unwrap_or(parent);
         let missing = missing.iter().map(OsString::from).collect();
-        Ok(WriteOrder(NewFile {
+        Ok(WriteOrder(FileOrder {
+            before: proposal.before.clone(),
+            home: self.home().to_path_buf(),
             below: below.to_path_buf(),
             asked_path: written.to_string(),
             name: name.into(),
@@ -102,12 +100,13 @@ pub(crate) fn not_written(written: &str, why: &str) -> Refusal {
     ))
 }
 
-/// `why`, with what the system said, and `more`, for the owner alone: both can
-/// name paths that a model mustn't learn of.
-pub(crate) fn system_said(why: Refusal, error: &dyn Display, more: Option<String>) -> Refusal {
-    let mut detail = format!("The system said: {error}.");
-    if let Some(more) = more {
-        detail = format!("{detail} {more}");
-    }
-    Refusal::with_detail(why.to_string(), detail)
+/// What the system said, as a sentence for the owner alone: it can name paths
+/// that a model mustn't learn of.
+pub(crate) fn said_by_system(error: &dyn Display) -> String {
+    format!("The system said: {error}.")
+}
+
+/// The refusal `why`, with what the system said for the owner.
+pub(crate) fn with_system_words(why: Refusal, error: &dyn Display) -> Refusal {
+    Refusal::with_detail(why.to_string(), said_by_system(error))
 }

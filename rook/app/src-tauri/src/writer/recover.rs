@@ -29,7 +29,7 @@ pub(crate) fn recover(store: &mut Store) {
 
 /// Settles one change: what the disk says of it, told and saved.
 fn settle(store: &mut Store, answer: MessageId, change: &Unsettled) -> Result<(), StoreError> {
-    let (state, left) = clear_up(change);
+    let (state, left, unseen) = clear_up(change);
     let unsure = (state == ChangeState::Unknown).then(|| {
         let file = change.folder.join(&change.path);
         format!(
@@ -37,8 +37,12 @@ fn settle(store: &mut Store, answer: MessageId, change: &Unsettled) -> Result<()
              written. Read it before you change it."
         )
     });
-    let words = sentences(unsure, left_words(&left));
-    // Told first: a crash in between says it twice rather than never.
+    let words = sentences(
+        unsure,
+        sentences(left_words(&left), unseen.map(may_be_left)),
+    );
+    // Told first: a crash in between loses no words, and the next start doesn't
+    // add the same ones again.
     if let Some(words) = &words {
         store.tell_owner(answer, words)?;
     }
@@ -57,42 +61,64 @@ fn tell_unchecked(store: &mut Store, answer: MessageId, change: Option<Unsettled
     let _ = store.tell_owner(answer, &words);
 }
 
+/// What is told of the temporary file Rook couldn't look for, since it isn't
+/// sure of the folder it was in. `Store::kept_files` relies on its name here.
+fn may_be_left(temp: PathBuf) -> String {
+    format!(
+        "A file Rook was writing may be left: {temp:?}, or under that name wherever its folder \
+         is now."
+    )
+}
+
 /// Takes away what Rook can prove it made for a change. Returns what became of
-/// the change, and what stays of it that Rook can't remove.
-fn clear_up(change: &Unsettled) -> (ChangeState, Vec<PathBuf>) {
+/// the change, what stays of it that Rook can't remove, and the temporary file
+/// it couldn't look for.
+fn clear_up(change: &Unsettled) -> (ChangeState, Vec<PathBuf>, Option<PathBuf>) {
     let parent = change.path.parent().unwrap_or(Path::new(""));
+    let temp = change.folder.join(parent).join(&change.temp);
+    // Nothing of the file is written before its folder is noted.
+    let may_have_temp = || change.folder_inode.map(|_| temp.clone());
     // Through no link: one put in the folder's place since leads nowhere.
     let folder = Folder::real(&change.folder).and_then(|top| top.down_while_there(parent));
     let Ok(folder) = folder else {
-        return (ChangeState::Unknown, Vec::new());
+        return (ChangeState::Unknown, Vec::new(), may_have_temp());
     };
     // The recorded place is the path, and the folder noted for it: one renamed,
     // moved or replaced since then says nothing of the file.
     let is_noted =
         |noted| folder.below() == parent && folder.inode().is_ok_and(|inode| inode == noted);
     let mut left = Vec::new();
+    let mut unseen = None;
     let state = match change.folder_inode {
-        // Nothing of the file is written before its folder is noted.
         None => ChangeState::NotWritten,
         Some(noted) if is_noted(noted) => {
-            if keeps_temp(&folder, change) {
-                left.push(change.folder.join(parent).join(&change.temp));
+            let state = state_of(&folder, change);
+            if keeps_temp(&folder, change, state) {
+                left.push(temp.clone());
             }
-            state_of(&folder, change)
+            state
         }
-        Some(_) => ChangeState::Unknown,
+        Some(_) => {
+            unseen = may_have_temp();
+            ChangeState::Unknown
+        }
     };
     // Only empty ones go, so those that hold the file stay.
     left.extend(remove_folders(&change.folder, &change.made_folders));
-    (state, left)
+    (state, left, unseen)
 }
 
-/// Removes the temporary file if it holds what Rook was writing. True if
-/// something under its name stays.
-fn keeps_temp(folder: &Folder, change: &Unsettled) -> bool {
+/// Removes the temporary file if it holds what Rook was writing, or the old
+/// version once the change is known. True if something under its name stays.
+fn keeps_temp(folder: &Folder, change: &Unsettled, state: ChangeState) -> bool {
+    let is_known = state != ChangeState::Unknown;
     match folder.hash(&change.temp) {
         Ok(None) => false,
-        Ok(Some(hash)) if hash == change.new_hash => folder.remove(&change.temp).is_err(),
+        Ok(Some(hash))
+            if hash == change.new_hash || (is_known && Some(hash) == change.old_hash) =>
+        {
+            folder.remove(&change.temp).is_err()
+        }
         _ => true,
     }
 }
@@ -100,8 +126,10 @@ fn keeps_temp(folder: &Folder, change: &Unsettled) -> bool {
 /// What the name the file was to have says of the change.
 fn state_of(folder: &Folder, change: &Unsettled) -> ChangeState {
     match folder.hash(change.path.file_name().unwrap_or_default()) {
-        Ok(None) => ChangeState::NotWritten,
+        // A file that was there and is gone says nothing of what Rook did.
+        Ok(None) if change.old_hash.is_none() => ChangeState::NotWritten,
         Ok(Some(hash)) if hash == change.new_hash => ChangeState::Written,
+        Ok(Some(hash)) if Some(hash) == change.old_hash => ChangeState::NotWritten,
         _ => ChangeState::Unknown,
     }
 }

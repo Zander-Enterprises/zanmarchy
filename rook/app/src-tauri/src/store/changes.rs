@@ -1,14 +1,21 @@
-//! The record of each file Rook writes after a yes (#59). A row is there before
-//! the disk changes, so that a crash in between leaves a change Rook can still
-//! tell about. It goes with its chat.
+//! The record of each file Rook writes after a yes (#59), with the old version
+//! of one it replaces. A row is there before the disk changes, so that a crash
+//! in between leaves a change Rook can still tell about. It goes with its chat.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Row, params};
+use rusqlite::{Connection, Row, TransactionBehavior, params};
 
 use super::{MessageId, SessionId, Store, StoreError, now_ms, unreadable};
+
+/// The most the old versions of all chats' changes take together.
+pub const COPIES_LIMIT: u64 = 100_000_000;
+
+/// Why a file whose old version doesn't fit isn't changed.
+pub const NO_ROOM: &str = "Rook has no room left to keep the old version of this file. Deleting \
+    a chat makes room.";
 
 /// A change's number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,13 +43,21 @@ impl ChangeState {
     }
 }
 
-/// A new file Rook is about to write. The store keeps paths as their bytes.
+/// What a file held before Rook replaces it.
+pub struct OldVersion<'a> {
+    pub hash: [u8; 32],
+    pub bytes: &'a [u8],
+}
+
+/// A file Rook is about to write. The store keeps paths as their bytes.
 pub struct Planned<'a> {
     /// The chat's folder, and the file's path below it.
     pub folder: &'a Path,
     pub path: &'a Path,
     /// The name the file has, beside its place, until it goes in.
     pub temp: &'a OsStr,
+    /// None for a new file.
+    pub old: Option<OldVersion<'a>>,
     /// The SHA-256 of what is to be written.
     pub new_hash: [u8; 32],
     /// The folders still to make, below the chat's, the outermost first.
@@ -60,6 +75,8 @@ pub struct Unsettled {
     pub folder: PathBuf,
     pub path: PathBuf,
     pub temp: OsString,
+    /// None for a new file.
+    pub old_hash: Option<[u8; 32]>,
     pub new_hash: [u8; 32],
     pub made_folders: Vec<PathBuf>,
     /// The folder that takes the file, by its number on the drive. None if the
@@ -73,11 +90,14 @@ impl Unsettled {
         let path = |name: &str| -> rusqlite::Result<PathBuf> {
             Ok(OsString::from_vec(row.get(name)?).into())
         };
-        let hash: Vec<u8> = row.get("new_hash")?;
-        let column = row.as_ref().column_index("new_hash")?;
-        let new_hash: [u8; 32] = hash.try_into().map_err(|_| {
-            unreadable(column, "new_hash", "a hash of the wrong length".to_string())
-        })?;
+        let hash = |name: &'static str, found: Vec<u8>| -> rusqlite::Result<[u8; 32]> {
+            let column = row.as_ref().column_index(name)?;
+            let wrong = || unreadable(column, name, "a hash of the wrong length".to_string());
+            found.try_into().map_err(|_| wrong())
+        };
+        let new_hash = hash("new_hash", row.get("new_hash")?)?;
+        let old: Option<Vec<u8>> = row.get("old_hash")?;
+        let old_hash = old.map(|old| hash("old_hash", old)).transpose()?;
         let folders: Vec<u8> = row.get("made_folders")?;
         let folders = folders.split(|&byte| byte == 0);
         let inode: Option<i64> = row.get("folder_inode")?;
@@ -87,6 +107,7 @@ impl Unsettled {
             folder: path("folder")?,
             path: path("path")?,
             temp: OsString::from_vec(row.get("temp_name")?),
+            old_hash,
             new_hash,
             made_folders: folders
                 .filter(|folder| !folder.is_empty())
@@ -96,22 +117,51 @@ impl Unsettled {
     }
 }
 
+/// How many more bytes of old versions fit.
+fn room(conn: &Connection) -> Result<u64, StoreError> {
+    let kept = "SELECT coalesce(sum(length(old_bytes)), 0) FROM changes";
+    let kept: i64 = conn.query_row(kept, [], |row| row.get(0))?;
+    Ok(COPIES_LIMIT.saturating_sub(kept.cast_unsigned()))
+}
+
+/// Refuses an update that was to change one row, and didn't.
+fn one_row(changed: usize) -> Result<(), StoreError> {
+    if changed == 1 {
+        return Ok(());
+    }
+    Err(rusqlite::Error::StatementChangedRows(changed).into())
+}
+
 impl Store {
-    /// Saves a change before it is made.
+    /// How large an old version may be and still be kept.
+    pub fn room_for_copies(&self) -> Result<u64, StoreError> {
+        room(&self.conn)
+    }
+
+    /// Saves a change before it is made, its old version in the same step. None
+    /// if that one doesn't fit, and then nothing is saved.
     pub fn record_change(
         &mut self,
         session: SessionId,
         answer: MessageId,
         planned: &Planned<'_>,
-    ) -> Result<ChangeId, StoreError> {
+    ) -> Result<Option<ChangeId>, StoreError> {
+        // Immediate, so that no one adds to the sum before the row is in.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old = planned.old.as_ref();
+        if old.map_or(0, |old| old.bytes.len() as u64) > room(&tx)? {
+            return Ok(None);
+        }
         let folders = planned.made_folders.iter();
         let folders: Vec<_> = folders.map(|one| one.as_os_str().as_bytes()).collect();
         // No path holds a NUL byte, so one stands between two.
         let folders = folders.join(&0);
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO changes (session_id, answer_id, folder, path, temp_name, new_hash,
-                made_folders, lines_added, lines_removed, state, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                made_folders, lines_added, lines_removed, state, created_ms, old_hash, old_bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 session.0,
                 answer.0,
@@ -123,33 +173,61 @@ impl Store {
                 planned.added as i64,
                 planned.removed as i64,
                 ChangeState::Planned.as_str(),
-                now_ms()
+                now_ms(),
+                old.map(|old| old.hash.as_slice()),
+                old.map(|old| old.bytes),
             ],
         )?;
-        Ok(ChangeId(self.conn.last_insert_rowid()))
+        let id = ChangeId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(Some(id))
     }
 
     /// Notes which folder takes the file. Nothing of the file is written before.
     pub fn record_folder(&mut self, id: ChangeId, inode: u64) -> Result<(), StoreError> {
-        self.conn.execute(
+        one_row(self.conn.execute(
             "UPDATE changes SET folder_inode = ?2 WHERE id = ?1",
             params![id.0, inode.cast_signed()],
-        )?;
-        Ok(())
+        )?)
     }
 
-    /// Saves how a change ended. `note` is what the owner was told of it.
+    /// Saves how a change ended. `note` is what the owner was told of it. One
+    /// that didn't write the file keeps no old version.
     pub fn settle_change(
         &mut self,
         id: ChangeId,
         state: ChangeState,
         note: Option<&str>,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE changes SET state = ?2, note = ?3 WHERE id = ?1",
-            params![id.0, state.as_str(), note],
+        let keeps_old = state != ChangeState::NotWritten;
+        one_row(self.conn.execute(
+            "UPDATE changes SET state = ?2, note = ?3,
+                old_bytes = CASE WHEN ?4 THEN old_bytes END
+             WHERE id = ?1",
+            params![id.0, state.as_str(), note, keeps_old],
+        )?)
+    }
+
+    /// The files changes of this chat may have left: those the owner was told
+    /// of, and those of writes that never ended. A change that leaves one must
+    /// name it in its note by its temporary name.
+    pub fn kept_files(&self, session: SessionId) -> Result<Vec<PathBuf>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT folder, path, temp_name FROM changes
+             WHERE session_id = ?1 AND (instr(note, CAST(temp_name AS TEXT)) > 0
+                OR (state = ?2 AND folder_inode IS NOT NULL))
+             ORDER BY id",
         )?;
-        Ok(())
+        let asked = params![session.0, ChangeState::Planned.as_str()];
+        let rows = statement.query_map(asked, |row| {
+            let text = |column| -> rusqlite::Result<PathBuf> {
+                Ok(OsString::from_vec(row.get(column)?).into())
+            };
+            let below = text("path")?;
+            let parent = below.parent().unwrap_or(Path::new(""));
+            Ok(text("folder")?.join(parent).join(text("temp_name")?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The changes that are still `Planned`, the oldest first, each with the
@@ -168,12 +246,14 @@ impl Store {
     }
 
     /// Adds `words` under the answer, for the owner alone: no engine is ever
-    /// given a message's problem.
+    /// given a message's problem. Words that stand there already aren't added.
     pub fn tell_owner(&mut self, answer: MessageId, words: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE messages SET problem = coalesce(problem || ' ', '') || ?2 WHERE id = ?1",
+        one_row(self.conn.execute(
+            "UPDATE messages SET problem = CASE
+                WHEN instr(problem, ?2) > 0 THEN problem
+                ELSE coalesce(problem || ' ', '') || ?2 END
+             WHERE id = ?1",
             params![answer.0, words],
-        )?;
-        Ok(())
+        )?)
     }
 }

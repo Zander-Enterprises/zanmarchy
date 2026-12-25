@@ -56,6 +56,28 @@ pub(super) fn name_unless_asked(
     }
 }
 
+/// Chat folders whose next replaced file has something that can't be kept.
+static LOSING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Has the next replacement in the chat's `folder` find that the old file has
+/// something a new one can't be given, as a group that is not the owner's.
+pub(crate) fn that_loses_something(folder: &Path) {
+    let mut losing = LOSING.lock().unwrap_or_else(PoisonError::into_inner);
+    losing.push(folder.to_path_buf());
+}
+
+/// `lost`, or a loss if a test asked for one in `folder`.
+pub(super) fn lost_unless_asked(folder: &Path, lost: Option<String>) -> Option<String> {
+    let mut losing = LOSING.lock().unwrap_or_else(PoisonError::into_inner);
+    match losing.iter().position(|wanted| wanted == folder) {
+        Some(index) => {
+            losing.remove(index);
+            Some("Rook can't keep its group".to_string())
+        }
+        None => lost,
+    }
+}
+
 fn lock() -> std::sync::MutexGuard<'static, Vec<Waiting>> {
     WAITING.lock().unwrap_or_else(PoisonError::into_inner)
 }

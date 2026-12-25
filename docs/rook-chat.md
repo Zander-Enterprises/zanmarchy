@@ -189,8 +189,8 @@ The card is where the owner decides, so what a yes reaches is narrow.
   which files it would go through, so it gets no yes from a card either.
 - **No engine can change files** (#59): none is offered a tool for it, and the
   policy gives no `Pass` for a change. The rules for changes,
-  [their card](#a-card-for-a-change) and [the writing of a new
-  file](#writing-a-new-file) are in place ahead of that. Some changes are
+  [their card](#a-card-for-a-change) and [the writing of a
+  file](#writing-a-file) are in place ahead of that. Some changes are
   refused without a card, among them every change from a Home chat, to
   `AGENTS.md`, to a name such as `.env`, and to a file that could stop the desktop
   from logging in ([what is refused](rook-engines.md#what-is-refused)).
@@ -200,7 +200,7 @@ The card is where the owner decides, so what a yes reaches is narrow.
   after the yes, while the engine still waits for its turn, keeps the yes from
   being sent. A page that loads again after the owner pressed Allow does not take
   back the yes to a read. It does take back the yes to a change, until [the last
-  look](#writing-a-new-file) before the file goes in.
+  look](#writing-a-file) before the file goes in.
 
 ## A card for a change
 
@@ -330,7 +330,9 @@ it. Rook reads the file itself and compares it with the new text the call holds
   - the folder is read-only: the file's own, or for a new file the nearest one
     that is there;
   - another file stands under the name since Rook read it;
-  - Rook couldn't check one of these. The change is then not offered either.
+  - Rook couldn't check one of these. The change is then not offered either;
+  - [the old version](#old-versions) is larger than the room Rook has left to keep
+    one (`chat/view.rs`).
 
   Rook looks without following links: it opens the file's name once, checks that
   this is the file it read, and asks about the file through that handle, and
@@ -338,7 +340,7 @@ it. Rook reads the file itself and compares it with the new text the call holds
   last, for a change the card could otherwise show, and no answer given at once depends on them: a
   model learns nothing here that it could not learn before. A change of nothing
   to such a file, in a chat that asks before each read, gets the card with the
-  reason. At a yes, [Rook asks all of it again](#writing-a-new-file), since the
+  reason. At a yes, [Rook asks all of it again](#writing-a-file), since the
   disk can change while a card is open.
 - **No card at all** if Rook's rules refuse the change, or if the call alone
   shows that Rook can't show it: the new text is over 1 MiB or holds a NUL byte,
@@ -370,49 +372,73 @@ it. Rook reads the file itself and compares it with the new text the call holds
 - **The bytes are the call's**, but for the line breaks and the start mark above.
   The CRLFs of a file with both kinds of line break would be lost if the new text
   leaves them out, and the card says so.
-- **What is kept, and where.** The old file's text is not kept: only its hash,
-  its permission bits and its form, with the new bytes, in memory until the card
-  is answered. The diff's lines are in that card, which the window gets and the
+- **What is kept, and where.** A card keeps the old file's hash, its permission
+  bits and its form, with the new bytes, in memory until it is answered, and not
+  the old text. The diff's lines are in that card, which the window gets and the
   running chat holds. A card puts none of it into Rook's database; a file Rook
-  writes leaves [a record](#writing-a-new-file) there, without its text.
+  writes leaves [a record](#writing-a-file) there, with [the old
+  version](#old-versions) of a file it replaces and without the new text.
   OpenCode's own data, in its private folder, holds the conversation with the
   call's input, as it does for every call.
 
-## Writing a new file
+## Writing a file
 
 **Nothing can use this yet.** The window offers no yes for a change, and no engine
 is offered a tool that changes files. The part that writes is in place ahead of
-both (#59), and its tests drive it with a stand-in engine. It makes only files
-that aren't there yet: a yes for a file that exists is answered with `Rook can't
-make a change yet, so nothing was changed`.
+both (#59), and its tests drive it with a stand-in engine. It makes a new file or
+replaces one. It doesn't delete or rename.
 
 The engine never writes. After a yes, Rook writes the bytes the card showed
 (`writer.rs`), and the engine only hears how it went.
 
 - **Judged again.** The call is judged as for any yes, its folder is opened without
-  following a link, and Rook asks again why it could never make the change. A file
-  that appeared since the card is refused.
+  following a link, and Rook asks again why it could never make the change. For a
+  new file, one that appeared since the card is refused. A file to be replaced must
+  still be the one the card was made from: the same file with one name, the same
+  permissions and the same bytes.
 - **Recorded first.** Before the disk changes, Rook saves in its database which file
   it is about to write, for which chat and answer, the hash of the bytes, the
-  temporary name, the folders it will make and the number of lines. Without that
-  record it writes nothing. The store saves each commit through to the disk
-  (`synchronous = EXTRA`), so that a power cut can't undo the record of a file that
-  made it. Saving the record and the result happens inside the chat's one lock, as
-  every save does; Rook's work on your files and folders is outside it.
+  temporary name, the folders it will make and the number of lines, and for a file
+  it replaces, the old bytes and their hash. Without that record it writes nothing.
+  The store saves each commit through to the disk (`synchronous = EXTRA`), so that
+  a power cut can't undo the record of a file that made it. Saving the record and
+  the result happens inside the chat's one lock, as every save does; Rook's work on
+  your files and folders is outside it.
 - **Then written.** Rook makes the missing folders and saves which folder takes
   the file, by the folder's number on the drive (its inode), which stays with it
   when it is renamed. If that can't be saved, nothing of the file is written.
-  Then it writes the bytes to a file named `.rook-write-…` beside the target,
-  saves it to the disk, and only then moves it to its name, in one step that never
-  replaces anything. A file that appeared meanwhile stays.
-- **The last look.** Just before that move Rook asks once more whether the engine is
-  there and the answer still runs. After a stop, closing Rook, a page that loads
+  Then it writes the bytes to a file named `.rook-write-…` beside the target and
+  saves it to the disk. A new file is moved to its name in one step that never
+  replaces anything, so a file that appeared meanwhile stays.
+- **Replacing** (`replacer.rs`). The new file gets the old one's permissions, group,
+  access list and other attributes; if Rook can't give it all of them, the old
+  file stays. The two files then trade names in one step, so the name is never
+  empty, and Rook looks at what came out. If it is not the file the card was made
+  from, because another program saved in that moment, they trade back and nothing
+  is written. If it is that file, Rook removes it, but not in two cases, where the
+  old file stays beside the target under its `.rook-write-…` name and you are told
+  of it:
+  - someone saved at the name after the trade. Their save stays there, not the new
+    file;
+  - the old file changed just before it was to be removed, for example through a
+    program that still has it open. The new file is at the name.
+
+  In both, Rook records that it can't tell how the change ended, and you and the
+  model are told to read the file.
+- **What remains open.** Nothing locks a file. A program that has the old file open
+  can still write to it after Rook's last look at its size and times, just before
+  it is removed, or once it is gone, and that write is lost. So can a write that
+  keeps the size and comes so soon after the trade that the file's times don't
+  change.
+- **The last look.** Just before the move or the trade Rook asks once more whether
+  the engine is there and the answer still runs, and for a file it replaces, all of
+  "judged again" about that file. After a stop, closing Rook, a page that loads
   again or a lost engine before it, nothing is written. After it the write goes on,
   and how it ends is recorded. The engine hears nothing.
 - **If it isn't written,** Rook takes away the temporary file only if its bytes are
-  the ones it was writing, and the folders it made, only if they are empty. The model
-  is told `Rook did not write "<path>": <why>. The file was not changed.` After a
-  stop nobody but you is told anything.
+  the ones it was writing, and the folders it made, only if they are empty. The
+  record keeps no old version then. The model is told `Rook did not write "<path>":
+  <why> The file was not changed.` After a stop nobody but you is told anything.
 - **If Rook can't tell** whether the file was written, the model and you are told
   that. So it is when the file is in its place but that can't be saved: Rook then
   never calls it written, and the record stays for the next start to settle. If
@@ -433,23 +459,30 @@ The engine never writes. After a yes, Rook writes the bytes the card showed
 - **After a crash.** When Rook next opens its store, before it can write or delete
   anything, it looks at each change still recorded as planned, and at no other.
   The chat's folder is opened without following links: if it can't be opened that
-  way, the change is unknown, nothing there is touched and leftovers aren't named.
-  A change with no folder saved for it is not written, as nothing of a file comes
-  before that. Otherwise, if the file's path still leads to the saved folder, a
-  file that holds exactly the recorded bytes is written, a missing one is not, and
-  anything else is unknown. If the path no longer leads there, because a folder on
-  the way was renamed, moved or replaced, the change is unknown too: the file, or
-  its `.rook-write-…` copy, may be somewhere else, and Rook doesn't look for it.
-  Of an unknown change Rook leaves the file and says so under the answer. The
-  temporary file goes only from the saved folder, and only if its bytes match.
-  Every empty folder at a place Rook recorded goes, also one that someone else
-  made there, after the crash or as Rook was about to. Each change is settled by
-  itself, so one that fails holds up no other. Of one that Rook can't read or
-  save, it says under the answer that it couldn't finish checking; the record
-  stays, and each later start tries again, and says so again while it fails. The
-  chats open all the same. This happens inside the chat's lock, since nothing else
-  can run yet.
-- **Deleting the chat** removes its records. The files stay.
+  way, the change is unknown and nothing there is touched. A change with no folder
+  saved for it is not written, as nothing of a file comes before that. Otherwise,
+  if the file's path still leads to the saved folder, a file that holds exactly the
+  recorded new bytes is written, one that holds exactly the old bytes is not, nor
+  is a new file that is missing, and anything else is unknown. If Rook died after
+  the trade and before it could trade back, the file is written, and the one kept
+  beside it can be the newer of the two: another program's save from just before
+  the trade. Rook names it. If the path no
+  longer leads there, because a folder on the way was renamed, moved, replaced or
+  removed, the change is unknown too: the file may be somewhere else, and Rook
+  doesn't look for it. It then names the `.rook-write-…` file that may be left. On
+  btrfs, two subvolumes that have traded places share one folder number, so Rook
+  can't tell that they did and may judge such a change wrongly. Of an unknown
+  change Rook leaves the file and says so under the answer. The temporary file
+  goes only from the saved folder, and only if it holds exactly the new bytes, or
+  the old ones where Rook can tell how the change ended. Every empty folder at a
+  place Rook recorded goes, also one that someone else made there, after the crash
+  or as Rook was about to. Each change is settled by itself, so one that fails
+  holds up no other. Of one that Rook can't read or save, it says under the answer
+  that it couldn't finish checking; the record stays, and each later start tries
+  again. The same words stand under an answer only once. The chats open all the
+  same. This happens inside the chat's lock, since nothing else can run yet.
+- **Deleting the chat** removes its records, with the old versions in them. The
+  files stay.
 
 Not covered yet: nothing in the chat says that a file was written. A stop that comes
 after the last look can't prevent the write, which is still recorded; a later step
@@ -458,6 +491,19 @@ that had already ended show when the chat is next opened; the same later step
 brings the event that shows them at once. After a crash, if the list of
 unfinished changes can't be read at all, or nothing can be saved under the
 answer, you are told nothing: the window has no other place for it yet.
+
+### Old versions
+
+The record of a replaced file holds the bytes it had, Windows line breaks and
+byte-order mark included, until its chat is deleted. All old versions together
+take at most 100 MB (100,000,000 bytes). When a file's old version doesn't fit,
+Rook doesn't change that file: the card says so, and a yes is refused with `Rook
+has no room left to keep the old version of this file. Deleting a chat makes
+room.` A new file has no old version and is written all the same. Nothing in the
+window shows or restores an old version yet.
+
+A record counts as keeping a version only when it was saved whole: the database
+saves each record in one step. A change that was not written gives its room back.
 
 ## Reading without asking
 
@@ -516,6 +562,7 @@ and `rook/app/src/lib/sidebar/`.
 | `project_list` | none | a `Projects` |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
+| `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
 | `session_delete` | `session: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
 
 ```ts
@@ -586,11 +633,19 @@ folder. Cancel has the focus, and Enter never says yes. The code is in
   this under the lock that starts answers, so a message sent meanwhile is either
   answered and the delete refused, or finds no chat.
 - **What goes:** the chat, its messages and [the records of files written in
-  it](#writing-a-new-file) in the store, the mode it was in, what
-  was read without asking, the engine's conversation, which is never used again, and
-  the unsent text in its box. Files in its folder stay. Text that `rook --ask` adds
-  after the question opened moves to the next chat's box, unsent, since it may have
-  come unseen.
+  it](#writing-a-file) in the store, with [the old versions](#old-versions) they
+  keep, the mode it was in, what was read without asking, the engine's
+  conversation, which is never used again, and the unsent text in its box. Files in
+  its folder stay, as they are. Text that `rook --ask` adds after the question
+  opened moves to the next chat's box, unsent, since it may have come unseen.
+- **Files Rook may have left are named.** After a yes for this chat Rook may have
+  left a `.rook-write-…` file beside a file, for example [the old version of a
+  file that another program saved over](#writing-a-file). The question lists those
+  Rook told you of, and those of a change it never finished checking. They can hold
+  your own text, so look before you remove them. A listed file may be gone
+  already: Rook doesn't look. It never removes them, and after the delete it has no
+  record of them. The list is read again each time the chat stops answering, and
+  the question has no "Delete chat" button until it is in.
 - **The engine's own copy goes too.** OpenCode keeps one of the chat it was started
   for, in that start's private folder. Deleting that chat ends that OpenCode and
   removes the folder. If another chat has asked since, that OpenCode has ended
@@ -658,6 +713,7 @@ part of the conversation.
 | Refused calls in one answer | 200 | ended as `failed` |
 | Files read without a card in one answer | 200 | ended as `failed` |
 | The input on a card | 64 KiB | ended as `failed`: nobody could judge it |
+| [Old versions](#old-versions) of replaced files, all chats together | 100 MB | a file whose old version doesn't fit is not replaced; a smaller one that fits still is |
 
 A slow or stuck window holds nothing up. Text that waits for it is joined, so it
 costs about as much memory as the answer. How long a session's history may get
@@ -741,16 +797,47 @@ condition under which a kept mark raises no sentence about hidden characters.
 For the mode (#59), the tests are in `policy/tests.rs`, `chat/tests/modes.rs` and
 `lib/chat/mode.test.ts`.
 
-For [writing a new file](#writing-a-new-file) (#59), on 2026-12-24, the tests are
+For [writing a new file](#writing-a-file) (#59), on 2026-12-24, the tests are
 in `chat/tests/writes.rs` and `chat/tests/writes/recovery.rs`, through the real
 decision path with the stand-in engine, and in `replacer/tests.rs`,
 `change/place/tests.rs`, `store/tests.rs`, `policy/tests/write.rs` and
 `engines/opencode/tests/writes.rs`. A crash is a panic at one point of the write.
+For replacing a file (#59), on 2026-12-25, the tests are in
+`chat/tests/writes/replace.rs` and the same other files, with
+`lib/sidebar/sidebar.test.ts` for the question before a delete. Each of these was
+broken on purpose, and a test failed: each question about the old file, before the
+record and again before the swap, and the one byte read past a card's size; what
+is asked of the place of a new file; what is asked of the file that came out, and
+the answer "can't tell"; a late write to the old file, and that the Git page's
+swap doesn't look for one; a lost attribute, a failed hand-over of them and a
+stop; what the system said; the permissions of the new file and the removal of the
+temporary one, also when it is gone already; the room for old versions, in the
+record and on the card, at its exact edge, asked only for a replaced file, and
+giving it back; the update of one row; words not added twice; each condition of
+the list of leftover files; each rule of recovery; and in the window, no "Delete
+chat" before the list is in, a list that can't be read, a file name with hidden
+characters, the list read again when an answer ends and not when the chats are
+read again, an earlier reply or failure that comes late, and an earlier failure's
+words going away. The failed hand-over was at first caught by no test, as the swap
+stops for the same fault, and its test now tells the two apart.
+**Not tested for replacing:** a file of another user, another drive or a mount that
+appears between the card and the yes, since the wall can make neither; an access
+list on a replaced file; a second program writing the database meanwhile; each
+"couldn't check" answer, where the system fails while Rook asks about a file or a
+folder; an old version that can't be read; and a failure while the new file is
+given what the old one has. An attribute that can't be given is only simulated.
+Rook checks its whole database each time it opens it. With 100 MB of made-up old
+versions, a release build inside the wall took, at the middle of five runs with
+the file already in memory: 0.2 ms with none, 26 ms with 100 files of 1 MB, 36 ms
+with 10,000 of 10 kB and 92 ms with 100,000 of 1 kB. Adding up the room left,
+which Rook does for each card that replaces a file and at each recorded write,
+took 45 ms in that last case. A cold read from the disk was not timed.
+
 **Not tested for writing:** a real window; a power cut or a killed process; a real
-disk or network drive; a version 3 store made by a Rook built from main; the two
-error branches in `approve_change`; a file that grows while it is read; and the
-two cases where recovery after a crash says nothing, because the list of
-unfinished changes can't be read or nothing can be saved under the answer.
+disk or network drive; a version 3 store made by a Rook built from main; a folder
+that can't be opened at a yes; a file that grows while it is read; and the two
+cases where recovery after a crash says nothing, because the list of unfinished
+changes can't be read or nothing can be saved under the answer.
 
 For the changes Rook could never make (#59), on 2026-12-24, these were each taken
 out or broken on purpose, and a test failed for each: the drive, the kind of
