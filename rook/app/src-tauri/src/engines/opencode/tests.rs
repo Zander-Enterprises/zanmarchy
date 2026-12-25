@@ -170,7 +170,96 @@ fn an_approved_call_runs_after_one_yes_for_this_call_only() {
         session["location"]["directory"],
         desk.scratch.project().to_str().unwrap()
     );
-    assert_eq!(session["model"]["id"], CHAT);
+    // Rook's entry is asked. `finish` saw the owner's name for it.
+    let entry = session["model"]["id"].as_str().unwrap();
+    assert!(entry.starts_with("rook-qwen3.5-4b"), "{entry}");
+}
+
+#[test]
+fn a_message_let_in_for_more_room_than_the_model_has_is_not_sent() {
+    let desk = Desk::new("shrunk", "");
+    // As if Rook had measured 40,000 tokens before. Now there are 16,384.
+    let talk_expecting_more = || {
+        let mut engine = Adapter::new(Arc::clone(&desk.bench.runtime), CHAT, 40_000);
+        Conversation::start(
+            &mut engine,
+            Arc::new(desk.scratch.policy()),
+            &Folder::Project(desk.scratch.project()),
+            Mode::AskAlways,
+            desk.scratch.var(&[]),
+        )
+        .ok()
+        .unwrap()
+    };
+    let long = json!({ "pad": "x".repeat(20_000) }).to_string();
+    let answer = talk_expecting_more().send(CHAT, &long);
+    assert!(is_refusal(answer, "room for only 16384"));
+    assert!(desk.bench.posted("/prompt").is_empty());
+    // One that fits either way goes.
+    assert!(talk_expecting_more().send(CHAT, "{}").is_ok());
+    // And the long one, once the chat knows how much room there is.
+    assert!(desk.start().ok().unwrap().send(CHAT, &long).is_ok());
+}
+
+#[test]
+fn a_follow_up_longer_than_its_servers_room_is_not_sent_to_it() {
+    let desk = Desk::new("own-room", "");
+    let mut talk = desk.sent(&json!({ "calls": [] }));
+    finish(&mut talk, Decision::Approve).unwrap();
+    // A script of this many bytes.
+    let script = |bytes: u32| {
+        let bare = json!({ "calls": [], "pad": "" }).to_string().len();
+        json!({ "calls": [], "pad": "x".repeat(bytes as usize - bare) }).to_string()
+    };
+    // As long as the room still goes, and one byte more doesn't.
+    talk.send(CHAT, &script(CONTEXT)).ok().unwrap();
+    finish(&mut talk, Decision::Approve).unwrap();
+    let before = desk.bench.runtime.requests_made();
+
+    let refused = talk.send(CHAT, &script(CONTEXT + 1));
+    assert!(is_refusal(refused, "room for only 16384"));
+
+    assert_eq!(desk.bench.posted("/prompt").len(), 2);
+    // The chat starts it again as this request, so it overtakes no later one.
+    assert_eq!(talk.latest_request(), Some(before + 1));
+}
+
+// Another chat can measure more room for the model while this one's server,
+// which has less, runs on. The chat then allows a longer message.
+#[test]
+fn a_follow_up_that_outgrew_its_server_gets_a_new_one() {
+    let desk = Desk::new("outgrown", "");
+    let runtime = &desk.bench.runtime;
+    desk.bench.ollama.set_most(CHAT, 131_072);
+    desk.bench.ollama.card.lock().unwrap().fits = 20_000;
+    let (chats, id) = chat_of(&desk, None);
+    chats.send(id, json!({ "calls": [] }).to_string()).unwrap();
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+
+    // Over an hour later the card is free. Another chat looks, finds more, and
+    // is stopped before its server starts.
+    desk.bench.ollama.card.lock().unwrap().fits = u32::MAX;
+    desk.bench.ollama.loaded.lock().unwrap().clear();
+    runtime.age_context(CHAT, Duration::from_secs(3601));
+    let other = desk.scratch.home().join("elsewhere");
+    desk.scratch.dir(&other);
+    let start = start_in(other, desk.scratch.var(&[]));
+    let stopped = || desk.bench.launch_folders() > 1;
+    let second = runtime.opencode_unless(CHAT, CONTEXT, &start, &stopped);
+    assert!(matches!(second, Err(RuntimeError::TurnNotWanted)));
+    assert_eq!(runtime.context_of(CHAT), Some(131_072));
+    assert_eq!(desk.bench.launches().len(), 1);
+
+    let long = json!({ "calls": [], "pad": "x".repeat(20_000) }).to_string();
+    chats.send(id, long).unwrap();
+
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    // It went to a new server, which has room for it, with what was said before.
+    assert_eq!(desk.bench.launches().len(), 2);
+    let prompts = desk.bench.posted("/prompt");
+    assert_eq!(prompts.len(), 2);
+    let sent = prompts[1]["text"].as_str().unwrap();
+    assert!(sent.starts_with("This goes on an earlier conversation"));
 }
 
 #[test]

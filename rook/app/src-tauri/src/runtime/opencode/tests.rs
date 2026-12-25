@@ -5,17 +5,19 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::*;
 use crate::policy::Policy;
 use crate::runtime::Config;
+use crate::runtime::context::entry_name;
 use crate::runtime::locality::Endpoint;
 use crate::runtime::proc::with_descendants;
-use crate::runtime::testing::{self, free_port, is_gone, wait_gone};
+use crate::runtime::testing::{self, FakeOllama, free_port, is_gone, wait_gone};
 
 mod confined;
 mod folders;
+mod room;
 mod sessions;
 
 pub(crate) const CHAT: &str = "qwen3.5:4b-q4_K_M";
@@ -62,9 +64,9 @@ pub(crate) struct Bench {
     pub(crate) runtime: Arc<Runtime>,
     home: PathBuf,
     data: PathBuf,
-    /// What the stand-in Ollama was asked. The stand-in OpenCode reports there
-    /// too: in its sandbox it can write no file that a test reads.
-    requests: Arc<Mutex<Vec<String>>>,
+    /// The stand-in Ollama. The stand-in OpenCode reports to it too: in its
+    /// sandbox it can write no file that a test reads.
+    pub(crate) ollama: FakeOllama,
 }
 
 impl Bench {
@@ -113,7 +115,7 @@ impl Bench {
             runtime: Arc::new(Runtime::new(config)),
             home,
             data,
-            requests: ollama.fake.requests,
+            ollama,
         }
     }
 
@@ -123,15 +125,15 @@ impl Bench {
     }
 
     /// OpenCode for a chat in the bench's project folder.
-    fn opencode(&self, model: &str, context: u32) -> Result<OpenCode<'_>, RuntimeError> {
+    fn opencode(&self, model: &str, least: u32) -> Result<OpenCode<'_>, RuntimeError> {
         let start = self.chat_in("project");
-        self.runtime.opencode(model, context, &start)
+        self.runtime.opencode(model, least, &start)
     }
 
     /// What the stand-in OpenCode reported under `what` so far.
     fn reports(&self, what: &str) -> Vec<Value> {
         let start = format!("POST /rook-fake/{what} ");
-        let requests = self.requests.lock().unwrap();
+        let requests = self.ollama.fake.requests.lock().unwrap();
         let bodies = requests.iter().filter_map(|r| r.strip_prefix(&start));
         bodies
             .map(|body| serde_json::from_str(body).unwrap())
@@ -407,7 +409,7 @@ fn opencode_starts_with_a_password_and_only_rooks_model() {
     let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     assert_eq!(
         opencode.model(),
-        json!({"providerID": "rook-local", "id": CHAT})
+        json!({"providerID": "rook-local", "id": entry_name(CHAT)})
     );
     drop(opencode);
     assert_eq!(bench.runtime.opencode_version(), "2.6.6");
@@ -918,6 +920,8 @@ fn the_config_allows_one_provider_and_no_tool_without_asking() {
     let setup = Setup {
         model: CHAT.into(),
         context: CONTEXT,
+        source: CHAT.into(),
+        least: CONTEXT,
         ollama: Loopback::port(11434),
         folder: "/home/project".into(),
         folder_id: (1, 2),

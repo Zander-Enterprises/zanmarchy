@@ -8,8 +8,26 @@ use serde_json::{Value, json};
 use super::RuntimeError;
 use super::http;
 use super::locality::{self, Endpoint, Locality};
+use crate::policy::Refusal;
 
 pub const DEFAULT_PORT: u16 = 11434;
+/// Loading a large model from a slow disk takes far longer than other requests.
+const LOAD_LIMIT: Duration = Duration::from_secs(300);
+
+/// Where a loaded model is, and with how much context.
+pub(super) struct Placed {
+    /// The bytes it takes, and how many of them are on the graphics card.
+    pub(super) size: u64,
+    pub(super) vram: u64,
+    /// In tokens.
+    pub(super) context: u32,
+}
+
+impl Placed {
+    pub(super) fn is_whole(&self) -> bool {
+        self.vram >= self.size
+    }
+}
 
 pub struct Ollama {
     endpoint: Endpoint,
@@ -69,18 +87,16 @@ impl Ollama {
         }
         // Without its catalog entry and its own details a model can't be shown
         // to be local.
-        let wanted = full_name(model);
         let mut metadata: Vec<Value> = self
-            .models("/api/tags")?
+            .listed(model)?
             .into_iter()
-            .filter(|(name, _)| full_name(name) == wanted)
             .map(|(_, entry)| entry)
             .collect();
         if metadata.is_empty() {
             let reason = format!("{model:?} is not in Ollama's catalog");
             return Ok(Locality::Refused { reason });
         }
-        let details = self.call("POST", "/api/show", Some(&json!({ "model": wanted })))?;
+        let details = self.show(&full_name(model))?;
         if !is_model_details(&details) {
             return Ok(locality::check(&self.endpoint, model, &[]));
         }
@@ -88,22 +104,119 @@ impl Ollama {
         Ok(locality::check(&self.endpoint, model, &metadata))
     }
 
+    /// The catalog's entries for `model`, which Ollama names without regard to
+    /// case.
+    fn listed(&self, model: &str) -> Result<Vec<(String, Value)>, RuntimeError> {
+        let mut models = self.models("/api/tags")?;
+        models.retain(|(name, _)| same_name(name, model));
+        Ok(models)
+    }
+
+    fn show(&self, model: &str) -> Result<Value, RuntimeError> {
+        self.call("POST", "/api/show", Some(&json!({ "model": model })))
+    }
+
+    /// The licences of `model`, or `None` when there is no such entry.
+    pub(super) fn license(&self, model: &str) -> Result<Option<String>, RuntimeError> {
+        let Some((name, _)) = self.listed(model)?.into_iter().next() else {
+            return Ok(None);
+        };
+        let license = self.show(&name)?["license"].as_str().map(str::to_string);
+        Ok(Some(license.unwrap_or_default()))
+    }
+
+    /// The most context `model` takes, as its own architecture says: a model
+    /// with further parts has their lengths too.
+    pub(super) fn max_context(&self, model: &str) -> Result<u32, RuntimeError> {
+        let info = &self.show(model)?["model_info"];
+        let architecture = info["general.architecture"].as_str().unwrap_or_default();
+        let length = info[format!("{architecture}.context_length")].as_u64();
+        length
+            .and_then(|length| u32::try_from(length).ok())
+            .ok_or_else(|| {
+                RuntimeError::Protocol(format!("/api/show doesn't say how long {model} can read"))
+            })
+    }
+
+    /// Makes `entry` from the local model `from`, with `context` tokens and one
+    /// more licence. The files are shared.
+    pub(super) fn create(
+        &self,
+        entry: &str,
+        from: &str,
+        license: &str,
+        context: u32,
+    ) -> Result<(), RuntimeError> {
+        // Ollama downloads a `from` it doesn't have, so it is looked up each time
+        // and named as the catalog spells it.
+        let Some((from, _)) = self.listed(from)?.into_iter().next() else {
+            return Err(RuntimeError::Refused(Refusal::new(format!(
+                "{from} is no longer in Ollama, and Rook downloads no model. Download it again or \
+                 use another one, then send your message again"
+            ))));
+        };
+        let body = json!({
+            "model": entry,
+            "from": from,
+            "license": license,
+            "parameters": { "num_ctx": context },
+            "stream": false,
+        });
+        self.call("POST", "/api/create", Some(&body)).map(drop)
+    }
+
+    /// Loads `model` (a request without a prompt).
+    pub(super) fn load(&self, model: &str) -> Result<(), RuntimeError> {
+        // Long enough to look at it, also where models are unloaded at once.
+        let body = json!({ "model": model, "keep_alive": "5m", "stream": false });
+        let limit = self.limit.max(LOAD_LIMIT);
+        self.call_within("POST", "/api/generate", Some(&body), limit)
+            .map(drop)
+    }
+
+    /// Where `model` is, or `None` when it isn't loaded.
+    pub(super) fn placed(&self, model: &str) -> Result<Option<Placed>, RuntimeError> {
+        let mut loaded = self.models("/api/ps")?.into_iter();
+        let Some((_, entry)) = loaded.find(|(name, _)| same_name(name, model)) else {
+            return Ok(None);
+        };
+        let size = entry["size"].as_u64().filter(|size| *size > 0);
+        let context = entry["context_length"].as_u64();
+        let context = context.and_then(|context| u32::try_from(context).ok());
+        let (Some(size), Some(context)) = (size, context) else {
+            return Err(RuntimeError::Protocol(format!(
+                "/api/ps doesn't say how large {model} is and how much context it has"
+            )));
+        };
+        Ok(Some(Placed {
+            size,
+            // Left out, nothing counts as on the card.
+            vram: entry["size_vram"].as_u64().unwrap_or(0),
+            context,
+        }))
+    }
+
     /// Unloads every loaded model except `keep`, and waits until they are
     /// gone from memory.
     pub fn unload_others(&self, keep: Option<&str>) -> Result<(), RuntimeError> {
-        let keep = keep.map(full_name);
-        let others = |loaded: Vec<String>| -> Vec<String> {
-            loaded
-                .into_iter()
-                .filter(|name| Some(full_name(name)) != keep)
-                .collect()
+        self.unload_where(&|name| !keep.is_some_and(|keep| same_name(name, keep)))
+    }
+
+    /// Unloads `model`, where it is loaded, and waits until it is gone.
+    pub(super) fn unload_if_loaded(&self, model: &str) -> Result<(), RuntimeError> {
+        self.unload_where(&|name| same_name(name, model))
+    }
+
+    fn unload_where(&self, wanted: &dyn Fn(&str) -> bool) -> Result<(), RuntimeError> {
+        let picked = |loaded: Vec<String>| -> Vec<String> {
+            loaded.into_iter().filter(|name| wanted(name)).collect()
         };
-        for name in others(self.loaded()?) {
+        for name in picked(self.loaded()?) {
             self.unload(&name)?;
         }
         let asked = Instant::now();
         loop {
-            let left = others(self.loaded()?);
+            let left = picked(self.loaded()?);
             if left.is_empty() {
                 return Ok(());
             }
@@ -121,10 +234,20 @@ impl Ollama {
     }
 
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, RuntimeError> {
+        self.call_within(method, path, body, self.limit)
+    }
+
+    fn call_within(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        limit: Duration,
+    ) -> Result<Value, RuntimeError> {
         let addr = self.endpoint.loopback().ok_or_else(|| {
             RuntimeError::NotLocal(format!("{} is not on this machine", self.endpoint))
         })?;
-        http::json(addr, method, path, body, self.limit)
+        http::json(addr, method, path, body, limit)
     }
 }
 
@@ -141,6 +264,10 @@ fn model_name(entry: &Value) -> Option<String> {
         .as_str()
         .or_else(|| entry["model"].as_str())
         .map(str::to_string)
+}
+
+fn same_name(one: &str, other: &str) -> bool {
+    full_name(one).eq_ignore_ascii_case(&full_name(other))
 }
 
 /// A name with its tag; Ollama reads a name without one as `:latest`.

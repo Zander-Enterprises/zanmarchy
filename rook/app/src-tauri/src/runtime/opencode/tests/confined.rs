@@ -386,7 +386,7 @@ fn each_new_conversation_gets_an_opencode_of_its_own() {
 
         let start = bench.chat_in(folder);
         let second = bench.runtime.opencode(model, context, &start).ok().unwrap();
-        assert_eq!(second.model()["id"], model, "{what}");
+        assert_eq!(second.model()["id"], entry_name(model), "{what}");
         drop(second);
         assert!(wait_gone(pid), "{what}");
         let launches = bench.launches();

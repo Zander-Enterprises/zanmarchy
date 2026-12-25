@@ -113,9 +113,95 @@ loaded while Rook is closed.
   itself or the owner stops it. OpenCode has no such gap: all in its sandbox ends
   with `bwrap`.
 
+## Context
+
+*Context* is how much text a model holds at once, counted in tokens. Ollama cuts
+a longer prompt without an error, and OpenCode's requests can't name a length.
+So Rook sets it itself, as large as fits **wholly on the graphics card**, checks
+what it got, and tells OpenCode that number (`runtime/context.rs`, #246). Parts
+of a model in normal memory would give more room but much slower answers, which
+the owner rejected.
+
+- **Rook's entry.** For each chat model Rook makes an entry of its own in Ollama,
+  `rook-<model>-<8 hex digits>`, with `/api/create`, from the model with
+  `num_ctx` set. It shares the model's files, so it takes almost no disk space,
+  and `ollama list` shows it. It carries a licence line that says Rook made it
+  for that model. Rook replaces only an entry with that line: another entry with
+  the name is left alone, and the chat is refused with the name to free. The
+  pinned model, and the model shown and saved with each answer, is the owner's.
+  An error text can still name the entry: one from Ollama or OpenCode, or one
+  about the entry itself.
+- **Removing a model.** The entry holds on to the model's files, so
+  `ollama rm <model>` frees no space until the entry is removed too:
+  `ollama rm rook-<model>-<8 hex digits>` (`ollama list` shows the name). Rook
+  doesn't remove entries yet.
+- **Local, both.** The model passes the locality check above before anything is
+  made, and the entry passes the same check before it is loaded. Ollama downloads
+  a model it is told to make an entry from and doesn't have, so right before each
+  `/api/create` Rook looks the model up in the catalog, refuses if it is gone, and
+  names it as the catalog spells it.
+- **Fits.** Rook unloads every other model, loads the entry and reads `/api/ps`.
+  It fits when `size_vram` is all of `size`. So what `OLLAMA_NUM_PARALLEL` or a
+  quantized cache does to memory shows by itself, and Rook calculates none of it.
+  A load that Ollama refuses counts as too large. One that times out, can't
+  connect or answers 503 (not ready) ends the chat instead.
+- **Search.** A try far above what fits could fill normal memory and stall the
+  desktop, so the search climbs: first 16,384, then twice as much while it fits,
+  up to the model's own maximum (`/api/show`). After the first miss it tries
+  halfway between the largest that fit and the smallest that didn't (in steps of
+  1,024), until they are 4,096 apart. **No size asked for is more than twice one
+  that fitted, now or, for a remembered size, earlier.** So if another program has
+  filled the card since, the first load can still spill into normal memory, at
+  most by about what once fitted. A new search of a model that takes 131,072 is at
+  most nine loads. How long a load takes was not measured.
+- **Stop** ends the answer on screen at once, but doesn't interrupt a load that is
+  under way. Rook looks for a Stop only between loads, so that load runs to its
+  end (at most 300 seconds), and the next message waits for it.
+- **No share held back.** Rook uses the largest size found. llama.cpp's
+  `llama-server`, which Ollama runs the model with, by default keeps about 1 GiB
+  of each card free (`--fit-target`, 1,024 MiB) and puts part of the model in
+  normal memory instead, which Rook sees as not fitting. Ollama leaves that as it
+  is, and for a model with a vision part raises it by the part's size. **This was
+  read in their public source and not measured.**
+- **What it got.** OpenCode's limit is the `context_length` that `/api/ps`
+  reports, but never more than Rook asked for.
+- **After a miss** nothing that didn't fit stays loaded: the next try unloads it
+  first, and a search that fails or is stopped unloads Rook's entry, leaving
+  other models alone.
+- **Remembered** until Rook closes. The next chat costs one load, or none while
+  the model is still loaded. If the size no longer fits, Rook searches again, from
+  16,384 up to below it. A follow-up message whose model now gets less starts a
+  new OpenCode, with the earlier messages.
+- **Looking for more.** A size the card set is looked at again when it is more
+  than an hour old and the model isn't loaded, so closing a program that used the
+  card pays off without a restart. Rook tries 4,096 tokens more. If that doesn't
+  fit, it loads the known size again: two loads, and no further look for an hour.
+  If it fits, Rook climbs from there. A size set by the model's maximum, or by
+  Ollama, is kept. **Only the start of a server looks.** A follow-up or a yes on a
+  card loads the size its server was started with, since another size would end
+  the answer.
+- **No chat.** Below 16,384 tokens nothing starts: a model that takes less, a
+  card without room for it, or a PC where Ollama uses no graphics card. The
+  message names the model, what happened and what to do. Ollama reports a full
+  card and a missing one alike, so the message is worded for both.
+- **The longest message** (`engines/chosen.rs`) is one byte for each token of the
+  size Rook last found for the model, and 16 KiB while it has none: before the
+  first search, and after a refusal made it forget. A longer one is refused.
+- **The server's own room** (`engines/opencode.rs`) also holds, as another chat
+  may have found more for the model since. A follow-up longer in bytes than the
+  room of its conversation's server is not sent to it: the chat starts a new one,
+  with the earlier messages. A server's first message repeats those, so it is held
+  to the room only where the server got less than the chat's limit came from. It
+  is then not sent, and the chat says to send it again. The next send goes by the
+  new size. Nothing else is counted: OpenCode's own instructions, what the
+  server already holds and the files read also take room, and Ollama cuts what
+  doesn't fit without an error.
+
+Not measured on a real Ollama: the whole of this. See "Tested".
+
 ## OpenCode
 
-`Runtime::opencode(model, context, start)` in `runtime/opencode.rs` is the only
+`Runtime::opencode(model, least, start)` in `runtime/opencode.rs` is the only
 way to start OpenCode; `start` is the engine layer's `Start`, whose folder is what
 OpenCode may see. It returns a handle that holds the `Turn`, so take a new one for
 each request and drop it when the request is done. `opencode_again` gives a
@@ -131,8 +217,9 @@ says what a real one has shown.
 
 A private prompt must only reach a model on this PC. In this order:
 
-1. `use_chat_model` finds the model local. A cloud model, or an `OLLAMA_HOST`
-   that isn't loopback, is refused before OpenCode starts.
+1. The model is found local, as by `use_chat_model`. A cloud model, or an
+   `OLLAMA_HOST` that isn't loopback, is refused before OpenCode starts. Then
+   Rook's entry for it is made and loaded (see "Context").
 2. If `/etc/opencode` exists, Rook refuses: OpenCode puts that config above
    every other, and has no switch to ignore it.
 3. OpenCode starts with a clean environment: `PATH`, `HOME`, the user, shell,
@@ -144,7 +231,7 @@ A private prompt must only reach a model on this PC. In this order:
    earlier run. It still looks for skills in the owner's `~/.agents`, but a
    policy drops every skill (step 5), so none reaches the model.
 5. Its config, which Rook writes there, has one provider, `rook-local`:
-   Ollama's OpenAI-style API on loopback, with that one model. Policies deny
+   Ollama's OpenAI-style API on loopback, with that one entry. Policies deny
    every other provider, web search, remote pairing and every skill, also the
    ones OpenCode brings. OpenCode's own `ollama` provider is not used, because
    it also offers Ollama's cloud models.
@@ -158,9 +245,8 @@ A private prompt must only reach a model on this PC. In this order:
 
 A request must also name `model()`, or OpenCode picks a model by itself. For
 another model, context length or folder, OpenCode is started again, which ends
-the conversations in the old one. `context` only tells OpenCode how much fits. It
-doesn't change Ollama, so it must match the length Ollama itself uses
-(`OLLAMA_CONTEXT_LENGTH`, #8).
+the conversations in the old one. `least` is the fewest tokens of context the
+caller accepts; the model gets as much as fits (see "Context").
 
 - **Sandbox.** OpenCode runs only in the sandbox of
   [rook-engines.md](rook-engines.md), read-only. It sees the session's folder,
@@ -318,7 +404,6 @@ the changed `XDG_*` folders, so `git`, for example, would miss a config in
 The adapter in `engines/opencode.rs` is described in
 [rook-engines.md](rook-engines.md), which also says what must pass before
 OpenCode may be used. The chat on top of it is in [rook-chat.md](rook-chat.md).
-Not built yet: the measured context length (#8).
 
 ## omarchy-models
 
@@ -348,7 +433,6 @@ settings. The owner sets them once in the service's override
 Environment="OLLAMA_HOST=127.0.0.1:11434"
 Environment="OLLAMA_NO_CLOUD=1"
 Environment="OLLAMA_MAX_LOADED_MODELS=1"
-Environment="OLLAMA_CONTEXT_LENGTH=65536"
 Environment="OLLAMA_FLASH_ATTENTION=1"
 Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
 ```
@@ -356,10 +440,11 @@ Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
 - `OLLAMA_NO_CLOUD=1` turns cloud models off in the daemon; Rook's check above
   still refuses them if it is missing.
 - `OLLAMA_MAX_LOADED_MODELS=1` is Ollama's own one-model limit, beside Rook's.
-- `OLLAMA_CONTEXT_LENGTH` is what OL1 (#8) measures: 64k, or the largest that
-  leaves the laptop usable, at least 16k.
 - Flash attention is needed for a quantized KV cache; `q8_0` about halves the
-  cache's memory against `f16`.
+  cache's memory against `f16`, so more context fits.
+- No context length is set here: Rook sets it for each model (see "Context").
+  An `OLLAMA_CONTEXT_LENGTH` set earlier may stay: an entry's own `num_ctx`
+  should override it, which was not tried.
 
 ## Tested
 
@@ -472,3 +557,36 @@ of these checks was broken on purpose, and a test failed.
 The judge in the review of #182 also confirmed three claims from 2.5.1's source:
 those on saved approvals, remote config and plugin sources. No real OpenCode ran
 for that.
+
+**Context (#246):** the tests use a stand-in Ollama with a card of a set size,
+and move a remembered size back in time instead of waiting. They cover the
+order of the sizes asked for and the bound of twice one that fitted, a second
+look after an hour and the loads it costs, a running conversation that a look
+leaves alone, a size that stops fitting later or during the search, a load
+or a `/api/create` that fails, a model that has left the catalog, an Ollama that
+stops halfway, an entry Rook didn't make or that isn't local, every load being
+made with the turn held, and what OpenCode and the chat are told. The checks
+were broken on purpose, one at a time, and a test failed for each; so too for a
+follow-up that outgrows its server, and a model named without its tag or in
+other capitals. **No test** covers:
+
+- a load that times out or can't connect (it takes the same path as the 503,
+  which is tested);
+- the longer time limit for a load;
+- an entry that the locality check finds at another address, which can't happen
+  while Ollama's own address is this machine;
+- an error from the unload after a failure, which is dropped.
+
+**Not tested: a real Ollama, graphics card or `llama-server`.** If Ollama can't
+read the memory report of its `llama-server`, it goes by the file's size, and may
+then report a model as wholly on the card although it isn't. Rook can't tell. A
+model whose own settings fix `num_gpu` may get no margin on the card, as
+`llama-server` can't then move parts of it to normal memory to keep it free.
+These were read in public source (the main branch, not an installed version) and
+not tried: that `/api/create` adds its `num_ctx` and licence to the model's own,
+that the OpenAI-style API sends no `num_ctx`, so the entry's holds, that
+`/api/create` downloads a `from` it doesn't have, that Ollama's default is 4,096
+tokens, and the 1 GiB `llama-server` keeps free. Also not tried: what `/api/ps`
+reports with `OLLAMA_NUM_PARALLEL`, and that a model partly outside the card
+shows a smaller `size_vram`. Nor: how long a search takes, a Stop during a load,
+and that an entry's `num_ctx` overrides an `OLLAMA_CONTEXT_LENGTH` set earlier.

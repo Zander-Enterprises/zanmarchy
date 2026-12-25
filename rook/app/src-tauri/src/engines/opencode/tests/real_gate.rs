@@ -2,7 +2,7 @@
 //! bring their own OpenCode settings. How to run it, and what counts as a
 //! pass, is in "The token gate" in docs/rook-engines.md.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::runtime::Config;
@@ -142,18 +142,16 @@ fn print_version(runtime: &Runtime, folder: PathBuf, var: impl Fn(&str) -> Optio
 /// An Ollama whose model does what a prompt's script says. Adds the tools it
 /// is offered to `offered`.
 fn scripted_model(offered: Arc<Mutex<BTreeSet<String>>>) -> testing::Fake {
+    let catalog = BTreeMap::from([(CHAT.to_string(), json!({}))]);
+    let ollama = testing::Stand::new(catalog, &[], false);
     testing::serve(move |method, path, body| match (method, path) {
-        ("GET", "/api/version") => (200, json!({"version": "0.40.19"})),
-        ("GET", "/api/tags") => (200, json!({"models": [{"name": CHAT, "model": CHAT}]})),
-        ("POST", "/api/show") => (200, json!({"details": {"format": "gguf"}})),
-        ("GET", "/api/ps") => (200, json!({"models": []})),
         ("POST", "/v1/chat/completions") => {
             let tools = tools_in(body);
             let answer = scripted_answer(body, &tools);
             offered.lock().unwrap().extend(tools);
             (200, Value::String(answer))
         }
-        _ => (404, json!({"error": "not found"})),
+        _ => ollama.answer(method, path, body),
     })
 }
 

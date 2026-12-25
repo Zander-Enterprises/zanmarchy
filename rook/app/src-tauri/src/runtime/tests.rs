@@ -112,6 +112,14 @@ fn a_normal_loopback_model_is_accepted_and_becomes_the_only_one() {
     );
 }
 
+/// Ollama takes names that differ only in case for one model.
+#[test]
+fn a_model_named_in_another_case_is_not_unloaded() {
+    let (runtime, ollama, _comfyui) = with_fakes(&["Tiny:Latest", OTHER], false);
+    assert_eq!(runtime.ollama.unload_others(Some("tiny")), Ok(()));
+    assert_eq!(*ollama.loaded.lock().unwrap(), ["Tiny:Latest"]);
+}
+
 #[test]
 fn cloud_models_and_models_without_details_are_refused_on_loopback() {
     for model in [

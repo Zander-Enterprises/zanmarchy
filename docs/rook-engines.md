@@ -1128,7 +1128,7 @@ Not tested:
 - OpenCode with a real model through Ollama: the gate used a stand-in model
   server,
 - any other OpenCode version. 2.5.1 has no pass, so Rook refuses it,
-- how long a context the model really gets (#8),
+- how long a context the model gets from a real Ollama (#246, #8),
 - a card answered by a person in Rook's window: the card and its answer are
   tested without a screen,
 - real private folders: how long a check takes there, and whether the 200,000

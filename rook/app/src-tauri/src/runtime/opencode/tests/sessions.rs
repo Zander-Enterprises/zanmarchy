@@ -165,7 +165,12 @@ impl Sessions {
 
     fn prompt(&mut self, text: &str) {
         self.say(json!({ "type": "user", "text": text }));
-        self.script = serde_json::from_str(text).unwrap();
+        // A first prompt may repeat the history before the script.
+        let script = text
+            .rsplit("\nThe owner now says:\n")
+            .next()
+            .unwrap_or(text);
+        self.script = serde_json::from_str(script).unwrap();
         let mut calls = self.script["calls"].as_array().cloned().unwrap_or_default();
         if self.script["strict"] == true {
             calls.retain(|call| {

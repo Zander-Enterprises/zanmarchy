@@ -197,6 +197,7 @@ impl Stage {
             engine: Box::new(Actor(self.clone())),
             model: pinned.unwrap_or(ASKED).to_string(),
             max_message: MAX_MESSAGE,
+            measured: true,
         }
     }
 

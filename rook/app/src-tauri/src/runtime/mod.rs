@@ -4,6 +4,7 @@
 
 pub mod children;
 pub mod comfyui;
+mod context;
 mod http;
 pub mod locality;
 pub mod ollama;
@@ -13,6 +14,7 @@ pub(crate) mod proc;
 #[cfg(test)]
 pub(crate) mod testing;
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -242,6 +244,8 @@ pub struct Runtime {
     opencode: Mutex<Option<opencode::Launched>>,
     /// How many requests for OpenCode there have been, which orders them.
     opencode_requests: AtomicU64,
+    /// The context found for each model, until Rook ends.
+    contexts: Mutex<HashMap<String, context::Found>>,
     /// Whether someone has the one `Turn`.
     taken: Arc<AtomicBool>,
     /// How many callers of `turn_unless` found it taken, for tests that need
@@ -259,6 +263,7 @@ impl Runtime {
             config,
             opencode: Mutex::new(None),
             opencode_requests: AtomicU64::new(0),
+            contexts: Mutex::default(),
             taken: Arc::default(),
             #[cfg(test)]
             waited: Default::default(),
@@ -345,11 +350,16 @@ impl Runtime {
     /// that leaves the machine is returned as such, for the cloud preview, and
     /// waits for no turn: Rook never contacts that endpoint.
     pub fn use_chat_model(&self, model: &str) -> Result<ChatModel, RuntimeError> {
-        self.use_chat_model_unless(model, &|| false)
+        let found = self.check_chat_model(model, &|| false)?;
+        if let ChatModel::Ready(_) = found {
+            self.ollama.unload_others(Some(model))?;
+        }
+        Ok(found)
     }
 
-    /// The same, but gives up waiting for the turn once `ended` says so.
-    fn use_chat_model_unless(
+    /// The part of `use_chat_model` before other Ollama models are unloaded:
+    /// the turn, the locality check and ComfyUI's models.
+    fn check_chat_model(
         &self,
         model: &str,
         ended: &dyn Fn() -> bool,
@@ -372,7 +382,6 @@ impl Runtime {
             Ok(()) | Err(RuntimeError::NotRunning(_)) => {}
             Err(error) => return Err(error),
         }
-        self.ollama.unload_others(Some(model))?;
         Ok(ChatModel::Ready(turn))
     }
 

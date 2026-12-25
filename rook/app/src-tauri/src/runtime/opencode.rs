@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::children::{Name, Program, Started, lock};
+use super::context::Fitted;
 use super::locality::Loopback;
 use super::{ChatModel, Runtime, RuntimeError, Turn, http, ollama};
 use crate::engines::{EngineError, KEPT_ENV, Start};
@@ -122,9 +123,14 @@ pub struct OpenCode<'a> {
 }
 
 impl OpenCode<'_> {
-    /// The model as OpenCode's API names it.
+    /// The model as OpenCode's API names it: Rook's entry for it.
     pub fn model(&self) -> Value {
         json!({ "providerID": PROVIDER, "id": self.launch.setup.model })
+    }
+
+    /// The owner's model, which the entry was made from.
+    pub(crate) fn source(&self) -> &str {
+        &self.launch.setup.source
     }
 
     pub fn launch(&self) -> &Launch {
@@ -163,6 +169,11 @@ impl Launch {
     /// Whether both are the same start. The password is new for each one.
     fn is(&self, other: &Launch) -> bool {
         self.client.authorization == other.client.authorization
+    }
+
+    /// The model's context in this start, in tokens.
+    pub(crate) fn context(&self) -> u32 {
+        self.setup.context
     }
 
     /// Only looks. A folder that can't be looked at is not gone.
@@ -233,8 +244,12 @@ impl Client {
 /// What one OpenCode server is started for.
 #[derive(Clone)]
 struct Setup {
+    /// Rook's entry for `source`, and the context it was loaded with.
     model: String,
     context: u32,
+    /// The owner's model, and the least context a chat with it may have.
+    source: String,
+    least: u32,
     ollama: Loopback,
     /// The session's folder, which is what its sandbox shows of the owner's
     /// files.
@@ -396,6 +411,13 @@ fn foreign_server(addr: Loopback) -> RuntimeError {
     ))
 }
 
+/// The error for a server whose model has another context now.
+fn resized(model: &str) -> RuntimeError {
+    RuntimeError::Refused(Refusal::new(format!(
+        "the room for {model} on the graphics card changed. Send your message again"
+    )))
+}
+
 /// The error for a conversation whose server is gone. The chat shows it.
 fn gone() -> RuntimeError {
     RuntimeError::Refused(Refusal::new(
@@ -426,29 +448,30 @@ fn unheld(why: &str) -> RuntimeError {
 
 impl Runtime {
     /// OpenCode for a new conversation: ready to use `model`, a local Ollama
-    /// model with `context` tokens, and only that, in the sandbox around the
-    /// folder of `start`. It is always a new server, whose sandbox shows the
-    /// folder as it is now, and the one that ran is stopped, so one runs at a
-    /// time. If its check fails, it is stopped and nothing is sent to it. A
-    /// request that a later one got ahead of doesn't replace its server.
+    /// model, and only that, in the sandbox around the folder of `start`. The
+    /// model gets as much context as fits on the graphics card, and fewer than
+    /// `least` tokens start nothing. It is always a new server, whose sandbox
+    /// shows the folder as it is now, and the one that ran is stopped, so one
+    /// runs at a time. If its check fails, it is stopped and nothing is sent to
+    /// it. A request that a later one got ahead of doesn't replace its server.
     pub fn opencode(
         &self,
         model: &str,
-        context: u32,
+        least: u32,
         start: &Start,
     ) -> Result<OpenCode<'_>, RuntimeError> {
-        self.opencode_unless(model, context, start, &|| false)
+        self.opencode_unless(model, least, start, &|| false)
     }
 
     /// The same, but gives up, and starts nothing, once `ended` says so.
     pub(crate) fn opencode_unless(
         &self,
         model: &str,
-        context: u32,
+        least: u32,
         start: &Start,
         ended: &dyn Fn() -> bool,
     ) -> Result<OpenCode<'_>, RuntimeError> {
-        self.opencode_for(self.next_request(), model, context, start, ended)
+        self.opencode_for(self.next_request(), model, least, start, ended)
     }
 
     /// The same, for the owner's message numbered `request`, which may have
@@ -457,31 +480,56 @@ impl Runtime {
         &self,
         request: u64,
         model: &str,
-        context: u32,
+        least: u32,
         start: &Start,
         ended: &dyn Fn() -> bool,
     ) -> Result<OpenCode<'_>, RuntimeError> {
-        let setup = self.setup(model, context, start)?;
         // Waits for an answer that another chat is writing, and refuses a model
         // that leaves this machine, before all else.
-        drop(self.opencode_turn(&setup.model, ended)?);
-        // A later request has a server, so there is nothing to look through a
-        // folder for.
+        let turn = self.opencode_turn(model, ended)?;
+        // A later request has a server, so there is nothing to load a model or
+        // look through a folder for.
         self.refuse_if_overtaken(request)?;
+        // Only here may more room be found: no server has this size yet.
+        let room = self.fit_context(model, least, None, ended)?;
+        drop(turn);
+        let setup = self.setup(model, &room, least, start)?;
         // Looking through the folder can take long, so others may use the GPU
         // meanwhile.
         let ready = self.prepare_opencode(setup.clone(), start, ended)?;
-        let turn = self.opencode_turn(&setup.model, ended)?;
+        let turn = self.opencode_turn(model, ended)?;
+        self.refuse_if_overtaken(request)?;
+        // Another chat may have loaded its model meanwhile.
+        self.check_room(&setup, ended)?;
         let launch = self.start_opencode(ready, request)?;
         Ok(self.opencode_held(&launch, turn))
     }
 
+    /// Loads the model again where needed. A server's limit holds only while
+    /// its model has that much context. Called with the turn held.
+    fn check_room(&self, setup: &Setup, ended: &dyn Fn() -> bool) -> Result<(), RuntimeError> {
+        let held = Some(setup.context);
+        let room = self.fit_context(&setup.source, setup.least, held, ended)?;
+        if room.context != setup.context {
+            return Err(resized(&setup.source));
+        }
+        Ok(())
+    }
+
     /// What a server for this request has to be started for.
-    fn setup(&self, model: &str, context: u32, start: &Start) -> Result<Setup, RuntimeError> {
+    fn setup(
+        &self,
+        model: &str,
+        room: &Fitted,
+        least: u32,
+        start: &Start,
+    ) -> Result<Setup, RuntimeError> {
         let endpoint = self.ollama.endpoint();
         Ok(Setup {
-            model: ollama::full_name(model),
-            context,
+            model: room.entry.clone(),
+            context: room.context,
+            source: ollama::full_name(model),
+            least,
             ollama: endpoint
                 .loopback()
                 .ok_or_else(|| elsewhere(&endpoint.to_string()))?,
@@ -493,8 +541,8 @@ impl Runtime {
     /// Takes the turn to start a server for `model`. Only one caller at a time
     /// holds the turn, so only one starts, checks or stops OpenCode.
     fn opencode_turn(&self, model: &str, ended: &dyn Fn() -> bool) -> Result<Turn, RuntimeError> {
-        let turn = local(self.use_chat_model_unless(model, ended)?)?;
-        // Ollama may have taken a while to unload another model.
+        let turn = local(self.check_chat_model(model, ended)?)?;
+        // ComfyUI may have taken a while to free its models.
         if ended() {
             return Err(RuntimeError::TurnNotWanted);
         }
@@ -558,11 +606,12 @@ impl Runtime {
         &self,
         _turn: &Turn,
         model: &str,
-        context: u32,
+        least: u32,
         start: &Start,
     ) -> Result<(), RuntimeError> {
         let request = self.next_request();
-        let setup = self.setup(model, context, start)?;
+        let room = self.fit_context(model, least, None, &|| false)?;
+        let setup = self.setup(model, &room, least, start)?;
         let ready = self.prepare_opencode(setup, start, &|| false)?;
         self.start_opencode(ready, request).map(drop)
     }
@@ -582,9 +631,12 @@ impl Runtime {
         ended: &dyn Fn() -> bool,
     ) -> Result<OpenCode<'_>, RuntimeError> {
         launch.check_folder()?;
-        let turn = local(self.use_chat_model_unless(&launch.setup.model, ended)?)?;
+        let turn = local(self.check_chat_model(&launch.setup.source, ended)?)?;
         match self.check_running(launch) {
-            Ok(true) => Ok(self.opencode_held(launch, turn)),
+            Ok(true) => {
+                self.check_room(&launch.setup, ended)?;
+                Ok(self.opencode_held(launch, turn))
+            }
             Ok(false) => Err(gone()),
             Err(error @ RuntimeError::TimedOut(_)) => Err(error),
             Err(error) => {

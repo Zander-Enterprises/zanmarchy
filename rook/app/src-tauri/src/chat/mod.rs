@@ -427,14 +427,8 @@ impl Inner {
             ))?,
         };
         // Of a retry too: the model may be another one now.
-        let limit = chosen.max_message;
-        if question.len() > limit {
-            let message = format!(
-                "this message is too long for {}, which can take {} KiB",
-                chosen.model,
-                limit / 1024
-            );
-            return Err(ChatError::new(ErrorKind::TooLong, message));
+        if question.len() > chosen.max_message {
+            return Err(ChatError::new(ErrorKind::TooLong, chosen.too_long()));
         }
         let new = (!is_retry).then_some(question.as_str());
         let (asked, answer) = store.begin_answer(id, new)?;

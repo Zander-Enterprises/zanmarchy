@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use self::reply::{Asked, Reply};
+use super::chosen::LEAST_CONTEXT;
 use super::{
     Answer, Discarder, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper,
 };
@@ -60,11 +61,13 @@ const PAGE: usize = 200;
 /// See `instructions_with`.
 const LINKED: &str = "OpenCode would also read an AGENTS.md beside it, which is a link";
 
-/// OpenCode for one local model with `context` tokens.
+/// OpenCode for one local model.
 pub struct Adapter {
     runtime: Arc<Runtime>,
     model: String,
-    context: u32,
+    /// The context the chat's message limit was made for. The model may get
+    /// more or less.
+    expected_context: u32,
     /// The number the owner's message already has, if a session tried to send
     /// it before this start.
     request: Option<u64>,
@@ -75,11 +78,11 @@ pub struct Adapter {
 }
 
 impl Adapter {
-    pub fn new(runtime: Arc<Runtime>, model: &str, context: u32) -> Adapter {
+    pub fn new(runtime: Arc<Runtime>, model: &str, expected_context: u32) -> Adapter {
         Adapter {
             runtime,
             model: model.to_string(),
-            context,
+            expected_context,
             request: None,
             settle: SETTLE,
             tools: offered(),
@@ -126,7 +129,7 @@ impl Engine for Adapter {
         let request = request.unwrap_or_else(|| self.runtime.next_request());
         let opencode = self
             .runtime
-            .opencode_for(request, &self.model, self.context, start, ended)
+            .opencode_for(request, &self.model, LEAST_CONTEXT, start, ended)
             .map_err(failed)?;
         if ended() {
             return Err(EngineError::Stopped);
@@ -143,6 +146,7 @@ impl Engine for Adapter {
             id: text(&session["data"]["id"])?.to_string(),
             folder: folder.to_path_buf(),
             model: self.model.clone(),
+            expected_context: self.expected_context,
             settle: self.settle,
             tools: self.tools,
             request: Arc::new(Mutex::new(Request::Over)),
@@ -190,6 +194,8 @@ struct Session {
     id: String,
     folder: PathBuf,
     model: String,
+    /// The adapter's.
+    expected_context: u32,
     settle: Duration,
     /// The adapter's.
     tools: &'static [Tool],
@@ -247,9 +253,22 @@ impl EngineSession for Session {
         if model != self.model {
             return Err(odd(&format!("it was started for {}", self.model)));
         }
-        // The first prompt belongs to the request that started the session.
-        if std::mem::replace(&mut self.prompted, true) {
+        // The first prompt belongs to the request that started the session. A
+        // follow-up is numbered before it can be refused below, so it keeps its
+        // number when the chat starts it again.
+        let follow_up = std::mem::replace(&mut self.prompted, true);
+        if follow_up {
             self.latest_request = Some(self.runtime.opencode_asked_again(&self.launch));
+        }
+        // A running conversation is held to its own server's room, whatever the
+        // chat has measured since. A first prompt repeats the history, so it is
+        // held to it only where the server got less than the chat allowed for.
+        let room = self.launch.context();
+        if (follow_up || room < self.expected_context) && prompt.len() > room as usize {
+            return Err(EngineError::Refused(Refusal::new(format!(
+                "{model} now has room for only {room} tokens, and this message with what was \
+                 said before may be longer, so it was not sent. Send it again"
+            ))));
         }
         // OpenCode may look at the folder afresh for each request.
         refuse_mercurial(&self.folder).map_err(failed)?;
@@ -617,7 +636,8 @@ impl Session {
                 return Err(odd(&format!("another model answered: {}", by["id"])));
             }
             if self.by.is_none() {
-                let model = text(&by["id"])?.to_string();
+                // The owner knows the model by its own name, not Rook's entry.
+                let model = opencode.source().to_string();
                 self.by = Some(model.clone());
                 self.events.push_back(Event::Model(model));
             }

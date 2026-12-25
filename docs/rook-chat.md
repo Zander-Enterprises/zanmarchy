@@ -708,7 +708,7 @@ part of the conversation.
 
 | What | Limit | Beyond it |
 |---|---|---|
-| A message | what fits the model's context, now 16 KiB | refused as `too_long`, with the limit in its `message` |
+| A message | one byte for each token of the size Rook last found for the model, and 16 KiB while it has none | refused as `too_long`, with the limit in its `message`. A follow-up longer than the room of its conversation's server starts a new one. If a new server gets less room than the limit came from, and the message with the repeated history is longer in bytes than that room, the answer fails and says to send it again |
 | An answer | 1 MiB | ended there as `failed`, the part is kept |
 | Refused calls in one answer | 200 | ended as `failed` |
 | Files read without a card in one answer | 200 | ended as `failed` |
@@ -728,8 +728,9 @@ no longer shown.
 
 ## Open
 
-- **The context length** is 16,384 tokens, the least that #8 accepts, until #8 has
-  measured it. Ollama must be set to at least that.
+- **The context length** is set by Rook for each model, as large as fits on the
+  graphics card, and at least 16,384 tokens ("Context" in
+  [rook-runtime.md](rook-runtime.md)). It has not been tried with a real Ollama.
 - **Provider check for each project folder (#188).** OpenCode is asked for its
   providers only for its own folder. Its switch against a project's settings and
   the check of the model that answered cover the rest.

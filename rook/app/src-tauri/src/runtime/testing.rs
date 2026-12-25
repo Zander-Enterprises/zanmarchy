@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -71,6 +71,10 @@ where
         body => format!("{method} {path} {body}"),
     });
     let (status, reply) = handler(&method, &path, &body);
+    // Zero stands for a server that hangs up without an answer.
+    if status == 0 {
+        return;
+    }
     // Null stands for an empty body, and a text for a stream of events.
     let (kind, reply) = match reply {
         Value::Null => ("application/json", String::new()),
@@ -93,65 +97,287 @@ fn chunk(text: &str) -> String {
     format!("{:x}\r\n{text}\r\n", text.len())
 }
 
+/// The bytes of every model in the stand-in Ollama.
+const MODEL_BYTES: u64 = 4 << 30;
+
+/// The stand-in Ollama's graphics card and faults, in tokens of context.
+pub struct Card {
+    /// The most that lands wholly on the card.
+    pub fits: u32,
+    /// A load with more than this fails.
+    pub loads: u32,
+    /// Every load is answered with this status instead.
+    pub load_answers: Option<u16>,
+    /// Every `/api/create` is answered with this status, and makes nothing.
+    pub create_answers: Option<u16>,
+    /// The context `/api/ps` reports instead of what was asked.
+    pub reports: Option<u32>,
+    /// After this many loads, `fits` becomes the second number.
+    pub shrinks: Option<(usize, u32)>,
+    /// From the load after this many on, it hangs up on every request.
+    pub stops_after: Option<usize>,
+    /// Entries made come out as ones served by another machine.
+    pub makes_remote: bool,
+    /// What `/api/ps` says instead under one of its names. Null leaves the
+    /// name out, as an old Ollama does with the context.
+    pub ps_says: Option<(&'static str, Value)>,
+    /// A load succeeds, and the model is not loaded afterwards.
+    pub forgets: bool,
+    /// Called while a load is being answered.
+    pub on_load: Option<Box<dyn Fn() + Send>>,
+}
+
+impl Default for Card {
+    fn default() -> Card {
+        Card {
+            fits: u32::MAX,
+            loads: u32::MAX,
+            load_answers: None,
+            create_answers: None,
+            reports: None,
+            shrinks: None,
+            stops_after: None,
+            makes_remote: false,
+            ps_says: None,
+            forgets: false,
+            on_load: None,
+        }
+    }
+}
+
 /// An Ollama stand-in with a catalog of models and a set of loaded ones.
 /// With `stuck`, unloading does nothing.
 pub struct FakeOllama {
     pub fake: Fake,
     pub loaded: Arc<Mutex<Vec<String>>>,
+    pub card: Arc<Mutex<Card>>,
+    pub catalog: Arc<Mutex<BTreeMap<String, Value>>>,
+    pub tries: Tries,
+}
+
+/// The context of each load, and whether it landed wholly on the card.
+pub type Tries = Arc<Mutex<Vec<(u32, bool)>>>;
+
+impl FakeOllama {
+    /// Has `model` take at most `tokens`.
+    pub fn set_most(&self, model: &str, tokens: u32) {
+        let mut catalog = self.catalog.lock().unwrap();
+        let entry = catalog.get_mut(model).unwrap();
+        entry["show"]["model_info"] = model_info(tokens);
+    }
 }
 
 pub fn ollama(catalog: BTreeMap<String, Value>, loaded: &[&str], stuck: bool) -> FakeOllama {
-    let loaded = Arc::new(Mutex::new(
-        loaded.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-    ));
-    let state = Arc::clone(&loaded);
-    let fake = serve(move |method, path, body| match (method, path) {
-        ("GET", "/api/version") => (200, json!({"version": "0.40.19"})),
-        ("GET", "/api/tags") => {
-            let models: Vec<Value> = catalog
-                .iter()
-                .map(|(name, extra)| {
-                    let mut entry = json!({"name": name, "model": name});
-                    if let Some(remote) = extra.get("catalog") {
-                        entry
-                            .as_object_mut()
-                            .unwrap()
-                            .extend(remote.as_object().unwrap().clone());
-                    }
+    let stand = Stand::new(catalog, loaded, stuck);
+    let (loaded, card, catalog, tries) = (
+        Arc::clone(&stand.loaded),
+        Arc::clone(&stand.card),
+        Arc::clone(&stand.catalog),
+        Arc::clone(&stand.tries),
+    );
+    let fake = serve(move |method, path, body| stand.answer(method, path, body));
+    FakeOllama {
+        fake,
+        loaded,
+        card,
+        catalog,
+        tries,
+    }
+}
+
+/// What `/api/show` says about a model that takes `most` tokens. The second
+/// length is of another part, as of a vision model.
+pub fn model_info(most: u32) -> Value {
+    json!({
+        "general.architecture": "qwen35",
+        "clip.context_length": 77,
+        "qwen35.context_length": most,
+    })
+}
+
+/// The state behind the stand-in Ollama's API.
+pub struct Stand {
+    catalog: Arc<Mutex<BTreeMap<String, Value>>>,
+    loaded: Arc<Mutex<Vec<String>>>,
+    card: Arc<Mutex<Card>>,
+    /// For each loaded model, its context and whether it is wholly on the card.
+    placed: Mutex<BTreeMap<String, (u32, bool)>>,
+    loads: AtomicUsize,
+    tries: Tries,
+    stopped: AtomicBool,
+    stuck: bool,
+}
+
+impl Stand {
+    pub fn new(catalog: BTreeMap<String, Value>, loaded: &[&str], stuck: bool) -> Stand {
+        let loaded = loaded.iter().map(|s| s.to_string()).collect();
+        Stand {
+            catalog: Arc::new(Mutex::new(catalog)),
+            loaded: Arc::new(Mutex::new(loaded)),
+            card: Arc::default(),
+            placed: Mutex::default(),
+            loads: AtomicUsize::new(0),
+            tries: Tries::default(),
+            stopped: AtomicBool::new(false),
+            stuck,
+        }
+    }
+
+    pub fn answer(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        if self.stopped.load(Ordering::SeqCst) {
+            return (0, Value::Null);
+        }
+        let name = body["model"].as_str().unwrap_or_default();
+        match (method, path) {
+            ("GET", "/api/version") => (200, json!({"version": "0.40.19"})),
+            ("GET", "/api/tags") => (200, self.tags()),
+            ("GET", "/api/ps") => (200, self.ps()),
+            ("POST", "/api/show") => self.show(name),
+            ("POST", "/api/create") => self.create(name, body),
+            ("POST", "/api/generate") if body["keep_alive"] == json!(0) => self.unload(name),
+            ("POST", "/api/generate") if body["prompt"].is_null() => self.load(name),
+            _ => (404, json!({"error": "not found"})),
+        }
+    }
+
+    fn tags(&self) -> Value {
+        let catalog = self.catalog.lock().unwrap();
+        let models: Vec<Value> = catalog
+            .iter()
+            .map(|(name, extra)| {
+                let mut entry = json!({"name": name, "model": name});
+                if let Some(remote) = extra.get("catalog") {
                     entry
-                })
-                .collect();
-            (200, json!({ "models": models }))
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(remote.as_object().unwrap().clone());
+                }
+                entry
+            })
+            .collect();
+        json!({ "models": models })
+    }
+
+    fn show(&self, name: &str) -> (u16, Value) {
+        let catalog = self.catalog.lock().unwrap();
+        // As the real one, which tells names apart without their case.
+        let found = catalog.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+        let Some((_, extra)) = found else {
+            return (404, json!({"error": "model not found"}));
+        };
+        let mut show = extra
+            .get("show")
+            .cloned()
+            .unwrap_or(json!({"details": {"format": "gguf"}}));
+        if let Some(fields) = show.as_object_mut() {
+            fields.entry("model_info").or_insert(model_info(16_384));
         }
-        ("POST", "/api/show") => match catalog.get(body["model"].as_str().unwrap_or_default()) {
-            Some(extra) => (
-                200,
-                extra
-                    .get("show")
-                    .cloned()
-                    .unwrap_or(json!({"details": {"format": "gguf"}})),
-            ),
-            None => (404, json!({"error": "model not found"})),
-        },
-        ("GET", "/api/ps") => {
-            let models: Vec<Value> = state
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|name| json!({"name": name, "model": name}))
-                .collect();
-            (200, json!({ "models": models }))
+        (200, show)
+    }
+
+    fn ps(&self) -> Value {
+        let card = self.card.lock().unwrap();
+        let placed = self.placed.lock().unwrap();
+        let models: Vec<Value> = self
+            .loaded
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|name| {
+                let (context, whole) = placed.get(name).copied().unwrap_or((4096, true));
+                let on_card = match whole {
+                    true => MODEL_BYTES,
+                    false if card.fits == 0 => 0,
+                    false => MODEL_BYTES / 4 * 3,
+                };
+                let mut entry = json!({
+                    "name": name, "model": name, "size": MODEL_BYTES, "size_vram": on_card,
+                    "context_length": card.reports.unwrap_or(context),
+                });
+                if let Some((key, said)) = &card.ps_says {
+                    entry[*key] = said.clone();
+                    if said.is_null() {
+                        entry.as_object_mut().unwrap().remove(*key);
+                    }
+                }
+                entry
+            })
+            .collect();
+        json!({ "models": models })
+    }
+
+    /// The real one would download a `from` it doesn't have.
+    fn create(&self, name: &str, body: &Value) -> (u16, Value) {
+        if let Some(status) = self.card.lock().unwrap().create_answers {
+            return (status, json!({"error": "could not create"}));
         }
-        ("POST", "/api/generate") if body["keep_alive"] == json!(0) => {
-            if !stuck {
-                let name = body["model"].as_str().unwrap_or_default();
-                state.lock().unwrap().retain(|loaded| loaded != name);
-            }
-            (200, json!({"done": true, "done_reason": "unload"}))
+        let mut catalog = self.catalog.lock().unwrap();
+        let Some(mut entry) = catalog
+            .get(body["from"].as_str().unwrap_or_default())
+            .cloned()
+        else {
+            return (404, json!({"error": "model not found"}));
+        };
+        if entry.get("show").is_none() {
+            entry["show"] = json!({"details": {"format": "gguf"}});
         }
-        _ => (404, json!({"error": "not found"})),
-    });
-    FakeOllama { fake, loaded }
+        // A new licence is added to the model's own.
+        let own = entry["show"]["license"].as_str().unwrap_or("A licence");
+        let license = format!("{own}\n{}", body["license"].as_str().unwrap_or_default());
+        entry["show"]["license"] = license.into();
+        entry["num_ctx"] = body["parameters"]["num_ctx"].clone();
+        if self.card.lock().unwrap().makes_remote {
+            entry["catalog"] = json!({"remote_model": "far:120b"});
+        }
+        catalog.insert(name.to_string(), entry);
+        (200, json!({"status": "success"}))
+    }
+
+    fn load(&self, name: &str) -> (u16, Value) {
+        let catalog = self.catalog.lock().unwrap();
+        let Some(entry) = catalog.get(name) else {
+            return (404, json!({"error": "model not found"}));
+        };
+        let context = entry["num_ctx"].as_u64().map_or(4096, |n| n as u32);
+        let mut card = self.card.lock().unwrap();
+        if let Some(on_load) = &card.on_load {
+            on_load();
+        }
+        let done = self.loads.fetch_add(1, Ordering::SeqCst);
+        if card.stops_after.is_some_and(|after| done >= after) {
+            self.stopped.store(true, Ordering::SeqCst);
+            return (0, Value::Null);
+        }
+        if let Some((_, fits)) = card.shrinks.filter(|(after, _)| done >= *after) {
+            card.fits = fits;
+        }
+        if let Some(status) = card.load_answers {
+            return (status, json!({"error": "server busy"}));
+        }
+        let fits = context <= card.fits && context <= card.loads;
+        self.tries.lock().unwrap().push((context, fits));
+        if context > card.loads {
+            return (500, json!({"error": "model requires more memory"}));
+        }
+        if card.forgets {
+            return (200, json!({"done": true, "done_reason": "load"}));
+        }
+        let whole = context <= card.fits;
+        let mut placed = self.placed.lock().unwrap();
+        placed.insert(name.to_string(), (context, whole));
+        let mut loaded = self.loaded.lock().unwrap();
+        if !loaded.iter().any(|one| one == name) {
+            loaded.push(name.to_string());
+        }
+        (200, json!({"done": true, "done_reason": "load"}))
+    }
+
+    fn unload(&self, name: &str) -> (u16, Value) {
+        if !self.stuck {
+            self.loaded.lock().unwrap().retain(|loaded| loaded != name);
+        }
+        (200, json!({"done": true, "done_reason": "unload"}))
+    }
 }
 
 /// An idle ComfyUI stand-in with a model loaded.
