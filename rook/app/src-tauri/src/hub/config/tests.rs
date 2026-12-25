@@ -235,15 +235,115 @@ fn a_folder_above_that_cannot_be_trusted_is_refused() {
     let home = Home::new();
     home.0.dir(&home.parent());
     set_mode(&home.parent(), 0o770);
-    let unfit = Err(HubError::Unsafe(Item::Parent, Fault::Unfit));
-    assert_eq!(home.files().connect(SERVER, None), unfit);
-    assert!(!home.switch().exists());
+    let writable = Err(HubError::Unsafe(Item::Parent, Fault::Writable));
+    assert_eq!(home.files().connect(SERVER, None), writable);
+    assert!(!home.switch().exists() && !home.hub().exists());
 
     // A file where a folder should be: the system's own refusal.
     let home = Home::new();
     home.0.file(&home.0.home().join(".config"), "");
     let io = Err(HubError::Io(Item::Parent, ErrorKind::NotADirectory));
     assert_eq!(home.files().connect(SERVER, None), io);
+}
+
+#[test]
+fn a_folder_above_may_be_read_by_others_but_not_written() {
+    // As an ordinary folder is, or as tight as the owner likes.
+    for mode in [0o700, 0o750, 0o705, 0o755] {
+        let (home, files) = connected();
+        set_mode(&home.parent(), mode);
+        assert!(files.connection().is_ok(), "{mode:o}");
+        assert_eq!(files.connect(SERVER, None), Ok(()), "{mode:o}");
+    }
+    // By the group alone, by others alone, and by both.
+    for mode in [0o720, 0o702, 0o775, 0o757, 0o777] {
+        let (home, files) = connected();
+        set_mode(&home.parent(), mode);
+        let writable = Some(HubError::Unsafe(Item::Parent, Fault::Writable));
+        assert_eq!(files.connection().err(), writable, "{mode:o}");
+        assert_eq!(files.apps().err(), writable, "{mode:o}");
+        assert_eq!(files.add_app("Shelf", Icon::Books, "").err(), writable);
+        assert_eq!(files.connect(SERVER, None).err(), writable, "{mode:o}");
+        // A server connected before stays on, with what it had.
+        assert!(files.is_connected());
+        let kept = fs::read_to_string(home.connection()).unwrap();
+        assert!(kept.contains(TOKEN), "{mode:o}");
+    }
+}
+
+/// A connected home whose folder above the hub's others can write to.
+fn connected_below_a_writable_folder() -> (Home, Files) {
+    let (home, files) = connected();
+    set_mode(&home.parent(), 0o777);
+    (home, files)
+}
+
+#[test]
+fn disconnecting_still_deletes_below_a_folder_others_can_write_to() {
+    let (home, files) = connected_below_a_writable_folder();
+    let left_over = file::next_to(&home.connection());
+    home.0.file(&left_over, TOKEN);
+    home.put(APPS, "[]");
+    set_mode(&home.parent(), 0o777);
+    files.disconnect().unwrap();
+    assert!(!files.is_connected());
+    assert!(!home.connection().exists() && !left_over.exists());
+    assert!(home.hub().join(APPS).exists());
+
+    // Also from a hub folder that is open to others itself.
+    let (home, files) = connected_below_a_writable_folder();
+    set_mode(&home.hub(), 0o755);
+    files.disconnect().unwrap();
+    assert!(!files.is_connected() && !home.connection().exists());
+
+    // And when there is no hub folder to delete from.
+    let (home, files) = connected_below_a_writable_folder();
+    fs::remove_file(home.connection()).unwrap();
+    fs::remove_dir(home.hub()).unwrap();
+    files.disconnect().unwrap();
+    assert!(!files.is_connected());
+}
+
+#[test]
+fn disconnecting_below_a_writable_folder_removes_a_linked_connection() {
+    let (home, files) = connected_below_a_writable_folder();
+    let target = home.0.root.join("moved.json");
+    fs::rename(home.connection(), &target).unwrap();
+    home.0.link(&target, &home.connection());
+
+    assert_eq!(files.disconnect(), Err(HubError::LinkRemoved));
+    assert!(!files.is_connected());
+    assert!(fs::symlink_metadata(home.connection()).is_err());
+    assert!(fs::read_to_string(&target).unwrap().contains(TOKEN));
+    fs::remove_file(&target).unwrap();
+}
+
+#[test]
+fn disconnecting_below_a_writable_folder_leaves_a_linked_hub_folder_alone() {
+    let (home, files) = connected_below_a_writable_folder();
+    let moved = home.0.root.join("moved");
+    fs::rename(home.hub(), &moved).unwrap();
+    home.0.link(&moved, &home.hub());
+
+    let left = Err(HubError::FolderLeft(Item::Folder, Fault::Link));
+    assert_eq!(files.disconnect(), left);
+    assert!(!files.is_connected());
+    assert!(moved.join(CONNECTION).exists());
+    // Neither `Home` nor `Scratch` knows the moved folder.
+    fs::remove_file(moved.join(CONNECTION)).unwrap();
+    fs::remove_file(home.hub()).unwrap();
+    fs::remove_dir(&moved).unwrap();
+}
+
+#[test]
+fn disconnecting_stays_on_when_a_writable_folder_above_cannot_be_searched() {
+    let (home, files) = connected();
+    // The group may write, and the owner can't look inside.
+    set_mode(&home.parent(), 0o620);
+    let unseen = Err(HubError::Io(Item::Folder, ErrorKind::PermissionDenied));
+    assert_eq!(files.disconnect(), unseen);
+    assert!(files.is_connected());
+    set_mode(&home.parent(), 0o700);
 }
 
 #[test]
@@ -350,20 +450,67 @@ fn a_switch_that_cannot_be_made_leaves_no_token() {
     set_mode(&home.0.data(), 0o700);
 }
 
+/// Has every write to the hub's folder refused: it is open to others.
+fn open_the_hub_folder(home: &Home) {
+    home.0.dir(&home.hub());
+    set_mode(&home.parent(), 0o700);
+    set_mode(&home.hub(), 0o755);
+}
+
 #[test]
-fn a_switch_that_cannot_be_taken_back_is_reported() {
-    // A loose switch counts as off; its folder lets it be changed, not removed.
+fn a_failed_connect_takes_back_only_a_switch_that_it_made() {
+    let refused = Err(HubError::Unsafe(Item::Folder, Fault::Open));
+    let other = "https://other.example.invalid";
+
+    // There was none: it goes again.
     let home = Home::new();
-    home.0.file(&home.switch(), "");
+    open_the_hub_folder(&home);
+    assert_eq!(home.files().connect(SERVER, Some(TOKEN.into())), refused);
+    assert!(!home.switch().exists() && !home.connection().exists());
+
+    // It was on: it stays on.
+    let (home, files) = connected();
+    open_the_hub_folder(&home);
+    assert_eq!(files.connect(other, None), refused);
+    assert!(files.is_connected());
+
+    // It was there but open to others: the saved token is not left behind
+    // "off". The switch is now the owner's alone, so it shows as on.
+    let (home, files) = connected();
+    open_the_hub_folder(&home);
     set_mode(&home.switch(), 0o644);
-    set_mode(&home.0.data(), 0o500);
-    let target = home.0.root.join("target");
-    home.0.dir(&target);
-    home.0.link(&target, &home.hub());
-    let stuck = Err(HubError::Io(Item::Switch, ErrorKind::PermissionDenied));
-    assert_eq!(home.files().connect(SERVER, Some(TOKEN.into())), stuck);
-    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
-    set_mode(&home.0.data(), 0o700);
+    assert!(!files.is_connected());
+    assert_eq!(files.connect(other, None), refused);
+    assert!(files.is_connected());
+    assert_eq!(mode(&home.switch()), 0o600);
+    let kept = fs::read_to_string(home.connection()).unwrap();
+    assert!(kept.contains(TOKEN));
+    files.disconnect().unwrap();
+    assert!(!files.is_connected() && !home.connection().exists());
+
+    // It was there as a link: left as it is, and the status says why.
+    let (home, files) = connected();
+    let elsewhere = home.0.root.join("switch");
+    home.0.file(&elsewhere, "");
+    fs::remove_file(home.switch()).unwrap();
+    home.0.link(&elsewhere, &home.switch());
+    open_the_hub_folder(&home);
+    let unfit = Err(HubError::Unsafe(Item::Switch, Fault::Unfit));
+    assert_eq!(files.connect(other, None), unfit);
+    let linked = Err(HubError::Unsafe(Item::Switch, Fault::Link));
+    assert_eq!(files.switched_on(), linked);
+}
+
+#[test]
+fn a_new_switch_that_cannot_be_taken_back_is_reported() {
+    let (home, files) = connected();
+    let data = home.switch().parent().unwrap().to_path_buf();
+    set_mode(&data, 0o500);
+    let taken_back = files.take_back_switch();
+    set_mode(&data, 0o700);
+    let denied = Err(HubError::Io(Item::Switch, ErrorKind::PermissionDenied));
+    assert_eq!(taken_back, denied);
+    assert!(files.is_connected());
 }
 
 #[test]
@@ -406,6 +553,19 @@ fn each_thing_that_can_be_wrong_with_a_file_is_told_apart() {
     set_mode(&home.0.root, 0o700);
     assert_eq!(of(&home.0.root, true, me), None);
     assert_eq!(of(&home.0.root, false, me), Some(Fault::WrongKind));
+
+    // The folder above the hub's: the same, but for who may look into it.
+    let above = |path: &Path, me| parent_fault(&fs::symlink_metadata(path).unwrap(), me);
+    assert_eq!(above(&link, me), Some(Fault::Link));
+    assert_eq!(above(&path, me), Some(Fault::WrongKind));
+    assert_eq!(above(&home.0.root, me), None);
+    set_mode(&home.0.root, 0o755);
+    assert_eq!(above(&home.0.root, me), None);
+    assert_eq!(above(&home.0.root, me + 1), Some(Fault::NotYours));
+    set_mode(&home.0.root, 0o722);
+    assert_eq!(above(&home.0.root, me), Some(Fault::Writable));
+    assert_eq!(above(&home.0.root, me + 1), Some(Fault::NotYours));
+    set_mode(&home.0.root, 0o700);
 }
 
 #[test]

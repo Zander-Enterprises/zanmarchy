@@ -1,6 +1,6 @@
 // What the window gets for "Connect a server", as docs/rook-hub.md has it. No
-// answer holds an address or the API token. A failed command rejects with a
-// message for the owner.
+// answer holds the API token or an app's address; only the status holds the
+// server's. A failed command rejects with a message for the owner.
 
 /** The design's icons. Any app may take any of them. */
 export type Icon =
@@ -20,9 +20,15 @@ export interface Status {
   /** False is off: Rook shows no hub. */
   connected: boolean;
   token_set: boolean;
+  /** The server's address, while its saved connection can be used. */
+  address: string | null;
   /** Why the connection can't be used, or why a switch that is there doesn't count. */
   problem: string | null;
 }
+
+/** How `hub_connect` begins a message about one field (hub/error.rs). */
+export const REFUSED_ADDRESS = "The server address isn't valid";
+export const REFUSED_TOKEN = "The API token isn't valid";
 
 /** `hub_ask_disconnect`. */
 export interface DisconnectQuestion {

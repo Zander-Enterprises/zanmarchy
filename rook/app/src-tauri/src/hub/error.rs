@@ -26,6 +26,8 @@ pub enum Fault {
     NotYours,
     /// Others have some access to it.
     Open,
+    /// Others can write to it, and so swap what it holds.
+    Writable,
     /// Refused by the store's own private-file code.
     Unfit,
 }
@@ -71,6 +73,7 @@ impl fmt::Display for Fault {
             Fault::WrongKind => "is not the plain file or folder it should be",
             Fault::NotYours => "belongs to another user",
             Fault::Open => "is open to other users (a folder needs mode 700, a file 600)",
+            Fault::Writable => "is writable by other users (it needs mode 700 or 755)",
             Fault::Unfit => "is not a private file or folder of yours",
         })
     }
@@ -84,8 +87,8 @@ impl fmt::Display for HubError {
             // With a way out that works whether Rook is on or off.
             HubError::Unsafe(Item::Connection, Fault::Link) => write!(
                 f,
-                "{} is a link, which Rook does not follow. Delete the link, then connect \
-                 again. The file it leads to may hold the server's address and token.",
+                "{} is a link, which Rook does not follow. Delete the link, then enter the \
+                 server's address again. The file it leads to may hold the server's address and token.",
                 Item::Connection
             ),
             HubError::Unsafe(item, fault) => write!(f, "{item} {fault}; Rook left it alone"),
@@ -102,7 +105,11 @@ impl fmt::Display for HubError {
                 Item::Connection
             ),
             HubError::Missing => {
-                write!(f, "{} is missing; connect again", Item::Connection)
+                write!(
+                    f,
+                    "{} is missing; enter the server's address again",
+                    Item::Connection
+                )
             }
             HubError::Damaged(item) => write!(f, "{item} is not as Rook writes it"),
             HubError::TooLarge(item) => write!(f, "{item} is larger than Rook reads"),

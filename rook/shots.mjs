@@ -985,8 +985,8 @@ try {
     await shot(`design-${width}`, "/design/Rook.html#v1", width, height);
   }
   await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 2 });
-  // Past New session, the list, Chat, Git, the conversation and Ask again.
-  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 7 });
+  // Past New session, the list, Chat, Git, Settings, the conversation and Ask again.
+  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 8 });
   // A chat's Delete button, reached by key, and the question it asks.
   for (const width of [1280, 600]) {
     await shot(`app-${width}-delete-button`, "/", width, 700, { tabs: 2, keys: ["ArrowRight"] });

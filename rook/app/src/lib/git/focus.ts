@@ -1,13 +1,18 @@
-// What the Git page's views share for the keyboard, and for buttons that change or
-// go away when pressed.
+// What the Git page's views and Settings share for the keyboard, and for buttons
+// that change or go away when pressed.
 
-/** Runs `act` at Ctrl+Enter in a field, once however long the keys are held. */
-export function atCtrlEnter(event: KeyboardEvent, act: () => void): void {
-  if (event.key !== "Enter" || !event.ctrlKey) return;
+/** Runs `act` at Enter in a field, once however long the key is held. */
+export function atEnter(event: KeyboardEvent, act: () => void): void {
+  if (event.key !== "Enter") return;
   // This Enter picks an input method's word; see Composer.svelte.
   if (event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
   if (!event.repeat) act();
+}
+
+/** `atEnter`, but only with Ctrl held. */
+export function atCtrlEnter(event: KeyboardEvent, act: () => void): void {
+  if (event.ctrlKey) atEnter(event, act);
 }
 
 /** Whether what had the focus is gone, so that no control has it now. */

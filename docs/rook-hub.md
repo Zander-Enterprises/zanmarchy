@@ -10,13 +10,20 @@ end. Every address and token on this page is made up.
 **Connect a server** is off until you turn it on. While it is off, Rook shows
 no hub and reads nothing in `~/.config/zanmarchy/hub/`. A disconnect that you
 confirm while it is already off still deletes a leftover connection file there,
-without reading it. There is no screen for it yet: the backend commands are
-there, and their answers are typed in `rook/app/src/lib/hub/protocol.ts`.
+without reading it; the screen offers that only when the status has a problem.
+Its screen is in **Settings**
+(`rook/app/src/lib/hub/ConnectServer.svelte`), and the backend's answers are
+typed in `rook/app/src/lib/hub/protocol.ts`.
 
 Turning it on asks for the server's address and, if you have one, its API
 token. Turning it off asks you to confirm, then deletes the server's address
 and API token. Your app list, with any addresses in it, stays. Connecting again
 after Rook has asked cancels the question.
+
+**Change connection** opens the form with the saved address filled in and the
+token empty. Saving with the token empty removes the saved one, on purpose: a
+token must never follow to another server. An `http://` address is accepted,
+and the screen notes that the connection isn't encrypted.
 
 ### The files
 
@@ -35,20 +42,30 @@ knows it is off without looking there. Engines can open none of these:
 Rook refuses a hub folder or file that is a link, belongs to another user or
 gives others any access, and says which one and why. It does not repair it for
 you. A switch like that, or one Rook can't read, counts as off, and the status
-says why. Rook writes each hub file whole under another name, at 0600 before
+says why. The screen then offers Disconnect beside Connect. A confirmed
+disconnect removes a switch that is a link (not what it leads to), is another
+user's or is open to others; a linked one can't be cleared by connecting. Rook
+writes each hub file whole under another name, at 0600 before
 any text is in it, and then moves it into place.
 
 `~/.config/zanmarchy` itself is refused too if it is a link or belongs to
 another user, so nothing is read or written through it. Others may be able to
-read it, as other things keep files there.
+read it, as other things keep files there, but it is refused if your group or
+others can write to it: they could then swap the hub folder. Mode 0755 or 0700
+is fine. A disconnect still deletes the address and token from below a folder
+like that, as long as the hub folder is your own.
 
-If `connection.json` is a link, delete the link and connect again. That works
-while connected, and after a first connect that failed and left Rook off.
+If `connection.json` is a link, delete the link and enter the server's address
+again. That works while connected, and after a first connect that failed and
+left Rook off.
 
 Connecting makes the switch first and writes `connection.json` second, so a
 connect that fails or is cut off never leaves a token behind a setting that is
-off. If it is cut off in between, Rook shows as connected and says that the
-file is missing: connect again.
+off. A failed connect takes the switch away only if it made it itself: one that
+was there before stays. One that was open to others is then your own again, so
+Rook shows as connected, says what is wrong and lets you disconnect. If a
+connect is cut off in between, Rook shows as connected and says that the file is
+missing: enter the server's address again.
 
 Disconnecting deletes `connection.json` first and the switch second. If a
 delete fails, Rook stays connected and says why: fix it and disconnect again.
@@ -89,9 +106,10 @@ Two cases turn Rook off and leave something for you to delete:
 
 ### The apps
 
-The list starts with Notes, Mail, Git, Photos, Books and Passwords, on your
-server, with no addresses. Drives and Server are Rook's own screens and are not
-in it. You can add apps, remove any of them, and change a name or an address.
+There is no screen for the app list yet. The list starts with Notes, Mail, Git,
+Photos, Books and Passwords, on your server, with no addresses. Drives and Server
+are Rook's own screens and are not in it. The backend's commands can add apps,
+remove any of them, and change a name or an address.
 
 ### Addresses
 
@@ -119,8 +137,9 @@ at the old server is marked as no longer valid until you change it.
 
 ### What stays private
 
-The window learns whether a token is set, never its value, and gets no address
-back. No message holds an address or a token.
+The window gets the connected server's address, to show it and to fill in the
+form that changes the connection. It learns whether a token is set, never its
+value, and gets no app's address. No message or log holds an address or a token.
 
 **The API token is for the server API alone.** It is never sent to, or made
 available to, any app's address.

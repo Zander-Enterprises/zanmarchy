@@ -1,6 +1,6 @@
-//! "Connect a server" for the window: what it may know and do. Addresses and
-//! the token go in; none of them comes back out. The answers are typed in
-//! src/lib/hub/protocol.ts.
+//! "Connect a server" for the window: what it may know and do. Of what goes in,
+//! only the server's address comes back: never the token or an app's address.
+//! The answers are typed in src/lib/hub/protocol.ts.
 
 use std::ffi::OsString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -35,6 +35,8 @@ pub struct Hub {
 pub struct Status {
     pub connected: bool,
     pub token_set: bool,
+    /// The server's address, while its saved connection can be used.
+    pub address: Option<String>,
     /// Why the connection can't be used, or why a switch that is there doesn't
     /// count.
     pub problem: Option<String>,
@@ -106,11 +108,21 @@ fn disconnecting(connects: u64) -> (Action, Seen) {
 
 /// The status while the switch is on.
 fn connected_status(files: &Files) -> Status {
-    let connection = files.connection();
-    Status {
+    let on = Status {
         connected: true,
-        token_set: matches!(&connection, Ok(server) if server.token.is_some()),
-        problem: connection.err().map(text),
+        ..Status::default()
+    };
+    match files.connection() {
+        Ok(saved) => Status {
+            token_set: saved.token.is_some(),
+            // Scheme, host and port: all that a server's address has.
+            address: Some(saved.server.origin().ascii_serialization()),
+            ..on
+        },
+        Err(error) => Status {
+            problem: Some(text(error)),
+            ..on
+        },
     }
 }
 
@@ -229,6 +241,7 @@ pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
 mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     use serde_json::{Value, json};
     use tauri::WebviewWindow;
@@ -282,7 +295,15 @@ mod tests {
     }
 
     fn off() -> Value {
-        json!({ "connected": false, "token_set": false, "problem": null })
+        json!({ "connected": false, "token_set": false, "address": null, "problem": null })
+    }
+
+    /// The status of a connection to `SERVER` that can be used.
+    fn on(token_set: bool) -> Value {
+        json!({
+            "connected": true, "token_set": token_set,
+            "address": SERVER, "problem": null,
+        })
     }
 
     #[test]
@@ -317,8 +338,8 @@ mod tests {
     fn a_linked_connection_file_is_explained_with_a_way_out() {
         let linked = json!(
             "~/.config/zanmarchy/hub/connection.json is a link, which Rook does not follow. \
-             Delete the link, then connect again. The file it leads to may hold the server's \
-             address and token."
+             Delete the link, then enter the server's address again. The file it leads to \
+             may hold the server's address and token."
         );
         let home = Home::new();
         let (_app, window) = app(&home);
@@ -353,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn neither_the_token_nor_an_address_comes_back() {
+    fn of_what_goes_in_only_the_servers_address_comes_back() {
         let home = Home::new();
         let (_app, window) = app(&home);
         connect(&window, SERVER);
@@ -361,8 +382,8 @@ mod tests {
         let id = call(&window, "hub_app_add", added).unwrap();
 
         let status = status(&window);
-        let on = json!({ "connected": true, "token_set": true, "problem": null });
-        assert_eq!(status, on);
+        assert_eq!(status, on(true));
+        assert!(!status.to_string().contains(TOKEN), "{status}");
         let listed = apps(&window);
         let library = json!({
             "id": id, "name": "Library", "icon": "books",
@@ -375,9 +396,12 @@ mod tests {
         let refused = call(&window, "hub_app_add", bad).unwrap_err();
         let spaced = json!({ "address": SERVER, "token": format!("{TOKEN} two") });
         let bad_token = call(&window, "hub_connect", spaced).unwrap_err();
+        let pathed = json!({ "address": format!("{SERVER}/library/") });
+        let bad_server = call(&window, "hub_connect", pathed).unwrap_err();
         let question = ask(&window);
 
-        let shown = format!("{status}{listed:?}{refused}{bad_token}{question}");
+        // Everything but the status, which alone holds the server's address.
+        let shown = format!("{listed:?}{refused}{bad_token}{bad_server}{question}");
         for private in [TOKEN, "hub.example.invalid", "/library/", "shelf.example"] {
             assert!(!shown.contains(private), "{private} in {shown}");
         }
@@ -389,8 +413,56 @@ mod tests {
         let (_app, window) = app(&home);
         let arguments = json!({ "address": SERVER, "token": null });
         assert_eq!(call(&window, "hub_connect", arguments), Ok(Value::Null));
-        let on = json!({ "connected": true, "token_set": false, "problem": null });
-        assert_eq!(status(&window), on);
+        assert_eq!(status(&window), on(false));
+    }
+
+    #[test]
+    fn the_address_is_the_one_rook_parsed() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        connect(&window, "  HTTPS://HUB.example.invalid:443  ");
+        assert_eq!(status(&window), on(true));
+        connect(&window, "http://hub.example.invalid:8080");
+        let address = json!("http://hub.example.invalid:8080");
+        assert_eq!(status(&window)["address"], address);
+    }
+
+    #[test]
+    fn a_message_about_one_field_begins_as_the_window_expects() {
+        // src/lib/hub/protocol.ts tells them apart by these words.
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        for (arguments, words) in [
+            (
+                json!({ "address": "nowhere" }),
+                "The server address isn't valid",
+            ),
+            (
+                json!({ "address": SERVER, "token": "two words" }),
+                "The API token isn't valid",
+            ),
+        ] {
+            let error = call(&window, "hub_connect", arguments).unwrap_err();
+            assert!(error.as_str().unwrap().starts_with(words), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_folder_above_that_others_can_write_to_gives_no_address() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        connect(&window, SERVER);
+        let parent = home.hub().parent().unwrap().to_path_buf();
+        fs::set_permissions(&parent, Permissions::from_mode(0o770)).unwrap();
+        let why = HubError::Unsafe(Item::Parent, Fault::Writable).to_string();
+        let expected = json!({
+            "connected": true, "token_set": false, "address": null, "problem": why,
+        });
+        assert_eq!(status(&window), expected);
+        // It can still be turned off.
+        let question = ask(&window);
+        assert_eq!(disconnect(&window, &question["token"]), Ok(Value::Null));
+        assert_eq!(status(&window), off());
     }
 
     #[test]
@@ -419,8 +491,12 @@ mod tests {
         connect(&window, SERVER);
         let data = home.0.data();
         let switch = data.join("hub-connected");
-        let why = |error: HubError| json!({ "connected": false, "token_set": false, "problem": error.to_string() });
-        let set_mode = |path: &std::path::Path, mode| {
+        let why = |error: HubError| {
+            let mut status = off();
+            status["problem"] = json!(error.to_string());
+            status
+        };
+        let set_mode = |path: &Path, mode| {
             fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
         };
 
@@ -445,6 +521,54 @@ mod tests {
             status(&window),
             why(HubError::Unsafe(Item::Switch, Fault::Link))
         );
+    }
+
+    /// Connects, spoils the switch with `spoil`, then asks and says yes to a
+    /// disconnect. Another user's switch can't be made here without a second
+    /// user; disconnecting never looks at whose it is.
+    fn cleared_by_disconnecting(spoil: impl Fn(&Home, &Path)) -> Home {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        connect(&window, SERVER);
+        let switch = home.0.data().join("hub-connected");
+        spoil(&home, &switch);
+        let spoiled = status(&window);
+        assert_eq!(spoiled["connected"], json!(false));
+        assert!(spoiled["problem"].is_string(), "{spoiled}");
+
+        let question = ask(&window);
+        assert_eq!(disconnect(&window, &question["token"]), Ok(Value::Null));
+        assert_eq!(status(&window), off());
+        assert!(fs::symlink_metadata(&switch).is_err());
+        assert!(!home.hub().join("connection.json").exists());
+        home
+    }
+
+    #[test]
+    fn disconnecting_clears_a_linked_switch_and_leaves_what_it_led_to() {
+        let home = cleared_by_disconnecting(|home, switch| {
+            let elsewhere = home.0.root.join("elsewhere");
+            home.0.file(&elsewhere, "kept");
+            fs::remove_file(switch).unwrap();
+            home.0.link(&elsewhere, switch);
+        });
+        let kept = fs::read_to_string(home.0.root.join("elsewhere")).unwrap();
+        assert_eq!(kept, "kept");
+    }
+
+    #[test]
+    fn disconnecting_clears_a_linked_switch_that_leads_nowhere() {
+        cleared_by_disconnecting(|home, switch| {
+            fs::remove_file(switch).unwrap();
+            home.0.link(&home.0.root.join("nowhere"), switch);
+        });
+    }
+
+    #[test]
+    fn disconnecting_clears_a_switch_that_is_open_to_others() {
+        cleared_by_disconnecting(|_, switch| {
+            fs::set_permissions(switch, Permissions::from_mode(0o644)).unwrap();
+        });
     }
 
     #[test]
@@ -520,6 +644,7 @@ mod tests {
         let status = status(&window);
         assert_eq!(status["connected"], json!(true));
         assert_eq!(status["token_set"], json!(false));
+        assert_eq!(status["address"], Value::Null);
         let problem = status["problem"].as_str().unwrap();
         assert!(!problem.is_empty() && !problem.contains(TOKEN), "{problem}");
         let error = call(&window, "hub_apps", json!({})).unwrap_err();

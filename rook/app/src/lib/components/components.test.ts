@@ -53,6 +53,18 @@ test("a disabled button does nothing", () => {
   expect(onclick).not.toHaveBeenCalled();
 });
 
+test("a button that is unavailable for now says so and can keep the focus", async () => {
+  show(Button, { unavailable: true, onclick: () => {}, children: text("Save") });
+  const button = $("button") as HTMLButtonElement;
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.disabled).toBe(false);
+  button.focus();
+  expect(document.activeElement).toBe(button);
+  if (shown) await unmount(shown);
+  show(Button, { onclick: () => {}, children: text("Save") });
+  expect($("button")?.hasAttribute("aria-disabled")).toBe(false);
+});
+
 test("an icon button is named by its label and runs its action", () => {
   const onclick = vi.fn();
   show(IconButton, { label: "Open settings", icon: "settings", form: "ghost", onclick });

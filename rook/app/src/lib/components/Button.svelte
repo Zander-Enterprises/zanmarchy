@@ -11,6 +11,9 @@
     onclick: () => void;
     form?: ButtonForm;
     disabled?: boolean;
+    /** Looks and reads as disabled but keeps the focus, while something runs. The
+        caller ignores a press. */
+    unavailable?: boolean;
     /** Names a button whose content has no words. */
     label?: string;
     /** The ID of what to read before pressing it. */
@@ -25,6 +28,7 @@
     onclick,
     form = "secondary",
     disabled = false,
+    unavailable = false,
     label,
     describedBy,
     expanded,
@@ -37,6 +41,7 @@
   type="button"
   class={[form, { square }]}
   {disabled}
+  aria-disabled={unavailable || undefined}
   aria-label={label}
   aria-describedby={describedBy}
   aria-expanded={expanded}
@@ -78,8 +83,8 @@
     font-weight: var(--primary-weight);
   }
   /* Enabled only: this outranks :disabled, whose text is the same grey. */
-  .primary:enabled:hover,
-  .primary:enabled:active {
+  .primary:enabled:not([aria-disabled]):hover,
+  .primary:enabled:not([aria-disabled]):active {
     background: var(--secondary);
   }
   .danger {
@@ -90,7 +95,8 @@
     width: var(--hit);
     padding: 0;
   }
-  button:disabled {
+  button:disabled,
+  button[aria-disabled] {
     border-style: dotted;
     background: var(--surface);
     box-shadow: none;

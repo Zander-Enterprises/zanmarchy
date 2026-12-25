@@ -83,6 +83,7 @@ impl Files {
 
     /// Turns it on, then writes the server's address and token. In this order a
     /// connect that fails or is cut off never leaves a token while it is off.
+    /// A failed one takes back only a switch that it made itself.
     pub fn connect(&self, address: &str, token: Option<String>) -> Result<(), HubError> {
         let address = address.trim();
         if address::server(address).is_none() {
@@ -90,21 +91,35 @@ impl Files {
         }
         let token = clean_token(token)?;
         let text = json!({ "address": address, "token": token }).to_string();
-        let was_connected = self.is_connected();
+        // A switch that can't be trusted is there too.
+        let was_there = self.switched_on() != Ok(false);
         file::prepare(&self.switch).map_err(from_store(Item::Switch))?;
         let written = self.write(CONNECTION, Item::Connection, &text);
-        // Nothing was written, so a first connect goes back to off. A server
-        // that was connected before keeps its file and stays on.
-        if written.is_err() && !was_connected {
-            delete(&self.switch, Item::Switch)?;
+        if written.is_err() && !was_there {
+            self.take_back_switch()?;
         }
         written
+    }
+
+    /// Goes back to off after a first connect that wrote nothing. Not for a
+    /// switch that was there before: it may stand for a saved token, and stays
+    /// to be seen and disconnected.
+    fn take_back_switch(&self) -> Result<(), HubError> {
+        delete(&self.switch, Item::Switch)
     }
 
     /// Deletes the address and token, and only then turns it off, so that a
     /// delete that fails leaves it on to be tried again. The app list stays.
     pub fn disconnect(&self) -> Result<(), HubError> {
-        match self.folder_is_there() {
+        let looked = match self.folder_is_there() {
+            // Others can write above, but a hub folder that is still the owner's
+            // own has its secrets taken out all the same.
+            Err(HubError::Unsafe(Item::Parent, Fault::Writable)) => {
+                is_there_and_private(&self.folder, Item::Folder, true)
+            }
+            looked => looked,
+        };
+        match looked {
             Ok(false) => return delete(&self.switch, Item::Switch),
             // A folder that is open to others still has its secrets taken out.
             Ok(true) | Err(HubError::Unsafe(_, Fault::Open)) => {}
@@ -184,13 +199,12 @@ impl Files {
     }
 
     /// Whether the hub's folder is there, refusing it when it is not the owner's
-    /// alone, and the folder above when it is a link or not the owner's. That
-    /// one may be open to others to read, as other things keep files there.
+    /// alone, and the folder above when `parent_fault` finds it unfit.
     fn folder_is_there(&self) -> Result<bool, HubError> {
-        match is_there_and_private(&self.parent, Item::Parent, true) {
-            Ok(false) => return Ok(false),
-            Ok(true) | Err(HubError::Unsafe(_, Fault::Open)) => {}
-            Err(error) => return Err(error),
+        if !is_there(&self.parent, Item::Parent, |meta| {
+            parent_fault(meta, file::uid())
+        })? {
+            return Ok(false);
         }
         is_there_and_private(&self.folder, Item::Folder, true)
     }
@@ -207,12 +221,22 @@ impl Files {
 
 /// Whether it is there, refusing one that is not the owner's alone.
 fn is_there_and_private(path: &Path, item: Item, is_folder: bool) -> Result<bool, HubError> {
+    is_there(path, item, |meta| fault(meta, is_folder, file::uid()))
+}
+
+/// Whether it is there, refusing one in which `judge` finds a fault. `judge` is
+/// given the name itself, not what a link leads to.
+fn is_there(
+    path: &Path,
+    item: Item,
+    judge: impl FnOnce(&Metadata) -> Option<Fault>,
+) -> Result<bool, HubError> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(HubError::Io(item, e.kind())),
     };
-    match fault(&meta, is_folder, file::uid()) {
+    match judge(&meta) {
         Some(fault) => Err(HubError::Unsafe(item, fault)),
         None => Ok(true),
     }
@@ -236,6 +260,15 @@ fn fault(meta: &Metadata, is_folder: bool, me: u32) -> Option<Fault> {
         Some(Fault::Open)
     } else {
         None
+    }
+}
+
+/// What is wrong with the folder above the hub's. Others may read it, as other
+/// things keep files there, but not write to it: they could swap the hub's.
+fn parent_fault(meta: &Metadata, me: u32) -> Option<Fault> {
+    match fault(meta, true, me) {
+        Some(Fault::Open) => (meta.mode() & 0o022 != 0).then_some(Fault::Writable),
+        other => other,
     }
 }
 

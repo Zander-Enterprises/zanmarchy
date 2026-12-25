@@ -18,4 +18,5 @@ export interface Section {
 //   { id: "doctor", label: "Doctor", view: () => import("../doctor/Doctor.svelte") },
 export const sections: Section[] = [
   { id: "git", label: "Git", icon: "git", view: () => import("../git/frame/GitView.svelte") },
+  { id: "settings", label: "Settings", icon: "settings", view: () => import("../settings/Settings.svelte") },
 ];
