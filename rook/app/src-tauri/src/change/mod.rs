@@ -1,5 +1,6 @@
 //! The change an engine asks for, as Rook sees it: its own read of the file,
-//! the bytes a yes would write, and its own diff of the two. Nothing here writes.
+//! the bytes a yes would write, and its own diff of the two. Nothing here writes:
+//! that is `writer`.
 
 mod diff;
 mod marks;
@@ -19,6 +20,7 @@ use sha2::{Digest, Sha256};
 pub use diff::Diff;
 use diff::TooMuch;
 use marks::Marks;
+pub(crate) use place::why_impossible_in;
 pub use style::Kept;
 
 use crate::policy::{ASK_AGAIN, Action, Approval, Refusal, START_MARK, Target, starts_programs};

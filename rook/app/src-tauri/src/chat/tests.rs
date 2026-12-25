@@ -6,6 +6,7 @@ mod delete;
 pub mod engine;
 mod folders;
 mod modes;
+mod writes;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -200,6 +200,20 @@ fn a_file_on_another_drive_than_the_home_folder_is_never_changed() {
     assert!(why.starts_with("It is on another drive"), "{why}");
 }
 
+/// A file can have a mount of its own, so the held file is asked and not its
+/// folder. A handle in `/proc` stands in for one.
+#[test]
+fn the_held_file_is_asked_which_drive_it_is_on() {
+    let scratch = Scratch::new("place-held");
+    let folder = Folder::open(&scratch.project(), Path::new("")).unwrap();
+    let file = File::open("/proc/version").unwrap();
+
+    let place = Place::look(&folder, Some(&file), &scratch.home()).unwrap();
+
+    assert_ne!(place.mount, place.home_mount);
+    assert_eq!(place.kind, libc::PROC_SUPER_MAGIC);
+}
+
 /// `/proc` is a kind of drive of its own, and nothing is made there.
 #[test]
 fn the_kind_of_drive_is_the_one_the_disk_says() {

@@ -1181,6 +1181,9 @@ Rook wrote, so it stays behind if another program changed it, or its permissions
 folder was moved or replaced, or if the drive gives files permissions of its own. A drive
 that can't swap files is refused.
 
+A file that is put back where its folder is missing needs that folder made first. One that
+Rook makes and can't save to the disk is removed again.
+
 What this does not keep or stop:
 
 - A program that has the old file open can still write to it after step 4, and that write

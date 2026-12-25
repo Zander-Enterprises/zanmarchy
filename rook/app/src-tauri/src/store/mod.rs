@@ -14,6 +14,7 @@
 //! copy-on-write filesystem, older blocks and snapshots keep earlier
 //! versions of the file.
 
+pub mod changes;
 mod error;
 pub mod file;
 pub mod schema;
@@ -282,8 +283,11 @@ impl Store {
         // secure_delete overwrites a deleted conversation's text in the file;
         // temp_store keeps SQLite's scratch data out of /tmp; trusted_schema
         // and cell_size_check refuse tricks and damage in the file itself.
+        // synchronous EXTRA also saves the journal's removal: without it a
+        // power cut can undo the record of a change that reached the disk.
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = EXTRA;
              PRAGMA secure_delete = ON;
              PRAGMA temp_store = MEMORY;
              PRAGMA trusted_schema = OFF;

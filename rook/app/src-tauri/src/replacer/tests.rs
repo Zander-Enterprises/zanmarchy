@@ -42,6 +42,18 @@ impl Scene {
     }
 }
 
+/// What is longer than anything Rook writes is not its own, and isn't read.
+#[test]
+fn a_hash_is_taken_of_no_more_than_rook_writes() {
+    let scene = Scene::new("long");
+    let hash = || scene.folder().hash(OsStr::new("f"));
+    fs::write(scene.f(), vec![b'x'; SIZE_LIMIT]).unwrap();
+    assert!(hash().unwrap().is_some());
+
+    fs::write(scene.f(), vec![b'x'; SIZE_LIMIT + 1]).unwrap();
+    assert!(hash().is_err());
+}
+
 /// A new file with the new text.
 fn new_text(folder: &Folder) -> New {
     New::file(folder, NEW, Mode::Exactly(0o644)).unwrap()
@@ -755,6 +767,7 @@ fn a_folder_that_cant_be_saved_is_reported_and_one_with_nothing_to_save_is_left(
         handle: File::open(scene.f()).unwrap(),
         top: scene.top.clone(),
         below: PathBuf::new(),
+        is_real: false,
     };
     let stopped = saved(&broken).err().unwrap();
     assert!(stopped.is_changed);

@@ -22,6 +22,7 @@ pub mod store;
 #[cfg(test)]
 mod test_wall;
 mod version;
+pub mod writer;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

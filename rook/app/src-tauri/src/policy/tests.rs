@@ -13,6 +13,7 @@ use super::*;
 
 /// What no card may allow to be changed.
 mod changes;
+mod write;
 
 const TOOLS: [Tool; 4] = [
     Tool {

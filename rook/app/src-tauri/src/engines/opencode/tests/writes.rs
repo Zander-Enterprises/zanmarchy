@@ -103,6 +103,12 @@ fn a_card_says_that_the_file_is_on_another_drive_than_the_home_folder() {
         }
         other => panic!("{other:?}"),
     }
+
+    // A yes does what a no does: nothing is written, and the model can't tell
+    // which card there was.
+    talk.decide_unless(Decision::Approve, &|| false).unwrap();
+    assert_eq!(desk.bench.posted("/reply"), [refused_on_the_card()]);
+    assert_eq!(note(&desk), NOTE);
 }
 
 /// All the model is sent when the owner refuses a card.

@@ -14,6 +14,8 @@ use std::ptr::null_mut;
 
 use sha2::{Digest, Sha256};
 
+use crate::change::SIZE_LIMIT;
+use crate::policy::open_real_folder;
 use crate::random::random_hex;
 
 /// How the names of Rook's own files beside the owner's begin.
@@ -38,15 +40,34 @@ pub(crate) struct Folder {
     handle: File,
     top: PathBuf,
     below: PathBuf,
+    /// Its top was opened through no link: see `real`.
+    is_real: bool,
 }
 
 impl Folder {
     /// The folder at `below` under `top`, reached through no link under `top`.
     pub(crate) fn open(top: &Path, below: &Path) -> io::Result<Folder> {
-        let top = Folder::top(top)?;
+        Folder::top(top)?.down(below)
+    }
+
+    /// The folder at the real path `top`, through no link anywhere: for a path
+    /// that was real when it was noted, so that a link put there since is
+    /// refused, as `policy::open_judged` refuses it.
+    pub(crate) fn real(top: &Path) -> io::Result<Folder> {
+        let handle = open_real_folder(top)?;
+        Ok(Folder {
+            handle,
+            top: top.into(),
+            below: PathBuf::new(),
+            is_real: true,
+        })
+    }
+
+    /// The folder at `below` this one, through no link.
+    pub(crate) fn down(self, below: &Path) -> io::Result<Folder> {
         below
             .components()
-            .try_fold(top, |folder, part| folder.enter(part))
+            .try_fold(self, |folder, part| folder.enter(part))
     }
 
     /// That folder, or the nearest one above it that is there.
@@ -64,15 +85,19 @@ impl Folder {
     /// As `nearest`, but only a missing folder ends the walk: whatever else is
     /// in the way, a link too, is an error.
     pub(crate) fn nearest_or_fail(top: &Path, below: &Path) -> io::Result<Folder> {
-        let mut folder = Folder::top(top)?;
+        Folder::top(top)?.down_while_there(below)
+    }
+
+    /// `nearest_or_fail` from this folder.
+    pub(crate) fn down_while_there(mut self, below: &Path) -> io::Result<Folder> {
         for part in below.components() {
-            match folder.enter(part) {
-                Ok(next) => folder = next,
+            match self.enter(part) {
+                Ok(next) => self = next,
                 Err(e) if e.kind() == ErrorKind::NotFound => break,
                 Err(e) => return Err(e),
             }
         }
-        Ok(folder)
+        Ok(self)
     }
 
     /// Holds what a name in this folder is, a link as itself, so that it can be
@@ -100,6 +125,7 @@ impl Folder {
             handle,
             top: path.into(),
             below: PathBuf::new(),
+            is_real: false,
         })
     }
 
@@ -111,12 +137,18 @@ impl Folder {
             handle: self.open_at(name, libc::O_PATH | libc::O_DIRECTORY, 0)?,
             top: self.top.clone(),
             below: self.below.join(name),
+            is_real: self.is_real,
         })
     }
 
     /// Where it is under its top.
     pub(crate) fn below(&self) -> &Path {
         &self.below
+    }
+
+    /// Its number on the drive, which stays with it when it is renamed.
+    pub(crate) fn inode(&self) -> io::Result<u64> {
+        Ok(self.handle.metadata()?.ino())
     }
 
     /// Leads to a name in this folder, wherever the folder is by now.
@@ -134,7 +166,13 @@ impl Folder {
     /// Whether its path still leads to the folder that is held.
     fn is_still_there(&self) -> bool {
         let held = self.handle.metadata();
-        let there = Folder::open(&self.top, &self.below).and_then(|now| now.handle.metadata());
+        // Opened the same way as the first time.
+        let top = match self.is_real {
+            true => Folder::real(&self.top),
+            false => Folder::top(&self.top),
+        };
+        let now = top.and_then(|top| top.down(&self.below));
+        let there = now.and_then(|now| now.handle.metadata());
         matches!((held, there), (Ok(held), Ok(there)) if identity(&held) == identity(&there))
     }
 
@@ -151,15 +189,48 @@ impl Folder {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
-    /// A folder that is there already is left as it is.
-    fn add_folder(&self, name: &OsStr) -> io::Result<()> {
-        let name = c_string(name)?;
+    /// Makes the folder `name` here if it is missing, and enters it. Says
+    /// whether it was made now.
+    pub(crate) fn make_one(&self, name: &OsStr) -> io::Result<(Folder, bool)> {
+        let is_made = self.add_folder(name)?;
+        Ok((self.enter(Component::Normal(name))?, is_made))
+    }
+
+    /// A folder that is there already is left as it is. False then.
+    fn add_folder(&self, name: &OsStr) -> io::Result<bool> {
+        let c_name = c_string(name)?;
         // SAFETY: the folder is open and the name outlives the call.
-        match done(unsafe { libc::mkdirat(self.handle.as_raw_fd(), name.as_ptr(), 0o777) }) {
-            Ok(()) => self.sync(),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+        match done(unsafe { libc::mkdirat(self.handle.as_raw_fd(), c_name.as_ptr(), 0o777) }) {
+            // One that can't be saved is taken away: the caller never knew of it.
+            Ok(()) => self.sync().map(|()| true).inspect_err(|_| {
+                let _ = self.remove_folder(name);
+            }),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// Removes an empty folder from this one. It follows no link.
+    pub(crate) fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+        fs::remove_dir(self.path(name))
+    }
+
+    /// The SHA-256 of the plain file at `name`, or None if nothing is there.
+    pub(crate) fn hash(&self, name: &OsStr) -> io::Result<Option<[u8; 32]>> {
+        let file = match self.open_at(name, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            file => file?,
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("it is not a plain file"));
+        }
+        // Rook writes no file longer than a card shows, so more is never read.
+        let limit = SIZE_LIMIT as u64;
+        if meta.len() > limit {
+            return Err(io::Error::other("it is longer than what Rook writes"));
+        }
+        pour(file.take(limit), &mut io::sink()).map(Some)
     }
 
     fn add_link(&self, name: &OsStr, target: &[u8]) -> io::Result<()> {
@@ -170,7 +241,7 @@ impl Folder {
     }
 
     /// Removes one file or link from this folder. It follows none.
-    fn remove(&self, name: &OsStr) -> io::Result<()> {
+    pub(crate) fn remove(&self, name: &OsStr) -> io::Result<()> {
         fs::remove_file(self.path(name))
     }
 
@@ -249,7 +320,17 @@ enum Holds {
 impl New {
     /// A whole file, saved on the disk, or none.
     pub(crate) fn file(folder: &Folder, bytes: &[u8], mode: Mode) -> io::Result<New> {
-        let name = own_name()?;
+        New::file_named(folder, own_name()?, bytes, mode)
+    }
+
+    /// The same under a name the caller got from `own_name`, so that it can be
+    /// written down before the file exists.
+    pub(crate) fn file_named(
+        folder: &Folder,
+        name: OsString,
+        bytes: &[u8],
+        mode: Mode,
+    ) -> io::Result<New> {
         // Its own permissions come only as it goes in: see `settle`.
         let first = match mode {
             Mode::Exactly(_) => WAITING,
@@ -545,6 +626,9 @@ fn or_lost(given: io::Result<()>, what: String, lost: &mut Vec<String>) -> io::R
 pub(crate) fn add(from: &Folder, new: &New, at: &Folder, name: &OsStr) -> Result<(), Stopped> {
     new.settle(from).map_err(unchanged)?;
     rename(from, &new.name, at, name, libc::RENAME_NOREPLACE).map_err(unchanged)?;
+    // A test of the writer can change things before the look below.
+    #[cfg(test)]
+    crate::writer::testing::reached(&at.top, crate::writer::Point::Moved);
     added(from, new, at, name)
 }
 
@@ -741,7 +825,7 @@ fn is_still(path: &Path, look: impl FnOnce() -> bool) -> bool {
 }
 
 /// Writes all that is left of `from` to `to`, and returns its SHA-256.
-pub(crate) fn pour(mut from: File, to: &mut dyn Write) -> io::Result<[u8; 32]> {
+pub(crate) fn pour(mut from: impl Read, to: &mut dyn Write) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     let mut part = vec![0; 64 * 1024];
     loop {
@@ -761,7 +845,8 @@ pub(crate) fn identity(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
-fn own_name() -> io::Result<OsString> {
+/// A name of Rook's own that no file has yet.
+pub(crate) fn own_name() -> io::Result<OsString> {
     let random = random_hex::<8>()?;
     Ok(OsString::from_vec(format!("{PREFIX}{random}").into_bytes()))
 }

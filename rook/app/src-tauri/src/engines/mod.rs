@@ -2,8 +2,8 @@
 //! adapter turns its engine's messages into `Event`s and Rook's answers back
 //! into the engine's own. It never allows a tool call by itself: `Conversation`
 //! has each one judged by `policy`, and a "yes" needs the `Pass` that comes from
-//! there. It may refuse one by itself, and then says so with `Event::Refused`.
-//! See docs/rook-engines.md.
+//! there, or for a change the `Written` that comes from `writer`. It may refuse
+//! one by itself, and then says so with `Event::Refused`. See docs/rook-engines.md.
 //
 // Parallel branches add lines here: one adapter per line, new ones at the end.
 pub mod chosen;
@@ -23,10 +23,11 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::change::{self, Change};
+use crate::change::{self, Change, Proposal};
 use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
 use crate::sandbox::{self, Need, SandboxedStart};
 use crate::store::Folder;
+use crate::writer::{self, Journal, Outcome, Written};
 
 /// All that an engine gets of Rook's environment. The rest could hold a token
 /// (`GH_TOKEN`), an API key, or the way to the keyring or an SSH agent.
@@ -152,6 +153,8 @@ pub type Discarder = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub enum Answer {
     Allow(Pass),
     Refuse(Refusal),
+    /// Rook made the call's change itself: the engine must not run it.
+    Wrote(Written),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,7 +289,8 @@ pub trait EngineSession: Send {
     }
 
     /// Whether the engine can still take the owner's answer. Asked now and then
-    /// while a card is open, so it waits for nothing.
+    /// while a card is open, and before a change goes in, so it waits for
+    /// nothing.
     fn still_there(&mut self) -> Result<(), EngineError> {
         Ok(())
     }
@@ -298,10 +302,10 @@ pub trait EngineSession: Send {
 #[derive(Debug)]
 pub enum Step {
     Text(String),
-    /// A call, in `Conversation::card`, waits for `decide_unless`. Its yes is
+    /// A call, in `Conversation::card`, waits for `decide_recording`. Its yes is
     /// the owner's to give, unless the mode gives it (`Approval::by_mode`).
     Ask,
-    /// This call was approved.
+    /// This call was approved, or Rook made its change.
     Allowed {
         call: Call,
     },
@@ -398,7 +402,7 @@ impl Conversation {
 
     /// Starts a request. What it returns ends this request and no later one,
     /// also while `step` waits in another thread. An open card still needs
-    /// `decide_unless`, which then allows nothing.
+    /// `decide_recording`, which then allows nothing.
     pub fn send(&mut self, model: &str, prompt: &str) -> Result<Stopper, EngineError> {
         self.send_unless(model, prompt, &|| false)
     }
@@ -501,15 +505,37 @@ impl Conversation {
         Ok(Step::Ask)
     }
 
-    /// Passes on the answer to the call that waits. A yes is judged once more,
-    /// so it can still come out as `Step::Refused`. The card is gone after
-    /// this, also after an error: one card gets one answer. The engine gets no
-    /// answer if `ended` says so first. It is asked last, with all waiting and
-    /// judging done.
+    /// `decide_recording` with nowhere to record a change, so that a yes to one
+    /// is refused. For tests of everything else.
+    #[cfg(test)]
     pub fn decide_unless(
         &mut self,
         decision: Decision,
         ended: &dyn Fn() -> bool,
+    ) -> Result<Step, EngineError> {
+        self.decide(decision, ended, None)
+    }
+
+    /// Passes on the answer to the call that waits. A yes is judged once more,
+    /// so it can still come out as `Step::Refused`. A yes to a new file has Rook
+    /// write it, recorded in `journal`. The card is gone after this, also after
+    /// an error: one card gets one answer. The engine gets no answer if `ended`
+    /// says so first. It is asked last, with all waiting and judging done. A
+    /// change that was made stays, also then.
+    pub fn decide_recording(
+        &mut self,
+        decision: Decision,
+        ended: &dyn Fn() -> bool,
+        journal: &dyn Journal,
+    ) -> Result<Step, EngineError> {
+        self.decide(decision, ended, Some(journal))
+    }
+
+    fn decide(
+        &mut self,
+        decision: Decision,
+        ended: &dyn Fn() -> bool,
+        journal: Option<&dyn Journal>,
     ) -> Result<Step, EngineError> {
         let Waiting {
             id,
@@ -520,8 +546,15 @@ impl Conversation {
         // A card without the lines of its change takes no yes. The model hears
         // what it hears of a no, so that it can't tell which card there was.
         let unshown = matches!(change, Some(Change::Unshown(_)));
+        // A yes to a change goes another way: Rook writes it, and there is no
+        // pass for the engine.
+        if let (Decision::Approve, Some(Change::Shown(proposal)), Some(journal)) =
+            (decision, &change, journal)
+        {
+            return self.write_yes(&id, *approval, proposal, ended, journal);
+        }
         let pass = match decision {
-            Decision::Approve if !unshown => self.judge_yes(*approval)?,
+            Decision::Approve if !unshown => self.judge_yes(*approval, Policy::approve)?,
             _ => Err(Refusal::new("refused on the card".into())),
         };
         if ended() {
@@ -536,16 +569,67 @@ impl Conversation {
         }
     }
 
-    /// The last judgment of a yes. The engine gets ready first, so that nothing
-    /// is waited for between these looks and the answer.
-    fn judge_yes(&mut self, approval: Approval) -> Result<Result<Pass, Refusal>, EngineError> {
+    /// A yes to a change: Rook makes it, and the engine hears how it went.
+    fn write_yes(
+        &mut self,
+        id: &RequestId,
+        approval: Approval,
+        proposal: &Proposal,
+        ended: &dyn Fn() -> bool,
+        journal: &dyn Journal,
+    ) -> Result<Step, EngineError> {
+        let call = approval.call.clone();
+        let judged = self.judge_yes(approval, |policy, approval| {
+            policy.approve_change(approval, proposal)
+        })?;
+        let mut lost = None;
+        let outcome = match judged {
+            Ok(order) => {
+                let engine = &mut self.engine;
+                let mut still_there = || match engine.still_there() {
+                    Ok(()) => true,
+                    Err(error) => {
+                        lost = Some(error);
+                        false
+                    }
+                };
+                writer::write(&order, journal, &mut still_there)
+            }
+            Err(why) => Outcome::NotWritten(why),
+        };
+        if let Some(error) = lost {
+            return Err(error);
+        }
+        if ended() {
+            return Err(EngineError::Stopped);
+        }
+        match outcome {
+            Outcome::Written(written) => {
+                self.engine.answer(id, Answer::Wrote(written))?;
+                Ok(Step::Allowed { call })
+            }
+            Outcome::NotWritten(why) | Outcome::Unknown(why) => {
+                self.refuse(id, call.tool.clone(), Some(call), why)
+            }
+            Outcome::Stopped => Err(EngineError::Stopped),
+        }
+    }
+
+    /// The last judgment of a yes, by `judge`. The engine gets ready first, so
+    /// that nothing is waited for between these looks and what follows them:
+    /// the answer, or for a change the write.
+    fn judge_yes<T>(
+        &mut self,
+        approval: Approval,
+        judge: impl FnOnce(&Policy, Approval) -> Result<T, Refusal>,
+    ) -> Result<Result<T, Refusal>, EngineError> {
         if let Err(why) = self.engine.ready_for_yes()? {
             return Ok(Err(why));
         }
         let shown = approval.also().to_vec();
         // Worded now, while it is known who says yes.
         let changed = approval.lapsed("what the engine would also read changed");
-        Ok(self.policy.approve(approval).and_then(|pass| {
+        Ok(judge(&self.policy, approval).and_then(|pass| {
             // Listed last, since judging a folder walks it, which takes long.
             if self.engine.reads_also()? != shown {
                 return Err(changed);

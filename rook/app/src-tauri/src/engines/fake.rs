@@ -226,6 +226,7 @@ impl EngineSession for FakeSession {
             Manners::IgnoresRefusals | Manners::ReadsSilently
         );
         let result = match answer {
+            Answer::Wrote(_) => "Rook wrote it".into(),
             Answer::Refuse(why) if !ignores => why.to_string(),
             _ => self.run(&name, &input),
         };

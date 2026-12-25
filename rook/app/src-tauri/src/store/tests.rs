@@ -485,6 +485,54 @@ fn a_store_from_a_newer_rook_is_refused_and_left_alone() {
     assert_eq!(fs::read(scratch.db()).unwrap(), before);
 }
 
+/// Version 3 is the store of the Rook from before the record of changes.
+#[test]
+fn a_version_3_store_keeps_its_chats_and_then_an_older_rook_leaves_it_alone() {
+    let scratch = Scratch::new("version3");
+    let version_3 = &schema::MIGRATIONS[..3];
+    let mut store = Store::open_with(&scratch.db(), version_3).unwrap();
+    let id = store.create_session(&project("a"), "a").unwrap();
+    let (_, answer) = store.begin_answer(id, Some("why?")).unwrap();
+    let ended = Answer {
+        content: "because",
+        state: Progress::Failed,
+        engine: Some("e"),
+        model: Some("m"),
+        problem: Some("it broke"),
+    };
+    assert!(store.save_answer(answer.id, &ended).unwrap());
+    let chats = (store.sessions().unwrap(), store.messages(id).unwrap());
+    drop(store);
+
+    let store = scratch.open();
+    assert_eq!(store.schema_version().unwrap(), 4);
+    let migrated = (store.sessions().unwrap(), store.messages(id).unwrap());
+    assert_eq!(migrated, chats);
+    assert!(store.unsettled_changes().unwrap().is_empty());
+    drop(store);
+
+    let before = fs::read(scratch.db()).unwrap();
+    let result = Store::open_with(&scratch.db(), version_3);
+    assert!(matches!(
+        result,
+        Err(StoreError::TooNew { found: 4, known: 3 })
+    ));
+    assert_eq!(fs::read(scratch.db()).unwrap(), before);
+}
+
+/// 3 is EXTRA: the journal's removal is saved too, so that a power cut can't
+/// undo the record of a change that reached the disk.
+#[test]
+fn a_commit_is_saved_through_to_the_folder() {
+    let scratch = Scratch::new("sync");
+    let store = scratch.open();
+    let level: i64 = store
+        .conn
+        .query_row("PRAGMA synchronous", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(level, 3);
+}
+
 #[test]
 fn a_file_that_is_not_a_database_is_refused_and_left_alone() {
     let scratch = Scratch::new("garbage");

@@ -46,6 +46,13 @@ pub(super) fn why_impossible(
     }
 }
 
+/// The same for a new file, asked of the folder that is held open to write it.
+/// The error is the system's, and can name a path.
+pub(crate) fn why_impossible_in(folder: &Folder, home: &Path) -> io::Result<Option<&'static str>> {
+    let place = Place::look(folder, None, home)?;
+    Ok(place.why_impossible(uid()))
+}
+
 /// Opens where the change would go, through no link, and asks about that. None
 /// means that another file than the one read is there now.
 fn look(

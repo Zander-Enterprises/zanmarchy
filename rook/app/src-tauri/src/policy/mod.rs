@@ -15,6 +15,7 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 mod view;
+mod write;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -27,9 +28,10 @@ use serde::{Deserialize, Serialize};
 
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use changes::{START_MARK, starts_programs};
-pub(crate) use paths::{ASK_AGAIN, is_unseen, plain, vet};
+pub(crate) use paths::{ASK_AGAIN, is_unseen, open_real_folder, plain, vet};
 pub use secrets::SignIn;
 pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};
+pub(crate) use write::{NewFile, WriteOrder, not_written, system_said};
 
 use changes::Changes;
 use git_side::GitSide;
@@ -51,7 +53,7 @@ impl Refusal {
         Refusal { why, detail: None }
     }
 
-    fn with_detail(why: String, detail: String) -> Refusal {
+    pub(crate) fn with_detail(why: String, detail: String) -> Refusal {
         Refusal {
             why,
             detail: Some(detail),
@@ -267,9 +269,20 @@ impl Policy {
         }))
     }
 
-    /// Turns a yes, the owner's or the mode's, into a pass. Everything is judged
-    /// again, since a path may have been swapped since.
+    /// Turns a yes, the owner's or the mode's, into a pass for a call that
+    /// changes nothing. A change goes to `approve_change`.
     pub fn approve(&self, approval: Approval) -> Result<Pass, Refusal> {
+        self.judge_again(&approval)?;
+        // No engine makes a change itself: Rook writes what the card showed.
+        if approval.call.action == Action::Write {
+            return Err(write::no_change());
+        }
+        Ok(Pass(()))
+    }
+
+    /// At a yes everything is judged again, since a path may have been swapped
+    /// since the card was made.
+    fn judge_again(&self, approval: &Approval) -> Result<(), Refusal> {
         let session = &approval.session;
         let now = self.targets(session, &approval.call, Budget::full())?;
         let same = now.targets.len() == approval.targets.len()
@@ -286,13 +299,7 @@ impl Policy {
                 "something that may hold a sign-in or personal data, or has a second name, came into what it reads",
             ));
         }
-        // There is no yes to a change yet (#59), so no `Pass` for one is made.
-        if approval.call.action == Action::Write {
-            return Err(Refusal::new(
-                "Rook can't make a change yet, so nothing was changed".into(),
-            ));
-        }
-        Ok(Pass(()))
+        Ok(())
     }
 
     /// Whether the session's mode says yes to a call that isn't refused. Only

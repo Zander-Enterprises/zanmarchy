@@ -582,6 +582,12 @@ pub fn open_judged(real: &Path, node: Option<&Node>) -> Result<Option<File>, Ref
     Ok(Some(file))
 }
 
+/// Opens the folder at the real path `real`, only to hold it, following no link.
+pub fn open_real_folder(real: &Path) -> io::Result<File> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    open_how(real, flags, libc::RESOLVE_NO_SYMLINKS)
+}
+
 fn open_how(path: &Path, flags: i32, resolve: u64) -> io::Result<File> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: open_how holds only integers, for which zero is valid.

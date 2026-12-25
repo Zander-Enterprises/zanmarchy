@@ -67,10 +67,16 @@ A yes by the mode goes through checks 2 and 3 as well.
 
 **What a yes on a card allows:** this one call, once, with the files its card lists
 as read along. **What it doesn't:** no later call, also not the same one, no other
-file, and nothing the sandbox hides. A change can't be allowed yet, because
-nothing makes it, nor can a command, because no card shows what it would do, or a
-search from a card, though it only reads. A refused call gets no card, so no yes
-can reach it.
+file, and nothing the sandbox hides. The window can't say yes to a change yet, nor
+to a command, because no card shows what it would do, or to a search, though it
+only reads. A refused call gets no card, so no yes can reach it.
+
+**An engine never gets a `Pass` for a change.** The part behind a yes to a new file
+is there ahead of the window's: `Policy::approve_change` turns it into an order
+that only Rook's writer can carry out, and the engine hears `Answer::Wrote`, with a
+receipt that only the writer can make, or a refusal that says why
+([writing a new file](rook-chat.md#writing-a-new-file)). OpenCode is offered no
+tool that changes files, and its adapter has no reply for `Answer::Wrote` yet.
 
 **A change that gets a card** was first read by Rook itself (`change/mod.rs`),
 without following a link and only while the file is still the judged one. The new

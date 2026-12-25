@@ -80,6 +80,13 @@ impl Scratch {
         self.made.borrow_mut().push(path.to_path_buf());
     }
 
+    /// Remembers what the code under test may make here, to remove it at the
+    /// end: a folder before what is in it.
+    pub fn adopt(&self, path: &Path) {
+        assert!(path.starts_with(&self.root), "{path:?}");
+        self.made.borrow_mut().push(path.to_path_buf());
+    }
+
     pub fn file(&self, path: &Path, text: &str) {
         self.dir(path.parent().unwrap());
         fs::write(path, text).unwrap();

@@ -36,6 +36,28 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN state TEXT NOT NULL DEFAULT 'complete';
     ALTER TABLE messages ADD COLUMN engine TEXT;
     ALTER TABLE messages ADD COLUMN problem TEXT;",
+    // 4: the files Rook writes after a yes (#59), each recorded before the disk
+    // changes. `old_hash` and `old_bytes` are for the version of a file that
+    // Rook replaced, and stay empty until Rook replaces files.
+    "CREATE TABLE changes (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id    INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        answer_id     INTEGER NOT NULL,
+        folder        BLOB    NOT NULL,
+        path          BLOB    NOT NULL,
+        temp_name     BLOB    NOT NULL,
+        old_hash      BLOB,
+        new_hash      BLOB    NOT NULL,
+        old_bytes     BLOB,
+        made_folders  BLOB    NOT NULL,
+        folder_inode  INTEGER,
+        lines_added   INTEGER NOT NULL,
+        lines_removed INTEGER NOT NULL,
+        state         TEXT    NOT NULL,
+        note          TEXT,
+        created_ms    INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX changes_by_session ON changes (session_id, id);",
 ];
 
 /// Runs each migration the store has not had, one transaction per

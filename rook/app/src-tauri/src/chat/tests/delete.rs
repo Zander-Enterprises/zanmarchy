@@ -10,7 +10,7 @@ use super::*;
 impl Room {
     /// Waits until the session's thread is over. It may still be on its way out
     /// when the end of its answer is told.
-    fn rests(&self, chats: &Chats, id: i64) {
+    pub(super) fn rests(&self, chats: &Chats, id: i64) {
         for _ in 0..1000 {
             let now = chats.inner.lock();
             let live = now.live.get(&SessionId(id));

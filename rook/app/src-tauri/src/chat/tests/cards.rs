@@ -19,7 +19,7 @@ pub(super) fn cards(events: &[ChatEvent]) -> Vec<Card> {
 }
 
 /// The reasons of the calls refused so far.
-fn refusals(events: &[ChatEvent]) -> Vec<String> {
+pub(super) fn refusals(events: &[ChatEvent]) -> Vec<String> {
     let why = |event: &ChatEvent| match &event.what {
         What::Refused { call, .. } => Some(call.why.0.clone()),
         _ => None,

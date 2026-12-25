@@ -20,6 +20,8 @@ use crate::policy::{Refusal, Tool};
 pub const ASKED: &str = "asked-model";
 /// The longest message it takes.
 pub const MAX_MESSAGE: usize = 2 * 1024;
+/// What `Does::Make` writes.
+pub const MADE: &str = "one\ntwo\n";
 
 #[derive(Clone, Debug)]
 pub enum Does {
@@ -39,6 +41,8 @@ pub enum Does {
     ReadFrom(usize),
     /// Asks to write this many bytes to `note.txt`.
     Write(usize),
+    /// Asks to write `MADE` to this file.
+    Make(&'static str),
     /// Asks to run a command, this many times.
     Commands(usize),
     Crash,
@@ -61,6 +65,8 @@ struct Script {
     fails_send: bool,
     /// Getting ready for a yes waits for `go`, as for the GPU's turn.
     slow_yes: bool,
+    /// The next looks at whether it is still there wait for `go`.
+    slow_look: bool,
     /// What the engine finds wrong with a call once it gets a yes for it.
     yes_refused: Option<&'static str>,
     /// What the engine reads with a call besides what it names.
@@ -90,6 +96,10 @@ pub struct Log {
     pub waits: usize,
     /// One for each answered tool call: whether it was a yes.
     pub answers: Vec<bool>,
+    /// How often it heard that Rook wrote the file.
+    pub writes: usize,
+    /// What it was told of each call it was refused.
+    pub refused: Vec<String>,
     /// Sessions that were ended.
     pub ended: usize,
     /// The starts whose copy of a chat was to be removed, counted from 1.
@@ -133,6 +143,10 @@ impl Stage {
 
     pub fn gets_ready_slowly(&self) {
         self.lock().slow_yes = true;
+    }
+
+    pub fn looks_slowly(&self) {
+        self.lock().slow_look = true;
     }
 
     pub fn refuses_the_yes(&self, why: &'static str) {
@@ -348,6 +362,9 @@ impl EngineSession for Acting {
                     "write",
                     json!({ "filePath": "note.txt", "content": "x".repeat(count) }),
                 ),
+                Some(Does::Make(path)) => {
+                    tool("write", json!({ "filePath": path, "content": MADE }))
+                }
                 Some(Does::Commands(count)) => {
                     if count > 1 {
                         self.steps.push_front(Does::Commands(count - 1));
@@ -367,6 +384,10 @@ impl EngineSession for Acting {
     }
 
     fn still_there(&mut self) -> Result<(), EngineError> {
+        let slow = self.stage.lock().slow_look;
+        if slow {
+            self.stage.wait(|_| false);
+        }
         if self.stage.lock().lost {
             return Err(EngineError::Failed("this session has ended".into()));
         }
@@ -393,8 +414,18 @@ impl EngineSession for Acting {
     }
 
     fn answer(&mut self, _: &RequestId, answer: engines::Answer) -> Result<(), EngineError> {
-        let yes = matches!(answer, engines::Answer::Allow(_));
-        self.stage.lock().log.answers.push(yes);
+        let mut script = self.stage.lock();
+        if script.lost {
+            return Err(EngineError::Failed("this session has ended".into()));
+        }
+        match answer {
+            engines::Answer::Allow(_) => script.log.answers.push(true),
+            engines::Answer::Refuse(why) => {
+                script.log.answers.push(false);
+                script.log.refused.push(why.to_string());
+            }
+            engines::Answer::Wrote(_) => script.log.writes += 1,
+        }
         Ok(())
     }
 }

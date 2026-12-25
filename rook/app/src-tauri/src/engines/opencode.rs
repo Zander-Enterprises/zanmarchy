@@ -697,6 +697,12 @@ impl Session {
                 (Reply::no("Rook allows reading only"), self.asks(opencode)?)
             }
             (Answer::Refuse(why), _) => (Reply::no(&why.to_string()), self.asks(opencode)?),
+            // It is offered no write tool yet (#59), and has no reply for this.
+            (Answer::Wrote(_), _) => {
+                return Err(odd(
+                    "Rook made a change for it, which it can't be told of yet",
+                ));
+            }
         };
         let request = Arc::clone(&self.request);
         let request = lock(&request);

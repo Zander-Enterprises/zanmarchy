@@ -4,12 +4,14 @@
 //! docs/rook-chat.md.
 //!
 //! One lock guards everything, so whoever takes it first decides how an answer
-//! ends. Nothing slow happens under it but the store: no engine, no stopper and
-//! no listener is ever called with it held.
+//! ends. Nothing slow happens under it but the store, and once, as the store
+//! opens, settling what a crash left: no engine, no stopper and no listener is
+//! ever called with it held.
 
 pub mod app;
 mod delete;
 pub mod folders;
+mod ledger;
 mod mode;
 mod prompt;
 #[cfg(test)]
@@ -28,8 +30,10 @@ use std::time::{Duration, Instant};
 
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
-use crate::policy::{Mode, Policy, Refusal};
+use crate::policy::{Action, Mode, Policy, Refusal};
 use crate::store::{Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError};
+use crate::writer::{self, sentences};
+use ledger::Ledger;
 pub use mode::NEW_CHAT_MODE;
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
 use view::{Private, ReadFile, Refused};
@@ -117,11 +121,22 @@ struct Writing {
     refused: Vec<Refused>,
     /// The open card. It is gone once it has its answer.
     card: Option<Card>,
+    /// The call of the last card writes a file, and isn't done with.
+    is_changing: bool,
+    /// What the owner is told of files, under the answer: one entry a write.
+    owed: Vec<String>,
     /// The owner's answer, until the thread takes it.
     decision: Option<Decision>,
     /// None until the engine has the prompt.
     stopper: Option<Stopper>,
     saved: Instant,
+}
+
+impl Writing {
+    /// What is owed of files, as one text.
+    fn owed_words(&self) -> Option<String> {
+        (!self.owed.is_empty()).then(|| self.owed.join(" "))
+    }
 }
 
 struct Job {
@@ -245,6 +260,8 @@ impl Chats {
         }
         writing.card = None;
         writing.decision = Some(decision);
+        // A "no" changes nothing, so a page that loads now ends no answer.
+        writing.is_changing &= decision != Decision::Deny;
         let answer = answer.0;
         now.tell(id, What::Answered { answer, number });
         drop(now);
@@ -253,13 +270,19 @@ impl Chats {
     }
 
     /// The window loads a page. Nobody can answer a card of the page before, so
-    /// its answer ends, which is a "no".
+    /// its answer ends, which is a "no". So does one whose yes to a change
+    /// isn't done with. A write that hasn't had its last look then writes
+    /// nothing; one that is past it still happens, and is recorded.
     pub fn page_lost(&self) {
-        let now = self.inner.lock();
         self.end_all(
-            now,
+            self.inner.lock(),
             |writing| writing.card.is_some(),
             "the window was reloaded while it waited for your permission",
+        );
+        self.end_all(
+            self.inner.lock(),
+            |writing| writing.is_changing,
+            "the window was reloaded while Rook changed a file",
         );
     }
 
@@ -434,6 +457,8 @@ impl Inner {
             text: String::new(),
             refused: Vec::new(),
             card: None,
+            is_changing: false,
+            owed: Vec::new(),
             decision: None,
             stopper: None,
             saved: Instant::now(),
@@ -532,9 +557,20 @@ impl Inner {
         let has_ended = || self.lock().writing(id, answer).is_err();
         // The owner's answer to the card that was shown last.
         let mut decided = None;
+        let ledger = Ledger {
+            inner: self,
+            session: id,
+            answer,
+        };
         let model = loop {
             let step = match decided.take() {
-                Some(decision) => conversation.decide_unless(decision, &has_ended),
+                Some(decision) => {
+                    let step = conversation.decide_recording(decision, &has_ended, &ledger);
+                    if let Ok(writing) = self.lock().writing(id, answer) {
+                        writing.is_changing = false;
+                    }
+                    step
+                }
                 None => conversation.step(),
             };
             if let Some(model) = conversation.model() {
@@ -740,7 +776,9 @@ impl Inner {
         let mut now = self.lock();
         now.cards += 1;
         card.number = now.cards;
-        now.writing(id, answer)?.card = Some(card.clone());
+        let writing = now.writing(id, answer)?;
+        writing.is_changing = card.action == Action::Write;
+        writing.card = Some(card.clone());
         let ask = What::Ask {
             answer: answer.0,
             card,
@@ -769,7 +807,12 @@ impl Inner {
 impl Now {
     fn store(&mut self, desk: &Desk) -> Result<&mut Store, ChatError> {
         if self.store.is_none() {
-            self.store = Some((desk.open_store)()?);
+            let mut store = (desk.open_store)()?;
+            // Before anything here can write or delete. One Rook runs at a
+            // time, so no change is under way.
+            // It passes no error on: the chats must open.
+            writer::recover(&mut store);
+            self.store = Some(store);
         }
         self.store
             .as_mut()
@@ -831,12 +874,14 @@ impl Now {
     fn save_part(&mut self, id: SessionId) {
         let writing = self.live.get(&id).and_then(|live| live.writing.as_ref());
         if let (Some(writing), Some(store)) = (writing, self.store.as_mut()) {
+            // The words are saved with each part, or this would blank them.
+            let owed = writing.owed_words();
             let part = Answer {
                 content: &writing.text,
                 state: Progress::Unfinished,
                 engine: Some(writing.engine),
                 model: writing.model.as_deref(),
-                problem: None,
+                problem: owed.as_deref(),
             };
             let _ = store.save_answer(writing.answer, &part);
         }
@@ -853,6 +898,9 @@ impl Now {
         if let Some(problem) = &mut ending.problem {
             problem.truncate(problem.floor_char_boundary(MAX_NOTE));
         }
+        // What is owed of files goes after it, whole.
+        let owed = writing.owed_words();
+        ending.problem = sentences(ending.problem.take(), owed.clone());
         let engine = Some(writing.engine);
         ending.model = ending.model.or(writing.model);
         let whole = Answer {
@@ -874,7 +922,8 @@ impl Now {
         let saved = lost.is_none();
         if let Some(why) = lost {
             ending.state = Progress::Failed;
-            ending.problem = Some(format!("the answer could not be saved: {why}"));
+            let why = format!("the answer could not be saved: {why}");
+            ending.problem = sentences(Some(why), owed);
         }
         self.tell(
             id,
