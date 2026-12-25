@@ -20,6 +20,8 @@ pub mod runtime;
 pub mod sandbox;
 pub mod store;
 #[cfg(test)]
+mod test_program;
+#[cfg(test)]
 mod test_wall;
 mod version;
 pub mod writer;

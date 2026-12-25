@@ -747,7 +747,7 @@ printf 'Authorization: token %s\\n' \"$(printf s3cret)\" >/dev/null
 echo 'cannot connect' >&2
 exit 7
 ";
-    fs::write(hosts.program(Side::Forgejo), leaks).unwrap();
+    crate::test_program::write(&hosts.program(Side::Forgejo), leaks);
     let (root, options) = (&hosts.s.root, Options::default());
     let ran = hosts.s.git.helper("forgejo-api", &[], root, options);
     let Err(GitError::Failed { message, .. }) = ran else {

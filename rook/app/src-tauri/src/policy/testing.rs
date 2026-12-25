@@ -4,8 +4,9 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -94,8 +95,9 @@ impl Scratch {
     }
 
     pub fn program(&self, path: &Path, text: &str) {
-        self.file(path, text);
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        self.dir(path.parent().unwrap());
+        crate::test_program::write(path, text);
+        self.made.borrow_mut().push(path.to_path_buf());
     }
 
     pub fn link(&self, target: &Path, path: &Path) {
@@ -180,4 +182,24 @@ impl Drop for Scratch {
             }
         }
     }
+}
+
+#[test]
+fn a_program_runs_while_other_threads_start_programs() {
+    crate::test_wall::require();
+    let scratch = Scratch::new("program-race");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..500 {
+                    Command::new("/bin/true").status().unwrap();
+                }
+            });
+        }
+        for turn in 0..300 {
+            let path = scratch.project().join(format!("turn-{turn}"));
+            scratch.program(&path, "#!/bin/sh\nexit 0\n");
+            assert!(Command::new(path).status().unwrap().success());
+        }
+    });
 }

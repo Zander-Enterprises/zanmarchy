@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -191,25 +190,7 @@ pub fn real_git() -> PathBuf {
 }
 
 pub fn script(path: &Path, body: &str) {
-    // Written by a child: a file this process has open for writing passes to what
-    // another test thread starts, and Linux won't run it meanwhile (ETXTBSY).
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", r#"cat > "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let text = format!("#!/bin/sh\n{body}\n");
-    let sent = writer.stdin.take().unwrap().write_all(text.as_bytes());
-    let wrote = writer.wait_with_output().unwrap();
-    assert!(
-        wrote.status.success() && sent.is_ok(),
-        "could not write {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&wrote.stderr)
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_program::write(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
 pub fn wait_for(path: &Path) {

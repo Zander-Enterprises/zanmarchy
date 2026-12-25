@@ -372,7 +372,7 @@ fn conflicted(part: &[u8]) -> Result<Change, GitError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_repo::TestRepo;
+    use super::super::test_repo::{TestRepo, script};
     use super::*;
     use std::fs;
 
@@ -695,9 +695,10 @@ mod tests {
             .set_modified(later)
             .unwrap();
         let ran = r.root.join("ran");
-        let evil = r.script("evil", &format!("echo \"$0 $*\" >> '{}'", ran.display()));
+        let body = format!("echo \"$0 $*\" >> '{}'", ran.display());
+        let evil = r.script("evil", &body);
         for hook in ["post-index-change", "reference-transaction"] {
-            fs::copy(&evil, r.repo.join(".git/hooks").join(hook)).unwrap();
+            script(&r.repo.join(".git/hooks").join(hook), &body);
         }
         r.config(&format!("[core]\n\tfsmonitor = {}\n", evil.display()));
         // The owner's own config: allowed, but still not run on a read.
