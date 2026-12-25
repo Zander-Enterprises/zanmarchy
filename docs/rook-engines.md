@@ -327,8 +327,8 @@ of the deny list instead. A Home session's folder is the home folder.
 that engines start with strict rules, to be loosened later one at a time. In
 both modes a change is refused if it is outside the session's folder, from a
 Home chat, through a link, to a name that may hold a sign-in or personal data,
-to an instruction file or to a login file. While a login place can't be checked,
-every change is refused.
+to an instruction file, to a login file or to a name of Rook's own. While a login
+place can't be checked, every change is refused.
 
 Price:
 
@@ -362,6 +362,10 @@ The rules in detail:
   file would steer every later chat. `CONTEXT.md` and the files that
   instructions point to stay open
   ([what this can't stop](#what-this-cant-stop));
+- **to a name that starts with `.rook-`**, the file's or a folder's below the
+  chat's folder. Rook names the files and folders it makes for itself beside the
+  owner's this way and clears some of them up, so a file an engine made under such
+  a name could be removed or be taken for Rook's. This goes by the name alone;
 - **where a mistake could stop the desktop from logging in**, until both login
   checks of #59 exist. `policy/login.rs` has the lists:
   - everything in `/boot`, `/efi`, `/etc` and `/usr`, which hold SDDM, PAM, the

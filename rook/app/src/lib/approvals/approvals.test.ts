@@ -584,6 +584,18 @@ test("a change that can't be shown says why, holds no lines and can only be refu
   expect(decisions(backend)).toEqual([{ session: SESSION, answer: 2, number: 1, decision: "deny" }]);
 });
 
+test("a change that Rook can never make says so and why, and can only be refused", async () => {
+  const backend = await running();
+  const why_unshown = "The file is read-only.";
+  await ask(backend, { ...changeCard([]), change: { why_unshown, is_impossible: true } });
+  expect(cards().querySelector("h2")?.textContent).toBe("Rook can't make this change");
+  const said = cards().textContent?.replace(/\s+/g, " ");
+  expect(said).toContain(`Why: ${why_unshown}`);
+  expect(said).toContain("Nothing has been changed. You can only refuse this. The model isn't told the reason.");
+  expect(said).not.toContain("can't show");
+  expect(buttons().map((b) => b.textContent)).toEqual(["Refuse"]);
+});
+
 test("a change that can't be shown to a file that isn't there says so", async () => {
   const backend = await running();
   const files: Card["files"] = [{ path: "/home/user/new.txt", kind: "missing" }];

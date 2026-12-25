@@ -308,6 +308,10 @@ impl Policy {
             && !self.holds_home(&session.folder)
     }
 
+    pub(crate) fn home(&self) -> &Path {
+        self.places.home()
+    }
+
     /// Whether `folder`, a real path, is the home folder or holds it. A chat
     /// there always asks, and changes nothing.
     pub(crate) fn holds_home(&self, folder: &Path) -> bool {

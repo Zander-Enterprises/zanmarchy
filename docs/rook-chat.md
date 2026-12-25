@@ -53,8 +53,9 @@ interface Card {
   change: CardChange | null; // only for a change: see "A card for a change"
 }
 type CardChange = CardLines | UnshownChange;
-interface UnshownChange {   // Rook can't show the lines: the card can only be refused
+interface UnshownChange {   // no lines on the card: it can only be refused
   why_unshown: string;      // why, for the owner; the model isn't told
+  is_impossible?: true;     // because Rook could never make the change
 }
 interface CardLines {
   added: number;            // lines
@@ -307,6 +308,37 @@ it. Rook reads the file itself and compares it with the new text the call holds
   the same words as for any refused card, whatever the file holds. So it can't
   confirm a guess about the text by watching which changes Rook shows. A chat
   that reads without asking tells the model at once, and what to do instead.
+- **A change Rook could never make** (#59). The card says why in one sentence,
+  in place of the lines, and has only **Refuse** (`change/place.rs`). The reasons,
+  in the order they are looked at:
+  - the file is on another drive than the home folder. The owner decided that
+    at first Rook changes only the drive that holds the home folder, so a second
+    built-in drive is refused too (#59, comment 8296). To tell drives apart, Rook
+    compares Linux "mounts", so anything mounted on its own counts as another
+    drive, also a subvolume or a folder of the same disk. Windows drives and
+    network folders get this sentence too, since they are mounted;
+  - the drive is not of a kind Rook can swap a file on safely. Btrfs, ext4, XFS,
+    F2FS and tmpfs (kept in memory) are. Since the drive is looked at first, this
+    sentence shows only where the home folder's own drive is of another kind;
+  - the file belongs to another user;
+  - the file is read-only for Rook's user. Rook would swap a new file in, which
+    the folder alone would allow, and that would walk around the read-only
+    setting;
+  - the file has setuid, setgid or the sticky bit, which a new file in its place
+    could not keep safely;
+  - the folder is read-only: the file's own, or for a new file the nearest one
+    that is there;
+  - another file stands under the name since Rook read it;
+  - Rook couldn't check one of these. The change is then not offered either.
+
+  Rook looks without following links: it opens the file's name once, checks that
+  this is the file it read, and asks about the file through that handle, and
+  about its folder through the folder's. These reasons come
+  last, for a change the card could otherwise show, and no answer given at once depends on them: a
+  model learns nothing here that it could not learn before. A change of nothing
+  to such a file, in a chat that asks before each read, gets the card with the
+  reason. A later step, which writes the file, has to check all of it again when
+  the owner says yes, since the disk can change while a card is open.
 - **No card at all** if Rook's rules refuse the change, or if the call alone
   shows that Rook can't show it: the new text is over 1 MiB or holds a NUL byte,
   it lacks the whole new text, or it names more than one file. The model is told
@@ -624,9 +656,23 @@ condition under which a kept mark raises no sentence about hidden characters.
 For the mode (#59), the tests are in `policy/tests.rs`, `chat/tests/modes.rs` and
 `lib/chat/mode.test.ts`.
 
+For the changes Rook could never make (#59), on 2026-12-24, these were each taken
+out or broken on purpose, and a test failed for each: the drive, the kind of
+drive, the owner and each of the two as read from the disk, the read-only
+setting, the special bits, the folder, the system's answer about writing, a link
+taken for a folder or for the file, another file under the name, a failed walk
+to a new file, a failed check, the home folder the card compares with, the
+reasons kept from answers given at once, the card's mark, title and line, the
+`.rook-` names, and the warning for an old `#!` file behind a start mark.
+
 **Not tested:** a chat with a real engine or a real model, offline on the laptop
 or anywhere else; a real window as the listener; a full disk while an answer is
-saved; and the time a very long history takes to open.
+saved; and the time a very long history takes to open. Of the reasons Rook could
+never make a change: a real second drive, Windows drive or network folder was not
+tried. Their kinds were given to the rule as made-up values; on the real disk it
+saw the mounts that live in memory and `/proc`. The system's answer about writing
+also counts access lists and a drive mounted read-only, but neither was tried,
+nor was a file or folder marked immutable or append-only.
 
 For deleting a chat (#59), on 2026-12-24, the tests are in `chat/tests/delete.rs`,
 `engines/opencode/tests.rs`, `runtime/opencode/tests.rs` with `tests/folders.rs`,

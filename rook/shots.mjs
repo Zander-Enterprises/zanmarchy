@@ -113,9 +113,9 @@ function changing(name, texts, more = {}) {
   return { ...view, folder, messages: running, card };
 }
 /** The same card for a change whose lines Rook can't show. */
-function unshown(name, why_unshown) {
+function unshown(name, why_unshown, is_impossible) {
   const { card, ...rest } = changing(name, []);
-  return { ...rest, card: { ...card, change: { why_unshown } } };
+  return { ...rest, card: { ...card, change: { why_unshown, is_impossible } } };
 }
 const tides = [
   " export function tide(moon: Moon, hour: number): number {",
@@ -190,6 +190,12 @@ const views = {
   "?change-unshown": unshown(
     "notes.txt",
     'the lines of this change to "notes.txt" hold more than 30,000 separate groups of tabs or of right-to-left letters, more than Rook can draw without freezing.',
+  ),
+  // The longest of the fixed reasons why Rook could never make a change.
+  "?change-impossible": unshown(
+    "notes.txt",
+    "It is on a kind of drive that Rook can't change files on safely, such as a Windows drive or a network folder.",
+    true,
   ),
   "?streaming": { ...view, messages: running },
   "?reading": reading(),
@@ -1032,6 +1038,7 @@ try {
     await card("gap", "change-gap", review);
     await card("same", "change-same");
     await card("unshown", "change-unshown");
+    await card("impossible", "change-impossible");
   }
   // The shortest window, with the warning and with many lines read to the end.
   const short = (name, state, more = {}) => shot(`change-600x500-${name}`, `/?${state}`, 600, 500, { held: 600, ...more });

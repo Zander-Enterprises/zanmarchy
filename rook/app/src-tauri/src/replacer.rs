@@ -61,6 +61,26 @@ impl Folder {
         Ok(folder)
     }
 
+    /// As `nearest`, but only a missing folder ends the walk: whatever else is
+    /// in the way, a link too, is an error.
+    pub(crate) fn nearest_or_fail(top: &Path, below: &Path) -> io::Result<Folder> {
+        let mut folder = Folder::top(top)?;
+        for part in below.components() {
+            match folder.enter(part) {
+                Ok(next) => folder = next,
+                Err(e) if e.kind() == ErrorKind::NotFound => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(folder)
+    }
+
+    /// Holds what a name in this folder is, a link as itself, so that it can be
+    /// asked about without looking the name up again.
+    pub(crate) fn hold(&self, name: &OsStr) -> io::Result<File> {
+        self.open_at(name, libc::O_PATH, 0)
+    }
+
     /// That folder, making those that are missing and saving each on the disk.
     pub(crate) fn make(top: &Path, below: &Path) -> io::Result<Folder> {
         let top = Folder::top(top)?;
@@ -737,7 +757,7 @@ pub(crate) fn pour(mut from: File, to: &mut dyn Write) -> io::Result<[u8; 32]> {
 }
 
 /// Which file it is, whatever its name.
-fn identity(meta: &Metadata) -> (u64, u64) {
+pub(crate) fn identity(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 

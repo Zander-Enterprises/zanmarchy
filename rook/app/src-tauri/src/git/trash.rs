@@ -2,11 +2,11 @@
 //! them. Without a whole copy on the disk, the change does not start. The
 //! rules are in docs/rook-git.md.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::mem::{MaybeUninit, zeroed};
+use std::mem::zeroed;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use super::read::{Name, Reader, hex};
 use super::run::{Args, GitError, Held};
+use crate::drive::mount_id;
 use crate::replacer::pour;
 use crate::store::file::data_home;
 
@@ -569,34 +570,6 @@ fn local_time() -> String {
 fn own_id() -> u32 {
     // SAFETY: geteuid only reads the process's user id.
     unsafe { libc::geteuid() }
-}
-
-/// Which mounted drive a path is on. Not the device number: folders on one Btrfs
-/// drive can have different ones.
-fn mount_id(path: &Path) -> io::Result<u64> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    let mut about = MaybeUninit::<libc::statx>::zeroed();
-    // SAFETY: the path ends in a NUL, and `about` has room for the answer.
-    let answer = unsafe {
-        libc::statx(
-            libc::AT_FDCWD,
-            path.as_ptr(),
-            0,
-            libc::STATX_MNT_ID,
-            about.as_mut_ptr(),
-        )
-    };
-    if answer != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: it is plain numbers, zeroed before the kernel filled it in.
-    let about = unsafe { about.assume_init() };
-    if about.stx_mask & libc::STATX_MNT_ID == 0 {
-        return Err(io::Error::other(
-            "the kernel does not say which drive it is on",
-        ));
-    }
-    Ok(about.stx_mnt_id)
 }
 
 #[cfg(test)]

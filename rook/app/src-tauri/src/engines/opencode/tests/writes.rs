@@ -7,7 +7,7 @@ use super::*;
 use crate::change::testing::spread;
 use crate::change::{APART_LIMIT, Change, LINE_LIMIT, Proposal, SIZE_LIMIT, UNSEEN_LIMIT};
 use crate::engines::{Answer, Engine, Event, Start};
-use crate::policy::{Action, Call, Pass, Session, Verdict};
+use crate::policy::{Action, Call, Pass, Policy, Session, Verdict};
 
 fn engine(desk: &Desk) -> Adapter {
     let runtime = Arc::clone(&desk.bench.runtime);
@@ -16,9 +16,14 @@ fn engine(desk: &Desk) -> Adapter {
 
 /// A conversation that was sent `calls`, with an adapter that knows `write`.
 fn sent(desk: &Desk, calls: &[Value]) -> Conversation {
+    sent_under(desk, desk.scratch.policy(), calls)
+}
+
+/// The same under another `policy` than the desk's.
+fn sent_under(desk: &Desk, policy: Policy, calls: &[Value]) -> Conversation {
     let mut talk = Conversation::start(
         &mut engine(desk),
-        Arc::new(desk.scratch.policy()),
+        Arc::new(policy),
         &Folder::Project(desk.scratch.project()),
         Mode::AskAlways,
         desk.scratch.var(&[]),
@@ -77,6 +82,27 @@ fn a_change_is_read_from_the_calls_input_never_from_opencodes_patch() {
     while !matches!(talk.step().unwrap(), Step::Ask) {}
     assert_eq!(shown(&talk).after, b"this\n");
     assert_eq!(talk.card().unwrap().call.content(), Some("this\n"));
+}
+
+/// The card compares with the home folder of the policy, not with the chat's
+/// folder. The wall gives `/dev/shm` a drive of its own, and nothing is made
+/// there.
+#[test]
+fn a_card_says_that_the_file_is_on_another_drive_than_the_home_folder() {
+    let desk = Desk::new("write-drive", "");
+    // Rook's data stays where the desk made it.
+    let data = desk.scratch.home().join(".local/share");
+    let elsewhere = [("HOME", "/dev/shm".into()), ("XDG_DATA_HOME", data.into())];
+    let policy = Policy::new(desk.scratch.var(&elsewhere)).unwrap();
+    let mut talk = sent_under(&desk, policy, &[write("note.txt", "new text")]);
+    while !matches!(talk.step().unwrap(), Step::Ask) {}
+    match talk.change() {
+        Some(Change::Unshown(card)) => {
+            let why = &card.why_unshown;
+            assert!(why.starts_with("It is on another drive"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// All the model is sent when the owner refuses a card.

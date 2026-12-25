@@ -1201,11 +1201,17 @@ fn the_json_is_as_documented() {
     });
     let lines = CardChange::Lines(secret_change());
     assert_eq!(serde_json::to_value(lines).unwrap(), change_json);
-    let unshown = CardChange::Unshown(Unshown {
-        why_unshown: "no".into(),
-    });
-    let unshown_json = json!({ "why_unshown": "no" });
-    assert_eq!(serde_json::to_value(unshown).unwrap(), unshown_json);
+    for is_impossible in [false, true] {
+        let unshown = CardChange::Unshown(Unshown {
+            why_unshown: "no".into(),
+            is_impossible,
+        });
+        let mut unshown_json = json!({ "why_unshown": "no" });
+        if is_impossible {
+            unshown_json["is_impossible"] = json!(true);
+        }
+        assert_eq!(serde_json::to_value(unshown).unwrap(), unshown_json);
+    }
     let call = Refused {
         tool: Private("bash".into()),
         why: Private("no".into()),

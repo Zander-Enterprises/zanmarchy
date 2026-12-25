@@ -2,6 +2,7 @@
 //! engine is offered a tool that changes files yet.
 
 use super::*;
+use crate::replacer::PREFIX;
 
 /// What is in every refusal of a login file.
 const LOGIN_SAID: &str = "stop the desktop from logging in";
@@ -291,6 +292,43 @@ fn a_change_to_a_file_on_the_list_by_name_is_refused() {
         let why = change_refused(&policy, &project, name);
         assert!(why.contains("going by its name"), "{name}: {why}");
     }
+}
+
+#[test]
+fn a_change_to_a_name_of_rooks_own_is_refused_by_the_name_alone() {
+    let s = Scratch::new("change-rooks-own");
+    let project = s.project();
+    let policy = s.policy();
+    // One as Rook's writer of files names its own.
+    let written = format!("{PREFIX}0123456789abcdef");
+    for path in [
+        ".rook-x",
+        &written,
+        "sub/.rook-discard-a",
+        ".rook-clone-1/a.txt",
+    ] {
+        // Before it exists, and once it does.
+        let why = change_refused(&policy, &project, path);
+        assert!(
+            why.contains("like the files Rook keeps for itself"),
+            "{why}"
+        );
+        s.file(&project.join(path), "x");
+        assert_eq!(change_refused(&policy, &project, path), why);
+    }
+    for path in [
+        "rook-x",
+        ".rookrc",
+        "a.rook-b",
+        "sub/.rook",
+        "b/rook-write-1",
+    ] {
+        change_asks(&policy, &project, path);
+    }
+    // Only the names in the chat's folder count.
+    let inner = project.join(".rook-top");
+    s.dir(&inner);
+    change_asks(&policy, &inner, "a.txt");
 }
 
 #[test]

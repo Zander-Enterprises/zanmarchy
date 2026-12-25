@@ -7,6 +7,7 @@ pub mod change;
 pub mod chat;
 pub mod cli;
 pub mod confirm;
+mod drive;
 pub mod engines;
 pub mod git;
 mod group_signal;

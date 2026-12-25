@@ -1,6 +1,7 @@
 //! Which changes no card may allow (#59), besides those the deny list, Git and
 //! the engines' settings already refuse. See docs/rook-engines.md.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -54,6 +55,10 @@ static STARTERS: LazyLock<Runs> = LazyLock::new(|| {
 /// How the names of scripts end.
 const SCRIPT_ENDINGS: [&str; 9] = ["bash", "fish", "lua", "pl", "ps1", "py", "rb", "sh", "zsh"];
 
+/// How the names of Rook's own files and folders beside the owner's begin. It
+/// clears some of them up itself, so no engine may make or change one.
+const ROOKS_OWN: &[u8] = b".rook-";
+
 /// The byte-order mark, which some files start with. No editor shows it.
 pub(crate) const START_MARK: &[u8] = b"\xef\xbb\xbf";
 
@@ -100,6 +105,9 @@ impl<'a> Changes<'a> {
         let why = if goes_through_a_link(&self.folder.join(written)) {
             "is or goes through a link, so no engine may change it; name the file itself, \
              without the link"
+        } else if is_named_as_rooks(real.strip_prefix(self.folder).unwrap_or(real)) {
+            "is named like the files Rook keeps for itself, so no engine may change it; use \
+             another name"
         } else if INSTRUCTIONS.holds(real) {
             // Before the names: `.cursor` is on that list too.
             "is a file agents take instructions from, so no engine may change it; the owner can \
@@ -119,6 +127,14 @@ impl<'a> Changes<'a> {
         };
         Err(Refusal::new(format!("{written:?} {why}.")))
     }
+}
+
+/// Whether the file at `below`, or a folder on the way to it, has a name of
+/// Rook's own.
+fn is_named_as_rooks(below: &Path) -> bool {
+    below
+        .components()
+        .any(|part| part.as_os_str().as_bytes().starts_with(ROOKS_OWN))
 }
 
 /// Whether `named` is a link or goes through one, also one that a `..` after it

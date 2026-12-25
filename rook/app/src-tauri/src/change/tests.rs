@@ -68,7 +68,8 @@ impl Desk {
     /// What Rook makes of a write in a chat in `mode`.
     fn look(&self, mode: Mode, name: &str, content: &str) -> Result<Change, Refusal> {
         let input = json!({ "path": name, "content": content });
-        of(&self.approval_in(mode, "write", input)).map(|change| change.expect("a write is one"))
+        of(&self.approval_in(mode, "write", input), &self.0.home())
+            .map(|change| change.expect("a write is one"))
     }
 
     /// The change on the card of a chat that asks, which shows its lines.
@@ -536,14 +537,14 @@ fn only_plain_utf8_text_is_shown() {
 fn a_call_that_cant_be_shown_as_one_files_change_is_refused() {
     let desk = Desk::new("proposal-odd");
     let without = desk.approval("write", json!({ "path": "note.txt" }));
-    let why = of(&without).unwrap_err().to_string();
+    let why = of(&without, &desk.0.home()).unwrap_err().to_string();
     assert!(why.contains("lacks the whole new text"), "{why}");
     let two = desk.approval("move", json!({ "paths": ["a", "b"], "content": "x" }));
-    let why = of(&two).unwrap_err().to_string();
+    let why = of(&two, &desk.0.home()).unwrap_err().to_string();
     assert!(why.contains("one file in each change"), "{why}");
     desk.put("note.txt", b"x");
     let read = desk.approval("read", json!({ "path": "note.txt" }));
-    assert!(of(&read).unwrap().is_none());
+    assert!(of(&read, &desk.0.home()).unwrap().is_none());
 }
 
 #[test]
@@ -576,7 +577,7 @@ fn a_file_that_changed_place_since_it_was_judged_is_not_read() {
             let input = json!({ "path": "note.txt", "content": "new" });
             let approval = desk.approval_in(mode, "write", input);
             swap();
-            match of(&approval) {
+            match of(&approval, &desk.0.home()) {
                 Ok(Some(Change::Unshown(card))) if mode == Mode::AskAlways => {
                     let why = card.why_unshown;
                     assert!(why.ends_with(said), "{why}");
@@ -588,6 +589,39 @@ fn a_file_that_changed_place_since_it_was_judged_is_not_read() {
                 other => panic!("{mode:?}: {other:?}"),
             }
         }
+    }
+}
+
+#[test]
+fn that_a_change_is_impossible_is_said_only_on_a_card() {
+    let desk = Desk::new("proposal-impossible");
+    desk.put("note.txt", b"old\n");
+    desk.set_mode("note.txt", 0o444);
+    let too_large = "x".repeat(SIZE_LIMIT + 1);
+    for mode in Mode::ALL {
+        match desk.look(mode, "note.txt", "new\n") {
+            Ok(Change::Unshown(card)) => {
+                assert_eq!(card.why_unshown, "The file is read-only.");
+                assert!(card.is_impossible);
+            }
+            other => panic!("{mode:?}: {other:?}"),
+        }
+        // What is answered at once says nothing of it.
+        let told = desk.look(mode, "note.txt", &too_large).unwrap_err();
+        assert!(!told.to_string().contains("read-only"), "{told}");
+    }
+    let same = desk.look(Mode::ReadInFolder, "note.txt", "old\n");
+    let told = same.unwrap_err().to_string();
+    assert!(told.contains("already holds exactly this text"), "{told}");
+    // Where each read asks, that waits for the owner, and says why it never could.
+    let same = desk.look(Mode::AskAlways, "note.txt", "old\n");
+    assert!(matches!(same, Ok(Change::Unshown(card)) if card.is_impossible));
+    // Lines that can't be shown keep their own reason.
+    desk.put("data", b"\0");
+    desk.set_mode("data", 0o444);
+    match desk.look(Mode::AskAlways, "data", "new\n") {
+        Ok(Change::Unshown(card)) => assert!(!card.is_impossible, "{}", card.why_unshown),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -606,6 +640,9 @@ fn a_file_that_can_start_programs_is_marked() {
     // Also when Rook keeps the start mark in front of a new text that is a script.
     desk.put("marked", "\u{feff}plain\n".as_bytes());
     assert!(desk.write("marked", "#!/bin/sh\n").starts_programs);
+    // And of an old script behind a start mark, whatever it would hold.
+    desk.put("marked-script", "\u{feff}#!/bin/sh\n".as_bytes());
+    assert!(desk.write("marked-script", "plain\n").starts_programs);
 }
 
 #[test]

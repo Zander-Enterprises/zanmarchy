@@ -38,10 +38,12 @@ export interface Card {
 
 export type CardChange = CardLines | UnshownChange;
 
-/** A change whose lines Rook can't show, so it can only be refused. */
+/** A change whose lines the card doesn't show, so it can only be refused. */
 export interface UnshownChange {
   /** Why not, for the owner. The model isn't told. */
   why_unshown: string;
+  /** The reason is that Rook could never make the change. Left out otherwise. */
+  is_impossible?: boolean;
 }
 
 export interface CardLines {

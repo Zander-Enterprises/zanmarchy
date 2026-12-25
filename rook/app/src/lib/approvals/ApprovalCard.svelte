@@ -51,9 +51,10 @@
   /** The number of the card whose whole change is open. */
   let reviewed = $state<number>();
   const isReviewing = $derived(number !== undefined && reviewed === number);
-  // A change as Rook can show it, or why it can't.
+  // A change as Rook can show it, or why the card doesn't.
   const shown = $derived(card?.change && "hunks" in card.change ? card.change : null);
-  const whyUnshown = $derived(card?.change && "why_unshown" in card.change ? card.change.why_unshown : null);
+  const unshown = $derived(card?.change && "why_unshown" in card.change ? card.change : null);
+  const whyUnshown = $derived(unshown?.why_unshown);
   // Also said by "Review changes", as the box it tells of is easy to miss.
   const nameSaid = $derived(card?.change ? nameNotes(card.files[0]?.path ?? "") : []);
   // A change with something to review.
@@ -76,7 +77,10 @@
   });
 
   function titleOf({ action, files, change }: Card): string {
-    if (change && "why_unshown" in change) return "Rook asks to write a file but can't show the change";
+    if (change && "why_unshown" in change) {
+      if (change.is_impossible) return "Rook can't make this change";
+      return "Rook asks to write a file but can't show the change";
+    }
     if (change && isUnchanged(change)) return "Rook asks to write a file without changing it";
     if (change) return change.before ? "Rook asks to change a file" : "Rook asks to create a file";
     if (action !== "read") return "Rook asks to use a tool";
@@ -190,7 +194,9 @@
         </p>
       {/if}
       <p id="{id}-effect">
-        {#if whyUnshown}
+        {#if unshown?.is_impossible}
+          Nothing has been changed. You can only refuse this. The model isn't told the reason.
+        {:else if whyUnshown}
           Nothing has been changed. Rook only lets you refuse a change it can't show. The model isn't told the reason.
         {:else if shown && !hasLines}
           Nothing has been changed. Rook can't write files yet, so this can only be refused.

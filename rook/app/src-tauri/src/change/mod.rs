@@ -3,6 +3,7 @@
 
 mod diff;
 mod marks;
+mod place;
 mod style;
 #[cfg(test)]
 pub mod testing;
@@ -21,6 +22,7 @@ use marks::Marks;
 pub use style::Kept;
 
 use crate::policy::{ASK_AGAIN, Action, Approval, Refusal, START_MARK, Target, starts_programs};
+use crate::replacer::identity;
 
 /// The largest text, old or new, that Rook shows a change of.
 pub const SIZE_LIMIT: usize = 1 << 20;
@@ -86,6 +88,8 @@ pub struct Before {
     /// Its permission bits.
     pub mode: u32,
     pub form: Form,
+    /// Which file was read, whatever its name leads to later.
+    pub file: (u64, u64),
 }
 
 /// What the card of a change has to show of it.
@@ -97,11 +101,14 @@ pub enum Change {
     Unshown(Unshown),
 }
 
-/// Why Rook can't show the lines of a change, for the owner: the model is not
-/// told, since it can depend on what the file holds.
+/// Why a card shows no lines of a change, for the owner: the model is not told,
+/// since it can depend on what the file holds.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Unshown {
     pub why_unshown: String,
+    /// The reason is that Rook could never make the change.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_impossible: bool,
 }
 
 /// Without the file's name.
@@ -136,8 +143,9 @@ impl fmt::Debug for Proposal {
 /// What the card of `approval` shows of the change it asks for, as Rook reads
 /// the file now, or None if it is no change. A refusal gets no card and goes to
 /// the model at once. Where each read asks, only the call itself and Rook's
-/// rules may be the reason for one, never what the file holds.
-pub fn of(approval: &Approval) -> Result<Option<Change>, Refusal> {
+/// rules may be the reason for one, never what the file holds. `home` is the
+/// home folder.
+pub fn of(approval: &Approval, home: &Path) -> Result<Option<Change>, Refusal> {
     if approval.call.action != Action::Write {
         return Ok(None);
     }
@@ -159,7 +167,10 @@ pub fn of(approval: &Approval) -> Result<Option<Change>, Refusal> {
         // This chat may read the file without a card anyway.
         Err(cant) if approval.reads_unasked() => return Err(cant.told()),
         Err(CantShow { why, .. }) => {
-            return Ok(Some(Change::Unshown(Unshown { why_unshown: why })));
+            return Ok(Some(Change::Unshown(Unshown {
+                why_unshown: why,
+                is_impossible: false,
+            })));
         }
     };
     // Where each read asks, the owner gets a card that says so instead.
@@ -172,7 +183,17 @@ pub fn of(approval: &Approval) -> Result<Option<Change>, Refusal> {
             "{written:?} already holds exactly this text{kept}, so there is nothing to change."
         )));
     }
-    Ok(Some(Change::Shown(Box::new(proposal))))
+    // Last, so that it changes no answer given at once: only what a card says.
+    let read = proposal.before.as_ref().map(|before| before.file);
+    Ok(Some(
+        match place::why_impossible(approval.folder(), below, read, home) {
+            Some(why) => Change::Unshown(Unshown {
+                why_unshown: why,
+                is_impossible: true,
+            }),
+            None => Change::Shown(Box::new(proposal)),
+        },
+    ))
 }
 
 impl Proposal {
@@ -380,6 +401,7 @@ fn read(target: &Target, written: &str) -> Result<(Vec<u8>, Option<Before>), Can
         hash: Sha256::digest(&bytes).into(),
         mode: meta.permissions().mode() & 0o7777,
         form: Form::of(&bytes),
+        file: identity(&meta),
     };
     Ok((bytes, Some(before)))
 }

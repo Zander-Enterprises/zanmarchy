@@ -480,7 +480,7 @@ impl Conversation {
     fn ask(&mut self, id: RequestId, mut approval: Box<Approval>) -> Result<Step, EngineError> {
         let looked = self.engine.reads_also().and_then(|also| {
             approval.brings(also);
-            change::of(&approval)
+            change::of(&approval, self.policy.home())
         });
         let change = match looked {
             Ok(change) => change,
