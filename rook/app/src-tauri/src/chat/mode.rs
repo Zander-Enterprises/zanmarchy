@@ -66,8 +66,6 @@ impl Inner {
             files: Private(files),
         };
         now.tell(id, read);
-        drop(now);
-        self.changed.notify_all();
         Ok(())
     }
 }

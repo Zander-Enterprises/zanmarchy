@@ -138,6 +138,18 @@ impl Room {
         self.events(|events| said(events, answer) == text);
     }
 
+    /// Waits until the window has all that is queued for the chat. Not for one
+    /// that is closed, whose window is gone.
+    fn hears_all(&self, chats: &Chats, id: i64) {
+        let now = chats.inner.lock();
+        let (closing, last) = (now.closing, now.live[&SessionId(id)].seq);
+        drop(now);
+        if closing {
+            return;
+        }
+        self.events(|events| events.iter().any(|e| e.session == id && e.seq == last));
+    }
+
     /// Waits until the engine did what `enough` looks for.
     fn engine_did(&self, enough: impl Fn(&engine::Log) -> bool) {
         for _ in 0..1000 {
@@ -224,6 +236,32 @@ fn an_answer_is_streamed_in_order_and_saved_with_the_model_that_gave_it() {
     let log = room.stage.log();
     assert_eq!(log.starts, [room.scratch.project()]);
     assert_eq!(log.prompts, [prompt(1, "count")]);
+}
+
+/// An event that woke nobody would wait until something else did. Here the test
+/// is the thread that hands events on.
+#[test]
+fn a_queued_event_wakes_the_thread_that_hands_it_on() {
+    let now = Mutex::new(Now::default());
+    let mut waiting = now.lock().unwrap();
+    let changed = Arc::clone(&waiting.changed);
+    thread::scope(|scope| {
+        // It gets the lock only once the wait below has let go of it, so its
+        // wake can't come too early.
+        scope.spawn(|| {
+            let event = What::Answered {
+                answer: 1,
+                number: 1,
+            };
+            now.lock().unwrap().tell(SessionId(1), event);
+        });
+        while waiting.events.is_empty() {
+            let woken = changed.wait_timeout(waiting, Duration::from_secs(10));
+            let (now, timeout) = woken.unwrap();
+            assert!(!timeout.timed_out(), "nothing woke it");
+            waiting = now;
+        }
+    });
 }
 
 #[test]

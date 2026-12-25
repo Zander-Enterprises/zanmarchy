@@ -91,6 +91,30 @@ fn a_file_that_wasnt_written_is_listed_with_why() {
     assert!(told_later(&asking).is_empty());
 }
 
+/// The model may take long to say more, and the list mustn't wait for that.
+#[test]
+fn a_written_file_reaches_the_window_while_the_model_says_no_more() {
+    let asking = Asking::in_room(Room::new("listed-silent"), "new.txt", [Does::Wait]);
+    // Held until the window has the yes, so that nothing else is on its way
+    // when the write ends.
+    let (goes, go) = mpsc::channel::<()>();
+    writer::testing::at(&asking.project(), Point::Temporary, move || {
+        let _ = go.recv_timeout(PATIENCE);
+    });
+    asking.yes();
+    let answered = |event: &ChatEvent| matches!(event.what, What::Answered { .. });
+    asking.room.events(|events| events.iter().any(answered));
+    goes.send(()).unwrap();
+
+    let changed = |event: &ChatEvent| matches!(event.what, What::Changed { .. });
+    let events = asking.room.events(|events| events.iter().any(changed));
+    // It came by itself, not with the end of the answer.
+    let ended = |event: &ChatEvent| matches!(event.what, What::Ended { .. });
+    assert!(!events.iter().any(ended), "{events:?}");
+    asking.room.stage.go();
+    assert_eq!(asking.ends(), State::Complete);
+}
+
 /// The write ends after its answer was stopped, so only the events can show it
 /// without a reload.
 #[test]

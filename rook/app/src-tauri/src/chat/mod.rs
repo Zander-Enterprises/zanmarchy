@@ -77,7 +77,7 @@ struct Inner {
     desk: Desk,
     now: Mutex<Now>,
     /// Told of every change that a waiting thread could wait for.
-    changed: Condvar,
+    changed: Arc<Condvar>,
 }
 
 #[derive(Default)]
@@ -86,6 +86,8 @@ struct Now {
     live: HashMap<SessionId, Live>,
     /// Events the listener hasn't had yet.
     events: VecDeque<ChatEvent>,
+    /// `Inner::changed`, so that `tell` can wake the thread that hands them on.
+    changed: Arc<Condvar>,
     kept: Option<Kept>,
     closing: bool,
     /// The number of the last card.
@@ -207,10 +209,11 @@ struct Ended {
 
 impl Chats {
     pub fn new(desk: Desk) -> io::Result<Chats> {
+        let now = Now::default();
         let inner = Arc::new(Inner {
             desk,
-            now: Mutex::default(),
-            changed: Condvar::new(),
+            changed: Arc::clone(&now.changed),
+            now: Mutex::new(now),
         });
         let teller = Arc::clone(&inner);
         thread::Builder::new()
@@ -482,8 +485,6 @@ impl Inner {
                 now.end(id, answer_id, Ending::failed(problem));
             }
         }
-        drop(now);
-        inner.changed.notify_all();
         Ok(answer_id.0)
     }
 
@@ -648,9 +649,6 @@ impl Inner {
         let warning = view::SLOW_WARNING;
         let answer = answer.0;
         now.tell(id, What::Slow { answer, warning });
-        drop(now);
-        // Now, not with the first word: a slow model takes long to write it.
-        self.changed.notify_all();
         Ok(())
     }
 
@@ -762,7 +760,6 @@ impl Inner {
             now.tell(id, What::text(answer, fits));
         }
         drop(now);
-        self.changed.notify_all();
         if fits.len() < text.len() {
             let limit = MAX_ANSWER / 1024;
             return Err(EngineError::Failed(format!(
@@ -793,8 +790,6 @@ impl Inner {
         writing.refused.push(call.clone());
         let answer = answer.0;
         now.tell(id, What::Refused { answer, call });
-        drop(now);
-        self.changed.notify_all();
         Ok(())
     }
 
@@ -832,7 +827,6 @@ impl Inner {
             card,
         };
         now.tell(id, ask);
-        self.changed.notify_all();
         loop {
             if let Some(decision) = now.writing(id, answer)?.decision.take() {
                 // A card that can't be allowed takes no yes, here on the thread that acts too.
@@ -894,9 +888,10 @@ impl Now {
             .ok_or(EngineError::Stopped)
     }
 
-    /// Queues an event. Text is added to text that still waits, so a listener
-    /// that is slow or stuck costs no more memory than the answer itself. But
-    /// not to text that a view already holds, or it would be missed there.
+    /// Queues an event and wakes the thread that hands it on. Text is added to
+    /// text that still waits, so a listener that is slow or stuck costs no more
+    /// memory than the answer itself. But not to text that a view already holds,
+    /// or it would be missed there.
     fn tell(&mut self, id: SessionId, what: What) {
         let live = self.live.entry(id).or_default();
         if let What::Text { text: more, .. } = &what {
@@ -918,6 +913,7 @@ impl Now {
             seq: live.seq,
             what,
         });
+        self.changed.notify_all();
     }
 
     /// Saves the text so far. If that fails, the end of the answer says so.

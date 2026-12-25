@@ -162,6 +162,8 @@ impl Asking {
         meanwhile(self);
         goes.send(()).unwrap();
         self.room.rests(&self.chats, self.id);
+        // What the write queued may still be on its way to the window.
+        self.room.hears_all(&self.chats, self.id);
     }
 
     fn changes(&self) -> Vec<String> {
