@@ -64,6 +64,7 @@ export const viewOf = (more: Partial<ChatView> = {}): ChatView => ({
   mode: "ask_always",
   can_read_unasked: false,
   unasked: {},
+  changed: {},
   ...more,
 });
 
@@ -76,6 +77,8 @@ export const cardOf = (more: Partial<Card> = {}): Card => ({
   files: [{ path: "/home/user/note.txt", kind: "file" }],
   also: [],
   change: null,
+  // As the backend decides for a read. A test of a change says what it decides.
+  can_allow: true,
   ...more,
 });
 

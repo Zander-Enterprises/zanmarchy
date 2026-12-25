@@ -42,8 +42,8 @@ pub static TOOLS: [Tool; 2] = [
     },
 ];
 
-/// The tools Rook's OpenCode config offers, and no other: `write` comes once
-/// Rook can make a change.
+/// The tools Rook's OpenCode config offers, and no other. `write` is not among
+/// them yet, so no real model can change a file.
 pub fn offered() -> &'static [Tool] {
     &TOOLS[..1]
 }

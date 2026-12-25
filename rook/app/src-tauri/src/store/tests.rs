@@ -760,7 +760,7 @@ fn an_update_of_one_row_fails_where_there_is_none() {
     let updates = [
         store.record_folder(no_change, 7),
         store.settle_change(no_change, ChangeState::Written, None),
-        store.tell_owner(no_answer, "words"),
+        store.tell_owner(no_answer, "words").map(drop),
     ];
     for update in updates {
         let error = update.unwrap_err().to_string();

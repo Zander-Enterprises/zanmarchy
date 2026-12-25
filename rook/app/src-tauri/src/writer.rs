@@ -75,6 +75,9 @@ pub(crate) enum Point {
     Recorded,
     Folders,
     Temporary,
+    /// Before the last look at whether a replaced file is still wanted.
+    #[cfg(test)]
+    Checked,
     /// Just after the last look at whether the file is still wanted.
     LastLook,
     /// Between the move to its place and the look at what stands there.
@@ -434,6 +437,9 @@ fn last_look(
         let why = "Rook can't keep all that the file has besides its text.";
         return Err(Ended::NotIn(why, Some(format!("{lost}."))));
     }
+    #[cfg(test)]
+    reached(&file.chat_folder, Point::Checked);
+    // Asked last, so that a stop during all of the above counts.
     if !wanted() {
         return Err(Ended::Unwanted);
     }

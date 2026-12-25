@@ -714,10 +714,13 @@ fn swapped(
 
     // Look again at what came out, then at the folder.
     let path = aside.path(&own);
+    // Stamped before the look, so that a write during it counts, here and
+    // below. A program that has the file open still can write afterwards.
     let looked = stamp(&path);
-    let is_old = is_still(&path, || {
-        is_expected(&path) && see(aside, &own).is_ok_and(|now| now == old)
-    });
+    let is_old = is_expected(&path)
+        && see(aside, &own).is_ok_and(|now| now == old)
+        && looked.is_some()
+        && stamp(&path) == looked;
     let new = new.map(|(_, new)| new);
     let cause = if is_old {
         (!at.is_still_there()).then_some(FOLDER_MOVED)
@@ -870,14 +873,6 @@ impl Stamp {
 /// The stamp of the file at `path`, if it can be looked at.
 fn stamp(path: &Path) -> Option<Stamp> {
     path.symlink_metadata().ok().map(|meta| Stamp::of(&meta))
-}
-
-/// Whether `look` holds, and nothing wrote to the file while it looked. A
-/// program that has the file open still can afterwards.
-fn is_still(path: &Path, look: impl FnOnce() -> bool) -> bool {
-    let before = stamp(path);
-    let holds = look();
-    holds && before.is_some() && stamp(path) == before
 }
 
 /// Writes all that is left of `from` to `to`, and returns its SHA-256.

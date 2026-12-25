@@ -68,13 +68,14 @@ const view = {
   mode: "ask_always",
   can_read_unasked: false,
   unasked: {},
+  changed: {},
 };
 const running = [...view.messages.slice(0, 3), { ...answer, id: 4, state: "running", model: null, text: "Add" }];
 const missing = { ...view, folder: { kind: "project", path: "/home/user/Documents/Projects/gone", missing: true } };
 /** A running answer that waits at a card to read one file. */
 function asking(named, path, also = []) {
   const files = [{ path, kind: "file" }];
-  const card = { number: 1, tool: "read", action: "read", input: { path: named }, files, also };
+  const card = { number: 1, tool: "read", action: "read", input: { path: named }, files, also, can_allow: true };
   return { ...view, messages: running, card };
 }
 /** A project's chat that reads without asking, with a long list of what it read. */
@@ -109,13 +110,27 @@ function changing(name, texts, more = {}) {
   const kept = { windows_endings: false, start_mark: false };
   const change = { added, removed, before: form, after: form, kept, starts_programs: false, hunks, ...more };
   const files = [{ path: `${folder.path}/${name}`, kind: change.before ? "file" : "missing" }];
-  const card = { number: 1, tool: "write", action: "write", input: null, files, also: [], change };
+  const can_allow = change.before === null || change.added + change.removed > 0;
+  const card = { number: 1, tool: "write", action: "write", input: null, files, also: [], change, can_allow };
   return { ...view, folder, messages: running, card };
+}
+/** A finished chat whose answers list the files they changed, or tried to. */
+function changed() {
+  const folder = { kind: "project", path: "/home/user/Documents/Projects/app", missing: false };
+  const file = (id, name, state, note = null) => ({ id, path: `${folder.path}/${name}`, added: 3, removed: 1, state, note });
+  const unsure = 'Rook can\'t tell whether "src/orbit.ts" was written. Read the file to see what it holds now.';
+  const files = [
+    file(1, "src/tides.ts", "written"),
+    file(2, `${"a-long-folder-name/".repeat(8)}harbour.ts`, "not_written", 'Rook did not write "harbour.ts": Another program made something there first. The file was not changed.'),
+    file(3, "src/orbit.ts", "unknown", unsure),
+    file(4, "src/p\u0430y.py", "not_written"),
+  ];
+  return { ...view, folder, changed: { 2: files } };
 }
 /** The same card for a change whose lines Rook can't show. */
 function unshown(name, why_unshown, is_impossible) {
   const { card, ...rest } = changing(name, []);
-  return { ...rest, card: { ...card, change: { why_unshown, is_impossible } } };
+  return { ...rest, card: { ...card, change: { why_unshown, is_impossible }, can_allow: false } };
 }
 const tides = [
   " export function tide(moon: Moon, hour: number): number {",
@@ -197,6 +212,7 @@ const views = {
     "It is on a kind of drive that Rook can't change files on safely, such as a Windows drive or a network folder.",
     true,
   ),
+  "?changed": changed(),
   "?streaming": { ...view, messages: running },
   "?reading": reading(),
   // A card in such a chat, which says why this read asks.
@@ -870,7 +886,7 @@ const KEY_CODES = { Tab: 9, ArrowRight: 39 };
 async function shot(name, path, width, height, options = {}) {
   const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false, wait = 0 } =
     options;
-  const { scheme = "", held = 0, first = "", end = "", into = "", keys = [] } = options;
+  const { scheme = "", held = 0, first = "", end = "", into = "", keys = [], back = 0 } = options;
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   const features = scheme ? [{ name: "prefers-color-scheme", value: scheme }] : [];
@@ -944,6 +960,11 @@ async function shot(name, path, width, height, options = {}) {
     await pause(200);
   }
   await pause(wait);
+  // Scrolled back by `back` pixels from the end after the wait, as someone may to read a line again.
+  if (back) {
+    await evaluate(`document.querySelector(${JSON.stringify(end)}).scrollTop -= ${back}`);
+    await pause(200);
+  }
   const { data } = await call("Page.captureScreenshot", { format: "png" });
   writeFileSync(join(out, `${name}.png`), Buffer.from(data, "base64"));
   const facts = await evaluate(`({
@@ -975,6 +996,16 @@ async function shot(name, path, width, height, options = {}) {
       return { box: seen(box), name: seen(box.previousElementSibling) };
     })[0],
     focus: document.activeElement?.textContent?.trim().slice(0, 30) || document.activeElement?.tagName,
+    // The yes to a change: how much of its height can be seen, and whether it takes a press.
+    yes: [...document.querySelectorAll("button")]
+      .filter((control) => /^(Create|Change) the file$/.test(control.textContent.trim()))
+      .map((control) => {
+        const { top, bottom, height } = control.getBoundingClientRect();
+        const clips = [control.closest("[aria-label^='What would change']"), control.closest(".controls")];
+        const edges = clips.map((clip) => clip.getBoundingClientRect());
+        const seen = Math.min(bottom, ...edges.map((edge) => edge.bottom)) - Math.max(top, ...edges.map((edge) => edge.top));
+        return { seen: Math.round(Math.max(0, seen)), of: Math.round(height), on: !control.disabled };
+      })[0],
   })`);
   console.log(name, JSON.stringify({ ...facts, complaints }));
 }
@@ -1017,6 +1048,15 @@ try {
     await card("review", "change", review);
     await card("long", "change-long", review);
     await card("long-end", "change-long", { ...review, end: "[aria-label^='What would change']" });
+    // The yes, below the last line: of a short change, and once all of a long one is shown.
+    const end = "[aria-label^='What would change']";
+    await card("yes", "change", { ...review, end, wait: 1100 });
+    await card("long-yes", "change-long", { click: ["Review changes", "Show more lines (140 more)"], end, wait: 1100 });
+    await card("new-yes", "change-warning", { ...review, end, wait: 1100 });
+    // On, then scrolled partly out of view: off again.
+    await card("yes-partly", "change", { ...review, end, wait: 1100, back: 30 });
+    // Not scrolled to: the yes stays off, however long it waits below the lines.
+    await card("long-unseen", "change-long", { click: ["Review changes", "Show more lines (140 more)"], wait: 1100 });
     await card("warning", "change-warning");
     await card("warning-review", "change-warning", review);
     await card("warning-long-review", "change-warning-long", review);
@@ -1050,6 +1090,15 @@ try {
   await short("warning-long-review", "change-warning-long", review);
   // Worst case: opened after scrolling to the text box, which leaves the least room above Refuse.
   await short("warning-long-review-foot", "change-warning-long", { ...review, first: ".controls" });
+  const end = "[aria-label^='What would change']";
+  await short("yes", "change", { ...review, end, wait: 1100 });
+  await short("yes-still-off", "change", { ...review, end });
+  await short("warning-long-yes", "change-warning-long", { ...review, end, wait: 1100 });
+  // Lower than any window should be: the box keeps room for the yes and a line.
+  await shot("change-600x380-yes", "/?change-warning-long", 600, 380, { ...review, held: 600, end, wait: 1100 });
+  await shot("change-1280x1000-yes", "/?change", 1280, 1000, { ...review, held: 600, end, wait: 1100 });
+  await shot("app-1000-changed", "/?changed", 1000, 700, { top: 0 });
+  await shot("app-600x500-changed", "/?changed", 600, 500, { into: "article [aria-labelledby$='-changed']" });
   // And once at once, while "Allow this once" is still off.
   await shot("card-1000-permission-new", "/?permission", 1000, 700);
   // The mode's switch and the list of what it read, then the card that asks all the same.

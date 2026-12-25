@@ -543,8 +543,8 @@ impl Conversation {
             change,
         } = self.waiting.take().ok_or(EngineError::NothingToAnswer)?;
         let call = approval.call.clone();
-        // A card without the lines of its change takes no yes. The model hears
-        // what it hears of a no, so that it can't tell which card there was.
+        // A second lock below the chat's: no yes to a card without lines, and the model hears
+        // only what it hears of a no.
         let unshown = matches!(change, Some(Change::Unshown(_)));
         // A yes to a change goes another way: Rook writes it, and there is no
         // pass for the engine.

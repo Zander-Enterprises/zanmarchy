@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::{MessageId, SessionId, Store, StoreError, now_ms, unreadable};
 
@@ -33,7 +33,7 @@ pub enum ChangeState {
 }
 
 impl ChangeState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             ChangeState::Planned => "planned",
             ChangeState::Written => "written",
@@ -41,6 +41,53 @@ impl ChangeState {
             ChangeState::Unknown => "unknown",
         }
     }
+
+    /// A state Rook doesn't know reads as one it can't tell.
+    fn named(name: &str) -> ChangeState {
+        let known = [
+            ChangeState::Planned,
+            ChangeState::Written,
+            ChangeState::NotWritten,
+        ];
+        let found = known.into_iter().find(|state| state.as_str() == name);
+        found.unwrap_or(ChangeState::Unknown)
+    }
+}
+
+/// One change of a chat, as far as the owner is shown it.
+pub struct Listed {
+    pub id: ChangeId,
+    pub answer: MessageId,
+    /// The chat's folder and the path below it.
+    pub file: PathBuf,
+    pub added: usize,
+    pub removed: usize,
+    pub state: ChangeState,
+    /// What the owner was told of it.
+    pub note: Option<String>,
+}
+
+const LISTED: &str = "SELECT id, answer_id, folder, path, lines_added, lines_removed, state, note
+    FROM changes";
+
+impl Listed {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Listed> {
+        let state: String = row.get("state")?;
+        Ok(Listed {
+            id: ChangeId(row.get("id")?),
+            answer: MessageId(row.get("answer_id")?),
+            file: path_in(row, "folder")?.join(path_in(row, "path")?),
+            added: row.get::<_, i64>("lines_added")? as usize,
+            removed: row.get::<_, i64>("lines_removed")? as usize,
+            state: ChangeState::named(&state),
+            note: row.get("note")?,
+        })
+    }
+}
+
+/// A path the store keeps as its bytes.
+fn path_in(row: &Row<'_>, column: &str) -> rusqlite::Result<PathBuf> {
+    Ok(OsString::from_vec(row.get(column)?).into())
 }
 
 /// What a file held before Rook replaces it.
@@ -87,9 +134,6 @@ pub struct Unsettled {
 
 impl Unsettled {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Unsettled> {
-        let path = |name: &str| -> rusqlite::Result<PathBuf> {
-            Ok(OsString::from_vec(row.get(name)?).into())
-        };
         let hash = |name: &'static str, found: Vec<u8>| -> rusqlite::Result<[u8; 32]> {
             let column = row.as_ref().column_index(name)?;
             let wrong = || unreadable(column, name, "a hash of the wrong length".to_string());
@@ -104,8 +148,8 @@ impl Unsettled {
         Ok(Unsettled {
             folder_inode: inode.map(i64::cast_unsigned),
             id: ChangeId(row.get("id")?),
-            folder: path("folder")?,
-            path: path("path")?,
+            folder: path_in(row, "folder")?,
+            path: path_in(row, "path")?,
             temp: OsString::from_vec(row.get("temp_name")?),
             old_hash,
             new_hash,
@@ -220,14 +264,28 @@ impl Store {
         )?;
         let asked = params![session.0, ChangeState::Planned.as_str()];
         let rows = statement.query_map(asked, |row| {
-            let text = |column| -> rusqlite::Result<PathBuf> {
-                Ok(OsString::from_vec(row.get(column)?).into())
-            };
-            let below = text("path")?;
+            let below = path_in(row, "path")?;
             let parent = below.parent().unwrap_or(Path::new(""));
-            Ok(text("folder")?.join(parent).join(text("temp_name")?))
+            Ok(path_in(row, "folder")?
+                .join(parent)
+                .join(path_in(row, "temp_name")?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The changes of a chat, the oldest first.
+    pub fn listed_changes(&self, session: SessionId) -> Result<Vec<Listed>, StoreError> {
+        let query = format!("{LISTED} WHERE session_id = ?1 ORDER BY id");
+        let mut statement = self.conn.prepare(&query)?;
+        let rows = statement.query_map([session.0], Listed::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One change, unless its chat was deleted.
+    pub fn listed_change(&self, id: ChangeId) -> Result<Option<Listed>, StoreError> {
+        let query = format!("{LISTED} WHERE id = ?1");
+        let found = self.conn.query_row(&query, [id.0], Listed::from_row);
+        Ok(found.optional()?)
     }
 
     /// The changes that are still `Planned`, the oldest first, each with the
@@ -247,13 +305,17 @@ impl Store {
 
     /// Adds `words` under the answer, for the owner alone: no engine is ever
     /// given a message's problem. Words that stand there already aren't added.
-    pub fn tell_owner(&mut self, answer: MessageId, words: &str) -> Result<(), StoreError> {
+    /// Returns all that stands there now.
+    pub fn tell_owner(&mut self, answer: MessageId, words: &str) -> Result<String, StoreError> {
         one_row(self.conn.execute(
             "UPDATE messages SET problem = CASE
                 WHEN instr(problem, ?2) > 0 THEN problem
                 ELSE coalesce(problem || ' ', '') || ?2 END
              WHERE id = ?1",
             params![answer.0, words],
-        )?)
+        )?)?;
+        let problem = "SELECT problem FROM messages WHERE id = ?1";
+        let problem = self.conn.query_row(problem, [answer.0], |row| row.get(0))?;
+        Ok(problem)
     }
 }

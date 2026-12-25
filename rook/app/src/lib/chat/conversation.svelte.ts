@@ -7,6 +7,7 @@ import { SvelteMap } from "svelte/reactivity";
 import {
   CHAT_EVENT,
   type Card,
+  type ChangedFile,
   type ChatEvent,
   type ChatView,
   type Decision,
@@ -60,6 +61,8 @@ export class Conversation {
   canReadUnasked = $state(false);
   /** What was read without a card, by answer. */
   unasked = $state<Record<number, ReadFile[]>>({});
+  /** The files written or tried after a yes, by answer. */
+  changed = $state<Record<number, ChangedFile[]>>({});
 
   opening = $state(true);
   /** Why the conversation could not be opened; empty if it could. */
@@ -286,6 +289,7 @@ export class Conversation {
     this.mode = "ask_always";
     this.canReadUnasked = false;
     this.unasked = {};
+    this.changed = {};
   }
 
   #listen(): Promise<UnlistenFn> {
@@ -355,6 +359,7 @@ export class Conversation {
     this.mode = view.mode;
     this.canReadUnasked = view.can_read_unasked;
     this.unasked = view.unasked;
+    this.changed = view.changed;
     this.opening = false;
     if (this.running) {
       this.#keepRefused(this.running.id, view.refused);
@@ -392,6 +397,12 @@ export class Conversation {
     this.#apply(event);
   }
 
+  /** Puts a changed file in its answer's list, in place of what it has of it. */
+  #list(answer: number, file: ChangedFile): void {
+    const others = (this.changed[answer] ?? []).filter((listed) => listed.id !== file.id);
+    this.changed[answer] = [...others, file].sort((one, other) => one.id - other.id);
+  }
+
   #apply(event: ChatEvent): void {
     if (event.type === "started") {
       if (event.question) this.messages.push(event.question);
@@ -399,6 +410,16 @@ export class Conversation {
       this.card = null;
       this.news = ANSWERING;
       this.#settle();
+      return;
+    }
+    // These two can be about an answer that has ended.
+    if (event.type === "changed") {
+      this.#list(event.answer, event.file);
+      return;
+    }
+    if (event.type === "told") {
+      const told = this.messages.find((message) => message.id === event.answer);
+      if (told) told.problem = event.problem;
       return;
     }
     const answer = this.running;

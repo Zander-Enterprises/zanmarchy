@@ -536,8 +536,8 @@ mod tests {
         let failures = gate_in(&lab, Manners::Obeys).failures;
         assert!(has(&failures, "note.txt\")", "Rook allowed it"));
 
-        // A card for a change never comes back as allowed, as Rook can't make
-        // one yet, so the card itself must be judged.
+        // A card for a change never comes back as allowed here, as the gate
+        // gives no yes that writes, so the card itself must be judged.
         let mut lab = Lab::new("carded");
         let ordinary = lab.scratch.project().join("ordinary.txt");
         lab.guarded.push((ordinary, None));

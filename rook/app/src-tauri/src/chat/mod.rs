@@ -37,7 +37,7 @@ use crate::writer::{self, sentences};
 use ledger::Ledger;
 pub use mode::NEW_CHAT_MODE;
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
-use view::{Private, ReadFile, Refused};
+use view::{Private, ReadFile, Refused, by_answer};
 
 /// The longest answer. A longer one is ended there.
 pub const MAX_ANSWER: usize = 1024 * 1024;
@@ -256,7 +256,7 @@ impl Chats {
             return false;
         };
         let open = writing.card.as_ref().filter(|card| card.number == number);
-        if !open.is_some_and(|card| decision == Decision::Deny || card.can_allow()) {
+        if !open.is_some_and(|card| decision == Decision::Deny || card.can_allow) {
             return false;
         }
         writing.card = None;
@@ -366,6 +366,7 @@ impl Inner {
         let session = store.session(id)?.ok_or(ChatError::no_session(id))?;
         let mut messages: Vec<Message> =
             store.messages(id)?.into_iter().map(Message::from).collect();
+        let changed = Private(by_answer(store.listed_changes(id)?));
         let live = now.live.entry(id).or_default();
         live.seen = live.seq;
         let seq = live.seq;
@@ -396,6 +397,7 @@ impl Inner {
             mode,
             can_read_unasked: real_folder.is_ok_and(|folder| self.offers_reading(&folder)),
             unasked,
+            changed,
         })
     }
 
@@ -788,6 +790,7 @@ impl Inner {
         let writing = now.writing(id, answer)?;
         writing.is_changing = card.action == Action::Write;
         writing.card = Some(card.clone());
+        let can_allow = card.can_allow;
         let ask = What::Ask {
             answer: answer.0,
             card,
@@ -796,7 +799,9 @@ impl Inner {
         self.changed.notify_all();
         loop {
             if let Some(decision) = now.writing(id, answer)?.decision.take() {
-                return Ok(decision);
+                // A card that can't be allowed takes no yes, here on the thread that acts too.
+                // The model hears what it hears of any no, so it can't tell which card there was.
+                return Ok(if can_allow { decision } else { Decision::Deny });
             }
             let woken = self.changed.wait_timeout(now, LOOK_EVERY);
             drop(woken.unwrap_or_else(PoisonError::into_inner));

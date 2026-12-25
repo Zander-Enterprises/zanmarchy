@@ -3,8 +3,11 @@
   with `dir`, so that direction marks in it can't reorder the words around it.
 -->
 <script lang="ts">
+  import type { Snippet } from "svelte";
+  import { countOf } from "../approvals/change";
   import Apart from "./Apart.svelte";
-  import type { Message, ReadFile, Refused } from "./protocol";
+  import Names from "./Names.svelte";
+  import type { ChangedFile, Message, ReadFile, Refused } from "./protocol";
   import { partsOf, visible, visibleLine } from "./text";
   import { modelOf, stateOf } from "./words";
 
@@ -15,9 +18,17 @@
     refused: Refused[];
     /** What the chat's mode let this answer read, without a card. */
     unasked: ReadFile[];
+    /** The files this answer wrote or tried to, after a yes. */
+    changed: ChangedFile[];
   }
 
-  let { message, isWaiting, refused, unasked }: Props = $props();
+  let { message, isWaiting, refused, unasked, changed }: Props = $props();
+
+  const OUTCOMES: Record<ChangedFile["state"], string> = {
+    written: "Written.",
+    not_written: "Not written.",
+    unknown: "Rook can't tell whether it was written.",
+  };
 
   /** What to add to a path, unless a file there was simply read. */
   function noteOf({ action, kind }: ReadFile): string {
@@ -51,22 +62,41 @@
     {/if}
   {/each}
 
-  {#if unasked.length > 0}
+  <!-- A long list scrolls by itself, so it is focusable for the keyboard. -->
+  {#snippet longList(kind: string, title: string, rows: Snippet)}
     <div class="box">
-      <p id="{nameId}-unasked">Reads allowed without asking ({unasked.length}):</p>
-      <!-- A long list scrolls by itself, so it is focusable for the keyboard. -->
+      <p id="{nameId}-{kind}">{title}</p>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="long" role="group" aria-labelledby="{nameId}-unasked" tabindex="0">
-        <ul>
-          {#each unasked as file, index (index)}
-            <li>
-              <code dir="ltr"><Apart text={visibleLine(file.path)} between={/(\/)/} /></code>
-              <span class="note">{noteOf(file)}</span>
-            </li>
-          {/each}
-        </ul>
+      <div class="long" role="group" aria-labelledby="{nameId}-{kind}" tabindex="0">
+        <ul>{@render rows()}</ul>
       </div>
     </div>
+  {/snippet}
+
+  {#if unasked.length > 0}
+    {#snippet reads()}
+      {#each unasked as file, index (index)}
+        <li>
+          <code dir="ltr"><Apart text={visibleLine(file.path)} between={/(\/)/} /></code>
+          <span class="note">{noteOf(file)}</span>
+        </li>
+      {/each}
+    {/snippet}
+    {@render longList("unasked", `Reads allowed without asking (${unasked.length}):`, reads)}
+  {/if}
+
+  {#if changed.length > 0}
+    {#snippet writes()}
+      {#each changed as file (file.id)}
+        <li>
+          <!-- Marked as on the card, so that a name that passes for another shows it here too. -->
+          <code dir="ltr"><Names text={file.path} between={/(\/)/} /></code>
+          <span class="note">{countOf(file)} {OUTCOMES[file.state]}</span>
+          {#if file.note}<p class="note text" dir="auto">{visible(file.note)}</p>{/if}
+        </li>
+      {/each}
+    {/snippet}
+    {@render longList("changed", `Files changed (${changed.length}):`, writes)}
   {/if}
 
   {#if refused.length > 0}

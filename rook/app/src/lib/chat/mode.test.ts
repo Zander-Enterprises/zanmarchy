@@ -164,7 +164,7 @@ test.each([
   ["ask_always", false],
 ] as const)("a search's card says why it asks only where reads mostly don't (%s)", async (mode, says) => {
   const backend = await show(inProject({ mode, messages: [question(1, "hi"), answer(2)] }));
-  await backend.tell({ type: "ask", answer: 2, card: cardOf({ action: "search", tool: "grep" }) });
+  await backend.tell({ type: "ask", answer: 2, card: cardOf({ action: "search", tool: "grep", can_allow: false }) });
   flushSync();
   const said = $("section[aria-label=Approvals]")?.textContent?.replace(/\s+/g, " ");
   expect(said).toContain("A search only reads: it changes and runs nothing. It can't be allowed here yet.");

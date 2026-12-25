@@ -3,6 +3,7 @@
 //! owner's files.
 
 use super::Inner;
+use super::view::{Private, What};
 use crate::store::changes::{ChangeId, ChangeState, Planned};
 use crate::store::{MessageId, SessionId};
 use crate::writer::{Journal, Unrecorded};
@@ -43,20 +44,40 @@ impl Journal for Ledger<'_> {
         // A running answer keeps them under it until it ends (`Now::end`). A
         // refused call may show them too, but the window drops those of a chat
         // that isn't on the screen.
-        if let Ok(writing) = now.writing(self.session, self.answer) {
+        let writing = now.writing(self.session, self.answer).ok();
+        let is_running = writing.is_some();
+        if let Some(writing) = writing {
             writing.owed.push(words.to_string());
         }
         // Under the answer at once too, so that a crash can't lose them.
-        if let Ok(store) = now.store(&self.inner.desk) {
-            let _ = store.tell_owner(self.answer, words);
+        let store = now.store(&self.inner.desk).ok();
+        let problem = store.and_then(|store| store.tell_owner(self.answer, words).ok());
+        // An answer that has ended brings them to the window no other way.
+        if let Some(problem) = problem.filter(|_| !is_running) {
+            let told = What::Told {
+                answer: self.answer.0,
+                problem: Private(problem),
+            };
+            now.tell(self.session, told);
         }
     }
 
     fn settle(&self, change: ChangeId, state: ChangeState, note: Option<&str>) -> bool {
         let mut now = self.inner.lock();
-        let store = now.store(&self.inner.desk);
+        let Ok(store) = now.store(&self.inner.desk) else {
+            return false;
+        };
         // A row that can't be saved stays planned, and the next start settles
         // it from what is on the disk.
-        store.is_ok_and(|store| store.settle_change(change, state, note).is_ok())
+        let is_saved = store.settle_change(change, state, note).is_ok();
+        // Listed either way: one that stays planned shows that Rook can't tell.
+        if let Ok(Some(listed)) = store.listed_change(change) {
+            let changed = What::Changed {
+                answer: self.answer.0,
+                file: Private(listed.into()),
+            };
+            now.tell(self.session, changed);
+        }
+        is_saved
     }
 }

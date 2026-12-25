@@ -6,7 +6,8 @@ use super::*;
 use crate::change::{Before, Diff, Ending, Form, Kept, Proposal};
 
 const BYTES: &[u8] = b"one\ntwo\n";
-const NO_CHANGE: &str = "Rook can't make a change yet, so nothing was changed";
+const NO_CHANGE: &str =
+    "Rook changes a file only from a card that shows the change, so nothing was changed";
 
 /// What a card would hold for a new file with `BYTES`.
 fn proposal() -> Proposal {

@@ -41,9 +41,9 @@ Some of this is still to come:
   a command's text as a second layer behind it. Today every shell call is
   refused.
 - **#59** lets engines change files, one approved card per change, and the owner
-  decided to start strict. So far the refusals and the card are built
-  ([rook-chat.md](rook-chat.md#a-card-for-a-change)): **no engine can change a
-  file yet**. None is offered a tool for it, and no card can allow a change.
+  decided to start strict. The refusals, the card, its yes and the writer are
+  built ([rook-chat.md](rook-chat.md#a-card-for-a-change)), but **no real engine
+  can change a file yet**: OpenCode is offered no tool for it.
 
 When the owner approves a card, everything is judged again, and the call is
 refused if a path now leads to another file. An adapter can only say "yes" with a
@@ -67,13 +67,13 @@ A yes by the mode goes through checks 2 and 3 as well.
 
 **What a yes on a card allows:** this one call, once, with the files its card lists
 as read along. **What it doesn't:** no later call, also not the same one, no other
-file, and nothing the sandbox hides. The window can't say yes to a change yet, nor
-to a command, because no card shows what it would do, or to a search, though it
-only reads. A refused call gets no card, so no yes can reach it.
+file, and nothing the sandbox hides. A change takes a yes only if its card shows
+its lines and something would change. A command takes none, because no card shows
+what it would do, and neither does a search, though it only reads. A refused call
+gets no card, so no yes can reach it.
 
-**An engine never gets a `Pass` for a change.** The part behind a yes to a file,
-new or there already, is there ahead of the window's: `Policy::approve_change`
-turns it into an order that only Rook's writer can carry out, and the engine hears
+**An engine never gets a `Pass` for a change.** For a yes to a file, new or there
+already, `Policy::approve_change` turns the call into an order that only Rook's writer can carry out, and the engine hears
 `Answer::Wrote`, with a receipt that only the writer can make, or a refusal that
 says why ([writing a file](rook-chat.md#writing-a-file)). OpenCode is offered no
 tool that changes files, and its adapter has no reply for `Answer::Wrote` yet.

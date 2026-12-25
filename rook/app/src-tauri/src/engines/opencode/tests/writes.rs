@@ -64,7 +64,7 @@ fn a_change_gets_a_card_and_no_yes() {
     let step = talk.decide_unless(Decision::Approve, &|| false).unwrap();
     assert!(matches!(step, Step::Refused { .. }), "{step:?}");
     let (said, cards) = finish(&mut talk, Decision::Approve).unwrap();
-    assert!(said.contains("can't make a change yet"), "{said:?}");
+    assert!(said.contains("only from a card"), "{said:?}");
     assert_eq!(cards, 0);
     assert_eq!(desk.decisions(), ["reject"]);
     assert_eq!(note(&desk), NOTE);

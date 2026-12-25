@@ -34,9 +34,24 @@ export interface Card {
   also: string[];
   /** What a change would do, from Rook's own read; null for every other call. */
   change: CardChange | null;
+  /** Whether a yes can be given. The backend decides, and takes no other. */
+  can_allow: boolean;
 }
 
 export type CardChange = CardLines | UnshownChange;
+
+/** A file the chat asked to write and got a yes for, and how that went. */
+export interface ChangedFile {
+  /** A later word of the same change takes this one's place. */
+  id: number;
+  path: string;
+  added: number;
+  removed: number;
+  /** "unknown": Rook can't tell whether it was written. */
+  state: "written" | "not_written" | "unknown";
+  /** What the owner was told of it. */
+  note: string | null;
+}
 
 /** A change whose lines the card doesn't show, so it can only be refused. */
 export interface UnshownChange {
@@ -105,6 +120,10 @@ export type ChatEvent = { session: number; seq: number } & (
       model: string | null;
       problem: string | null;
     }
+  /** How a write went, also after its answer ended. */
+  | { type: "changed"; answer: number; file: ChangedFile }
+  /** Words added under an answer that had ended: all of its problem now. */
+  | { type: "told"; answer: number; problem: string }
 );
 
 export interface Folder {
@@ -151,6 +170,8 @@ export interface ChatView {
   can_read_unasked: boolean;
   /** What was read without a card, by answer. */
   unasked: Record<number, ReadFile[]>;
+  /** The files written or tried after a yes, by answer. */
+  changed: Record<number, ChangedFile[]>;
 }
 
 /** The part of a rejected command the owner reads. */

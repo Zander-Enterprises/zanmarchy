@@ -7,7 +7,7 @@ use super::*;
 const UNCHECKED: &str = "Rook couldn't finish checking";
 
 /// Has the write of `a/b/new.txt` crash at `point`.
-fn crashed(name: &str, point: Point) -> Asking {
+pub(super) fn crashed(name: &str, point: Point) -> Asking {
     let asking = Asking::for_file(name, "a/b/new.txt");
     writer::testing::at(&asking.project(), point, || {
         panic!("the test crashes the write")
@@ -17,7 +17,7 @@ fn crashed(name: &str, point: Point) -> Asking {
 }
 
 /// Opens Rook again, which settles what the crash left.
-fn reopen(asking: &mut Asking) {
+pub(super) fn reopen(asking: &mut Asking) {
     asking.chats = asking.room.chats();
     asking.chats.open(Some(asking.id)).unwrap();
 }
@@ -353,7 +353,7 @@ fn a_link_in_the_way_after_a_crash_is_not_followed_and_the_owner_is_told() {
 }
 
 /// The record refuses to say how a change ended, as a full disk would.
-fn stuck(db: &Path) -> Connection {
+pub(super) fn stuck(db: &Path) -> Connection {
     let db = Connection::open(db).unwrap();
     db.execute_batch(
         "CREATE TRIGGER stuck BEFORE UPDATE OF state ON changes

@@ -202,6 +202,7 @@ fn what_is_listed_keeps_what_the_tool_did() {
         files: Private(vec![folder.clone()]),
         also: Private(vec!["/p/AGENTS.md".into()]),
         change: None,
+        can_allow: false,
     };
     let searched = ReadFile {
         file: folder,

@@ -72,7 +72,7 @@ fn not_written(why: &str) -> String {
 
 /// Fills the room for old versions with another chat's, so that `left` bytes
 /// fit, and gives that chat.
-fn fill(room: &Room, left: u64) -> i64 {
+pub(super) fn fill(room: &Room, left: u64) -> i64 {
     let other = room.session();
     let db = Connection::open(room.db()).unwrap();
     db.execute(
@@ -309,6 +309,48 @@ fn a_stop_before_the_swap_leaves_the_file() {
     assert_eq!(copy(&asking), None);
 }
 
+/// "Still wanted?" is asked last, so a stop that comes while the last look asks
+/// the rest still counts.
+#[test]
+fn a_stop_during_the_last_look_leaves_the_file() {
+    let asking = replacing("replace-stop-last");
+
+    asking.yes_and_at(Point::Checked, stop);
+
+    assert_eq!(read(&asking.file()), OLD);
+    assert!(temps(&folder(&asking)).is_empty());
+    assert_eq!(asking.changes(), ["not_written"]);
+}
+
+/// Both cards show the same old text. The second yes is given between the last
+/// look of the first write and its swap, so the first then finds the other's
+/// file there and takes its own back.
+#[test]
+fn of_two_chats_that_replace_one_file_at_once_one_writes() {
+    let first = replacing("replace-two");
+    let other = first.room.session();
+    let steps = [Does::Make(FILE), Does::Done(None)];
+    first.room.stage.plays(steps);
+    let second = first.chats.send(other, "go".into()).unwrap();
+    first.room.events(|events| cards(events).len() == 2);
+
+    first.yes_and_at(Point::LastLook, |first| {
+        say_yes(&first.chats, other, second);
+        assert_eq!(first.room.end_of(second).0, State::Complete);
+    });
+    assert_eq!(first.room.end_of(first.answer).0, State::Complete);
+
+    assert_eq!(read(&first.file()), MADE);
+    assert_eq!(first.changes(), ["not_written", "written"]);
+    assert!(temps(&folder(&first)).is_empty());
+    assert_eq!(first.told(), (1, vec![false]));
+    // Only the write that happened keeps an old version.
+    let db = Connection::open(first.room.db()).unwrap();
+    let kept = "SELECT count(*) FROM changes WHERE old_bytes IS NOT NULL";
+    let kept: i64 = db.query_row(kept, [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1);
+}
+
 #[test]
 fn a_file_with_something_a_new_one_cant_be_given_stays() {
     let asking = replacing("replace-lost");
@@ -485,12 +527,35 @@ fn a_file_one_byte_too_large_for_the_room_has_a_card_that_says_so() {
         (NO_ROOM, true)
     );
 
-    // And the record refuses, should a yes reach it all the same.
-    assert_eq!(asking.yes_to_the_end(), State::Complete);
+    // A yes that reaches the answer's thread all the same is a no there.
+    force_yes(&asking.chats, asking.id, asking.answer);
+    assert_eq!(asking.ends(), State::Complete);
 
     assert_eq!(read(&asking.file()), OLD);
+    // Only the other chat's change is there.
     assert_eq!(asking.changes(), ["written"]);
-    asking.refused_saying(&[&not_written(NO_ROOM)]);
+    assert_eq!(asking.room.stage.log().refused, ["refused on the card"]);
+    assert_eq!(asking.told(), (0, vec![false]));
+}
+
+#[test]
+fn a_yes_on_a_card_that_would_change_nothing_writes_nothing() {
+    // The engine asks to write what the file holds.
+    let room = room_with("replace-same", MADE);
+    let asking = Asking::in_room(room, FILE, []);
+    let before = fs::metadata(asking.file()).unwrap().ino();
+    let CardChange::Lines(lines) = card(&asking) else {
+        panic!("the card shows no lines");
+    };
+    assert_eq!((lines.added, lines.removed), (0, 0));
+
+    force_yes(&asking.chats, asking.id, asking.answer);
+    assert_eq!(asking.ends(), State::Complete);
+
+    assert_eq!(fs::metadata(asking.file()).unwrap().ino(), before);
+    assert!(asking.changes().is_empty());
+    assert_eq!(asking.room.stage.log().refused, ["refused on the card"]);
+    assert_eq!(asking.told(), (0, vec![false]));
 }
 
 #[test]
@@ -513,10 +578,17 @@ fn room_that_is_taken_between_the_card_and_the_yes_stops_the_write() {
 fn deleting_a_chat_makes_room() {
     let room = room_with("replace-freed", OLD);
     let other = fill(&room, 0);
-    let asking = Asking::in_room(room, FILE, []);
+    let asking = Asking::in_room(room, FILE, [Does::Make(FILE)]);
     assert!(matches!(card(&asking), CardChange::Unshown(_)));
     asking.chats.delete(other).unwrap();
 
+    // That card said there was no room, so it takes no yes. The next one does.
+    let (id, answer) = (asking.id, asking.answer);
+    let number = open_number(&asking.chats, id, answer);
+    assert!(!asking.chats.decide(id, answer, number, Decision::Approve));
+    assert!(asking.chats.decide(id, answer, number, Decision::Deny));
+    let second = cards(&asking.room.events(|events| cards(events).len() == 2)).remove(1);
+    assert!(matches!(second.change.unwrap().0, CardChange::Lines(_)));
     assert_eq!(asking.yes_to_the_end(), State::Complete);
 
     assert_eq!(read(&asking.file()), MADE);

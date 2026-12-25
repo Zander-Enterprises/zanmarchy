@@ -398,7 +398,7 @@ test("a complete answer without a word says so", async () => {
 test("a command that waits for permission is shown, and can only be refused or stopped", async () => {
   await show({
     messages: half(),
-    card: cardOf({ tool: "bash", action: "shell", input: { command: "ls /tmp" }, files: [] }),
+    card: cardOf({ tool: "bash", action: "shell", input: { command: "ls /tmp" }, files: [], can_allow: false }),
     refused: [{ tool: "read", why: "a secret file" }],
   });
   const card = $("section[aria-label=Approvals]");

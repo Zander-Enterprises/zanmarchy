@@ -245,6 +245,7 @@ mod tests {
     #[test]
     fn the_window_can_answer_a_card_and_a_new_page_cannot() {
         let room = Room::new("decidecommand");
+        room.may_make("note.txt");
         let id = room.session();
         room.stage.plays([Does::Write(1), Does::Done(None)]);
         room.stage.plays([Does::Write(1), Does::Done(None)]);
@@ -280,9 +281,10 @@ mod tests {
         let first = card(&call(&window, "chat_send", send.clone()).unwrap());
         let error = decide(&first, "always").unwrap_err();
         assert!(error.to_string().contains("invalid args"), "{error}");
-        // A change can't be allowed yet, but it can be refused.
-        assert_eq!(decide(&first, "approve"), Ok(json!(false)));
-        assert_eq!(decide(&first, "deny"), Ok(json!(true)));
+        // The window's yes reaches the card, which shows a new file, and a
+        // card takes one answer.
+        assert_eq!(decide(&first, "approve"), Ok(json!(true)));
+        assert_eq!(decide(&first, "deny"), Ok(json!(false)));
 
         let view = || call(&window, "chat_open", json!({ "session": id })).unwrap();
         while view()["messages"][1]["state"] == "running" {

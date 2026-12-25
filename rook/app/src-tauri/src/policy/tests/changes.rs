@@ -858,7 +858,7 @@ fn a_change_gets_no_pass_and_a_read_of_the_same_file_does() {
     for path in ["note.txt", "new.txt"] {
         let card = ask(&policy, &project, "write", path);
         let why = policy.approve(card).unwrap_err().to_string();
-        assert!(why.contains("can't make a change yet"), "{path}: {why}");
+        assert!(why.contains("only from a card"), "{path}: {why}");
     }
     let card = ask(&policy, &project, "read", "note.txt");
     assert!(policy.approve(card).is_ok());

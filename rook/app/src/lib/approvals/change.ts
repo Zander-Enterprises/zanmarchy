@@ -5,7 +5,11 @@ import type { Line } from "../git/changes/protocol";
 
 const counted = (count: number) => `${count.toLocaleString("en")} ${count === 1 ? "line" : "lines"}`;
 
-export const countOf = ({ added, removed }: CardLines) => `${counted(added)} added, ${counted(removed)} removed.`;
+export const countOf = ({ added, removed }: { added: number; removed: number }) =>
+  `${counted(added)} added, ${counted(removed)} removed.`;
+
+/** How long a new yes takes no press: one already on its way would meet it. */
+export const HOLD = 1000;
 
 /** A change that would leave a file that is there as it is. */
 export const isUnchanged = ({ before, added, removed }: CardLines) => before !== null && added + removed === 0;

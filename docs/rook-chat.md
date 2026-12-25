@@ -51,6 +51,7 @@ interface Card {
                             // real paths, links followed
   also: string[];           // files the engine reads with the call, which it doesn't name
   change: CardChange | null; // only for a change: see "A card for a change"
+  can_allow: boolean;       // whether "approve" is taken: see "Answering a card"
 }
 type CardChange = CardLines | UnshownChange;
 interface UnshownChange {   // no lines on the card: it can only be refused
@@ -83,6 +84,8 @@ type ChatEvent = { session: number; seq: number } & (
   | { type: "unasked"; answer: number; files: ReadFile[] }         // read without a card
   | { type: "ended"; answer: number; state: State; engine: string | null;
       model: string | null; problem: string | null }
+  | { type: "changed"; answer: number; file: ChangedFile }        // how a write went
+  | { type: "told"; answer: number; problem: string }             // under an ended answer
 );
 
 interface ChatView {
@@ -100,6 +103,16 @@ interface ChatView {
   mode: Mode;
   can_read_unasked: boolean;  // whether this chat can be set to "read_in_folder"
   unasked: { [answer: number]: ReadFile[] }; // read without a card, by answer
+  changed: { [answer: number]: ChangedFile[] }; // written or tried after a yes
+}
+
+interface ChangedFile {
+  id: number;               // a later word of the same change takes its place
+  path: string;
+  added: number;            // lines
+  removed: number;
+  state: "written" | "not_written" | "unknown"; // "unknown": Rook can't tell
+  note: string | null;      // what the owner was told of it
 }
 
 // A file of a card, and what the tool did with it: "read" or "search".
@@ -121,8 +134,8 @@ missing, call `chat_open` again.
 written. Once it has ended, a new view has none of them, so a window that wants to
 go on showing them keeps the events.
 
-**Everything in `text`, `problem`, `input`, `files`, `tool` and `why` can come
-from a model.** Show it as text, never as live HTML.
+**Everything in `text`, `problem`, `input`, `files`, `tool`, `why`, `path` and
+`note` can come from a model.** Show it as text, never as live HTML.
 
 ## How it behaves
 
@@ -183,17 +196,22 @@ The card is where the owner decides, so what a yes reaches is narrow.
   from. Then the policy judges the call once more, the engine lists again what it
   would also read, and only then is the yes sent. A file or link that changed in
   between is refused, and so is a list that is no longer the card's.
-- **Only a read can be allowed.** The window can't say yes to a change yet, and no
-  card shows what a command would do, so for those `"approve"` returns `false`. A
-  search only reads, and changes and runs nothing, but its card can't show yet
-  which files it would go through, so it gets no yes from a card either.
-- **No engine can change files** (#59): none is offered a tool for it, and the
-  policy gives no `Pass` for a change. The rules for changes,
-  [their card](#a-card-for-a-change) and [the writing of a
-  file](#writing-a-file) are in place ahead of that. Some changes are
-  refused without a card, among them every change from a Home chat, to
-  `AGENTS.md`, to a name such as `.env`, and to a file that could stop the desktop
-  from logging in ([what is refused](rook-engines.md#what-is-refused)).
+- **What can be allowed** (#59). A read, and a write whose card shows its lines
+  and that makes a new file or adds or removes at least one line. For everything
+  else `"approve"` returns `false`: a change whose lines the card doesn't show, a
+  change of nothing, a command, since no card shows what it would do, and a
+  search, which only reads but whose card can't show yet which files it would go
+  through. The backend decides this and says it in the card's `can_allow`; the
+  window only shows it. Behind that, an answer's own thread turns a yes for any
+  card that can't be allowed into a no.
+- **No real engine can change files yet** (#59): OpenCode isn't offered a tool
+  for it, so only the stand-in engine of the tests can ask for a write. The rules
+  for changes, [their card](#a-card-for-a-change), the yes and [the writing of a
+  file](#writing-a-file) are in place ahead of that, and the policy gives no
+  `Pass` for a change: an engine never writes. Some changes are refused without a
+  card, among them every change from a Home chat, to `AGENTS.md`, to a name such
+  as `.env`, and to a file that could stop the desktop from logging in ([what is
+  refused](rook-engines.md#what-is-refused)).
 - **Everything else is a "no":** Refuse, Stop, closing Rook, a window that loads
   its page again while the card is open, and an engine that crashed or was
   replaced. A refusal lets the answer go on; the others end it. A stop that comes
@@ -204,8 +222,7 @@ The card is where the owner decides, so what a yes reaches is narrow.
 
 ## A card for a change
 
-The owner sees exactly what a change would do before there is any way to allow
-it. Rook reads the file itself and compares it with the new text the call holds
+The owner sees exactly what a change would do before they can allow it. Rook reads the file itself and compares it with the new text the call holds
 (`change/`); it never shows the engine's own account of the change.
 
 - **The file's Windows line breaks are kept** (the owner's decision on #59).
@@ -245,12 +262,29 @@ it. Rook reads the file itself and compares it with the new text the call holds
   lines in full, and takes the focus, so that the arrow keys scroll it. **Back**
   is above the lines, then the file's name, which stays while the lines scroll.
   **Refuse** stays where it was: Review changes is only hidden, so that no other
-  button takes its place. No button allows the change, and Enter never does. As
-  on every card, a new one takes no focus, and Review changes is off for its
-  first second.
+  button takes its place. As on every card, a new one takes no focus, and Review
+  changes is off for its first second.
+- **The yes is below the very last line** (`YesButton.svelte`): **Create the
+  file** or **Change the file**, inside the box that scrolls, so it comes into
+  sight only at the end of the change. A long change shows 500 lines at first,
+  and there is no yes until **Show more lines** has shown them all. It is never
+  where Review changes was, so a double click can't say yes. A change that [takes
+  no yes](#answering-a-card) has no such button.
+- **It is off until all of it has been in view for one second**, and says so
+  above itself, since a button that is off can't. A button that scrolls in under
+  the pointer may meet a press already on its way, so putting it on the card
+  isn't enough. Scrolled partly out of view, it goes off again, and the second
+  starts over when all of it is back. It starts over too when the window takes
+  the focus back or changes size, and none runs while the window is hidden. A
+  window that can't tell what is in view leaves it off.
+- **Enter never says yes.** With the keyboard: press **Review changes**, which
+  moves the focus to the lines, scroll to their end with the arrow keys or End,
+  wait a second, then press Tab to reach the button and Space to press it. From
+  the text box, Shift+Tab reaches **Refuse** first and the button next.
 - **A short window.** Beside the lines, the warning and the sentence under it are
-  said in a few words, and the box of lines is smaller, so that the name, the
-  lines and Refuse are all in sight at 500 px.
+  said in fewer words, and the box of lines is smaller, so that the name, the
+  lines and Refuse are all in sight at 500 px. The box is never lower than about
+  three buttons, so that the yes can't be reached where it can't be seen.
 - **What can't be seen is marked.** A character that is invisible or reorders
   text is written out, as `\u{202e}`, in a box. A screen reader says
   "hidden character U+202E" for it, and hovering shows the same. So are spaces
@@ -383,9 +417,9 @@ it. Rook reads the file itself and compares it with the new text the call holds
 
 ## Writing a file
 
-**Nothing can use this yet.** The window offers no yes for a change, and no engine
-is offered a tool that changes files. The part that writes is in place ahead of
-both (#59), and its tests drive it with a stand-in engine. It makes a new file or
+**No real engine can ask for this yet.** OpenCode isn't offered a tool that
+changes files. The card's yes and the part that writes are in place ahead of that
+(#59), and the tests drive both with a stand-in engine. Rook makes a new file or
 replaces one. It doesn't delete or rename.
 
 The engine never writes. After a yes, Rook writes the bytes the card showed
@@ -484,13 +518,24 @@ The engine never writes. After a yes, Rook writes the bytes the card showed
 - **Deleting the chat** removes its records, with the old versions in them. The
   files stay.
 
-Not covered yet: nothing in the chat says that a file was written. A stop that comes
-after the last look can't prevent the write, which is still recorded; a later step
-lists the files a chat changed, and that one is in it. Words added under an answer
-that had already ended show when the chat is next opened; the same later step
-brings the event that shows them at once. After a crash, if the list of
-unfinished changes can't be read at all, or nothing can be saved under the
-answer, you are told nothing: the window has no other place for it yet.
+### Files changed
+
+Under each answer, **Files changed** lists every file it wrote or tried to write
+after a yes: the path, the lines added and removed, and whether it was written,
+was not, or Rook can't tell, with what you were told about it. The list is read
+from the database's records, so it is there after a restart, until the chat is
+deleted. It shows no old text and has no Undo button yet.
+
+A `changed` event brings each entry as soon as the write has ended, also after its
+answer did: a stop that comes after the last look can't prevent the write, and the
+list still shows it. Words added under an answer that had already ended come with
+a `told` event, so they show without a reload. A view that is opened while Rook is
+writing shows that file as "can't tell" until the `changed` event replaces it.
+
+Not covered yet: a write that was held back before its record was saved is not
+listed, as nothing on the disk changed. After a crash, if the list of unfinished
+changes can't be read at all, or nothing can be saved under the answer, you are
+told nothing: the window has no other place for it yet.
 
 ### Old versions
 
@@ -522,8 +567,8 @@ asks for another.
   `read_in_folder` is `refused`: everything the owner has would be one question
   away from a chat.
 - **Only reading.** The mode never says yes to a change or a command: either gets
-  its card in both modes, unless it is refused. No engine can change files yet. So
-  far OpenCode reads files and lists folders; it has no search tool yet.
+  its card in both modes, unless it is refused. No real engine can change files
+  yet. So far OpenCode reads files and lists folders; it has no search tool yet.
 - **What still gets a card:** a file whose name says it may hold a sign-in, such
   as `.env` or `.npmrc`, or personal data, such as a database file; a backup
   whose name doesn't say what it holds, which is `.bak` or `.backup` on a name
@@ -839,6 +884,39 @@ disk or network drive; a version 3 store made by a Rook built from main; a folde
 that can't be opened at a yes; a file that grows while it is read; and the two
 cases where recovery after a crash says nothing, because the list of unfinished
 changes can't be read or nothing can be saved under the answer.
+
+For the yes to a change (#59), on 2026-12-25, the tests are in `chat/tests.rs`,
+`chat/tests/writes/gate.rs`, `chat/tests/writes/listed.rs`,
+`chat/tests/writes/replace.rs` and `replacer/tests.rs`, and in the window in
+`lib/approvals/approvals.test.ts` and `lib/chat/changed.test.ts`. Each of these
+was broken on purpose, and a test failed: each part of what can be allowed, the
+decision asking it, the answer's thread asking it once more, the engines' lock on
+a card without lines, the card's number, a write that keeps the file's size during
+the swap, the stamp taken before the look, the stop asked last, the events for a
+change and for words under an ended answer, and the list holding its own chat's
+changes only; in the window, a yes only below all the lines, off until it is in
+view, all of it and not a part, held for a second again after it left, after the
+window took the focus back, changed size or said whether it is shown, no second
+running while it is hidden, the window asked to speak up at all of it, the later
+of two looks counting, the focus it hands to the lines, staying off where the
+window can't tell, what the button is read with, no **Allow this once** for a
+change, no yes where the backend takes none, Enter (also one from an input
+method), events for answers that have ended, a later word of a change replacing
+the earlier one, no reason in the list where none was recorded, and the box around
+a look-alike letter in a listed path.
+`rook/shots.mjs` says of its pictures how much of the yes is in view and whether
+it takes a press; in Chromium it was off before it was scrolled to, on a second
+after, and off again once scrolled partly away.
+
+**Not tested for the yes:** a real window with a real pointer and keyboard, so
+whether WebKit treats focus and Enter, and reports what is in view, as the tests
+assume; a real input method; a screen reader with the button's description; a real
+engine, as none is offered `write`; replacing a file on a disk that is really
+full; whether one second is the right hold; and a write to the old file while Rook
+asks which file came out of a swap. The test of the stamp writes while the content
+is compared, and there is no point to write from during the other question, so a
+stamp moved to between the two would not be noticed if their order were swapped
+too.
 
 For the changes Rook could never make (#59), on 2026-12-24, these were each taken
 out or broken on purpose, and a test failed for each: the drive, the kind of

@@ -215,13 +215,13 @@ fn the_owner_reads_what_is_wrong_with_a_login_folder() {
 }
 
 #[test]
-fn a_change_can_be_refused_but_not_allowed() {
+fn a_change_that_could_be_allowed_can_be_refused() {
     let at = Waiting::at_a_card("change", [Does::Write(5), Does::Done(None)]);
     assert_eq!(at.card.action, Action::Write);
-    assert!(!at.decide(Decision::Approve));
-    assert!(at.open_card().is_some(), "the card stays");
+    assert!(at.card.can_allow);
     assert!(at.decide(Decision::Deny));
     assert_eq!(at.completes().0, [false]);
+    assert_eq!(fs::read_to_string(at.note()).unwrap(), "x");
 }
 
 #[test]

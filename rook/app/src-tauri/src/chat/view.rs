@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::change::{Change, Form, Kept, Proposal, Unshown};
 use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
-use crate::store::changes::NO_ROOM;
+use crate::store::changes::{ChangeState, Listed, NO_ROOM};
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
 
 /// The most of a tool call's input a card can show.
@@ -109,6 +109,8 @@ pub struct Card {
     pub also: Private<Vec<String>>,
     /// What a change would do, from Rook's own read and diff.
     pub change: Option<Private<CardChange>>,
+    /// Whether the window may offer a yes, and `Chats::decide` takes one.
+    pub can_allow: bool,
 }
 
 /// What a card shows of a change: its lines, or why it shows none. See
@@ -241,6 +243,7 @@ impl Card {
         let also = approval.also().iter().map(|path| shown(path));
         let also = also.collect::<Option<_>>();
         let also = also.ok_or("it would also read a file whose real name isn't text")?;
+        let change = change.map(|change| CardChange::of(change, room));
         Ok(Card {
             number: 0,
             tool: Private(approval.call.tool.clone()),
@@ -248,7 +251,8 @@ impl Card {
             input: Private(input),
             files: Private(files),
             also: Private(also),
-            change: change.map(|change| Private(CardChange::of(change, room))),
+            can_allow: can_allow(approval.call.action, change.as_ref()),
+            change: change.map(Private),
         })
     }
 
@@ -264,12 +268,62 @@ impl Card {
         });
         named.chain(also).collect()
     }
+}
 
-    /// Whether the window may offer a yes. Rook can't make a change yet, and
-    /// no card shows what a command would do.
-    pub(super) fn can_allow(&self) -> bool {
-        self.action == Action::Read
+/// A yes is for a read, and for a write whose lines the card shows and that
+/// makes a file or changes one. No card shows what a command would do.
+pub(super) fn can_allow(action: Action, change: Option<&CardChange>) -> bool {
+    match (action, change) {
+        (Action::Read, _) => true,
+        (Action::Write, Some(CardChange::Lines(lines))) => {
+            lines.before.is_none() || lines.added + lines.removed > 0
+        }
+        _ => false,
     }
+}
+
+/// A file a chat asked to write and got a yes for, and how that went.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ChangedFile {
+    /// So that a later word of the same change takes this one's place.
+    pub id: i64,
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    /// "written", "not_written", or "unknown" where Rook can't tell.
+    pub state: &'static str,
+    /// What the owner was told of it.
+    pub note: Option<String>,
+}
+
+impl From<Listed> for ChangedFile {
+    fn from(change: Listed) -> ChangedFile {
+        ChangedFile {
+            id: change.id.0,
+            path: change.file.display().to_string(),
+            added: change.added,
+            removed: change.removed,
+            state: match change.state {
+                // One still under way is one Rook can't tell of yet.
+                ChangeState::Planned => ChangeState::Unknown,
+                state => state,
+            }
+            .as_str(),
+            note: change.note,
+        }
+    }
+}
+
+/// The changed files of a chat, by answer.
+pub(super) fn by_answer(changes: Vec<Listed>) -> BTreeMap<i64, Vec<ChangedFile>> {
+    let mut files = BTreeMap::<i64, Vec<ChangedFile>>::new();
+    for change in changes {
+        files
+            .entry(change.answer.0)
+            .or_default()
+            .push(change.into());
+    }
+    files
 }
 
 /// A tool call that was refused without a card. The model picks the tool's
@@ -321,14 +375,24 @@ pub enum What {
         answer: i64,
         number: u64,
     },
-    /// The answer has ended, with the text sent so far. No event about it
-    /// follows. An open card is gone and counts as a "no".
+    /// The answer has ended, with the text sent so far. Only `Changed` and
+    /// `Told` can follow about it. An open card is gone and counts as a "no".
     Ended {
         answer: i64,
         state: State,
         engine: Option<String>,
         model: Option<String>,
         problem: Option<Private<String>>,
+    },
+    /// How a write went. It takes the place of what the list has of that one.
+    Changed {
+        answer: i64,
+        file: Private<ChangedFile>,
+    },
+    /// Words were added under an answer that had ended: all of them now.
+    Told {
+        answer: i64,
+        problem: Private<String>,
     },
 }
 
@@ -350,6 +414,8 @@ pub struct ChatView {
     pub can_read_unasked: bool,
     /// What was read without a card, by answer, since Rook started.
     pub unasked: Private<BTreeMap<i64, Vec<ReadFile>>>,
+    /// The files written or tried after a yes, by answer, from the store.
+    pub changed: Private<BTreeMap<i64, Vec<ChangedFile>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

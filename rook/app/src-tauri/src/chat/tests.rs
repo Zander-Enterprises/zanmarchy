@@ -15,7 +15,7 @@ use std::sync::Barrier;
 use serde_json::json;
 
 use super::folders::Doing;
-use super::view::{CardChange, CardFile, CardLines, FolderView};
+use super::view::{CardChange, CardFile, CardLines, ChangedFile, FolderView, can_allow};
 use super::*;
 use crate::change::{Ending, Form, Unshown};
 use crate::git::patch::{Hunk, Line, LineKind};
@@ -55,6 +55,11 @@ impl Room {
 
     fn db(&self) -> PathBuf {
         self.scratch.data().join(store::file::FILE_NAME)
+    }
+
+    /// Has a file Rook may make in the project removed with the room.
+    pub fn may_make(&self, name: &str) {
+        self.scratch.adopt(&self.scratch.project().join(name));
     }
 
     pub fn desk(&self) -> Desk {
@@ -1087,6 +1092,54 @@ fn a_change_cards_lines_reach_the_window_as_the_file_has_them() {
     assert_eq!(on_a_git_page["lines"][0]["text"], escaped);
 }
 
+/// Each condition of a yes on its own: see also `writes/gate.rs`, which asks
+/// `Chats::decide`.
+#[test]
+fn a_yes_is_for_a_read_or_a_shown_write_that_makes_or_changes_a_file() {
+    let shown = |is_new: bool, added: usize, removed: usize| {
+        let mut lines = secret_change();
+        lines.before = (!is_new).then_some(lines.after);
+        (lines.added, lines.removed) = (added, removed);
+        CardChange::Lines(lines)
+    };
+    let unshown = CardChange::Unshown(Unshown {
+        why_unshown: "too long".into(),
+        is_impossible: false,
+    });
+    let changed = shown(false, 1, 0);
+    let cases = [
+        ("a read", Action::Read, None, true),
+        ("a write without a change", Action::Write, None, false),
+        ("unshown", Action::Write, Some(unshown), false),
+        (
+            "new and empty",
+            Action::Write,
+            Some(shown(true, 0, 0)),
+            true,
+        ),
+        ("lines added", Action::Write, Some(changed.clone()), true),
+        (
+            "lines removed",
+            Action::Write,
+            Some(shown(false, 0, 1)),
+            true,
+        ),
+        ("the same", Action::Write, Some(shown(false, 0, 0)), false),
+        ("a search", Action::Search, None, false),
+        (
+            "a search with lines",
+            Action::Search,
+            Some(changed.clone()),
+            false,
+        ),
+        ("a command", Action::Shell, None, false),
+        ("a command with lines", Action::Shell, Some(changed), false),
+    ];
+    for (name, action, change, allowed) in cases {
+        assert_eq!(can_allow(action, change.as_ref()), allowed, "{name}");
+    }
+}
+
 #[test]
 fn a_debug_print_holds_no_words_of_the_conversation() {
     let room = Room::new("debug");
@@ -1119,6 +1172,7 @@ fn a_debug_print_holds_no_words_of_the_conversation() {
         files: Private(vec![file]),
         also: Private(vec!["secret".into()]),
         change: Some(Private(CardChange::Lines(secret_change()))),
+        can_allow: true,
     };
     let shown = format!("{refused:?} {card:?}");
     assert!(!shown.contains("secret"), "{shown}");
@@ -1181,11 +1235,24 @@ fn the_json_is_as_documented() {
         files: Private(vec![file]),
         also: Private(vec!["/b/AGENTS.md".into()]),
         change: None,
+        can_allow: true,
     };
     let card_json = json!({
         "number": 3, "tool": "read", "action": "read", "input": { "path": "a" },
         "files": [{ "path": "/a", "kind": "file" }],
-        "also": ["/b/AGENTS.md"], "change": null,
+        "also": ["/b/AGENTS.md"], "change": null, "can_allow": true,
+    });
+    let changed = ChangedFile {
+        id: 4,
+        path: "/a".into(),
+        added: 2,
+        removed: 1,
+        state: "not_written",
+        note: Some("why".into()),
+    };
+    let changed_json = json!({
+        "id": 4, "path": "/a", "added": 2, "removed": 1,
+        "state": "not_written", "note": "why",
     });
     let change_json = json!({
         "added": 1, "removed": 0, "before": null,
@@ -1283,6 +1350,20 @@ fn the_json_is_as_documented() {
                 "engine": "e", "model": "m", "problem": null,
             }),
         ),
+        (
+            What::Changed {
+                answer: 7,
+                file: Private(changed.clone()),
+            },
+            json!({ "type": "changed", "answer": 7, "file": changed_json }),
+        ),
+        (
+            What::Told {
+                answer: 7,
+                problem: Private("words".into()),
+            },
+            json!({ "type": "told", "answer": 7, "problem": "words" }),
+        ),
     ] {
         expected["session"] = 1.into();
         expected["seq"] = 2.into();
@@ -1315,6 +1396,7 @@ fn the_json_is_as_documented() {
         mode: Mode::ReadInFolder,
         can_read_unasked: true,
         unasked: Private([(7, vec![read])].into()),
+        changed: Private([(7, vec![changed])].into()),
     };
     let expected = json!({
         "session": 1, "seq": 2,
@@ -1322,6 +1404,7 @@ fn the_json_is_as_documented() {
         "messages": [message_json], "card": card_json, "refused": [call_json],
         "mode": "read_in_folder", "can_read_unasked": true,
         "unasked": { "7": [{ "path": "/a", "kind": "file", "action": "search" }] },
+        "changed": { "7": [changed_json] },
     });
     assert_eq!(serde_json::to_value(view).unwrap(), expected);
     let error = ChatError::new(ErrorKind::FolderMissing, "gone");

@@ -4,6 +4,8 @@
 use std::os::unix::fs::symlink;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use super::*;
 use crate::test_wall;
@@ -740,14 +742,21 @@ fn the_permissions_the_drive_gives_are_the_ones_looked_for() {
 /// which the Git page uses, removes it as before.
 #[test]
 fn only_a_watched_swap_keeps_an_old_file_written_to_late() {
-    for is_watched in [false, true] {
+    // Longer than the old text, and as long as it: then only its times differ.
+    let writes: [&'static [u8]; 2] = [b"written late", b"OLD\n"];
+    for (is_watched, written) in [false, true]
+        .into_iter()
+        .flat_map(|w| writes.map(|b| (w, b)))
+    {
         let scene = Scene::new("watched");
         let folder = scene.folder();
         let new = new_text(&folder);
         let old = scene.path("folder").join(&new.name);
         let late = old.clone();
         testing::at(&scene.top, Point::Looked, move || {
-            fs::write(late, b"written late").unwrap();
+            // Past the step in which the file system counts time.
+            thread::sleep(Duration::from_millis(50));
+            fs::write(late, written).unwrap();
         });
         let waits = Some((&folder, &new));
         let go = |_: &Seen| Ok(());
@@ -757,10 +766,11 @@ fn only_a_watched_swap_keeps_an_old_file_written_to_late() {
             false => swap(&folder, OsStr::new("f"), waits, go, is_old),
         };
 
+        let len = written.len();
         assert!(holds(&scene.f(), NEW));
-        assert_eq!(holds(&old, b"written late"), is_watched);
-        assert_eq!(old.exists(), is_watched);
-        assert_eq!(done.is_err(), is_watched);
+        assert_eq!(holds(&old, written), is_watched, "{len}");
+        assert_eq!(old.exists(), is_watched, "{len}");
+        assert_eq!(done.is_err(), is_watched, "{len}");
     }
 }
 

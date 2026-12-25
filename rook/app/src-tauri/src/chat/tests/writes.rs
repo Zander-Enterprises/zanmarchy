@@ -1,7 +1,9 @@
 //! A yes to a change (#59), here to a new file: through the chat, the real
-//! decision path and the stand-in engine. The window can't give that yes yet, so
-//! these tests put it where the window would. Nothing here starts a process.
+//! decision path and the stand-in engine, as the window's command gives it.
+//! Nothing here starts a process.
 
+mod gate;
+mod listed;
 mod recovery;
 mod replace;
 
@@ -52,8 +54,21 @@ fn temps(folder: &Path) -> Vec<PathBuf> {
     paths.filter(is_temp).collect()
 }
 
-/// The owner's yes to the open card, as the window will give it.
+/// The number of the open card.
+fn open_number(chats: &Chats, id: i64, answer: i64) -> u64 {
+    let mut now = chats.inner.lock();
+    let writing = now.writing(SessionId(id), MessageId(answer)).unwrap();
+    writing.card.as_ref().unwrap().number
+}
+
+/// The owner's yes to the open card, by the window's command.
 fn say_yes(chats: &Chats, id: i64, answer: i64) {
+    let number = open_number(chats, id, answer);
+    assert!(chats.decide(id, answer, number, Decision::Approve));
+}
+
+/// A yes that got past the card, to see what the guards behind it do.
+fn force_yes(chats: &Chats, id: i64, answer: i64) {
     let mut now = chats.inner.lock();
     let writing = now.writing(SessionId(id), MessageId(answer)).unwrap();
     writing.card = None;
@@ -79,6 +94,16 @@ impl Asking {
 
     /// The engine asks to make `path`, then does `more`.
     fn in_room(room: Room, path: &'static str, more: impl IntoIterator<Item = Does>) -> Asking {
+        Asking::with(room, path, Does::Make(path), more)
+    }
+
+    /// The engine does `first`, which asks to write `path`, then `more`.
+    fn with(
+        room: Room,
+        path: &'static str,
+        first: Does,
+        more: impl IntoIterator<Item = Does>,
+    ) -> Asking {
         // What Rook may make is removed with the room, folders before files.
         let below = Path::new(path).ancestors();
         let below: Vec<_> = below.filter(|one| !one.as_os_str().is_empty()).collect();
@@ -87,7 +112,7 @@ impl Asking {
         }
         let chats = room.chats();
         let id = room.session();
-        let steps = [Does::Make(path)].into_iter().chain(more);
+        let steps = [first].into_iter().chain(more);
         room.stage.plays(steps.chain([Does::Done(None)]));
         let answer = chats.send(id, "go".into()).unwrap();
         room.events(|events| !cards(events).is_empty());
@@ -214,24 +239,8 @@ fn a_yes_writes_the_new_file_and_records_it_before_anything_changes() {
     assert_eq!(row, (asking.id, asking.answer, path, 2, 0, made));
 }
 
-#[test]
-fn the_windows_yes_is_still_dropped() {
-    let asking = Asking::for_file("write-window", "new.txt");
-    let number = cards(&asking.room.events(|_| true))[0].number;
-    let (id, answer) = (asking.id, asking.answer);
-
-    assert!(!asking.chats.decide(id, answer, number, Decision::Approve));
-    thread::sleep(Duration::from_millis(200));
-
-    assert!(!asking.file().exists());
-    assert!(asking.changes().is_empty());
-    assert!(asking.chats.decide(id, answer, number, Decision::Deny));
-    assert_eq!(asking.ends(), State::Complete);
-    assert_eq!(asking.told(), (0, vec![false]));
-}
-
 /// The card said Rook can't make it, so a yes is a no, also once the reason is
-/// gone.
+/// gone. The window's yes doesn't get this far: see `gate`.
 #[test]
 fn a_yes_on_a_card_without_lines_writes_nothing() {
     let room = Room::new("write-unshown");
@@ -241,7 +250,8 @@ fn a_yes_on_a_card_without_lines_writes_nothing() {
     let asking = Asking::in_room(room, "a/new.txt", []);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
 
-    assert_eq!(asking.yes_to_the_end(), State::Complete);
+    force_yes(&asking.chats, asking.id, asking.answer);
+    assert_eq!(asking.ends(), State::Complete);
 
     assert!(!asking.file().exists());
     assert!(asking.changes().is_empty());

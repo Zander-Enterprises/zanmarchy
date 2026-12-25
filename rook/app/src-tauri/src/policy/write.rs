@@ -87,9 +87,12 @@ impl Policy {
     }
 }
 
-/// The answer to a yes for a change Rook can't make.
+/// Refuses a yes that would change a file by any route but one: Rook writing the
+/// file the card showed. No engine may change a file.
 pub(super) fn no_change() -> Refusal {
-    Refusal::new("Rook can't make a change yet, so nothing was changed".into())
+    Refusal::new(
+        "Rook changes a file only from a card that shows the change, so nothing was changed".into(),
+    )
 }
 
 /// What the model and the owner read when a file they said yes to isn't

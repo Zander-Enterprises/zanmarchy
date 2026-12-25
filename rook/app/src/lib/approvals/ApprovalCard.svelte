@@ -12,7 +12,7 @@
   import type { Card, CardFile, Decision } from "../chat/protocol";
   import { visible, visibleLine } from "../chat/text";
   import { dropRepeat } from "../git/focus";
-  import { countOf, isUnchanged, keptNotes, nameNotes, notesOn } from "./change";
+  import { countOf, HOLD, isUnchanged, keptNotes, nameNotes, notesOn } from "./change";
   import ChangeLines from "./ChangeLines.svelte";
 
   interface Props {
@@ -23,8 +23,6 @@
 
   let { conversation, toTextBox }: Props = $props();
 
-  /** How long a new card takes no yes: a press already on its way would meet it. */
-  const HOLD = 1000;
   const WHAT: Record<CardFile["kind"], string> = {
     file: "A file.",
     folder: "A folder: its list of files is read.",
@@ -59,6 +57,17 @@
   const nameSaid = $derived(card?.change ? nameNotes(card.files[0]?.path ?? "") : []);
   // A change with something to review.
   const hasLines = $derived(Boolean(shown && !isUnchanged(shown)));
+  // What the yes below a change's lines tells of.
+  const described = $derived(
+    [
+      nameSaid.length ? `${id}-name` : "",
+      `${id}-change`,
+      shown?.starts_programs ? `${id}-warning` : "",
+      `${id}-effect`,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
 
   // Before the card is taken away or replaced, so that the focus isn't lost, and
   // so that the next card's buttons don't get it.
@@ -183,7 +192,12 @@
       {#if shown && isReviewing}
         <!-- Up here: nothing may take the place of "Review changes" in the row below. -->
         <div><Button form="ghost" onclick={closeReview}>Back</Button></div>
-        <ChangeLines change={shown} name={nameOf(card.files[0]?.path ?? "")} />
+        <ChangeLines
+          change={shown}
+          name={nameOf(card.files[0]?.path ?? "")}
+          describedBy={described}
+          onallow={card.can_allow ? () => answer("approve") : undefined}
+        />
       {/if}
       <!-- Outside what scrolls, so that it is never out of sight. -->
       <!-- In a few words beside the lines, which a short window would else have no room for. -->
@@ -198,12 +212,13 @@
           Nothing has been changed. You can only refuse this. The model isn't told the reason.
         {:else if whyUnshown}
           Nothing has been changed. Rook only lets you refuse a change it can't show. The model isn't told the reason.
-        {:else if shown && !hasLines}
-          Nothing has been changed. Rook can't write files yet, so this can only be refused.
+        {:else if shown && !card.can_allow}
+          Nothing has been changed. There is nothing to write, so this can only be refused.
         {:else if shown && isReviewing}
-          Rook can't make this change yet.
+          A yes below the last line lets Rook write exactly what the lines show{readAlong(card.also.length)}.
+          {#if shown.before}Rook keeps the old version until you delete this chat.{/if}
         {:else if shown}
-          Nothing has been changed. Rook can't make this change yet, so it can only be refused.
+          Nothing has been changed. To say yes, press "Review changes": the button is below the last line.
         {:else if card.action === "read"}
           Allowing lets this one call run{readAlong(card.also.length)}. {after}
         {:else if card.action === "search"}
@@ -218,7 +233,8 @@
       </p>
       <!-- Refuse is last, so that Shift+Tab from the text box reaches it first. -->
       <div class="row" bind:this={row}>
-        {#if card.action === "read"}
+        <!-- A change is allowed below its last line only. -->
+        {#if card.can_allow && !card.change}
           <Button describedBy="{id}-effect" disabled={isNew} onclick={() => answer("approve")}>Allow this once</Button>
         {/if}
         {#if shown && hasLines}
@@ -227,9 +243,7 @@
           <span style:visibility={isReviewing ? "hidden" : null}>
             <Button
               form="primary"
-              describedBy="{nameSaid.length ? `${id}-name ` : ''}{id}-change{shown.starts_programs
-                ? ` ${id}-warning`
-                : ''} {id}-effect"
+              describedBy={described}
               disabled={isNew}
               onclick={() => keepingRow(() => (reviewed = card.number))}>Review changes</Button
             >

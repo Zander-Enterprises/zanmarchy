@@ -8,8 +8,18 @@
   import DiffLines from "../git/changes/DiffLines.svelte";
   import type { CardLines } from "../chat/protocol";
   import { type Block, blocksOf, isMixed, LINES_AT_ONCE, linesOf } from "../git/changes/rows";
+  import YesButton from "./YesButton.svelte";
 
-  let { change, name }: { change: CardLines; name: string } = $props();
+  interface Props {
+    change: CardLines;
+    name: string;
+    /** The IDs of what to read before saying yes. */
+    describedBy: string;
+    /** Left out where no yes can be given. */
+    onallow?: () => void;
+  }
+
+  let { change, name, describedBy, onallow }: Props = $props();
 
   const hunks = $derived(change.hunks);
   // Also when only lines that aren't shown end otherwise.
@@ -48,6 +58,10 @@
     {/if}
     {#if rest > 0}
       <Button form="ghost" onclick={showMore}>Show more lines ({rest.toLocaleString("en")} more)</Button>
+    {:else if onallow}
+      <!-- Only below the very last line. The sentence above the button keeps it clear of where
+        "Show more lines" stood. -->
+      <YesButton isNewFile={change.before === null} {describedBy} {onallow} />
     {/if}
   </div>
 </div>
@@ -64,7 +78,8 @@
   }
   .diff {
     gap: var(--b);
-    max-height: var(--review-limit);
+    /* Never so small, in a very short window, that the yes would be out of sight. */
+    max-height: max(var(--review-limit), calc(3 * var(--hit)));
     padding: var(--b);
     overflow-y: auto;
   }

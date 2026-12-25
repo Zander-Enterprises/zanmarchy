@@ -1506,8 +1506,8 @@ fn a_projects_git_settings_count_outside_it_too() {
         "[core]\n\thooksPath = ~/later\n",
     );
     let why = policy.approve(card).unwrap_err().to_string();
-    // Not only because no change can be allowed yet.
-    assert!(!why.contains("can't make a change yet"), "{why}");
+    // Not only because this way gives no pass for a change.
+    assert!(!why.contains("only from a card"), "{why}");
 }
 
 #[test]

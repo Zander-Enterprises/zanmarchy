@@ -2,7 +2,7 @@
 // and that no key meant for something else can allow a call.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import App from "../../App.svelte";
 import { answer, Backend, cardOf, endOf, question, SESSION, viewOf } from "../chat/fixtures/backend";
 import type { Card, CardLines, Form } from "../chat/protocol";
@@ -10,11 +10,36 @@ import type { Line } from "../git/changes/protocol";
 
 let app: ReturnType<typeof mount> | undefined;
 
+/** Says how much of the yes to a change is in view: the test window lays nothing out. */
+let inView: (...ratios: number[]) => void;
+/** The share of the yes at which the window was last asked to speak up. */
+let askedAt: number | undefined;
+
+class View {
+  constructor(
+    private told: (seen: { intersectionRatio: number }[]) => void,
+    options?: IntersectionObserverInit,
+  ) {
+    askedAt = options?.threshold as number | undefined;
+  }
+  observe() {
+    inView = (...ratios) => {
+      this.told(ratios.map((intersectionRatio) => ({ intersectionRatio })));
+      flushSync();
+    };
+  }
+  disconnect() {}
+}
+
+beforeEach(() => vi.stubGlobal("IntersectionObserver", View));
+
 afterEach(async () => {
+  vi.useRealTimers();
   if (app) await unmount(app);
   app = undefined;
   await new Promise((done) => setTimeout(done));
   clearMocks();
+  vi.unstubAllGlobals();
 });
 
 const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector);
@@ -77,7 +102,7 @@ test.each([
   ["shell", "what this would change or run"],
 ] as const)("a %s card says why it offers no yes", async (action, why) => {
   const backend = await running();
-  await ask(backend, cardOf({ action }));
+  await ask(backend, cardOf({ action, can_allow: false }));
   expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to use a tool");
   expect(cards().textContent).toContain(why);
   expect(cards().textContent).toContain("be allowed here");
@@ -132,8 +157,17 @@ function changeCard(texts: string[], more: Partial<CardLines> = {}, number = 1):
     hunks: [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: lines.length, lines, cut: false }],
     ...more,
   };
-  return cardOf({ number, tool: "write", action: "write", input: null, change });
+  // As the backend decides it: a new file, or at least one line added or removed.
+  const can_allow = change.before === null || change.added + change.removed > 0;
+  return cardOf({ number, tool: "write", action: "write", input: null, change, can_allow });
 }
+
+/** A card whose change the backend shows no lines of. */
+const unshownCard = (change: NonNullable<Card["change"]> = { why_unshown: "too long." }): Card => ({
+  ...changeCard([]),
+  change,
+  can_allow: false,
+});
 
 const diff = () => cards().querySelector<HTMLElement>("[aria-label^='What would change']");
 
@@ -151,23 +185,28 @@ test("a change card says what would change, and offers only to review or refuse 
   expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to change a file");
   expect(cards().textContent).toContain("It would be changed.");
   expect(cards().textContent).toContain("1 line added, 0 lines removed.");
-  expect(cards().textContent).toContain("Rook can't make this change yet");
+  expect(cards().textContent).toContain('To say yes, press "Review changes": the button is below the last line.');
   expect(cards().textContent).not.toContain("called with");
   expect(cards().textContent).not.toContain("start programs");
+  // No yes here: it stands below the lines, which aren't open.
   expect(buttons().map((b) => b.textContent)).toEqual(["Review changes", "Refuse"]);
   expect(diff()).toBeNull();
   // A new card takes no press that was on its way.
   expect(button("Review changes").disabled).toBe(true);
 });
 
-test("reviewing shows the lines, takes the focus and still offers no yes", async () => {
+test("reviewing shows the lines with the yes below them, and takes the focus", async () => {
   const backend = await running();
   await ask(backend, changeCard(["one new line"]));
   await review();
   expect(diff()?.getAttribute("aria-label")).toBe("What would change in note.txt");
   expect(diff()?.textContent).toContain("Added, line 1:");
   expect(diff()?.textContent).toContain("one new line");
-  expect(offered()).toEqual(["Back", "Refuse"]);
+  expect(offered()).toEqual(["Back", "Change the file", "Refuse"]);
+  // Inside the box that scrolls, after the last line.
+  const lines = diff()?.querySelector("code") as HTMLElement;
+  expect(diff()?.contains(button("Change the file"))).toBe(true);
+  expect(lines.compareDocumentPosition(button("Change the file"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
   diff()?.dispatchEvent(enter);
   flushSync();
@@ -210,8 +249,9 @@ test("Refuse keeps its place when the review opens, and nothing takes that of Re
   await review();
   expect(button("Refuse")).toBe(refuse);
   expect([...row.children]).toEqual(places);
-  expect(offered()).toEqual(["Back", "Refuse"]);
+  expect(offered()).toEqual(["Back", "Change the file", "Refuse"]);
   expect(row.contains(button("Back"))).toBe(false);
+  expect(row.contains(button("Change the file"))).toBe(false);
 });
 
 test("where the dock scrolls, it scrolls by what the review adds, so that Refuse stays", async () => {
@@ -226,6 +266,228 @@ test("where the dock scrolls, it scrolls by what the review adds, so that Refuse
   await vi.waitFor(() => expect(dock.scrollTop).toBe(45));
   button("Back").click();
   await vi.waitFor(() => expect(dock.scrollTop).toBe(5));
+});
+
+/** Puts all of the yes below the lines in view, and waits until its hold is over. */
+async function waitForYes(label = "Change the file") {
+  inView(1);
+  await vi.waitFor(() => expect(button(label).disabled).toBe(false), { timeout: 3000 });
+}
+
+/** Whether the yes is still off once `time` more has passed, on the fake clock. */
+function isOffAfter(time: number): boolean {
+  vi.advanceTimersByTime(time);
+  flushSync();
+  return button("Change the file").disabled;
+}
+
+/** The review of a short change is open, and no time passes by itself. */
+async function reviewing(): Promise<Backend> {
+  const backend = await running();
+  await ask(backend, changeCard(["x"]));
+  await vi.waitFor(() => expect(button("Review changes").disabled).toBe(false), { timeout: 3000 });
+  // Faked before the yes is there, so that no timer it sets goes unseen.
+  vi.useFakeTimers();
+  await review();
+  return backend;
+}
+
+// However long the card has been there, and however long the button has stood below the fold.
+test("the yes takes no press until all of it has been in view for a second", async () => {
+  const backend = await reviewing();
+  // Else a window would speak up only as the first of it shows and the last of it goes.
+  expect(askedAt).toBe(0.99);
+  button("Change the file").click();
+  expect(decisions(backend)).toEqual([]);
+  expect(isOffAfter(5000)).toBe(true);
+  inView(0.5);
+  expect(isOffAfter(5000)).toBe(true);
+  // All but a fraction of a pixel is all of it.
+  inView(0.995);
+  expect(isOffAfter(999)).toBe(true);
+  expect(isOffAfter(1)).toBe(false);
+});
+
+test("a yes that leaves the view and comes back is held for a second again", async () => {
+  await reviewing();
+  inView(1);
+  expect(isOffAfter(1000)).toBe(false);
+  // Told of two looks at once, the later one counts.
+  inView(1, 0.5);
+  expect(isOffAfter(0)).toBe(true);
+  // Gone again before the second was over, which then never ends.
+  inView(1);
+  expect(isOffAfter(500)).toBe(true);
+  inView(0);
+  expect(isOffAfter(5000)).toBe(true);
+  inView(1);
+  expect(isOffAfter(999)).toBe(true);
+  expect(isOffAfter(1)).toBe(false);
+});
+
+test.each([
+  ["the window takes the focus back", () => window.dispatchEvent(new Event("focus"))],
+  ["the window changes size", () => window.dispatchEvent(new Event("resize"))],
+  ["the window says whether it is shown", () => document.dispatchEvent(new Event("visibilitychange"))],
+])("the yes is held for a second again when %s", async (_when, happens) => {
+  await reviewing();
+  // What is out of view stays off, whatever happens to the window.
+  inView(0.5);
+  happens();
+  expect(isOffAfter(5000)).toBe(true);
+  inView(1);
+  expect(isOffAfter(1000)).toBe(false);
+  happens();
+  expect(isOffAfter(999)).toBe(true);
+  expect(isOffAfter(1)).toBe(false);
+  // A second that is under way starts over too.
+  happens();
+  expect(isOffAfter(500)).toBe(true);
+  happens();
+  expect(isOffAfter(999)).toBe(true);
+  expect(isOffAfter(1)).toBe(false);
+});
+
+test("no second of the yes runs out while the window is hidden", async () => {
+  await reviewing();
+  inView(1);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  // Also if this fails, so that the tests after it have their window back.
+  onTestFinished(() => hidden.mockRestore());
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(isOffAfter(5000)).toBe(true);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(isOffAfter(999)).toBe(true);
+  expect(isOffAfter(1)).toBe(false);
+});
+
+test("a focused yes that leaves the view hands the focus to the lines", async () => {
+  await reviewing();
+  inView(1);
+  expect(isOffAfter(1000)).toBe(false);
+  button("Change the file").focus();
+  inView(0.5);
+  expect(document.activeElement).toBe(diff());
+});
+
+test("a window that can't tell what is in view leaves the yes off", async () => {
+  vi.stubGlobal("IntersectionObserver", undefined);
+  await reviewing();
+  expect(isOffAfter(5000)).toBe(true);
+});
+
+test("the yes sends one approval for this card and leads back to the text box", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["x"], {}, 7));
+  await review();
+  await waitForYes();
+  button("Change the file").focus();
+  button("Change the file").click();
+  expect(decisions(backend)).toEqual([{ session: SESSION, answer: 2, number: 7, decision: "approve" }]);
+  expect(document.activeElement).toBe(box());
+});
+
+test("Enter never presses the yes, and Space is left to it", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["x"]));
+  await review();
+  await waitForYes();
+  const press = (key: string, more: KeyboardEventInit = {}) =>
+    button("Change the file").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }));
+  // A browser clicks a button on the key only if the event isn't cancelled.
+  expect(press("Enter")).toBe(false);
+  expect(press("Enter", { repeat: true })).toBe(false);
+  expect(press("Enter", { isComposing: true })).toBe(false);
+  expect(press("Enter", { ctrlKey: true })).toBe(false);
+  expect(press(" ")).toBe(true);
+  expect(press("Tab")).toBe(true);
+});
+
+test("the second press of a double click sends no second yes, and none from where Review changes was", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["x"]));
+  await review();
+  await waitForYes();
+  const second = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 });
+  button("Change the file").dispatchEvent(second);
+  expect(decisions(backend)).toEqual([]);
+  // The hidden button that had the first press stands where it stood.
+  expect(button("Review changes").parentElement?.style.visibility).toBe("hidden");
+});
+
+test("the yes to a new file says that it creates it, and tells what to read first", async () => {
+  const backend = await running();
+  const files: Card["files"] = [{ path: "/home/user/new\u00a0.sh", kind: "missing" }];
+  await ask(backend, { ...changeCard(["all:"], { before: null, starts_programs: true }), files });
+  await review();
+  const yes = button("Create the file");
+  const described = yes.getAttribute("aria-describedby")?.split(" ") ?? [];
+  const said = described.map((id) => document.getElementById(id)?.textContent?.replace(/\s+/g, " ").trim());
+  expect(said).toEqual([
+    NAMED,
+    "1 line added, 0 lines removed.",
+    "Warning: this file can start programs later.",
+    "A yes below the last line lets Rook write exactly what the lines show.",
+    // Read with the button, since a button that is off can't say why by itself.
+    "It turns on after a second fully in view.",
+  ]);
+  expect(button("Change the file")).toBeUndefined();
+});
+
+test("the yes is there only once every line is shown", async () => {
+  const backend = await running();
+  const texts = Array.from({ length: 1200 }, (_, at) => `line-${at}`);
+  await ask(backend, changeCard(texts));
+  await review();
+  expect(button("Change the file")).toBeUndefined();
+  button("Show more lines (700 more)").click();
+  flushSync();
+  expect(button("Change the file")).toBeUndefined();
+  button("Show more lines (200 more)").click();
+  flushSync();
+  expect(diff()?.textContent).toContain("line-1199");
+  // New, so held again.
+  expect(button("Change the file").disabled).toBe(true);
+});
+
+test("an empty new file can be said yes to, below what says it is empty", async () => {
+  const backend = await running();
+  await ask(backend, changeCard([], { before: null, hunks: [] }));
+  await review();
+  expect(offered()).toEqual(["Back", "Create the file", "Refuse"]);
+});
+
+test("where the backend takes no yes, the lines have none below them", async () => {
+  const backend = await running();
+  await ask(backend, { ...changeCard(["x"]), can_allow: false });
+  await review();
+  expect(offered()).toEqual(["Back", "Refuse"]);
+});
+
+test.each([
+  ["shows no lines", unshownCard()],
+  ["changes nothing", changeCard([], { hunks: [] })],
+])("a change card that %s offers no yes, whatever the backend says", async (_, card) => {
+  const backend = await running();
+  await ask(backend, { ...card, can_allow: true });
+  expect(buttons().map((b) => b.textContent)).toEqual(["Refuse"]);
+});
+
+// So Tab from the lines, where the review puts the focus, leads to the yes.
+test("Shift+Tab from the text box reaches Refuse, then the yes, then the lines", async () => {
+  const backend = await running();
+  await ask(backend, changeCard(["x"]));
+  await review();
+  await waitForYes();
+  const stops = [...document.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")].filter(
+    (stop) =>
+      !stop.hasAttribute("disabled") &&
+      stop.getAttribute("tabindex") !== "-1" &&
+      stop.parentElement?.style.visibility !== "hidden",
+  );
+  const at = stops.indexOf(box());
+  expect(stops.slice(at - 4, at).reverse()).toEqual([button("Refuse"), button("Change the file"), diff(), button("Back")]);
 });
 
 test("Refuse on a change card under review sends a no", async () => {
@@ -275,11 +537,13 @@ test("beside the lines, the warning and what can be done are said in a few words
   const whole = warning();
   await review();
   expect(warning()).toBe("Warning: this file can start programs later.");
-  expect(cards().textContent).toContain("Rook can't make this change yet.");
-  expect(cards().textContent).not.toContain("only be refused");
+  const said = () => cards().textContent?.replace(/\s+/g, " ");
+  expect(said()).toContain("A yes below the last line lets Rook write exactly what the lines show.");
+  expect(said()).toContain("Rook keeps the old version until you delete this chat.");
+  expect(said()).not.toContain("To say yes");
   button("Back").click();
   await vi.waitFor(() => expect(warning()).toBe(whole));
-  expect(cards().textContent).toContain("so it can only be refused");
+  expect(said()).toContain("To say yes");
 });
 
 test("characters nobody would see are written out, and a long line is shown whole", async () => {
@@ -389,7 +653,7 @@ test.each([
   ["a change, a look-alike in the name", changeCard(["x"]), "/home/user/p\u0430y.py", true],
   ["a change, a space in a folder that only looks like one", changeCard(["x"]), "/home/a\u00a0b/x.py", true],
   ["a change that changes nothing", changeCard([]), "/home/user/p\u0430y.py", true],
-  ["a change that can't be shown", { ...changeCard([]), change: { why_unshown: "too long." } }, "/p\u0430y", true],
+  ["a change that can't be shown", unshownCard(), "/p\u0430y", true],
   ["a change, a blank at the end of the file's name", changeCard(["x"]), "/home/user/pay.py ", true],
   ["a change, a blank at the end of a folder's name", changeCard(["x"]), "/home/user /pay.py", true],
   ["a change, a blank only inside the name", changeCard(["x"]), "/home/user/my pay.py", false],
@@ -436,7 +700,7 @@ test("why a change can't be shown marks the name it says", async () => {
   const backend = await running();
   // The words before the name end in a blank, which is no name's.
   const why_unshown = 'the lines of "p\u0430y.py" are over 1 MiB.';
-  await ask(backend, { ...changeCard([]), change: { why_unshown } });
+  await ask(backend, unshownCard({ why_unshown }));
   const why = [...cards().querySelectorAll("p")].find((said) => said.textContent?.startsWith("Why:"));
   expect(boxes(why)).toEqual([CYRILLIC_A]);
   expect(why?.textContent).toBe(`Why: ${why_unshown}`);
@@ -556,7 +820,7 @@ test("a change of nothing says so, and can only be refused", async () => {
   expect(cards().querySelector("li")?.textContent?.trim()).toBe(cards().querySelector("li code")?.textContent);
   expect(cards().textContent).not.toContain("lines added");
   expect(cards().textContent).not.toContain("would be changed");
-  expect(cards().textContent).toContain("Rook can't write files yet, so this can only be refused.");
+  expect(cards().textContent).toContain("There is nothing to write, so this can only be refused.");
   expect(buttons().map((b) => b.textContent)).toEqual(["Refuse"]);
   button("Refuse").click();
   expect(decisions(backend)).toEqual([{ session: SESSION, answer: 2, number: 1, decision: "deny" }]);
@@ -565,7 +829,7 @@ test("a change of nothing says so, and can only be refused", async () => {
 test("a change that can't be shown says why, holds no lines and can only be refused", async () => {
   const backend = await running();
   const why_unshown = '"a\u00a0b.txt" is over 1 MiB, more than Rook can show a change of.';
-  await ask(backend, { ...changeCard([]), change: { why_unshown } });
+  await ask(backend, unshownCard({ why_unshown }));
   expect(cards().querySelector("h2")?.textContent).toBe("Rook asks to write a file but can't show the change");
   const said = () => cards().textContent?.replace(/\s+/g, " ");
   expect(said()).toContain('Why: "a\\u{a0}b.txt" is over 1 MiB, more than Rook can show a change of.');
@@ -587,7 +851,7 @@ test("a change that can't be shown says why, holds no lines and can only be refu
 test("a change that Rook can never make says so and why, and can only be refused", async () => {
   const backend = await running();
   const why_unshown = "The file is read-only.";
-  await ask(backend, { ...changeCard([]), change: { why_unshown, is_impossible: true } });
+  await ask(backend, unshownCard({ why_unshown, is_impossible: true }));
   expect(cards().querySelector("h2")?.textContent).toBe("Rook can't make this change");
   const said = cards().textContent?.replace(/\s+/g, " ");
   expect(said).toContain(`Why: ${why_unshown}`);
@@ -599,7 +863,7 @@ test("a change that Rook can never make says so and why, and can only be refused
 test("a change that can't be shown to a file that isn't there says so", async () => {
   const backend = await running();
   const files: Card["files"] = [{ path: "/home/user/new.txt", kind: "missing" }];
-  await ask(backend, { ...changeCard([]), files, change: { why_unshown: "too many lines." } });
+  await ask(backend, { ...unshownCard({ why_unshown: "too many lines." }), files });
   expect(cards().querySelector("li")?.textContent).toContain("Nothing is there now.");
   expect(cards().textContent).not.toContain("would be created");
 });
@@ -608,7 +872,9 @@ test("an empty new file is said to be empty", async () => {
   const backend = await running();
   await ask(backend, changeCard([], { before: null, hunks: [] }));
   await review();
-  expect(diff()?.textContent?.trim()).toBe("The file would be empty.");
+  expect(diff()?.querySelector("p")?.textContent).toBe("The file would be empty.");
+  // No lines are drawn, only what stands below them.
+  expect(diff()?.querySelectorAll("code")).toHaveLength(0);
 });
 
 test("each part of a path is on its own, so right-to-left names can't swap places", async () => {
