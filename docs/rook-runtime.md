@@ -595,6 +595,8 @@ The `runtime_status` command returns each runtime as `running` (with its
 version and whether Rook started it), `not_running`, `leaves_machine` or
 `error`; the loaded Ollama models with their locality verdict, or `unknown`
 with the reason when Ollama could not be asked; and what omarchy-models runs.
+The [Doctor page](rook-doctor.md) reads this same status for Ollama, OpenCode
+and ComfyUI; it never asks them in a second way or starts one.
 
 ## Owner step: Ollama's settings
 

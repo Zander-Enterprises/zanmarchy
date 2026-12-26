@@ -119,6 +119,7 @@
     "allow-notices-on",
     "allow-notices-set",
     "allow-text-size",
-    "allow-text-size-change"
+    "allow-text-size-change",
+    "allow-doctor-check"
   ]
 }

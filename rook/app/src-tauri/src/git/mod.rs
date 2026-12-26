@@ -14,6 +14,7 @@ pub mod forge;
 pub mod forgejo;
 pub mod history;
 mod host_api;
+pub(crate) use host_api::github_last;
 pub mod hosts;
 mod index;
 pub mod lines;

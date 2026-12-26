@@ -25,13 +25,12 @@ export const filesPage: Section = {
 };
 
 // Parallel branches add lines here: one section per line, new ones at the end.
-// A line looks like this, and needs no import:
-//   { id: "doctor", label: "Doctor", view: () => import("../doctor/Doctor.svelte") },
 export const sections: Section[] = [
   { id: "git", label: "Git", icon: "git", fills: true, view: () => import("../git/frame/GitView.svelte") },
   { id: "apps", label: "Apps", icon: "apps", view: () => import("../apps/Apps.svelte") },
   { id: "models", label: "Models", icon: "models", view: () => import("../models/Models.svelte") },
   { id: "drives", label: "Drives", icon: "storage", view: () => import("../hub/drives/DrivesView.svelte") },
   { id: "server", label: "Server", icon: "models", view: () => import("../hub/server/ServerView.svelte") },
+  { id: "doctor", label: "Doctor", icon: "security", view: () => import("../doctor/Doctor.svelte") },
   { id: "settings", label: "Settings", icon: "settings", view: () => import("../settings/Settings.svelte") },
 ];

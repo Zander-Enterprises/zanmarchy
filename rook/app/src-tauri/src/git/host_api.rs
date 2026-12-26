@@ -5,6 +5,7 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use super::forgejo::Trouble;
@@ -54,8 +55,33 @@ pub(super) fn get(
         ..within.options(LIMIT)
     };
     let out = git.helper(program(side), &args, Path::new("/"), options);
-    out.map(|out| out.stdout)
-        .map_err(|e| NoAnswer::new(side, &e))
+    let answer = out
+        .map(|out| out.stdout)
+        .map_err(|e| NoAnswer::new(side, &e));
+    if side == Side::GitHub {
+        let mut last = GITHUB.lock().unwrap_or_else(PoisonError::into_inner);
+        note(&mut last, &answer);
+    }
+    answer
+}
+
+/// What the newest read from GitHub found since Rook started, for the Doctor
+/// page, which asks GitHub nothing itself. Forgejo's is kept by the push rule.
+static GITHUB: Mutex<Option<Result<(), Trouble>>> = Mutex::new(None);
+
+pub(crate) fn github_last() -> Option<Result<(), Trouble>> {
+    *GITHUB.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// "Not there" is about the thing asked for, so `gh` works. A stop by the
+/// owner says nothing about it.
+fn note(last: &mut Option<Result<(), Trouble>>, answer: &Result<Vec<u8>, NoAnswer>) {
+    *last = match answer {
+        Ok(_) => Some(Ok(())),
+        Err(no) if no.status == Some(404) => Some(Ok(())),
+        Err(no) if no.kind == Trouble::Stopped => *last,
+        Err(no) => Some(Err(no.kind)),
+    };
 }
 
 /// Why a write has no good answer.
@@ -248,6 +274,39 @@ mod tests {
                 "{sent:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_newest_github_read_is_kept_for_the_doctor() {
+        let failed = |message: &str| GitError::Failed {
+            code: Some(1),
+            message: message.into(),
+        };
+        let no = |error| Err(NoAnswer::new(Side::GitHub, &error));
+        let mut last = None;
+        for (answer, kept) in [
+            (no(GitError::Cancelled), None),
+            (
+                no(failed("gh: Bad credentials (HTTP 401)")),
+                Some(Err(Trouble::NotSignedIn)),
+            ),
+            (no(GitError::Cancelled), Some(Err(Trouble::NotSignedIn))),
+            (Ok(Vec::new()), Some(Ok(()))),
+            (no(GitError::TimedOut), Some(Err(Trouble::NoAnswer))),
+            (no(failed("gh: Not Found (HTTP 404)")), Some(Ok(()))),
+        ] {
+            note(&mut last, &answer);
+            assert_eq!(last, kept);
+        }
+    }
+
+    #[test]
+    fn a_read_from_github_is_noted() {
+        let s = TestRepo::new("read-noted");
+        let within = Deadline::new(LIMIT, None);
+        let _ = get(&s.git_alone(), Side::GitHub, "user", &within);
+        // Other tests read too, so only that something was noted is sure.
+        assert!(github_last().is_some());
     }
 
     #[test]

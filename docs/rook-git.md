@@ -363,6 +363,10 @@ is a fresh start: pushes are refused until Forgejo answers again. A change that
 could not be saved still counts while Rook runs, and is saved with the next one;
 only a "GitHub only" confirmation that could not be saved does not count.
 
+What the newest read from GitHub found (nothing yet, ready, or a `Trouble`) is
+kept in memory for the [Doctor page](rook-doctor.md). The push rule does not use
+it.
+
 ### Limits
 
 - The rule covers this screen. It does not reach a terminal or a hook of the

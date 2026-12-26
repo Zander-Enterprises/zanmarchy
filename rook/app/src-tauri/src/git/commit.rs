@@ -3,6 +3,7 @@
 //! docs/rook-git.md.
 
 use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -13,7 +14,7 @@ pub mod last;
 use super::index::PrivateIndex;
 use super::merge::record::{self, heads};
 use super::read::{Name, Reader, config_pairs, hex, odd, records, text};
-use super::run::{Args, GUARD_REFUSES, GitError, Options};
+use super::run::{Args, GUARD_REFUSES, Git, GitError, Kind, Options};
 use super::status::{Operation, Status};
 use crate::confirm::State;
 
@@ -464,25 +465,48 @@ fn signs(reader: &Reader<'_>) -> bool {
     set.last().is_some_and(|(_, value)| value == "true")
 }
 
-/// The author and the committer, as Git resolves them. Git falls back to the
-/// login and host name when none is set, so the settings are checked first.
-pub(super) fn identity(reader: &Reader<'_>) -> Result<(Person, Person), CommitError> {
-    let args = Args::new("config")
+fn identity_args() -> Args {
+    Args::new("config")
         .opt("--get-regexp")
         .opt("--null")
-        .opt(r"^(user|author|committer)\.(name|email)$");
-    let set = config_pairs(reader.read(&args))?;
+        .opt(r"^(user|author|committer)\.(name|email)$")
+}
+
+/// Whether a name and an email are configured, without keeping their values.
+fn identity_flags(set: &[(String, String)]) -> (bool, bool) {
     let has = |who: &str, part: &str| {
         let key = format!("{who}.{part}");
         let last = set.iter().rfind(|(name, _)| *name == key);
         last.is_some_and(|(_, value)| !value.trim().is_empty())
     };
-    for who in ["author", "committer"] {
-        for part in ["name", "email"] {
-            if !has(who, part) && !has("user", part) {
-                return Err(CommitError::NoIdentity);
-            }
-        }
+    let set_for = |part: &str| has("user", part) || (has("author", part) && has("committer", part));
+    (set_for("name"), set_for("email"))
+}
+
+/// The same check the Doctor uses, in a folder outside any repository.
+pub(crate) fn identity_configured(
+    git: &Git,
+    folder: &Path,
+    time_limit: Duration,
+) -> Result<(bool, bool), GitError> {
+    let options = Options {
+        time_limit,
+        ..Options::default()
+    };
+    let answer = git
+        .run(folder, Kind::Read, &identity_args(), options)
+        .map(|out| out.stdout);
+    let set = config_pairs(answer)?;
+    Ok(identity_flags(&set))
+}
+
+/// The author and the committer, as Git resolves them. Git falls back to the
+/// login and host name when none is set, so the settings are checked first.
+pub(super) fn identity(reader: &Reader<'_>) -> Result<(Person, Person), CommitError> {
+    let set = config_pairs(reader.read(&identity_args()))?;
+    let (name, email) = identity_flags(&set);
+    if !name || !email {
+        return Err(CommitError::NoIdentity);
     }
     let author = person(&reader.read_line(&Args::new("var").opt("GIT_AUTHOR_IDENT"))?)?;
     let committer = person(&reader.read_line(&Args::new("var").opt("GIT_COMMITTER_IDENT"))?)?;

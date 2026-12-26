@@ -7,6 +7,7 @@ pub mod change;
 pub mod chat;
 pub mod cli;
 pub mod confirm;
+mod doctor;
 mod drive;
 pub mod editor;
 pub mod engines;
@@ -175,6 +176,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             notices::notices_set,
             text_size::text_size,
             text_size::text_size_change,
+            doctor::doctor_check,
             //
         ])
 }
