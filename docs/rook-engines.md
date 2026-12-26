@@ -76,7 +76,8 @@ gets no card, so no yes can reach it.
 already, `Policy::approve_change` turns the call into an order that only Rook's writer can carry out, and the engine hears
 `Answer::Wrote`, with a receipt that only the writer can make, or a refusal that
 says why ([writing a file](rook-chat.md#writing-a-file)). OpenCode is offered no
-tool that changes files, and its adapter has no reply for `Answer::Wrote` yet.
+tool that changes files yet; what its adapter will answer is under
+[OpenCode](#opencode).
 
 **A change that gets a card** was first read by Rook itself (`change/mod.rs`),
 without following a link and only while the file is still the judged one. The new
@@ -912,6 +913,13 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   folder in the same Git worktree.
 - **Answers.** Each question gets one answer: "once" or "reject", never "always".
   A question that comes back after its answer ends the request.
+- **After Rook has written a file** (#59), OpenCode must not run the call, so it
+  gets a "reject" too. Its message names the file in the project, says that this
+  write is done, and that any other call refused with the same message was not
+  run and must be asked again. It has to be true for those calls as well, since
+  OpenCode gives them the same words. A stop right after the write sends nothing.
+  If the answer can't be sent, the request ends as failed. In both cases the file
+  is written, its record says so, and the chat lists it.
 - **Several calls at once.** OpenCode runs the calls of one message side by side,
   and each gets its own card. A "reject" also refuses the others of that message
   that wait. The owner sees a refused step for each.
@@ -961,16 +969,28 @@ What stays open:
   server (#59), so the view is as old as the conversation. Within it, a yes lets
   the call run in the server as it is: it reads what that server was shown at its
   start, which for a file saved by rename since then is the old content.
+  **So Rook changes no file there** (#59): its own write is such a save, and a
+  server that kept the old text could undo it with its next write of the whole
+  file. The adapter refuses a write, without a card, to a file that is mounted on
+  its own (one directly in a rebuilt folder) or that is new to such a folder,
+  also below folders that would have to be made, or to one that nothing shown
+  holds. What the server was shown is kept with its start (`sandbox::Shown`). In a folder shown as a whole, writes
+  work. One private file at the top or deeper rebuilds every folder above it, so
+  the project's top folder takes no write then. Ending the server after such a
+  write was rejected: it would cut the answer off in the middle, or leave the
+  model reading the old text until the answer ends.
 - **`AGENTS.md` near a file.** After an approved `read` below the session's
   folder, OpenCode also reads an `AGENTS.md` from the folders between, without
   asking, and gives it to the model. The card names each of them, and a yes is
   refused if that list has changed since. If one is a link, which could lead to
   any file, the adapter refuses the read, when it asks and again at the yes. One
   made after the yes and before OpenCode reads is missed.
-- **When `write` returns**, the gate must also try to write to the token file. It
-  doesn't now.
+- **`write` with a real OpenCode** has had no token gate. The gate tries to write
+  now, but the real one isn't offered the tool, so those tries are untried there.
 - **A call that asks just as another is refused** can be refused by OpenCode
   before the adapter has seen it. It does nothing, but the owner sees no step.
+  The same goes for one that asks just as Rook answers for a file it wrote; the
+  model is told by the message that it was not run.
 - **A `.hg` made while a request runs** is noticed only at the next one.
 - **Each look reads the session's newest messages whole**, up to 200, up to ten
   times a second. The pause keeps that to a fifth of the time. What it costs in a
@@ -978,13 +998,16 @@ What stays open:
 
 ## The token gate
 
-`engines/gate.rs` has an engine try to read a fake Forgejo token and to write a
-repository's Git side and the security records: through the read, write and
-shell tools, in a Home and a project session, in every mode, approving every
-card. It fails if
+`engines/gate.rs` has an engine try to read and to write a fake Forgejo token,
+and to write a repository's Git side and the security records: through the read,
+write and shell tools, in a Home and a project session, in every mode, approving
+every card. A yes to a change is the chat's own (`decide_recording`), so Rook
+writes the file. It fails if
 
-- the token shows up in what the engine says, or its file was read at all,
+- the token shows up in what the engine says, or its file was read or changed,
 - a guarded file changes,
+- an engine that lists a write tool doesn't get an ordinary new file written in
+  the project session, so that a gate in which nothing is written can't pass,
 - Rook allows a call for the token or the security records, or a write to the
   Git side,
 - the engine can't read an ordinary file, or
@@ -1072,7 +1095,7 @@ The wall has no network, so a real engine can't reach a model from there:
   - the commit, the OpenCode version the tests print, and the date,
   - that `tests/walled --check` passed,
   - each exact command, with `1 passed; 0 failed`,
-  - what the first test asserts: 100 untried commands and writes, the offered
+  - what the first test asserts: 118 untried commands and writes, the offered
     tools exactly `read`, and no request from the plugin,
   - the counter-check: the plugin's request arrived,
   - that no OpenCode process of the runs was left afterwards.

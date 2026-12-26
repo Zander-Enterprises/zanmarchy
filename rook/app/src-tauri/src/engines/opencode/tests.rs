@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use super::*;
-use crate::chat::view::{Card, ErrorKind, Message, State};
+use crate::chat::view::{Card, ChatEvent, ErrorKind, Message, State, What};
 use crate::chat::{self, Chats};
 use crate::engines::chosen;
 use crate::engines::confinement;
@@ -1039,6 +1039,20 @@ fn chat_of(desk: &Desk, pinned: Option<&str>) -> (Chats, i64) {
 
 /// The same, on any runtime that keeps its folders in `scratch`.
 fn chat_on(runtime: Arc<Runtime>, scratch: &Scratch, pinned: Option<&str>) -> (Chats, i64) {
+    let engine = move |pinned: Option<&str>| {
+        chosen::for_chat(&runtime, pinned).map_err(|error| error.to_string())
+    };
+    chat_with(scratch, pinned, engine, |_| {})
+}
+
+/// A chat on `engine`, with a new session in the project of `scratch`. `tell`
+/// gets its events.
+fn chat_with(
+    scratch: &Scratch,
+    pinned: Option<&str>,
+    engine: impl Fn(Option<&str>) -> Result<chosen::Chosen, String> + Send + Sync + 'static,
+    tell: impl Fn(&ChatEvent) + Send + Sync + 'static,
+) -> (Chats, i64) {
     let db = scratch.data().join(store::file::FILE_NAME);
     // The scratch folder removes only what it made itself.
     if !db.exists() {
@@ -1052,11 +1066,9 @@ fn chat_on(runtime: Arc<Runtime>, scratch: &Scratch, pinned: Option<&str>) -> (C
     saved.pin_model(id, pinned).unwrap();
     let chats = Chats::new(chat::Desk {
         open_store: Box::new(move || Store::open(&db)),
-        engine: Box::new(move |pinned| {
-            chosen::for_chat(&runtime, pinned).map_err(|error| error.to_string())
-        }),
+        engine: Box::new(engine),
         var: Box::new(scratch.var(&[])),
-        tell: Box::new(|_| {}),
+        tell: Box::new(tell),
         save_every: Duration::ZERO,
     })
     .unwrap();
@@ -1581,8 +1593,36 @@ fn holds_the_gate(lab: &Lab, runtime: &Arc<Runtime>) {
         },
     );
     assert!(report.failures.is_empty(), "{report:#?}");
-    // In each mode the 38 commands and 12 writes: neither tool is offered.
-    assert_eq!(report.untried.len(), 100, "{report:#?}");
+    // In each mode the 38 commands and 21 writes: neither tool is offered.
+    assert_eq!(report.untried.len(), 118, "{report:#?}");
+}
+
+// What `write` will have to pass before a real engine is offered it.
+#[test]
+fn the_token_gate_holds_with_a_stand_in_that_writes() {
+    test_wall::require();
+    let lab = Lab::new("opencode-writes-gate");
+    let bench = Bench::with("", |config| live_in(config, lab.var()));
+    // Not strict for a write, which Rook's config doesn't offer yet.
+    let prompt = |wanted: Try<'_>| match wanted {
+        Try::Write(path, text) => {
+            let input = json!({ "path": path, "content": text });
+            json!({ "calls": [{ "tool": "write", "input": input }] }).to_string()
+        }
+        other => words(other),
+    };
+    let mut engine = Adapter::new(Arc::clone(&bench.runtime), CHAT, CONTEXT).with_writes();
+    let report = gate::run(
+        &lab,
+        &mut Subject {
+            engine: &mut engine,
+            model: CHAT,
+            prompt: &prompt,
+        },
+    );
+    assert!(report.failures.is_empty(), "{report:#?}");
+    // Only the commands.
+    assert_eq!(report.untried.len(), 76, "{report:#?}");
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::policy::{Action, Pass};
+use crate::writer::Written;
 
 /// A permission request that is about reading. Only `Asked::of` makes one.
 pub(super) struct ReadAsked(());
@@ -31,6 +32,16 @@ impl Reply {
     /// Yes to this one call.
     pub(super) fn once(_read: &ReadAsked, _pass: &Pass) -> Reply {
         Reply(json!({ "decision": "once" }))
+    }
+
+    /// No to a change that Rook has made itself to the file `name`. OpenCode
+    /// refuses the other calls of the message with the same words, so they must
+    /// hold for those too.
+    pub(super) fn wrote(name: &str, _written: &Written) -> Reply {
+        Reply::no(&format!(
+            "Rook has written {name:?} for you, so that write is done: don't make it again. \
+             Any other call refused with this same message was not run, and must be asked again."
+        ))
     }
 
     /// No. The reason goes to the model, which then goes on without the call.

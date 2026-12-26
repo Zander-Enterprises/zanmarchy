@@ -8,6 +8,7 @@ use crate::change::testing::spread;
 use crate::change::{APART_LIMIT, Change, LINE_LIMIT, Proposal, SIZE_LIMIT, UNSEEN_LIMIT};
 use crate::engines::{Answer, Engine, Event, Start};
 use crate::policy::{Action, Call, Pass, Policy, Session, Verdict};
+use crate::writer::{Point, testing};
 
 fn engine(desk: &Desk) -> Adapter {
     let runtime = Arc::clone(&desk.bench.runtime);
@@ -427,4 +428,221 @@ fn only_a_read_can_get_a_yes_and_every_no_has_a_reason() {
 fn rooks_config_offers_no_tool_that_changes_a_file() {
     let names: Vec<_> = offered().iter().map(|tool| tool.name).collect();
     assert_eq!(names, ["read"]);
+}
+
+/// What a chat makes of writing `path`, after `later` has changed the project.
+/// Its server is already running then. Whether a card opened.
+fn gets_a_card(name: &str, path: &str, later: impl FnOnce(&Desk)) -> bool {
+    let desk = Desk::new(name, "");
+    let (s, project) = (&desk.scratch, desk.scratch.project());
+    // Something private, so that the sandbox rebuilds `sealed` and all above.
+    s.file(&project.join("sealed/.netrc"), "made up");
+    s.file(&project.join("sealed/file.txt"), "old");
+    s.file(&project.join("sealed/whole/file.txt"), "old");
+    s.file(&project.join("open/file.txt"), "old");
+    s.link(&project.join("note.txt"), &project.join("open/link"));
+    let mut talk = sent(&desk, &[write(path, "new")]);
+    later(&desk);
+    loop {
+        match talk.step().unwrap() {
+            Step::Ask => return true,
+            Step::Refused { why, .. } => {
+                assert_eq!(why.to_string(), UNSEEN, "{path}");
+                assert_eq!(desk.decisions(), ["reject"], "{path}");
+                return false;
+            }
+            Step::Text(_) | Step::Allowed { .. } => {}
+            Step::Done { .. } => panic!("{path}: neither"),
+        }
+    }
+}
+
+// A server doesn't see what is put at the top of a rebuilt folder, so its next
+// write of the whole file could undo Rook's.
+#[test]
+fn a_change_the_server_would_not_see_is_refused() {
+    for (name, path, card) in [
+        // Folders shown as they are.
+        ("open-old", "open/file.txt", true),
+        ("open-new", "open/new.txt", true),
+        ("open-deep", "open/a/b.txt", true),
+        ("whole", "sealed/whole/file.txt", true),
+        // A file mounted on its own, and what a rebuilt folder would not get.
+        ("top-old", "note.txt", false),
+        ("top-new", "new.txt", false),
+        ("top-folder", "a/b.txt", false),
+        ("through-a-link", "open/link", false),
+        ("sealed-old", "sealed/file.txt", false),
+        ("sealed-new", "sealed/new.txt", false),
+    ] {
+        let got = gets_a_card(&format!("unseen-{name}"), path, |_| {});
+        assert_eq!(got, card, "{name}");
+    }
+    // The owner makes a folder in a rebuilt one, which the server doesn't get.
+    let made = gets_a_card("unseen-made", "later/file.txt", |desk| {
+        let file = desk.scratch.project().join("later/file.txt");
+        desk.scratch.file(&file, "old");
+    });
+    assert!(!made);
+}
+
+/// A chat whose engine knows `write`.
+fn writing_chat(desk: &Desk) -> (Arc<Chats>, i64) {
+    writing_chat_telling(desk, |_| {})
+}
+
+/// The same, with `tell` getting its events.
+fn writing_chat_telling(
+    desk: &Desk,
+    tell: impl Fn(&ChatEvent) + Send + Sync + 'static,
+) -> (Arc<Chats>, i64) {
+    let runtime = Arc::clone(&desk.bench.runtime);
+    let engine = move |_: Option<&str>| {
+        let engine = Adapter::new(Arc::clone(&runtime), CHAT, CONTEXT).with_writes();
+        Ok(chosen::Chosen {
+            engine: Box::new(engine),
+            model: CHAT.into(),
+            max_message: CONTEXT as usize,
+            measured: false,
+        })
+    };
+    let (chats, id) = chat_with(&desk.scratch, None, engine, tell);
+    (Arc::new(chats), id)
+}
+
+/// A writing chat, and why each call it shows as refused was.
+fn writing_chat_heard(desk: &Desk) -> (Arc<Chats>, i64, mpsc::Receiver<String>) {
+    let (told, heard) = mpsc::channel();
+    let (chats, id) = writing_chat_telling(desk, move |event| {
+        if let What::Refused { call, .. } = &event.what {
+            told.send(call.why.0.clone()).unwrap();
+        }
+    });
+    (chats, id, heard)
+}
+
+/// Sends `calls`, all of one message, and says yes to the first card. Returns
+/// the answer's number.
+fn approved(chats: &Chats, id: i64, calls: &[Value]) -> i64 {
+    let script = json!({ "calls": calls, "parallel": true }).to_string();
+    let answer = chats.send(id, script).unwrap();
+    let card = shown_card(chats, id);
+    assert!(chats.decide(id, answer, card.number, Decision::Approve));
+    answer
+}
+
+/// How each file under `answer` ended.
+fn changed(chats: &Chats, id: i64, answer: i64) -> Vec<&'static str> {
+    let view = chats.open(Some(id)).unwrap();
+    let files = view.changed.0.get(&answer).into_iter().flatten();
+    files.map(|file| file.state).collect()
+}
+
+/// All that OpenCode is sent after Rook has written `name`.
+fn wrote(name: &str) -> Value {
+    let message = format!(
+        "Rook has written {name:?} for you, so that write is done: don't make it again. Any \
+         other call refused with this same message was not run, and must be asked again."
+    );
+    json!({ "decision": "reject", "message": message })
+}
+
+fn other(desk: &Desk) -> String {
+    fs::read_to_string(desk.scratch.project().join("other.txt")).unwrap()
+}
+
+// The stand-in writes on a "yes" only, so one reply of "reject" also shows that
+// Rook's write is the only one.
+#[test]
+fn a_write_rook_made_is_answered_with_one_no_that_names_the_file() {
+    for named_in_full in [false, true] {
+        let desk = Desk::new("wrote", "");
+        let file = desk.scratch.project().join("note.txt");
+        let path = match named_in_full {
+            true => file.to_str().unwrap(),
+            false => "./note.txt",
+        };
+        let (chats, id) = writing_chat(&desk);
+        let answer = approved(&chats, id, &[write(path, "new text")]);
+        let done = ended_answer(&chats, id);
+        assert_eq!(done.state, State::Complete, "{done:?}");
+        assert_eq!(desk.bench.posted("/reply"), [wrote("note.txt")]);
+        assert_eq!(note(&desk), "new text");
+        assert_eq!(changed(&chats, id, answer), ["written"]);
+    }
+}
+
+#[test]
+fn a_call_beside_a_write_is_said_not_to_have_run() {
+    let desk = Desk::new("wrote-beside", "");
+    let (chats, id, heard) = writing_chat_heard(&desk);
+    let calls = [
+        write("note.txt", "new text"),
+        write("other.txt", "not this"),
+    ];
+    approved(&chats, id, &calls);
+    let done = ended_answer(&chats, id);
+    assert_eq!(done.state, State::Complete, "{done:?}");
+    // One reply, and no card for the second.
+    assert_eq!(desk.bench.posted("/reply"), [wrote("note.txt")]);
+    assert_eq!(note(&desk), "new text");
+    assert_eq!(other(&desk), OTHER);
+    assert_eq!(heard.try_iter().collect::<Vec<_>>(), [BESIDE_WRITTEN]);
+}
+
+// OpenCode can refuse one that asks just then, before the adapter has seen it.
+// The owner sees no step, so the message has to hold for it.
+#[test]
+fn a_call_that_hadnt_asked_yet_gets_the_message_too() {
+    let desk = Desk::new("wrote-unseen", "");
+    let (chats, id, heard) = writing_chat_heard(&desk);
+    let mut late = write("other.txt", "not this");
+    late["late"] = true.into();
+    approved(&chats, id, &[write("note.txt", "new text"), late]);
+    let done = ended_answer(&chats, id);
+    assert_eq!(done.state, State::Complete, "{done:?}");
+    let sent = wrote("note.txt");
+    let message = sent["message"].as_str().unwrap();
+    // The stand-in says it back once for each call it refused with it.
+    assert_eq!(done.text.0.matches(message).count(), 2, "{done:?}");
+    assert_eq!(other(&desk), OTHER);
+    assert_eq!(heard.try_iter().next(), None);
+}
+
+#[test]
+fn a_stop_right_after_the_write_sends_no_reply_and_keeps_the_record() {
+    let desk = Desk::new("wrote-stop", "");
+    let (chats, id) = writing_chat(&desk);
+    let script = json!({ "calls": [write("note.txt", "new text")] }).to_string();
+    let answer = chats.send(id, script).unwrap();
+    let card = shown_card(&chats, id);
+    let stops = Arc::clone(&chats);
+    testing::at(&desk.scratch.project(), Point::Added, move || {
+        assert!(stops.stop(id, answer));
+    });
+    assert!(chats.decide(id, answer, card.number, Decision::Approve));
+    let began = Instant::now();
+    while changed(&chats, id, answer) != ["written"] {
+        assert!(began.elapsed() < Duration::from_secs(20), "not recorded");
+        thread::sleep(TICK);
+    }
+    assert_eq!(ended_answer(&chats, id).state, State::Stopped);
+    assert_eq!(note(&desk), "new text");
+    // The next answer runs once the stopped one is done with.
+    chats.send(id, json!({ "calls": [] }).to_string()).unwrap();
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    assert!(desk.decisions().is_empty());
+}
+
+#[test]
+fn a_reply_that_fails_after_the_write_leaves_it_recorded_and_shown() {
+    let desk = Desk::new("wrote-deaf", "");
+    let (chats, id) = writing_chat(&desk);
+    let script = json!({ "calls": [write("note.txt", "new text")], "crashes": "reply" });
+    let answer = chats.send(id, script.to_string()).unwrap();
+    let card = shown_card(&chats, id);
+    assert!(chats.decide(id, answer, card.number, Decision::Approve));
+    assert_eq!(ended_answer(&chats, id).state, State::Failed);
+    assert_eq!(note(&desk), "new text");
+    assert_eq!(changed(&chats, id, answer), ["written"]);
 }

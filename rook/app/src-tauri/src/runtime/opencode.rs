@@ -21,7 +21,7 @@ use crate::engines::{EngineError, KEPT_ENV, Start};
 use crate::git::trash::percent_encoded;
 use crate::policy::Refusal;
 use crate::random::random_hex;
-use crate::sandbox::{Need, Network, SandboxedStart};
+use crate::sandbox::{Need, Network, SandboxedStart, Shown};
 use crate::store::file;
 
 mod cleanup;
@@ -172,9 +172,16 @@ pub struct Launch {
     client: Client,
     /// The folder of this start, with OpenCode's copy of the chat.
     root: PathBuf,
+    /// What its sandbox shows of the session's folder.
+    shown: Shown,
 }
 
 impl Launch {
+    /// Whether this server will see a new text put in `file`'s place.
+    pub(crate) fn sees_changes_to(&self, file: &Path) -> bool {
+        self.shown.sees_changes_to(file)
+    }
+
     /// Whether both are the same start. The password is new for each one.
     fn is(&self, other: &Launch) -> bool {
         self.client.authorization == other.client.authorization
@@ -873,6 +880,7 @@ impl Runtime {
                 setup,
                 client: Client::new(program.addr, &password),
                 root: own,
+                shown: sandbox.shown().clone(),
             },
             sandbox,
             folder,

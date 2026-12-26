@@ -228,8 +228,14 @@ impl Sessions {
                 None => self.usual_asks(call),
             };
         }
-        // Each of them asks at least once, so none ends in this loop.
-        for at in 0..size {
+        // Each of them asks at least once, so none ends in this loop. One that
+        // is `late` hasn't asked yet, and a "reject" ends it unseen.
+        let late: Vec<bool> = self
+            .running
+            .iter()
+            .map(|r| r.call["late"] == true)
+            .collect();
+        for at in (0..size).filter(|at| !late[*at]) {
             self.ask(&format!("call_{}", at + 1));
         }
     }

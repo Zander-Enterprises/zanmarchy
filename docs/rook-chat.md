@@ -445,7 +445,12 @@ changes files. The card's yes and the part that writes are in place ahead of tha
 replaces one. It doesn't delete or rename.
 
 The engine never writes. After a yes, Rook writes the bytes the card showed
-(`writer.rs`), and the engine only hears how it went.
+(`writer.rs`), and the engine only hears how it went. OpenCode hears it as a
+refusal of its own call that says Rook has written the file
+([what it is told](rook-engines.md#opencode)). Where OpenCode's running server
+would not see the new text, which is directly in a folder that holds something
+private or above one, the write is refused and gets no card
+([why](rook-engines.md#opencode)).
 
 - **Judged again.** The call is judged as for any yes, its folder is opened without
   following a link, and Rook asks again why it could never make the change. For a

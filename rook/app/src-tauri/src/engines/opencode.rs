@@ -58,6 +58,13 @@ const TICK: Duration = Duration::from_millis(100);
 /// The most messages OpenCode lists at once. The runtime allows this number
 /// only.
 const PAGE: usize = 200;
+/// What the owner is told of a call that OpenCode refuses along with another.
+const BESIDE_REFUSED: &str = "OpenCode refuses it together with the refused call beside it";
+const BESIDE_WRITTEN: &str =
+    "it did not run: OpenCode refuses it together with the call beside it that Rook wrote";
+/// Why a change the running server would not see is refused. See `Shown`.
+const UNSEEN: &str = "Rook can't change this file here yet. Something private is in this folder \
+    or below it, so the engine would not see the new text and could undo it later";
 /// See `instructions_with`.
 const LINKED: &str = "OpenCode would also read an AGENTS.md beside it, which is a link";
 
@@ -535,7 +542,7 @@ impl Session {
             Err(why) => {
                 self.reply(opencode, id, &Reply::no(why))?;
                 self.push_refused(name, why);
-                self.note_others(opencode, asks, id)?;
+                self.note_others(opencode, asks, id, BESIDE_REFUSED)?;
             }
         }
         Ok(())
@@ -583,16 +590,32 @@ impl Session {
         if tool.action == Action::Read {
             instructions_with(&self.folder, path)?;
         }
+        // Or its next write of the whole file could undo this one.
+        if tool.action == Action::Write && !self.launch.sees_changes_to(&self.leads_to(path)) {
+            return Err(UNSEEN);
+        }
         Ok((input.clone(), Asked::of(tool.action)))
     }
 
-    /// After a "no" to the request `refused`, OpenCode also refuses the others
-    /// in `asks` that belong to the same message. The owner sees each of them.
+    /// Where the file `path` of a call is, through the links that are there.
+    fn leads_to(&self, path: &str) -> PathBuf {
+        let named = plain(&self.folder.join(path));
+        let found = named.ancestors().find_map(|above| {
+            let rest = named.strip_prefix(above).ok()?;
+            Some(above.canonicalize().ok()?.join(rest))
+        });
+        found.unwrap_or(named)
+    }
+
+    /// After a "reject" to the request `refused`, OpenCode also refuses the others
+    /// in `asks` that belong to the same message. The owner sees each of them,
+    /// with `why`.
     fn note_others(
         &mut self,
         opencode: &OpenCode<'_>,
         asks: &[Value],
         refused: &str,
+        why: &str,
     ) -> Result<(), EngineError> {
         let Some(first) = asks.iter().find(|ask| ask["id"] == refused) else {
             return Ok(());
@@ -608,10 +631,7 @@ impl Session {
             }
             self.answered.insert(id.to_string());
             let call = self.call_of(opencode, ask)?;
-            self.push_refused(
-                tool_name(call.as_ref(), ask),
-                "OpenCode refuses it together with the refused call beside it",
-            );
+            self.push_refused(tool_name(call.as_ref(), ask), why);
         }
         Ok(())
     }
@@ -721,6 +741,7 @@ impl Session {
         answer: &Answer,
     ) -> Result<(), EngineError> {
         let id = open.id.0.as_str();
+        let mut beside = BESIDE_REFUSED;
         let (reply, asks) = match (answer, &open.asked) {
             (Answer::Allow(pass), Asked::Read(read)) => (Reply::once(read, pass), Vec::new()),
             // The policy gives no pass for anything else, and `Reply` no yes.
@@ -728,11 +749,11 @@ impl Session {
                 (Reply::no("Rook allows reading only"), self.asks(opencode)?)
             }
             (Answer::Refuse(why), _) => (Reply::no(&why.to_string()), self.asks(opencode)?),
-            // It is offered no write tool yet (#59), and has no reply for this.
-            (Answer::Wrote(_), _) => {
-                return Err(odd(
-                    "Rook made a change for it, which it can't be told of yet",
-                ));
+            // Never a "yes": OpenCode would write the file a second time.
+            (Answer::Wrote(written), _) => {
+                beside = BESIDE_WRITTEN;
+                let name = name_in(&self.folder, &open.path);
+                (Reply::wrote(&name, written), self.asks(opencode)?)
             }
         };
         let request = Arc::clone(&self.request);
@@ -742,7 +763,7 @@ impl Session {
         }
         self.reply(opencode, id, &reply)?;
         drop(request);
-        self.note_others(opencode, &asks, id)
+        self.note_others(opencode, &asks, id, beside)
     }
 
     /// Sends the one answer a permission request gets.
@@ -838,6 +859,13 @@ fn fits(folder: &Path, action: Action, ask: &Value, path: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// The file `path` of a call, as it is named in the chat's `folder`.
+fn name_in(folder: &Path, path: &str) -> String {
+    let file = plain(&folder.join(path));
+    let below = file.strip_prefix(folder).unwrap_or(&file);
+    below.display().to_string()
 }
 
 /// The `AGENTS.md` files that reading `path` has OpenCode read too, without

@@ -10,13 +10,14 @@ mod plan;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 pub use crate::policy::SignIn;
 use crate::policy::{Policy, Refusal, View, plain, shown_of_owner};
@@ -159,6 +160,23 @@ pub struct SandboxedStart {
     env: Vec<(OsString, OsString)>,
     network: Network,
     frozen: Vec<PathBuf>,
+    shown: Shown,
+}
+
+/// What a sandbox shows of the session's folder: each place that is mounted
+/// there, and whether it is a rebuilt folder.
+#[derive(Clone)]
+pub struct Shown(Arc<BTreeMap<PathBuf, bool>>);
+
+impl Shown {
+    /// Whether the engine will see a new text put in `file`'s place. It won't
+    /// where the file is mounted on its own, which keeps the old one, or where
+    /// its folder was rebuilt, which gets nothing new, or where nothing shown
+    /// holds it.
+    pub(crate) fn sees_changes_to(&self, file: &Path) -> bool {
+        let nearest = file.ancestors().find_map(|at| Some((at, *self.0.get(at)?)));
+        nearest.is_some_and(|(at, rebuilt)| at != file && !rebuilt)
+    }
 }
 
 /// Leaves out the values of the variables, as for `Need`.
@@ -200,6 +218,11 @@ impl SandboxedStart {
     /// adapter can tell the owner.
     pub fn frozen(&self) -> &[PathBuf] {
         &self.frozen
+    }
+
+    /// See `Shown`. It goes for as long as this start of the engine does.
+    pub(crate) fn shown(&self) -> &Shown {
+        &self.shown
     }
 
     fn not_closed_off(&self) -> Command {
@@ -249,16 +272,21 @@ pub(crate) fn prepare_unless(
         .collect();
     env.push(("TMPDIR".into(), "/tmp".into()));
     env.extend(need.env.iter().cloned());
-    let rebuilt = layout.plan.shown.into_iter();
+    let shown: BTreeMap<PathBuf, bool> = layout
+        .plan
+        .shown
+        .into_iter()
+        .filter(|(path, _)| path.starts_with(&folder))
+        .map(|(path, how)| (path, how == Show::Rebuilt))
+        .collect();
+    let rebuilt = shown.iter().filter(|(_, rebuilt)| **rebuilt);
     Ok(SandboxedStart {
         bwrap: BWRAP.into(),
         args: args.0,
         env,
         network: need.network.clone(),
-        frozen: rebuilt
-            .filter(|(path, how)| *how == Show::Rebuilt && path.starts_with(&folder))
-            .map(|(path, _)| path)
-            .collect(),
+        frozen: rebuilt.map(|(path, _)| path.clone()).collect(),
+        shown: Shown(Arc::new(shown)),
     })
 }
 

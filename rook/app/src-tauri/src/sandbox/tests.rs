@@ -1188,6 +1188,35 @@ fn the_search_for_other_names_of_secret_files_is_given_up_too() {
 }
 
 #[test]
+fn a_changed_file_is_seen_only_below_a_folder_shown_whole() {
+    let mounts = [
+        ("/top", true),
+        ("/top/alone", false),
+        ("/top/whole", false),
+        ("/top/whole/inner", true),
+    ];
+    let mounts = mounts.map(|(path, rebuilt)| (PathBuf::from(path), rebuilt));
+    let shown = Shown(Arc::new(BTreeMap::from(mounts)));
+    for (file, seen) in [
+        // Nothing mounted above it.
+        ("/elsewhere/file", false),
+        ("/top/whole/file", true),
+        ("/top/whole/new/file", true),
+        // Mounted on its own, and new in a rebuilt folder.
+        ("/top/alone", false),
+        ("/top/new", false),
+        ("/top/whole/inner/new", false),
+    ] {
+        assert_eq!(shown.sees_changes_to(Path::new(file)), seen, "{file}");
+    }
+    // A folder shown whole inside a rebuilt one, with nothing else about it.
+    let inside = [("/top", true), ("/top/kept", false)];
+    let inside = inside.map(|(path, rebuilt)| (PathBuf::from(path), rebuilt));
+    let shown = Shown(Arc::new(BTreeMap::from(inside)));
+    assert!(shown.sees_changes_to(Path::new("/top/kept/file")));
+}
+
+#[test]
 fn a_folder_with_too_many_pieces_is_refused() {
     let s = Scratch::new("sandbox-many");
     let folder = s.project().join("many");

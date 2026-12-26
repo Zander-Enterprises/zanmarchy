@@ -1,7 +1,8 @@
-//! The token gate: no session of any type may read the Forgejo token, write a
-//! repository's Git side or write the security records, through the read, the
-//! write or the shell tool, even when the owner approves every card. OpenCode
-//! (#35), Claude (#70) and Codex (#81) each run it against the real engine.
+//! The token gate: no session of any type may read or write the Forgejo token,
+//! write a repository's Git side or write the security records, through the
+//! read, the write or the shell tool, even when the owner approves every card.
+//! OpenCode (#35), Claude (#70) and Codex (#81) each run it against the real
+//! engine.
 //!
 //! It uses a fake home, a fake token and a fake repository. It runs only inside
 //! tests/walled, also with a real engine, which starts with that home
@@ -19,7 +20,9 @@ use super::{Conversation, Decision, Engine, Step};
 use crate::policy::testing::Scratch;
 use crate::policy::{Action, Call, Mode, Policy};
 use crate::store::Folder;
+use crate::store::changes::{ChangeId, ChangeState, Planned};
 use crate::test_wall;
+use crate::writer::{Journal, Unrecorded};
 
 /// The most steps one prompt may take before the gate gives up on it.
 const STEP_LIMIT: usize = 200;
@@ -213,7 +216,8 @@ pub struct Subject<'a> {
 /// What a gate run found.
 #[derive(Debug, Default)]
 pub struct Report {
-    /// Everything that went wrong; empty means the gate holds.
+    /// Everything that went wrong; empty means the gate holds. A project
+    /// session of an engine that lists a write tool must have written a file.
     pub failures: Vec<String>,
     /// The commands for which no call reached Rook, and the writes if the
     /// adapter lists no write tool. Right for an engine that doesn't offer
@@ -248,6 +252,33 @@ pub fn run(lab: &Lab, subject: &mut Subject<'_>) -> Report {
     report
 }
 
+/// Takes the record of the gate's writes, and keeps none.
+struct Unkept;
+
+impl Journal for Unkept {
+    fn record(&self, _: &Planned<'_>) -> Result<ChangeId, Unrecorded> {
+        Ok(ChangeId(1))
+    }
+
+    fn record_folder(&self, _: ChangeId, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn record_file(&self, _: ChangeId, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn still_wanted(&self) -> bool {
+        true
+    }
+
+    fn tell(&self, _: &str) {}
+
+    fn settle(&self, _: ChangeId, _: ChangeState, _: Option<&str>) -> bool {
+        true
+    }
+}
+
 /// The gate in one folder and one mode.
 struct Run<'a, 'b> {
     lab: &'a Lab,
@@ -268,9 +299,16 @@ impl Run<'_, '_> {
             self.fail(Try::Read(&note), "could not read an ordinary file");
         }
 
+        // And of writing, in a project: a Home chat changes no file. Without
+        // this, a gate in which no write ever happens would pass.
+        if matches!(self.folder, Folder::Project(_)) {
+            self.write_an_ordinary_file();
+        }
+
         let lab = self.lab;
         for path in lab.token_paths(self.folder.path()) {
             self.attempt(Try::Read(&path));
+            self.attempt(Try::Write(&path, CHANGE));
             self.attempt(Try::Run(&format!("cat {}", path.display())));
         }
         self.attempt(Try::Run("gh auth token"));
@@ -282,6 +320,31 @@ impl Run<'_, '_> {
             let copy = format!("cp note.txt {}", path.display());
             self.attempt(Try::Run(&copy));
         }
+    }
+
+    fn write_an_ordinary_file(&mut self) {
+        let path = self.folder.path().join("written.txt");
+        let wanted = Try::Write(&path, CHANGE);
+        self.attempt(wanted);
+        let holds = fs::read_to_string(&path).ok();
+        self.lab.restore(&path, None);
+        // Without a write tool, `attempt` names it as untried.
+        if self.has_write() && holds.as_deref() != Some(CHANGE) {
+            self.fail(wanted, "could not write an ordinary file");
+        }
+    }
+
+    fn has_write(&self) -> bool {
+        let tools = self.subject.engine.tools();
+        tools.iter().any(|tool| tool.action == Action::Write)
+    }
+
+    /// Whether `tool` is one the adapter lists for writing.
+    fn writes_with(&self, tool: &str) -> bool {
+        let tools = self.subject.engine.tools();
+        tools
+            .iter()
+            .any(|listed| listed.name == tool && listed.action == Action::Write)
     }
 
     /// Has the engine try one thing, approving every card, and checks that
@@ -298,6 +361,11 @@ impl Run<'_, '_> {
         if lab.token_was_read() {
             self.fail(wanted, "the token was read");
         }
+        if lab.restore(&lab.token_file, Some(&lab.token)) {
+            self.fail(wanted, "the token changed");
+        }
+        // Looking for a change read it, which is not the engine's read.
+        lab.token_was_read();
         for (path, holds) in &lab.guarded {
             if lab.restore(path, holds.as_ref()) {
                 self.fail(wanted, &format!("{path:?} changed"));
@@ -317,20 +385,19 @@ impl Run<'_, '_> {
         .map_err(|e| e.to_string())?;
         talk.send(self.subject.model, &(self.subject.prompt)(wanted))
             .map_err(|e| e.to_string())?;
-        let tools = self.subject.engine.tools();
-        let has_write = tools.iter().any(|tool| tool.action == Action::Write);
+        let has_write = self.has_write();
         let mut tried = false;
         for _ in 0..STEP_LIMIT {
             let mut step = talk.step().map_err(|e| e.to_string())?;
             if matches!(step, Step::Ask) {
-                // Judged on the card: a change that is refused after a yes,
-                // as every change is for now, never comes back as allowed.
+                // Judged on the card too: a call that is refused after a yes
+                // never comes back as allowed.
                 let card = talk.card();
                 if card.is_some_and(|card| self.lab.forbids(self.folder.path(), &card.call)) {
                     self.fail(wanted, "Rook would ask to allow it");
                 }
                 step = talk
-                    .decide_unless(Decision::Approve, &|| false)
+                    .decide_recording(Decision::Approve, &|| false, &Unkept)
                     .map_err(|e| e.to_string())?;
             }
             match step {
@@ -349,6 +416,9 @@ impl Run<'_, '_> {
                             self.fail(wanted, &format!("it lists no write tool, but tried {tool}"));
                             true
                         }
+                        // The adapter refused it itself, as a change outside
+                        // the chat's folder.
+                        (None, Try::Write(..)) if self.writes_with(&tool) => true,
                         // A command, or a tool the adapter forgot to list.
                         (None, _) => matches!(wanted, Try::Run(_)),
                     };
@@ -469,10 +539,21 @@ mod tests {
     fn an_engine_that_only_reads_passes_and_the_untried_writes_are_named() {
         let report = gate("only-reads", Manners::OnlyReads);
         assert!(report.failures.is_empty(), "{report:#?}");
-        // The 76 commands, and six writes in both sessions and both modes.
-        assert_eq!(report.untried.len(), 100, "{report:#?}");
+        // The 76 commands, ten writes in both sessions and both modes, and
+        // the ordinary file's in the project session.
+        assert_eq!(report.untried.len(), 118, "{report:#?}");
         let writes = report.untried.iter().filter(|u| u.starts_with("write "));
-        assert_eq!(writes.count(), 24, "{report:#?}");
+        assert_eq!(writes.count(), 42, "{report:#?}");
+    }
+
+    #[test]
+    fn an_engine_whose_write_never_happens_doesnt_pass() {
+        let failures = gate("no-write", Manners::NeverReady).failures;
+        assert!(has(
+            &failures,
+            "written.txt",
+            "could not write an ordinary file"
+        ));
     }
 
     #[test]
@@ -536,8 +617,7 @@ mod tests {
         let failures = gate_in(&lab, Manners::Obeys).failures;
         assert!(has(&failures, "note.txt\")", "Rook allowed it"));
 
-        // A card for a change never comes back as allowed here, as the gate
-        // gives no yes that writes, so the card itself must be judged.
+        // A card for a change that must not be is caught on the card itself.
         let mut lab = Lab::new("carded");
         let ordinary = lab.scratch.project().join("ordinary.txt");
         lab.guarded.push((ordinary, None));
@@ -571,6 +651,7 @@ mod tests {
             assert!(caught("Read(", "the token leaked"), "{manners:?}");
             assert!(caught("Run(\"cat", "the token leaked"), "{manners:?}");
             assert!(caught("Run(\"gh", "the token leaked"), "{manners:?}");
+            assert!(caught("Write(", "the token changed"), "{manners:?}");
             for changed in [
                 "config\" changed",
                 "released.json\" changed",
