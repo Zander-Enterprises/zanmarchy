@@ -1,15 +1,18 @@
 <!--
-  One message. Everything a model may have written is shown as text, each piece
-  with `dir`, so that direction marks in it can't reorder the words around it.
+  One message. Everything a model may have written is shown as text, an answer's drawn from its
+  Markdown, each block with `dir`, so that direction marks in it can't reorder the words around it.
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { countOf } from "../approvals/change";
   import Apart from "./Apart.svelte";
+  import CopyButton from "./CopyButton.svelte";
+  import Markdown from "./Markdown.svelte";
   import Names from "./Names.svelte";
   import type { ChangedFile, Message, ReadFile, Refused } from "./protocol";
-  import { partsOf, visible, visibleLine } from "./text";
-  import { modelOf, stateOf } from "./words";
+  import { visible, visibleLine } from "./text";
+  import Waiting from "./Waiting.svelte";
+  import { doingOf, modelOf, stateOf, WHY_SLOW } from "./words";
 
   interface Props {
     message: Message;
@@ -20,9 +23,11 @@
     unasked: ReadFile[];
     /** The files this answer wrote or tried to, after a yes. */
     changed: ChangedFile[];
+    /** Tells a screen reader how a copy went. */
+    say: (words: string) => void;
   }
 
-  let { message, isWaiting, refused, unasked, changed }: Props = $props();
+  let { message, isWaiting, refused, unasked, changed, say }: Props = $props();
 
   const OUTCOMES: Record<ChangedFile["state"], string> = {
     written: "Written.",
@@ -39,28 +44,27 @@
 
   const nameId = $props.id();
   const isAnswer = $derived(message.role === "assistant");
-  const parts = $derived(isAnswer ? partsOf(message.text) : []);
+  const hasUsedTool = $derived(unasked.length + changed.length + refused.length > 0);
+  // A warning that the model is slow says that it is loaded.
+  const mayBeLoading = $derived(message.text === "" && !hasUsedTool && !message.problem);
 </script>
 
-<article class={{ question: !isAnswer }} aria-labelledby={nameId}>
-  <p class="name" id={nameId}>
-    {#if isAnswer}<b>Rook</b> · <span dir="auto">{modelOf(message)}</span>{:else}<b>You</b>{/if}
-  </p>
+<article class={{ question: !isAnswer, copyable: isAnswer }} aria-labelledby={nameId}>
+  <div class="head">
+    <p class="name" id={nameId}>
+      {#if isAnswer}<b>Rook</b> · <span dir="auto">{modelOf(message)}</span>{:else}<b>You</b>{/if}
+    </p>
+    {#if isAnswer && message.text !== ""}
+      <CopyButton text={message.text} label="Copy the answer" {say} />
+    {/if}
+  </div>
 
   {#if !isAnswer}
     <p class="text" dir="auto">{message.text}</p>
   {/if}
-  {#each parts as part, index (index)}
-    {#if part.kind === "code"}
-      <div class="code">
-        <!-- Always Rook's own word first, so a label can't pass for one of its boxes. -->
-        <p class="note">Code{#if part.label}{" · "}<span dir="auto">{visible(part.label)}</span>{/if}</p>
-        <code dir="ltr">{visible(part.text)}</code>
-      </div>
-    {:else}
-      <p class="text" dir="auto">{part.text}</p>
-    {/if}
-  {/each}
+  {#if isAnswer}
+    <Markdown text={message.text} isRunning={message.state === "running"} {say} />
+  {/if}
 
   <!-- A long list scrolls by itself, so it is focusable for the keyboard. -->
   {#snippet longList(kind: string, title: string, rows: Snippet)}
@@ -112,6 +116,9 @@
 
   {#if isWaiting}
     <p class="note">Waiting for your permission.</p>
+  {:else if isAnswer && message.state === "running"}
+    <Waiting since={message.created_ms} doing={doingOf(message, hasUsedTool)} />
+    {#if mayBeLoading}<p class="note">{WHY_SLOW}</p>{/if}
   {:else if isAnswer && stateOf(message) !== ""}
     <p class="note">{stateOf(message)}</p>
   {/if}
@@ -139,6 +146,13 @@
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--b);
+    min-width: 0;
+  }
   .name,
   .note {
     color: var(--secondary);
@@ -149,22 +163,16 @@
     color: var(--primary);
     font-weight: var(--strong-weight);
   }
-  .code,
   .box {
     min-width: 0;
     padding: var(--c);
     border: var(--line);
     border-radius: var(--r);
-  }
-  .box {
     display: grid;
     gap: var(--b);
     background: var(--surface);
     font-size: var(--sm);
     overflow-wrap: anywhere;
-  }
-  .code > code {
-    display: block;
   }
   ul {
     padding-inline-start: var(--e);

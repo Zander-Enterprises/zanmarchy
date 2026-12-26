@@ -55,7 +55,8 @@ build(join(dist, "question"), question, "--config", "vite.config.ts", "--base", 
 const { app: config } = JSON.parse(readFileSync(join(app, "src-tauri/tauri.conf.json"), "utf8"));
 // Stands in for Tauri: answers app_version and opens a short conversation, or
 // fails like a dead backend.
-const message = { state: "complete", engine: null, model: null, problem: null, created_ms: 0 };
+// Asked a minute ago, so that a running answer's clock reads like one.
+const message = { state: "complete", engine: null, model: null, problem: null, created_ms: Date.now() - 65_000 };
 const answer = { ...message, role: "assistant", engine: "opencode", model: "qwen3.5:4b-q4_K_M" };
 const view = {
   session: 1,
@@ -736,6 +737,21 @@ const pullAnswers = {
   },
   git_pull_merge: { state: "merged", message: "Pull request #12 is merged." },
 };
+// An answer in Markdown: "/?answer" whole, "/?waiting" before its first words.
+const rich = [
+  "## Listing files",
+  "Use `ls`. It takes **flags**, which *combine*:",
+  "- `-l` for one file on each line\n- `-a` for the hidden ones\n  1. also `.` and `..`\n  2. and [the manual](https://www.gnu.org/software/coreutils/manual/ls)",
+  "```sh\nls -la ~/Documents\n# newest first\nls -lt | head -n 5\n```",
+  "| Flag | What it shows | Order | Example of a call |\n|:--|:--|:-:|--:|\n| `-l` | owner, size and date | by name | `ls -l /var/log` |\n| `-t` | nothing more | newest first | `ls -t ~/Downloads` |",
+  "> A name that begins with a dot is hidden.",
+  "---",
+  "### Last\nThat is all.",
+].join("\n\n");
+const asks = view.messages[0];
+views["?answer"] = { ...view, messages: [asks, { ...answer, id: 2, text: rich }] };
+views["?waiting"] = { ...view, messages: [asks, { ...answer, id: 2, state: "running", model: null, text: "" }] };
+
 // The editor: "/?editor", a project's chat, with the files of its folder.
 const editorFolder = { kind: "project", path: `${projects}/moonseed`, missing: false };
 views["?editor"] = { ...view, folder: editorFolder };
@@ -1143,6 +1159,12 @@ try {
     await shot(`design-${width}`, "/design/Rook.html#v1", width, height);
   }
   await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 2 });
+  await shot("answer-1440", "/?answer", 1440, 900, { top: 0 });
+  await shot("answer-1440-end", "/?answer", 1440, 900);
+  await shot("answer-tray", "/?answer", 1440, 900, { click: "Git", press: [".strip .toggle button"] });
+  await shot("answer-600", "/?answer", 600, 900, { top: 0 });
+  await shot("answer-600-end", "/?answer", 600, 900);
+  await shot("answer-waiting", "/?waiting", 1000, 700);
   // Past New session, the list, Chat, Git, Settings, the conversation and Ask again.
   await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 8 });
   // A chat's Delete button, reached by key, and the question it asks.

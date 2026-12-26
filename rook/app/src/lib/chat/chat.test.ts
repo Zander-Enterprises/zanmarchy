@@ -78,7 +78,8 @@ test("a message goes out with Enter and its answer appears piece by piece", asyn
   expect(articles()[0]?.textContent).toContain("You");
   expect(articles()[0]?.textContent).toContain("How?\n<b>now</b>");
   expect(articles()[1]?.textContent).toContain("Rook · the model is shown when the answer ends");
-  expect(articles()[1]?.textContent).toContain("Waiting for the first words. The model may be loading or busy. If Rook has to start its engine");
+  expect(articles()[1]?.textContent).toContain("Waiting for the first words.");
+  expect(articles()[1]?.textContent).toContain("The model may be loading or busy. If Rook has to start its engine");
   expect(button("Stop")).toBeDefined();
 
   await backend.tell({ type: "text", answer: 2, text: "Like " });
@@ -134,11 +135,11 @@ test("hidden characters are written out where they could mislead, not in prose",
 
 test("a paragraph that is done isn't drawn again as the answer grows", async () => {
   const backend = await show({ messages: half({ text: "one\n\ntwo" }) });
-  const words = () => [...(articles()[1]?.querySelectorAll(".text") ?? [])].map((part) => part.firstChild);
+  const words = () => [...(articles()[1]?.querySelectorAll(".text") ?? [])];
   const [first] = words();
   const changes: MutationRecord[] = [];
   const watcher = new MutationObserver((records) => changes.push(...records));
-  watcher.observe(first as Node, { characterData: true });
+  watcher.observe(first as Node, { characterData: true, childList: true, subtree: true });
   await backend.tell({ type: "text", answer: 2, text: " more\n\nthree" });
   flushSync();
   await new Promise((done) => setTimeout(done));
@@ -410,7 +411,8 @@ test("a command that waits for permission is shown, and can only be refused or s
   expect(articles()[1]?.textContent).toContain("Waiting for your permission.");
   expect(articles()[1]?.textContent).toContain("a secret file");
   const labels = [...document.querySelectorAll("main button")].map((b) => b.textContent);
-  expect(labels).toEqual(["Refuse", "Stop", "Send"]);
+  // The answer's Copy, then the card's and the composer's.
+  expect(labels).toEqual(["Copy", "Refuse", "Stop", "Send"]);
 });
 
 test("a missing folder leaves the history readable and turns sending off", async () => {
@@ -593,6 +595,7 @@ test("every control of the chat is a button, a text box or the conversation itse
   const reachable = [...document.querySelectorAll<HTMLElement>("main button, main textarea, main [tabindex]")];
   expect(reachable.map((control) => control.getAttribute("aria-label") ?? (control.textContent || control.tagName))).toEqual([
     "Messages",
+    "Copy the answer",
     "Ask again",
     "TEXTAREA",
     "Send",

@@ -30,15 +30,29 @@ export function opened(title: string, conversation: Conversation): string {
   return `Opened ${title}, in ${place}.${folder?.missing ? missing : ""}${doing}`;
 }
 
-/** The line under an answer; empty under one that is complete. */
+/** Why the first words can take long. No event says which of these it is. */
+export const WHY_SLOW =
+  "The model may be loading or busy. If Rook has to start its engine, it first looks through the chat's folder, which can take a while.";
+
+/** What is known of an answer that is being written. `hasUsedTool`: it has asked for one. */
+export function doingOf(answer: Message, hasUsedTool: boolean): string {
+  if (answer.text !== "") return STATES.running;
+  return hasUsedTool ? "The model has used a tool and has written no words yet." : "Waiting for the first words.";
+}
+
+/** The line under an answer that has ended; empty under one that is complete. */
 export function stateOf(answer: Message): string {
-  if (answer.text === "") {
-    // No event says which of these it is.
-    if (answer.state === "running")
-      return "Waiting for the first words. The model may be loading or busy. If Rook has to start its engine, it first looks through the chat's folder, which can take a while.";
-    if (answer.state === "complete") return "The model wrote nothing.";
-  }
-  return answer.state === "complete" ? "" : STATES[answer.state];
+  if (answer.state === "complete") return answer.text === "" ? "The model wrote nothing." : "";
+  return STATES[answer.state];
+}
+
+/** A length of time, as "5 s", "2 min 05 s" or "1 h 02 min". */
+export function elapsed(milliseconds: number): string {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  const two = (count: number) => String(count).padStart(2, "0");
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${two(seconds % 60)} s`;
+  return `${Math.floor(seconds / 3600)} h ${two(Math.floor(seconds / 60) % 60)} min`;
 }
 
 /** Which model wrote an answer: only what the engine reported. */

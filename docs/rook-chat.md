@@ -660,9 +660,11 @@ type FolderPick = { kind: "home" } | { kind: "project"; name: string };
   sending off. Once it is back, the session works again.
 - **A Home chat may read files** in the home folder, as the owner decided (#34),
   but not the private places. So a start of its engine first looks through the
-  whole home folder. While no text has come yet, the window says that the model
+  whole home folder. While an answer is written, the window shows a spinner and
+  the time since it was asked for. While no text has come yet, it says that the model
   may be loading or busy, and that a start of the engine looks through the chat's
-  folder first. A limit of that look, passed, is an error that says which, and in
+  folder first; after a tool call or a warning that the model is slow it no longer
+  says so. A limit of that look, passed, is an error that says which, and in
   a Home chat to start a project chat instead (see "The sandbox" in
   [rook-engines.md](rook-engines.md)).
 - **A Home session belongs to the home folder it began in.** If that is another one
@@ -978,9 +980,14 @@ OpenCode landing exactly between the wait for the engine's turn and taking it.
 above. It lives in the app, so an answer goes on while a section is open. Keys and
 focus are in `rook/app/src/lib/shell/interaction.md`.
 
-- **Text only.** Paragraphs and fenced code blocks are shown as text. Markdown
-  isn't drawn, and links and images stay as they were written. In code, tool names,
-  paths and a card's input, invisible, direction and control characters are written
+- **Text only.** An answer's Markdown is drawn by Rook's own small parser
+  (`rook/app/src/lib/chat/markdown.ts`), which builds elements and never HTML, so
+  HTML in an answer shows as text. No image is loaded; its address is shown. A link
+  can't be pressed; its real address stands beside its words. A piece of words over
+  30,000 characters is shown unformatted. The owner's own messages are shown as
+  typed. An answer and each of its code blocks have a Copy button: the answer as the
+  model wrote it, a block as it is shown. In code, inline code, addresses, tool
+  names, paths and a card's input, invisible, direction and control characters are written
   out, such as `\u{202e}`. All but U+FE0F, which ordinary emoji are written with;
   in a card's paths and a change's lines, one that changes nothing is written out
   too.

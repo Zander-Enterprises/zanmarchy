@@ -181,6 +181,7 @@
             refused={conversation.refused[message.id] ?? []}
             unasked={conversation.unasked[message.id] ?? []}
             changed={conversation.changed[message.id] ?? []}
+            say={(words) => (conversation.news = words)}
           />
         </li>
       {/each}

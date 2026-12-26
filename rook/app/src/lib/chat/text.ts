@@ -9,11 +9,35 @@ export interface Part {
   label: string;
 }
 
-const FENCE = /^(\s*)(`{3,}|~{3,})(.*)$/;
+// `[^]`, not `.`: a line separator in the line would make this take quadratic time.
+const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
 // A fence opens a block at any indent, as models indent the blocks in their
 // lists. One indented this much more than the opener is part of the code.
 const DEEPER = 4;
-const widthOf = (indent: string) => indent.replace(/\t/g, "    ").length;
+export const widthOf = (indent: string) => indent.replace(/\t/g, "    ").length;
+
+export interface Fence {
+  marks: string;
+  /** How far its line is indented. */
+  width: number;
+  /** What the model wrote after it, usually a language. */
+  label: string;
+}
+
+/** The block this line opens, if it is a fence. */
+export function fenceOf(line: string): Fence | null {
+  const [, indent = "", marks = "", rest = ""] = FENCE.exec(line) ?? [];
+  // Backticks later in the line make it code within a sentence, not a fence.
+  if (marks === "" || (marks.startsWith("`") && rest.includes("`"))) return null;
+  return { marks, width: widthOf(indent), label: rest.trim() };
+}
+
+/** Whether this line ends the block `fence` opened. */
+export function closesFence(fence: Fence, line: string): boolean {
+  const [, indent = "", marks = "", rest = ""] = FENCE.exec(line) ?? [];
+  const isDeeper = widthOf(indent) >= fence.width + DEEPER;
+  return marks.startsWith(fence.marks) && rest.trim() === "" && !isDeeper;
+}
 
 /**
  * The parts in order. Each paragraph is its own, so while an answer grows only
@@ -23,41 +47,33 @@ const widthOf = (indent: string) => indent.replace(/\t/g, "    ").length;
 export function partsOf(text: string): Part[] {
   const parts: Part[] = [];
   let lines: string[] = [];
-  let fence = "";
-  let fenceWidth = 0;
-  let label = "";
+  let fence: Fence | null = null;
 
   const addText = () => {
     if (lines.length > 0) parts.push({ kind: "text", text: lines.join("\n"), label: "" });
     lines = [];
   };
-  const addCode = () => {
+  const addCode = (label: string) => {
     parts.push({ kind: "code", text: lines.join("\n"), label });
     lines = [];
   };
 
   for (const line of text.split(/\r?\n/)) {
-    const [, indent = "", marks = "", rest = ""] = FENCE.exec(line) ?? [];
-    // Backticks later in the line make it code within a sentence, not a fence.
-    const opens = fence === "" && marks !== "" && !(marks.startsWith("`") && rest.includes("`"));
-    const isDeeper = widthOf(indent) >= fenceWidth + DEEPER;
-    const closes = fence !== "" && marks.startsWith(fence) && rest.trim() === "" && !isDeeper;
-    if (opens) {
+    const opened: Fence | null = fence ? null : fenceOf(line);
+    if (opened) {
       addText();
-      fence = marks;
-      fenceWidth = widthOf(indent);
-      label = rest.trim();
-    } else if (closes) {
-      addCode();
-      fence = "";
-    } else if (fence === "" && line.trim() === "") {
+      fence = opened;
+    } else if (fence && closesFence(fence, line)) {
+      addCode(fence.label);
+      fence = null;
+    } else if (!fence && line.trim() === "") {
       addText();
     } else {
       lines.push(line);
     }
   }
-  if (fence === "") addText();
-  else addCode();
+  if (fence) addCode(fence.label);
+  else addText();
   return parts;
 }
 
@@ -85,6 +101,16 @@ export const oneLine = (text: string) => text.replace(/[\t\n]/g, writtenOut);
  */
 export function visibleLine(text: string): string {
   return oneLine(visible(text));
+}
+
+/**
+ * A code block as it is copied: as it is shown, so that nothing unseen goes along, and without
+ * line breaks at its end, which would run the last line where it is pasted.
+ */
+export function codeToCopy(code: string): string {
+  let end = code.length;
+  while (code[end - 1] === "\n") end--;
+  return visible(code.slice(0, end));
 }
 
 /**
