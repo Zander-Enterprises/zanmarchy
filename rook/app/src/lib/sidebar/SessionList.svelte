@@ -83,6 +83,17 @@
 
   const rowOf = (session: number) => list?.querySelector<HTMLElement>(`[data-session="${session}"]`);
 
+  /**
+   * The chat below `session` in the list, or above it, also in a folder that is
+   * closed; none past an end. From one that isn't listed, the first or the last.
+   */
+  export function beside(session: number | null, step: 1 | -1): number | undefined {
+    const order = groups.flatMap((group) => group.entries.map((entry) => entry.session));
+    const at = order.findIndex((listed) => listed === session);
+    if (at < 0) return order[step === 1 ? 0 : order.length - 1];
+    return order[at + step];
+  }
+
   /** Ends a rename, and with `back` leaves the focus on the chat. */
   async function renamed(session: number, back: boolean) {
     renaming = null;
@@ -265,6 +276,7 @@
                     tabindex={tabindexOf(rowKey(entry.session))}
                     aria-current={entry.session === open ? "true" : undefined}
                     aria-keyshortcuts="F2"
+                    title="Next chat (Alt+PageDown), previous chat (Alt+PageUp)"
                     onfocus={() => (visited = rowKey(entry.session))}
                     onclick={() => onopen(entry.session)}
                   >

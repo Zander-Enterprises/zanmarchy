@@ -47,7 +47,7 @@
 <!-- Said by a screen reader: that an answer begins, waits or ends, not its text. -->
 <p role="status">{news()}</p>
 {#if conversation.running}
-  <span bind:this={stop}><Button onclick={pressStop}>Stop</Button></span>
+  <span bind:this={stop} title="Stop the answer (Ctrl+Shift+S)"><Button onclick={pressStop}>Stop</Button></span>
 {/if}
 <Button form="primary" disabled={!canSend} onclick={pressSend}>Send</Button>
 

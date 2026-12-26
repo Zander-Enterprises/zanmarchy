@@ -6,6 +6,7 @@
   import ChatView from "./lib/chat/ChatView.svelte";
   import { Conversation } from "./lib/chat/conversation.svelte";
   import { Drafts } from "./lib/chat/drafts.svelte";
+  import { chatKey } from "./lib/chat/keys";
   import ModeControl from "./lib/chat/ModeControl.svelte";
   import ModelPicker from "./lib/chat/ModelPicker.svelte";
   import SendControls from "./lib/chat/SendControls.svelte";
@@ -31,6 +32,8 @@
   );
   let location = $state<Location>({ kind: "session" });
   let shell = $state<ReturnType<typeof Shell>>();
+  let newSession = $state<ReturnType<typeof NewSession>>();
+  let list = $state<ReturnType<typeof SessionList>>();
   // Kept while Rook runs, whichever page is shown.
   let isTrayOpen = $state(false);
 
@@ -176,6 +179,34 @@
     if (conversation.session === session) void conversation.open();
   }
 
+  /** Shows the chat beside the open one in the list, as a click on it would. */
+  async function openBeside(step: 1 | -1) {
+    // Not while one is on its way: the place in the list is not yet the new one.
+    if (conversation.opening) return;
+    const session = list?.beside(conversation.place, step);
+    if (session === undefined) return;
+    // A click in the list takes the focus out of the card. The key does so too, or a Space
+    // pressed while the chat is loaded would answer the card that was left.
+    if (document.querySelector("[aria-label=Approvals]")?.contains(document.activeElement)) toTextBox();
+    await openSession(session);
+    await tick();
+    // What had the focus may have gone with the page before.
+    if (document.activeElement === document.body) toTextBox();
+  }
+
+  function chatKeys(event: KeyboardEvent) {
+    const key = chatKey(event);
+    // A dialog that is open keeps the keys. At a card only Stop is off, as it would end what
+    // the card asks about; the others leave the card waiting in its chat.
+    if (key === null || document.querySelector("dialog[open]")) return;
+    if (key === "stop" && conversation.card !== null) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (key === "new") newSession?.choose();
+    else if (key === "stop") void conversation.stop();
+    else void openBeside(key === "next" ? 1 : -1);
+  }
+
   function canEdit(node: EventTarget): boolean {
     if (!(node instanceof HTMLElement)) return false;
     if (node.isContentEditable) return true;
@@ -199,7 +230,8 @@
 </script>
 
 <!-- Folders are moved in other programs, so look again when the owner is back. -->
-<svelte:window onfocus={() => all.refresh()} oncontextmenu={contextMenu} />
+<!-- Captured, so that no control can keep a key from them. -->
+<svelte:window onfocus={() => all.refresh()} oncontextmenu={contextMenu} onkeydowncapture={chatKeys} />
 
 <Shell
   bind:this={shell}
@@ -226,9 +258,10 @@
     : undefined}
 >
   {#snippet sessions()}
-    <NewSession sessions={all} onstart={startSession} />
+    <NewSession bind:this={newSession} sessions={all} onstart={startSession} />
     <ChatSearch sessions={all} open={conversation.session} onopen={openSession}>
       <SessionList
+        bind:this={list}
         sessions={all}
         open={conversation.session}
         hasDraft={(id) => drafts.has(id)}

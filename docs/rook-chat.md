@@ -1145,8 +1145,10 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
 
 - **Text only.** An answer's Markdown is drawn by Rook's own small parser
   (`rook/app/src/lib/chat/markdown.ts`), which builds elements and never HTML, so
-  HTML in an answer shows as text. No image is loaded; its address is shown. A link
-  can't be pressed; its real address stands beside its words. A piece of words over
+  HTML in an answer shows as text. No image is loaded; its address is shown. A link's
+  real address stands beside its words. Pressing it asks first, with that address,
+  and only a yes by Space or a click opens it, in the system's browser, under the
+  rules for links in pull requests (`git_pull_browse`). A piece of words over
   30,000 characters is shown unformatted. The owner's own messages are shown as
   typed. An answer and each of its code blocks have a Copy button: the answer as the
   model wrote it, a block as it is shown. In code, inline code, addresses, tool

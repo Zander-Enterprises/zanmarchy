@@ -1,9 +1,11 @@
 <!--
-  One piece of an answer. Every word is text: there is no HTML, no image is loaded and no link
-  can be pressed. What is code or an address has the unseen characters written out.
+  One piece of an answer. Every word is text: there is no HTML and no image is loaded. A link
+  is a button that asks before anything opens. What is code or an address has the unseen
+  characters written out.
 -->
 <script lang="ts">
   import CopyButton from "./CopyButton.svelte";
+  import LinkQuestion from "./LinkQuestion.svelte";
   import { type Block, type Inline, isTooLong, parse, wordsOf } from "./markdown";
   import { codeToCopy, visible, visibleLine } from "./text";
 
@@ -16,6 +18,9 @@
 
   let { source, isOpen, say }: Props = $props();
 
+  /** The address of the link that was pressed, while its question is open. */
+  let asked = $state<string | null>(null);
+
   // Each derived only passes a change on, so a piece that stays is not taken apart again.
   const own = $derived(source);
   const open = $derived(isOpen);
@@ -23,7 +28,10 @@
 </script>
 
 <!-- On one line each, since the words keep their spaces and line breaks. -->
-{#snippet words(nodes: Inline[])}{#each nodes as node}{#if typeof node === "string"}{node}{:else if node.type === "strong"}<strong>{@render words(node.children)}</strong>{:else if node.type === "em"}<em>{@render words(node.children)}</em>{:else if node.type === "code"}<code class="inline" dir="ltr">{visible(node.text)}</code>{:else if node.type === "link"}{#if wordsOf(node.children) !== node.address}<bdi class="label">{@render words(node.children)}</bdi>{" "}(<bdi class="address" dir="ltr">{visibleLine(node.address)}</bdi>){:else}<bdi class="address" dir="ltr">{visibleLine(node.address)}</bdi>{/if}{:else if node.type === "image"}<span class="image">Image, not loaded: <bdi>{node.alt}</bdi> (<bdi class="address" dir="ltr">{visibleLine(node.address)}</bdi>)</span>{/if}{/each}{/snippet}
+<!-- A link within a link's words is drawn as text: a button can't stand in a button. -->
+{#snippet words(nodes: Inline[], isInLink = false)}{#each nodes as node}{#if typeof node === "string"}{node}{:else if node.type === "strong"}<strong>{@render words(node.children, isInLink)}</strong>{:else if node.type === "em"}<em>{@render words(node.children, isInLink)}</em>{:else if node.type === "code"}<code class="inline" dir="ltr">{visible(node.text)}</code>{:else if node.type === "link"}{#if isInLink}{@render link(node.children, node.address)}{:else}<button type="button" class="link" onclick={() => (asked = node.address)}>{@render link(node.children, node.address)}</button>{/if}{:else if node.type === "image"}<span class="image">Image, not loaded: <bdi>{node.alt}</bdi> (<bdi class="address" dir="ltr">{visibleLine(node.address)}</bdi>)</span>{/if}{/each}{/snippet}
+
+{#snippet link(children: Inline[], address: string)}{#if wordsOf(children) !== address}<bdi class="label">{@render words(children, true)}</bdi>{" "}(<bdi class="address" dir="ltr">{visibleLine(address)}</bdi>){:else}<bdi class="address" dir="ltr">{visibleLine(address)}</bdi>{/if}{/snippet}
 
 {#snippet list(items: Block[][])}
   {#each items as item}
@@ -86,6 +94,10 @@
 
 {@render draw(blocks)}
 
+{#if asked !== null}
+  <LinkQuestion address={asked} onanswer={() => (asked = null)} />
+{/if}
+
 <style>
   .text {
     overflow-wrap: anywhere;
@@ -147,8 +159,15 @@
     color: var(--secondary);
     overflow-wrap: anywhere;
   }
-  .label {
+  /* In the line, as words that can also be selected. */
+  .link {
+    display: inline;
+    padding: 0;
+    text-align: start;
     text-decoration: underline;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    user-select: text;
   }
   .image {
     color: var(--secondary);

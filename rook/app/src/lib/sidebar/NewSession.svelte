@@ -52,6 +52,12 @@
     select?.focus();
   }
 
+  /** For the key: opens the choice of the folder, or goes back to one that is open. */
+  export function choose() {
+    if (isOpen) select?.focus();
+    else void open();
+  }
+
   async function close() {
     isOpen = false;
     await tick();
@@ -107,7 +113,7 @@
     </div>
   </div>
 {:else}
-  <div class="opener" bind:this={opener}><Button onclick={open}>New session</Button></div>
+  <div class="opener" title="New session (Ctrl+N)" bind:this={opener}><Button onclick={open}>New session</Button></div>
 {/if}
 
 <style>

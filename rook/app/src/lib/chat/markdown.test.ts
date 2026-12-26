@@ -170,7 +170,7 @@ test("Markdown is drawn as elements", () => {
   expect(article.querySelector(".table")?.getAttribute("tabindex")).toBe("0");
 });
 
-test("HTML stays text, no image is loaded and no link can be pressed", () => {
+test("HTML stays text, no image is loaded and nothing is a live link", () => {
   const html = '<img src="http://x.test/a.png" onerror="x"><script>1</script>';
   const article = show(`${html}\n\n# ${html}\n\n| ${html} |\n|---|\n\n[go](javascript:alert) ![pic](http://x.test/p.png)`);
   expect(article.querySelectorAll("img, script, a, iframe, video, [href], [src], [onerror]").length).toBe(0);
