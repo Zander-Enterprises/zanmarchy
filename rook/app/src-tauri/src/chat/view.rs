@@ -472,6 +472,8 @@ pub enum ErrorKind {
     Refused,
     /// The last answer is complete, or there is none.
     NothingToRetry,
+    /// No model can be asked.
+    NoModel,
     /// The conversations can't be read or saved.
     Store,
     /// Rook is closing.

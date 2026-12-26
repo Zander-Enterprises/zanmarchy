@@ -67,7 +67,7 @@ impl Room {
         let (told, ears) = (Arc::clone(&self.told), Arc::clone(&self.ears));
         Desk {
             open_store: Box::new(move || Store::open(&db)),
-            engine: Box::new(move |pinned| stage.chosen(pinned)),
+            engine: Box::new(move |pinned| Ok(stage.chosen(pinned))),
             var: Box::new(self.scratch.var(&[])),
             tell: Box::new(move |event| {
                 drop(ears.lock().unwrap());
@@ -1519,4 +1519,19 @@ fn the_json_is_as_documented() {
     let error = ChatError::new(ErrorKind::FolderMissing, "gone");
     let expected = json!({ "kind": "folder_missing", "message": "gone" });
     assert_eq!(serde_json::to_value(error).unwrap(), expected);
+}
+
+#[test]
+fn without_a_model_nothing_is_saved_and_the_reason_is_told() {
+    let room = Room::new("no-model");
+    let id = room.session();
+    let chats = Chats::new(Desk {
+        engine: Box::new(|_| Err("no model is installed".into())),
+        ..room.desk()
+    })
+    .unwrap();
+    let error = chats.send(id, "go".into()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::NoModel);
+    assert_eq!(error.message, "no model is installed");
+    assert!(chats.open(Some(id)).unwrap().messages.is_empty());
 }

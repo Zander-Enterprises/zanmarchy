@@ -28,8 +28,9 @@ pub mod writer;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use tauri::{Builder, Runtime};
+use tauri::{Builder, Manager, Runtime};
 
 /// Everything Rook adds to Tauri. The tests run this same registration on
 /// Tauri's mock runtime, so they need no window.
@@ -146,9 +147,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Ok(first) => first,
         Err(code) => return ExitCode::from(code),
     };
-    ask::serve(register(tauri::Builder::default()), first)
-        .run(tauri::generate_context!())
+    let app = ask::serve(register(tauri::Builder::default()), first)
+        .build(tauri::generate_context!())
         .expect("Rook could not start");
+    engines::chosen::start_models(&app.state::<Arc<runtime::Runtime>>());
+    app.run(|_, _| {});
     ExitCode::from(cli::EXIT_OK)
 }
 

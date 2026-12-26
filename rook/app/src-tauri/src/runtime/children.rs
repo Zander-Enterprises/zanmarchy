@@ -1,5 +1,5 @@
-//! OpenCode and ComfyUI as Rook's child processes (P-D10): started on demand,
-//! stopped when Rook exits, and gone even when Rook crashes.
+//! Ollama, OpenCode and ComfyUI as Rook's child processes (P-D10): started on
+//! demand, stopped when Rook exits, and gone even when Rook crashes.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -28,6 +28,7 @@ const LINE_BYTES: u64 = 4096;
 /// The fixed names of the programs Rook runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Name {
+    Ollama,
     OpenCode,
     ComfyUi,
 }
@@ -72,7 +73,7 @@ pub enum Started {
     /// Rook had already started it.
     Already,
     /// Another program, not Rook's, answers on its address. Rook never stops
-    /// it, and uses it only if it is ComfyUI.
+    /// it, and uses it as ComfyUI or Ollama.
     NotRooks,
 }
 
@@ -370,13 +371,18 @@ impl Children {
 
 /// The error for a `program` that couldn't be started at all.
 fn not_spawned(program: &OsStr, error: &io::Error) -> RuntimeError {
-    let no_sandbox = program == BWRAP && error.kind() == io::ErrorKind::NotFound;
-    let hint = if no_sandbox {
-        ". Install the bubblewrap package: Rook runs no engine without it"
-    } else {
-        ""
-    };
-    RuntimeError::Start(format!("{program:?}: {error}{hint}"))
+    if error.kind() == io::ErrorKind::NotFound {
+        if program == BWRAP {
+            return RuntimeError::Start(format!(
+                "{program:?}: {error}. Install the bubblewrap package: Rook runs no engine without it"
+            ));
+        }
+        return RuntimeError::Start(format!(
+            "{} is not installed: {error}",
+            program.to_string_lossy()
+        ));
+    }
+    RuntimeError::Start(format!("{program:?}: {error}"))
 }
 
 impl Drop for Children {

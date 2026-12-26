@@ -1051,7 +1051,9 @@ fn chat_on(runtime: Arc<Runtime>, scratch: &Scratch, pinned: Option<&str>) -> (C
     saved.pin_model(id, pinned).unwrap();
     let chats = Chats::new(chat::Desk {
         open_store: Box::new(move || Store::open(&db)),
-        engine: Box::new(move |pinned| chosen::for_chat(&runtime, pinned)),
+        engine: Box::new(move |pinned| {
+            chosen::for_chat(&runtime, pinned).map_err(|error| error.to_string())
+        }),
         var: Box::new(scratch.var(&[])),
         tell: Box::new(|_| {}),
         save_every: Duration::ZERO,

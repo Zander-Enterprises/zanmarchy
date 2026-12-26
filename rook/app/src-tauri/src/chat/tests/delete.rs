@@ -297,7 +297,7 @@ fn a_send_that_a_delete_overtakes_saves_and_asks_nothing() {
         engine: Box::new(move |pinned| {
             reached.send(()).unwrap();
             wait.lock().unwrap().recv().unwrap();
-            stage.chosen(pinned)
+            Ok(stage.chosen(pinned))
         }),
         ..room.desk()
     })

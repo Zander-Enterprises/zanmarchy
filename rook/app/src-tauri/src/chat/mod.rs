@@ -50,15 +50,15 @@ const SAVE_EVERY: Duration = Duration::from_secs(2);
 /// How often an open card's engine is asked whether it is still there.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// Picks the engine for a session with this pinned model.
-type PickEngine = dyn Fn(Option<&str>) -> Chosen + Send + Sync;
+/// Picks the engine for a session with this pinned model, or says why it can't.
+type PickEngine = dyn Fn(Option<&str>) -> Result<Chosen, String> + Send + Sync;
 type ReadVar = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 
 /// What the chat needs from the rest of Rook.
 pub struct Desk {
     /// Called when a conversation is first needed, and again if it failed.
     pub open_store: Box<dyn Fn() -> Result<Store, StoreError> + Send + Sync>,
-    /// It starts nothing.
+    /// It starts no engine, but may wait for the models.
     pub engine: Box<PickEngine>,
     /// Reads one variable of Rook's environment.
     pub var: Box<ReadVar>,
@@ -421,7 +421,8 @@ impl Inner {
         let session = inner.lock().may_ask(&inner.desk, id)?;
         // Looking at the folder may be slow, so without the lock.
         let real_folder = inner.usable(&session.folder)?;
-        let chosen = (inner.desk.engine)(session.pinned_model.as_deref());
+        let chosen = (inner.desk.engine)(session.pinned_model.as_deref())
+            .map_err(|why| ChatError::new(ErrorKind::NoModel, why))?;
 
         let mut now = inner.lock();
         // Another request, a relink, a delete or the end of Rook may have been quicker.

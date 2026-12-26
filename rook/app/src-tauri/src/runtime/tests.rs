@@ -1,6 +1,8 @@
 //! The runtime against stand-ins for Ollama and ComfyUI on loopback.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Barrier};
 
 use serde_json::{Value, json};
 
@@ -60,6 +62,388 @@ fn config_at(ollama: &str, comfyui: Loopback) -> Config {
 
 fn runtime_at(ollama: &str, comfyui: Loopback) -> Runtime {
     Runtime::new(config_at(ollama, comfyui))
+}
+
+/// A runtime whose Ollama answers at `addr` and which starts `program` there.
+fn runtime_with_ollama(addr: Loopback, program: Program) -> Runtime {
+    let mut config = config_at(&format!("http://{addr}"), closed_port());
+    config.ollama_program = program;
+    Runtime::new(config)
+}
+
+/// `program` as the arguments of a script that runs `"$@"`.
+fn behind(program: &Program) -> Vec<OsString> {
+    let mut words = vec![program.command.clone()];
+    words.extend(program.args.clone());
+    words
+}
+
+/// A stand-in Ollama program that starts its server on `addr` after `delay`.
+fn delayed_program(addr: Loopback, delay: Duration) -> Program {
+    let server = fake_program(addr, None, false);
+    let wait = format!("sleep {}; exec \"$@\"", delay.as_secs_f64());
+    let mut args = vec!["-c".into(), wait.into(), "sh".into()];
+    args.extend(behind(&server));
+    Program {
+        command: "/bin/sh".into(),
+        args,
+        ..server
+    }
+}
+
+/// The model chosen when these are installed.
+fn choice(models: &[(&str, Value)]) -> Result<String, RuntimeError> {
+    let catalog = models
+        .iter()
+        .map(|(name, entry)| (name.to_string(), entry.clone()))
+        .collect();
+    let stand = testing::ollama(catalog, &[], false);
+    let runtime = runtime_at(&format!("http://{}", stand.fake.addr), closed_port());
+    runtime.choose_model(&["best", "second"])
+}
+
+/// An installed model that Ollama says can do these things.
+fn able(can: &[&str]) -> Value {
+    json!({"show": {"details": {"format": "gguf"}, "capabilities": can}})
+}
+
+#[test]
+fn the_first_installed_family_in_the_owners_order_is_chosen() {
+    let chat = || able(&["completion", "tools"]);
+    let all = [
+        ("a:1", chat()),
+        ("second:7b", chat()),
+        ("Best:9b", chat()),
+        ("best:4b", chat()),
+    ];
+    assert_eq!(choice(&all), Ok("best:4b".into()));
+    assert_eq!(choice(&all[..2]), Ok("second:7b".into()));
+    // No name that only begins like a family, and else the first by name.
+    let others = [("best-of-all:1", chat()), ("b:1", chat())];
+    assert_eq!(choice(&others), Ok("b:1".into()));
+    // An older Ollama doesn't say what a model can do.
+    assert_eq!(choice(&[("old:1", json!({}))]), Ok("old:1".into()));
+}
+
+#[test]
+fn a_model_that_cannot_serve_a_chat_is_never_chosen() {
+    let cloud =
+        json!({"show": {"details": {"format": "gguf"}, "remote_host": "https://ollama.com:443"}});
+    let own = context::entry_name("best:4b");
+    let unfit = [
+        ("best:cloud", able(&["completion", "tools"])),
+        ("best:far", cloud),
+        ("best:embed", able(&["embedding"])),
+        ("best:plain", able(&["completion"])),
+        (own.as_str(), able(&["completion", "tools"])),
+    ];
+    let mut with_one = unfit.to_vec();
+    with_one.push(("z:1", able(&["completion", "tools"])));
+    assert_eq!(choice(&with_one), Ok("z:1".into()));
+    for none in [&unfit[..], &[]] {
+        let why = choice(none).unwrap_err().to_string();
+        assert!(why.contains("ollama pull"), "{why}");
+    }
+}
+
+#[test]
+fn a_damaged_model_does_not_keep_the_others_from_being_chosen() {
+    let damaged = || json!({"is_damaged": true});
+    let good = able(&["completion", "tools"]);
+    let choices = [("best:1", damaged()), ("z:1", good)];
+    assert_eq!(choice(&choices), Ok("z:1".into()));
+    // With no other, its own error is told, not that nothing is installed.
+    let why = choice(&choices[..1]).unwrap_err().to_string();
+    assert!(!why.contains("ollama pull"), "{why}");
+}
+
+// An OLLAMA_HOST of the template must not open Ollama to the network.
+#[test]
+fn the_ollama_rook_starts_listens_on_loopback_only() {
+    let mut config = config_at("http://127.0.0.1:11999", closed_port());
+    config.ollama_program.env = vec![("OLLAMA_HOST".into(), "0.0.0.0".into())];
+    let program = config.ollama_child().unwrap();
+    let host = ("OLLAMA_HOST".into(), "127.0.0.1:11999".into());
+    assert_eq!(program.env, [host]);
+    assert_eq!(program.addr, Loopback::port(11999));
+}
+
+#[test]
+fn no_model_is_chosen_on_another_machine() {
+    let runtime = runtime_at("http://192.0.2.7:11434", closed_port());
+    let error = runtime.choose_model(&["best"]).unwrap_err();
+    assert!(matches!(error, RuntimeError::NotLocal(_)), "{error}");
+}
+
+#[test]
+fn ollama_starts_when_nothing_answers() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let program = fake_program(addr, None, false);
+    let runtime = runtime_with_ollama(addr, program);
+    assert!(!children::answers(addr));
+    assert_eq!(runtime.start_ollama(), Ok(Started::Now));
+    assert!(children::answers(addr), "Ollama did not answer on {addr}");
+    assert!(runtime.children.is_running(Name::Ollama));
+    let pid = runtime
+        .children
+        .pid(Name::Ollama)
+        .expect("Rook runs Ollama");
+    runtime.stop_all();
+    assert!(wait_gone(pid), "the Ollama Rook started still runs");
+    assert!(!children::answers(addr));
+}
+
+#[test]
+fn an_ollama_running_already_is_left_alone_and_not_stopped() {
+    crate::test_wall::require();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = Loopback::new(listener.local_addr().unwrap()).unwrap();
+    let program = fake_program(addr, None, false);
+    let runtime = runtime_with_ollama(addr, program);
+    assert_eq!(runtime.start_ollama(), Ok(Started::NotRooks));
+    assert!(!runtime.children.is_running(Name::Ollama));
+    drop(runtime);
+    assert!(
+        children::answers(addr),
+        "Rook stopped an Ollama it did not start"
+    );
+    drop(listener);
+}
+
+#[test]
+fn the_ollama_rook_started_is_stopped() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let program = fake_program(addr, None, false);
+    let runtime = runtime_with_ollama(addr, program);
+    assert_eq!(runtime.start_ollama(), Ok(Started::Now));
+    let pid = runtime
+        .children
+        .pid(Name::Ollama)
+        .expect("Rook runs Ollama");
+    runtime.stop_all();
+    assert!(wait_gone(pid), "the Ollama Rook started still runs");
+    assert!(!children::answers(addr));
+}
+
+#[test]
+fn a_non_loopback_ollama_starts_nothing() {
+    let addr = free_port();
+    let mut config = config_at("http://192.0.2.7:11434", closed_port());
+    config.ollama_program = fake_program(addr, None, false);
+    let runtime = Runtime::new(config);
+    assert_eq!(runtime.start_ollama(), Ok(Started::NotRooks));
+    assert!(!runtime.children.is_running(Name::Ollama));
+    assert!(!children::answers(addr));
+}
+
+#[test]
+fn a_missing_ollama_program_says_it_is_not_installed() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let mut config = config_at(&format!("http://{addr}"), closed_port());
+    config.ollama_program = Program {
+        command: "/nonexistent/ollama".into(),
+        args: vec!["serve".into()],
+        dir: None,
+        env: Vec::new(),
+        clear_env: false,
+        addr,
+        ready_within: Duration::from_secs(1),
+    };
+    let runtime = Runtime::new(config);
+    let error = runtime.start_ollama().unwrap_err();
+    assert!(
+        matches!(&error, RuntimeError::Start(why)
+            if why.contains("/nonexistent/ollama") && why.contains("is not installed")),
+        "{error:?}"
+    );
+    assert!(!runtime.children.is_running(Name::Ollama));
+}
+
+#[test]
+fn a_chat_waits_for_an_ollama_that_is_still_starting() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let runtime = Arc::new(runtime_with_ollama(
+        addr,
+        delayed_program(addr, Duration::from_millis(300)),
+    ));
+    runtime.start_ollama_in_background();
+    let asked = Instant::now();
+    assert_eq!(runtime.wait_for_ollama(&|| false), Ok(()));
+    assert!(
+        asked.elapsed() >= Duration::from_millis(200),
+        "the chat did not wait for the start"
+    );
+    assert!(children::answers(addr));
+    assert!(runtime.children.is_running(Name::Ollama));
+    runtime.stop_all();
+}
+
+#[test]
+fn stopping_rook_while_ollama_starts_leaves_no_process() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let runtime = Arc::new(runtime_with_ollama(
+        addr,
+        delayed_program(addr, Duration::from_millis(300)),
+    ));
+    runtime.start_ollama_in_background();
+    std::thread::sleep(Duration::from_millis(50));
+    runtime.stop_all();
+    assert_eq!(
+        runtime.wait_for_ollama(&|| false),
+        Err(RuntimeError::Exiting)
+    );
+    assert!(!runtime.children.is_running(Name::Ollama));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        !children::answers(addr),
+        "a child started after Rook began to exit"
+    );
+    assert!(!runtime.children.is_running(Name::Ollama));
+}
+
+#[test]
+fn a_start_that_failed_works_after_the_program_appears() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let server = fake_program(addr, None, false);
+    let script = testing::temp_file("ollama-appears");
+    let program = Program {
+        command: script.clone().into(),
+        args: behind(&server),
+        env: server.env.clone(),
+        ..server
+    };
+    let runtime = runtime_with_ollama(addr, program);
+    assert!(matches!(
+        runtime.start_ollama(),
+        Err(RuntimeError::Start(_))
+    ));
+    assert!(!children::answers(addr));
+    std::fs::write(&script, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+    let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&script, permissions).unwrap();
+    assert_eq!(runtime.wait_for_ollama(&|| false), Ok(()));
+    assert!(children::answers(addr));
+    assert!(runtime.children.is_running(Name::Ollama));
+    runtime.stop_all();
+    let _ = std::fs::remove_file(&script);
+}
+
+#[test]
+fn an_ollama_that_ended_is_started_again_by_the_next_chat() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let program = fake_program(addr, None, false);
+    let runtime = runtime_with_ollama(addr, program);
+    assert_eq!(runtime.start_ollama(), Ok(Started::Now));
+    let first = runtime
+        .children
+        .pid(Name::Ollama)
+        .expect("Rook runs Ollama");
+    let killed = crate::group_signal::signal(first as libc::pid_t, libc::SIGKILL);
+    assert_eq!(killed, Ok(()));
+    assert!(wait_gone(first));
+    // The kernel can free its port a moment later.
+    let since = Instant::now();
+    while children::answers(addr) {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "{addr} still answers"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(runtime.wait_for_ollama(&|| false), Ok(()));
+    assert!(children::answers(addr));
+    let second = runtime
+        .children
+        .pid(Name::Ollama)
+        .expect("Rook started Ollama again");
+    assert_ne!(first, second);
+    runtime.stop_all();
+}
+
+#[test]
+fn an_ollama_the_owner_starts_after_a_failure_is_used_and_not_stopped() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let mut config = config_at(&format!("http://{addr}"), closed_port());
+    config.ollama_program = Program {
+        command: "/nonexistent/ollama".into(),
+        args: vec!["serve".into()],
+        dir: None,
+        env: Vec::new(),
+        clear_env: false,
+        addr,
+        ready_within: Duration::from_secs(1),
+    };
+    let runtime = Runtime::new(config);
+    assert!(matches!(
+        runtime.start_ollama(),
+        Err(RuntimeError::Start(_))
+    ));
+    let listener = std::net::TcpListener::bind(addr.addr()).unwrap();
+    assert_eq!(runtime.wait_for_ollama(&|| false), Ok(()));
+    assert!(!runtime.children.is_running(Name::Ollama));
+    runtime.stop_all();
+    assert!(
+        children::answers(addr),
+        "Rook stopped the Ollama the owner started"
+    );
+    drop(listener);
+}
+
+#[test]
+fn two_chats_at_once_start_a_failed_ollama_only_once() {
+    crate::test_wall::require();
+    let addr = free_port();
+    let server = fake_program(addr, None, false);
+    let script = testing::temp_file("ollama-once");
+    let starts = testing::temp_file("ollama-once-starts");
+    let program = Program {
+        command: script.clone().into(),
+        args: behind(&server),
+        env: server.env.clone(),
+        ..server
+    };
+    let runtime = Arc::new(runtime_with_ollama(addr, program));
+    assert!(matches!(
+        runtime.start_ollama(),
+        Err(RuntimeError::Start(_))
+    ));
+    let body = format!(
+        "#!/bin/sh\necho started >> '{}'\nexec \"$@\"\n",
+        starts.display()
+    );
+    std::fs::write(&script, body).unwrap();
+    let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&script, permissions).unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let runtime = Arc::clone(&runtime);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                runtime.wait_for_ollama(&|| false)
+            })
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), Ok(()));
+    }
+    assert!(children::answers(addr));
+    let count = std::fs::read_to_string(&starts).unwrap().lines().count();
+    assert_eq!(count, 1, "Ollama was started more than once");
+    runtime.stop_all();
+    let _ = std::fs::remove_file(&script);
+    let _ = std::fs::remove_file(&starts);
 }
 
 fn with_fakes(loaded: &[&str], stuck: bool) -> (Runtime, FakeOllama, Fake) {

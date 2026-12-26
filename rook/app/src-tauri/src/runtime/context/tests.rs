@@ -123,9 +123,57 @@ fn near(found: Result<u32, RuntimeError>, best: u32) {
 }
 
 #[test]
+fn the_best_model_is_loaded_at_start_with_all_the_context_that_fits() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(runtime.warm_up(&["other"], LEAST), Ok(()));
+    assert_eq!(runtime.context_of(CHAT), Some(MOST));
+    assert_eq!(*stand.loaded.lock().unwrap(), [entry_name(CHAT)]);
+}
+
+#[test]
+fn opening_rook_takes_the_card_from_no_other_program() {
+    let catalog = || BTreeMap::from([(CHAT.into(), model(MOST)), (OTHER.into(), model(MOST))]);
+    let (runtime, stand) = bench_with(catalog(), &[OTHER]);
+    assert_eq!(runtime.warm_up(&[], LEAST), Ok(()));
+    assert_eq!(*stand.loaded.lock().unwrap(), [OTHER]);
+
+    let comfyui = testing::comfyui();
+    let stand = testing::ollama(catalog(), &[], false);
+    let mut config = Config::from_env();
+    config.ollama = Endpoint::parse(&stand.fake.addr.to_string(), ollama::DEFAULT_PORT);
+    config.comfyui.addr = comfyui.addr;
+    assert_eq!(Runtime::new(config).warm_up(&[], LEAST), Ok(()));
+    assert!(stand.loaded.lock().unwrap().is_empty());
+}
+
+#[test]
+fn loading_at_start_waits_for_its_turn() {
+    let (runtime, stand) = bench(MOST);
+    let turn = runtime.free_turn().unwrap();
+    std::thread::scope(|scope| {
+        let warm_up = scope.spawn(|| runtime.warm_up(&[], LEAST));
+        while runtime.waited.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(stand.loaded.lock().unwrap().is_empty());
+        drop(turn);
+        assert_eq!(warm_up.join().unwrap(), Ok(()));
+    });
+    assert_eq!(*stand.loaded.lock().unwrap(), [entry_name(CHAT)]);
+}
+
+#[test]
+fn nothing_is_loaded_at_start_once_rook_is_closing() {
+    let (runtime, stand) = bench(MOST);
+    runtime.stop_all();
+    assert_eq!(runtime.warm_up(&[], LEAST), Err(RuntimeError::Exiting));
+    assert!(stand.loaded.lock().unwrap().is_empty());
+}
+
+#[test]
 fn the_size_doubles_up_to_the_most_a_model_takes() {
     let (runtime, stand) = bench(MOST);
-    let chat = || chosen::for_chat(&runtime, Some(CHAT));
+    let chat = || chosen::for_chat(&runtime, Some(CHAT)).unwrap();
     assert_eq!(chat().max_message, LEAST as usize);
     assert!(!chat().measured);
 
@@ -855,7 +903,7 @@ fn a_name_without_its_tag_has_the_size_found_for_it() {
     let (runtime, _stand) = bench_with(catalog, &[]);
     let fitted = runtime.fit_context("plain", LEAST, None, &|| false);
     assert_eq!(fitted.unwrap().context, MOST);
-    let chat = chosen::for_chat(&runtime, Some("plain"));
+    let chat = chosen::for_chat(&runtime, Some("plain")).unwrap();
     assert_eq!((chat.max_message, chat.measured), (MOST as usize, true));
 }
 

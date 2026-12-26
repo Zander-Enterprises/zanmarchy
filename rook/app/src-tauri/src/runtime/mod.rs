@@ -16,12 +16,12 @@ pub(crate) mod proc;
 pub(crate) mod testing;
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::plugin::TauriPlugin;
@@ -92,9 +92,14 @@ impl fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
+/// How long Rook gives `ollama serve` to answer on its address.
+const OLLAMA_READY: Duration = Duration::from_secs(30);
+
 /// Where the runtimes answer and how Rook starts its children.
 pub struct Config {
     pub ollama: Endpoint,
+    /// `ollama serve` on the loopback address of `ollama`.
+    pub ollama_program: Program,
     /// Where an Ollama on this machine answers by default. Its models use this
     /// GPU even when `ollama` is another machine's.
     pub local_ollama: Endpoint,
@@ -125,8 +130,10 @@ impl Config {
         let comfyui_dir = std::env::var_os("ROOK_COMFYUI_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("ComfyUI"));
+        let ollama = Endpoint::parse(&ollama_host, ollama::DEFAULT_PORT);
         Config {
-            ollama: Endpoint::parse(&ollama_host, ollama::DEFAULT_PORT),
+            ollama,
+            ollama_program: ollama_program(),
             local_ollama: Endpoint::parse("127.0.0.1", ollama::DEFAULT_PORT),
             comfyui: comfyui_program(comfyui_dir),
             opencode: opencode::program(|name| std::env::var_os(name)),
@@ -142,9 +149,43 @@ impl Config {
 
     fn program(&self, name: Name) -> &Program {
         match name {
+            Name::Ollama => &self.ollama_program,
             Name::ComfyUi => &self.comfyui,
             Name::OpenCode => &self.opencode,
         }
+    }
+
+    /// `ollama serve` on the loopback address of `ollama`, or None when
+    /// `ollama` is another machine's.
+    fn ollama_child(&self) -> Option<Program> {
+        let addr = self.ollama.loopback()?;
+        let mut env: Vec<(OsString, OsString)> = self
+            .ollama_program
+            .env
+            .iter()
+            .filter(|(name, _)| name.as_os_str() != OsStr::new("OLLAMA_HOST"))
+            .cloned()
+            .collect();
+        env.push(("OLLAMA_HOST".into(), addr.to_string().into()));
+        Some(Program {
+            addr,
+            env,
+            ..self.ollama_program.clone()
+        })
+    }
+}
+
+/// The `ollama serve` command. Its address and `OLLAMA_HOST` are set in
+/// `Config::ollama_child`, since they depend on `config.ollama`.
+fn ollama_program() -> Program {
+    Program {
+        command: "ollama".into(),
+        args: vec!["serve".into()],
+        dir: None,
+        env: Vec::new(),
+        clear_env: false,
+        addr: Loopback::port(ollama::DEFAULT_PORT),
+        ready_within: OLLAMA_READY,
     }
 }
 
@@ -171,7 +212,7 @@ pub enum Service {
     Running {
         /// Empty for an OpenCode that Rook hasn't started and checked.
         version: String,
-        /// Whether Rook started it (ComfyUI, OpenCode) or found it running.
+        /// Whether Rook started it (Ollama, ComfyUI, OpenCode) or found it running.
         started_by_rook: bool,
     },
     NotRunning,
@@ -238,12 +279,31 @@ pub enum ChatModel {
     LeavesMachine { endpoint: String },
 }
 
+/// How the background start of Ollama that Rook makes at startup stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OllamaStart {
+    /// Nobody asked Rook to start Ollama in the background.
+    Idle,
+    /// A start is under way.
+    Starting,
+    /// Ollama answers at Rook's endpoint.
+    Started,
+    /// The last start failed; a chat tries again.
+    Failed(String),
+    /// Rook is exiting, so nothing starts.
+    Exiting,
+}
+
 /// The runtime Rook holds in Tauri's state.
 pub struct Runtime {
     ollama: Ollama,
     local_ollama: Ollama,
     children: Children,
     config: Config,
+    /// How the background start of Ollama stands.
+    ollama_start: Mutex<OllamaStart>,
+    /// Wakes chats that wait for that start.
+    ollama_started: Condvar,
     /// The OpenCode server Rook started last.
     opencode: Mutex<Option<opencode::Launched>>,
     /// How many requests for OpenCode there have been, which orders them.
@@ -267,6 +327,8 @@ impl Runtime {
             local_ollama: Ollama::new(config.local_ollama.clone()),
             children: Children::default(),
             config,
+            ollama_start: Mutex::new(OllamaStart::Idle),
+            ollama_started: Condvar::new(),
             opencode: Mutex::new(None),
             opencode_requests: AtomicU64::new(0),
             contexts: Mutex::default(),
@@ -309,7 +371,7 @@ impl Runtime {
         };
         let running = Service::Running {
             version,
-            started_by_rook: false,
+            started_by_rook: self.children.is_running(Name::Ollama),
         };
         let loaded = match self.ollama.loaded() {
             Ok(names) => Loaded::Known {
@@ -340,6 +402,7 @@ impl Runtime {
             return Service::NotRunning;
         }
         let version = match name {
+            Name::Ollama => self.ollama.version(),
             Name::ComfyUi => comfyui::version(addr),
             Name::OpenCode => Ok(self.opencode_version()),
         };
@@ -377,6 +440,7 @@ impl Runtime {
                 endpoint: endpoint.to_string(),
             });
         }
+        self.wait_for_ollama(ended)?;
         let turn = self.turn_unless(ended)?;
         match self.ollama.check(model)? {
             Locality::Refused { reason } => return Err(RuntimeError::NotLocal(reason)),
@@ -457,8 +521,170 @@ impl Runtime {
         self.children.start(Name::ComfyUi, &self.config.comfyui)
     }
 
+    /// Starts Ollama on the loopback address where it isn't running already.
+    /// Another program that answers there is left alone and never stopped by
+    /// Rook; a non-loopback endpoint starts nothing.
+    #[cfg(test)]
+    fn start_ollama(&self) -> Result<Started, RuntimeError> {
+        let Some(program) = self.config.ollama_child() else {
+            return Ok(Started::NotRooks);
+        };
+        {
+            let mut start = children::lock(&self.ollama_start);
+            if matches!(*start, OllamaStart::Exiting) {
+                return Err(RuntimeError::Exiting);
+            }
+            *start = OllamaStart::Starting;
+        }
+        self.start_ollama_now(&program)
+    }
+
+    /// Starts Ollama and records how that went, once the state says a start is
+    /// under way.
+    fn start_ollama_now(&self, program: &Program) -> Result<Started, RuntimeError> {
+        let result = self.children.start(Name::Ollama, program);
+        let next = match &result {
+            Ok(_) => OllamaStart::Started,
+            Err(RuntimeError::Exiting) => OllamaStart::Exiting,
+            Err(RuntimeError::Start(message)) => OllamaStart::Failed(message.clone()),
+            Err(error) => OllamaStart::Failed(error.to_string()),
+        };
+        {
+            let mut start = children::lock(&self.ollama_start);
+            // Exiting stays final, also when the start finishes just after it.
+            if !matches!(*start, OllamaStart::Exiting) {
+                *start = next;
+            }
+        }
+        self.ollama_started.notify_all();
+        result
+    }
+
+    /// Starts Ollama on a thread of its own, so the window opens at once.
+    /// Only Rook's real startup calls this, never `register`.
+    pub fn start_ollama_in_background(self: &Arc<Self>) {
+        let Some(program) = self.config.ollama_child() else {
+            return;
+        };
+        {
+            let mut start = children::lock(&self.ollama_start);
+            if !matches!(*start, OllamaStart::Idle) {
+                return;
+            }
+            // Chats sent from here on wait for the start.
+            *start = OllamaStart::Starting;
+        }
+        let runtime = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("rook-ollama-start".into())
+            .spawn(move || {
+                let _ = runtime.start_ollama_now(&program);
+            });
+        if let Err(error) = spawned {
+            let mut start = children::lock(&self.ollama_start);
+            if matches!(*start, OllamaStart::Starting) {
+                *start = OllamaStart::Failed(format!(
+                    "Rook could not start a thread for Ollama: {error}"
+                ));
+            }
+            drop(start);
+            self.ollama_started.notify_all();
+        }
+    }
+
+    /// The installed model a chat uses when none is pinned; see `Ollama::choose`.
+    /// It waits for an Ollama that is still starting.
+    pub fn choose_model(&self, families: &[&str]) -> Result<String, RuntimeError> {
+        let endpoint = self.ollama.endpoint();
+        if !endpoint.is_loopback() {
+            return Err(RuntimeError::NotLocal(format!(
+                "Ollama at {endpoint} is not on this machine"
+            )));
+        }
+        self.wait_for_ollama(&|| false)?;
+        self.ollama.choose(families)
+    }
+
+    /// Waits for the background start of Ollama, within the time it has to
+    /// answer, so a chat sent while it starts isn't refused as not running. A
+    /// failed start, or one that later ended, is tried again once for the chat.
+    pub(crate) fn wait_for_ollama(&self, ended: &dyn Fn() -> bool) -> Result<(), RuntimeError> {
+        let limit = self.config.ollama_program.ready_within;
+        let Some(addr) = self.config.ollama.loopback() else {
+            return Ok(());
+        };
+        let timed_out = || {
+            RuntimeError::TimedOut(format!(
+                "Ollama did not start within {} seconds",
+                limit.as_secs()
+            ))
+        };
+        let deadline = Instant::now() + limit;
+        let mut start = children::lock(&self.ollama_start);
+        let mut waited = false;
+        loop {
+            let retry = match &*start {
+                OllamaStart::Idle => return Ok(()),
+                OllamaStart::Exiting => return Err(RuntimeError::Exiting),
+                OllamaStart::Started if children::answers(addr) => return Ok(()),
+                OllamaStart::Started => true,
+                OllamaStart::Failed(reason) => {
+                    // A chat that waited for a start takes its failure; one
+                    // that finds a failure from before tries again.
+                    if waited {
+                        return Err(RuntimeError::Start(reason.clone()));
+                    }
+                    true
+                }
+                OllamaStart::Starting => false,
+            };
+            if retry {
+                if ended() {
+                    return Err(RuntimeError::TurnNotWanted);
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(timed_out());
+                }
+                // Only this chat starts Ollama; another that finds the failure
+                // sees Starting and waits for this one.
+                *start = OllamaStart::Starting;
+                drop(start);
+                let Some(mut program) = self.config.ollama_child() else {
+                    return Ok(());
+                };
+                program.ready_within = deadline - now;
+                return self.start_ollama_now(&program).map(drop);
+            }
+            if ended() {
+                return Err(RuntimeError::TurnNotWanted);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(timed_out());
+            }
+            let left = (deadline - now).min(Duration::from_millis(50));
+            let (next, _) = self
+                .ollama_started
+                .wait_timeout(start, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            start = next;
+            waited = true;
+        }
+    }
+
+    /// Whether `stop_all` was called.
+    fn is_exiting(&self) -> bool {
+        matches!(*children::lock(&self.ollama_start), OllamaStart::Exiting)
+    }
+
     /// Stops every child. Rook calls it on exit.
     pub fn stop_all(&self) {
+        {
+            let mut start = children::lock(&self.ollama_start);
+            *start = OllamaStart::Exiting;
+        }
+        self.ollama_started.notify_all();
         let ended = self.children.stop_all();
         self.forget_opencode(ended);
     }

@@ -8,7 +8,9 @@ code is in `rook/app/src-tauri/src/chat/` (issue #50, R9a in the
 
 It knows only the `Engine` trait ([rook-engines.md](rook-engines.md)). Which
 engine and model the app uses is decided in `engines/chosen.rs`: the session's
-pinned model, or `qwen3.5:4b-q4_K_M` (#8).
+pinned model, or else the best one installed: see
+[rook-runtime.md](rook-runtime.md#which-model). If there is none, `chat_send` fails
+with `no_model` and says how to get one.
 
 ## For the window
 
@@ -122,7 +124,7 @@ type ReadFile = Card["files"][number] & { action: Card["action"] };
 
 interface ChatError {
   kind: "busy" | "empty" | "too_long" | "no_session" | "folder_missing" | "refused"
-    | "nothing_to_retry" | "store" | "closing" | "internal";
+    | "nothing_to_retry" | "no_model" | "store" | "closing" | "internal";
   message: string;          // for the owner
 }
 ```

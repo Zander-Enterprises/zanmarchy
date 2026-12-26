@@ -265,7 +265,7 @@ fn a_send_that_a_relink_overtakes_saves_and_asks_nothing() {
                 .unwrap()
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap();
-            stage.chosen(pinned)
+            Ok(stage.chosen(pinned))
         }),
         ..room.desk()
     })

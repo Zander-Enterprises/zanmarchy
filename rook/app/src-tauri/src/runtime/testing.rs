@@ -271,6 +271,9 @@ impl Stand {
         let Some((_, extra)) = found else {
             return (404, json!({"error": "model not found"}));
         };
+        if extra["is_damaged"] == json!(true) {
+            return (500, json!({"error": "unable to load model"}));
+        }
         let mut show = extra
             .get("show")
             .cloned()

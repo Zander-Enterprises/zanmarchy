@@ -3,13 +3,15 @@
 //! choice of a model too (#60).
 
 use std::sync::Arc;
+use std::thread;
 
 use super::Engine;
 use super::opencode::Adapter;
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, RuntimeError};
 
-/// The model for a session that has none pinned: the one #8 tests.
-const MODEL: &str = "qwen3.5:4b-q4_K_M";
+/// The model families for a session that has none pinned, best first: the
+/// owner's order. Any other installed model comes after them.
+const FAMILIES: [&str; 5] = ["qwen3-coder", "qwen4", "qwen3.8", "gpt-oss", "qwen3.5"];
 
 /// The smallest context a chat starts with (#8). A model gets the most that
 /// fits on the graphics card: see `runtime/context.rs`.
@@ -42,24 +44,41 @@ impl Chosen {
     }
 }
 
-/// The engine for a chat whose session has `pinned` as its model. It starts
-/// nothing yet. Starting it fails unless the runtime knows a recorded pass of
+/// Starts Ollama and loads the model of a chat without a pin, all off this
+/// thread. Only the real app calls it.
+pub(crate) fn start_models(runtime: &Arc<Runtime>) {
+    runtime.start_ollama_in_background();
+    let runtime = Arc::clone(runtime);
+    // Whatever fails here fails again, with its reason, when a message is sent.
+    let load = move || drop(runtime.warm_up(&FAMILIES, LEAST_CONTEXT));
+    drop(
+        thread::Builder::new()
+            .name("rook-warm-up".into())
+            .spawn(load),
+    );
+}
+
+/// The engine for a chat whose session has `pinned` as its model, or else the
+/// best one installed. It starts no engine yet, but waits for Ollama's start. Starting it fails unless the runtime knows a recorded pass of
 /// the token gate for the engine's version.
-pub fn for_chat(runtime: &Arc<Runtime>, pinned: Option<&str>) -> Chosen {
-    let model = pinned.unwrap_or(MODEL);
+pub fn for_chat(runtime: &Arc<Runtime>, pinned: Option<&str>) -> Result<Chosen, RuntimeError> {
+    let model = match pinned {
+        Some(model) => model.to_string(),
+        None => runtime.choose_model(&FAMILIES)?,
+    };
     // What Rook last measured for this model, and until then the least.
-    let measured = runtime.context_of(model);
+    let measured = runtime.context_of(&model);
     let context = measured.unwrap_or(LEAST_CONTEXT);
-    Chosen {
-        engine: Box::new(Adapter::new(Arc::clone(runtime), model, context)),
-        model: model.to_string(),
+    Ok(Chosen {
+        engine: Box::new(Adapter::new(Arc::clone(runtime), &model, context)),
+        model,
         // A byte of message for each token: English takes about a quarter of
         // the tokens for that, and a script with three bytes a letter about a
         // third. The rest is for the history, the engine's own words and the
         // answer.
         max_message: context as usize,
         measured: measured.is_some(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -71,16 +90,15 @@ mod tests {
     #[test]
     fn a_pinned_model_is_the_one_that_is_asked() {
         let runtime = Arc::new(Runtime::new(Config::from_env()));
-        let pinned = for_chat(&runtime, Some("other:latest"));
+        let pinned = for_chat(&runtime, Some("other:latest")).unwrap();
         assert_eq!(pinned.model, "other:latest");
         assert_eq!(pinned.engine.name(), "opencode");
-        assert_eq!(for_chat(&runtime, None).model, MODEL);
     }
 
     #[test]
     fn a_limit_nothing_was_measured_for_is_said_to_be_for_now() {
         let runtime = Arc::new(Runtime::new(Config::from_env()));
-        let chosen = for_chat(&runtime, Some("other:latest"));
+        let chosen = for_chat(&runtime, Some("other:latest")).unwrap();
         assert_eq!(
             chosen.too_long(),
             "this message is too long for other:latest, which can take 16 KiB while Rook has no \

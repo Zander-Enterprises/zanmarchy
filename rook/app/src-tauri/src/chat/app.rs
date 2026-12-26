@@ -59,6 +59,7 @@ fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
         open_store: Box::new(Store::open_default),
         engine: Box::new(move |pinned| {
             chosen::for_chat(&for_engine.state::<Arc<Runtime>>(), pinned)
+                .map_err(|error| error.to_string())
         }),
         var: Box::new(|name| std::env::var_os(name)),
         // Fails only while the window closes, when nobody looks.

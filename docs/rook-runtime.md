@@ -11,7 +11,7 @@ the [plan](plans/zanmarchy.md)).
 
 | Name | What | Address | Who starts it |
 | --- | --- | --- | --- |
-| `ollama` | Ollama, chat models | `127.0.0.1:11434`, or `OLLAMA_HOST` | the system service; Rook never starts or stops it |
+| `ollama` | Ollama, chat models | `127.0.0.1:11434`, or `OLLAMA_HOST` | Rook at startup: `ollama serve` on its loopback address, unless something answers there already; an Ollama already running is left alone and never stopped |
 | `comfyui` | ComfyUI, image models | `127.0.0.1:8188` | Rook, on demand: `~/ComfyUI/.venv/bin/python main.py --listen 127.0.0.1 --port 8188` in `~/ComfyUI` (`ROOK_COMFYUI_DIR` moves the folder) |
 | `opencode` | OpenCode's server | `127.0.0.1:4096` | Rook, on demand: `opencode serve --hostname 127.0.0.1 --port 4096` |
 
@@ -48,6 +48,29 @@ only when both hold:
 The HTTP client in `runtime/http.rs` takes only a `Loopback`, a type that can't
 hold any other address, as a second layer.
 
+## Which model
+
+A pinned model is the one that is asked, or the message fails. Without a pin,
+`Ollama::choose` takes the first installed model of the owner's families, in this
+order: `qwen3-coder`, `qwen4`, `qwen3.8`, `gpt-oss`, `qwen3.5` (`FAMILIES` in
+`engines/chosen.rs`), and after them any other by name. It asks Ollama each time a
+message is sent, so a model that was just downloaded or removed counts at once.
+
+Left out are models that aren't local (see above), those that Ollama says can't
+write text or use tools, such as embedding models, and the `rook-…` entries that
+Rook makes itself. With none left, the chat says so. Rook downloads no model.
+
+At startup Rook also loads that model (`Runtime::warm_up`), by the same checks as a
+chat, so the first answer comes sooner. A message sent meanwhile waits for it. If
+Ollama has another model loaded or ComfyUI runs, nothing is loaded yet: only a
+message takes the card from another program. Two limits: Rook doesn't see other
+programs that use the card, such as a game, and then fills what they left free;
+and it looks once, so a model that another program loads in the seconds after
+that can still be unloaded.
+Ollama frees the graphics memory after five minutes without use, and the next
+message loads the model again. If the load fails, nothing is shown until a message
+is sent, which then fails with the reason.
+
 ## One model at a time
 
 The laptop's GPU addresses 6 GiB, so two loaded models can make it unusable.
@@ -80,16 +103,24 @@ answers on its port is still freed: it uses the same GPU.
 
 ## Child processes
 
-OpenCode and ComfyUI are Rook's children (P-D10), in `runtime/children.rs`.
-systemd user units were rejected: more moving parts, and they would keep models
-loaded while Rook is closed.
+Ollama, OpenCode and ComfyUI are Rook's children (P-D10), in
+`runtime/children.rs`. systemd user units were rejected: more moving parts, and
+they would keep models loaded while Rook is closed.
 
+- **Ollama at startup.** `Runtime::start_ollama_in_background()` runs `ollama
+  serve` on the loopback address of `config.ollama`, with `OLLAMA_HOST` set to
+  that address and up to 30 seconds to answer, on a thread of its own so the
+  window opens at once. Only the real app calls it, never `register` in tests.
+  It starts nothing when `config.ollama` is not loopback. If another program
+  already answers, Rook uses it and never stops it. A chat sent while Ollama
+  starts waits for it within the same limit, rather than failing with "not
+  running"; when `ollama` is not installed, the error says so.
 - **On demand.** `Runtime::start_comfyui()` and `Runtime::opencode(...)` start
   one unless it already runs, and wait until it answers on its port (120
   seconds for ComfyUI, 30 for OpenCode). If it ends first or takes too long, it
   is stopped and the error carries its last 20 stderr lines.
 - **Someone else's.** If another program already answers on the port, Rook
-  never stops it. It uses it as ComfyUI, but never as OpenCode.
+  never stops it. It uses it as Ollama or ComfyUI, but never as OpenCode.
 - **Stopping.** Each child runs in a session of its own, so it and what it
   starts form one process group. Stopping sends SIGTERM to that group, waits
   three seconds, then SIGKILL. Before each signal `src/group_signal.rs`, which
@@ -110,7 +141,9 @@ loaded while Rook is closed.
   (SIGKILL, so a child can't ignore it), from one thread that lives as long as
   Rook. If Rook dies, the kernel ends the child at once. **The gap:** what the
   child itself started is not reached, and keeps running until it ends by
-  itself or the owner stops it. OpenCode has no such gap: all in its sandbox ends
+  itself or the owner stops it. For Ollama that may be the process that runs a
+  model, which then keeps its graphics memory; this was not tried with a real
+  Ollama. OpenCode has no such gap: all in its sandbox ends
   with `bwrap`.
 
 ## Context
@@ -501,7 +534,9 @@ with the reason when Ollama could not be asked; and what omarchy-models runs.
 
 Rook never uses sudo, pkexec or polkit, so it can't change Ollama's server
 settings. The owner sets them once in the service's override
-(`sudo systemctl edit ollama.service`), then restarts the service:
+(`sudo systemctl edit ollama.service`), then restarts the service. When Rook
+starts `ollama serve` itself, that child inherits Rook's environment, so put
+the same variables there too:
 
 ```ini
 [Service]
@@ -547,6 +582,12 @@ children are stand-in servers (the test program itself). The tests cover:
   late caller leaving the new one alone, stderr read to its end whatever it
   holds, a stop that returns only once the child's port is free, and nothing
   started while exiting;
+- Ollama started when nothing answers on loopback, an Ollama already there left
+  alone and not stopped on exit, the one Rook started stopped with the other
+  children, a non-loopback endpoint starting nothing, a missing `ollama`
+  program named as not installed, a chat waiting for a start still under way,
+  and stopping Rook during that start leaving no process; only
+  `start_ollama_in_background` starts it in the app, never `register`;
 - children and what they started gone when Rook exits, through Tauri's exit
   event, and after a panic that poisoned the lock; a child and a short command
   gone when Rook ends without cleaning up, as in a crash; a child that ignores

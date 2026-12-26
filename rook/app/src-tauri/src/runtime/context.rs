@@ -138,6 +138,24 @@ impl Runtime {
             .map(|found| found.context)
     }
 
+    /// Loads the model a chat without a pin would use, so that the first answer
+    /// comes sooner. A chat sent meanwhile waits for it. Ollama frees the memory
+    /// again when no one uses the model for five minutes. Only opening Rook takes
+    /// the card from no other program: with a model loaded or ComfyUI running,
+    /// nothing is loaded before a message is sent.
+    pub(crate) fn warm_up(&self, families: &[&str], least: u32) -> Result<(), RuntimeError> {
+        let model = self.choose_model(families)?;
+        let is_card_used = super::children::answers(self.config.comfyui.addr);
+        if is_card_used || !self.ollama.loaded()?.is_empty() {
+            return Ok(());
+        }
+        let ended = || self.is_exiting();
+        let super::ChatModel::Ready(_turn) = self.check_chat_model(&model, &ended)? else {
+            return Ok(());
+        };
+        self.fit_context(&model, least, None, &ended).map(drop)
+    }
+
     /// Loads Rook's entry for `source` with as much context as fits wholly on
     /// the card, or else with `least` tokens, slowly. No load is made unless the
     /// PC has the ordinary memory for it: where it lacks that for a larger size,
@@ -539,6 +557,15 @@ pub(super) fn entry_name(source: &str) -> String {
     let hash = Sha256::digest(source.as_bytes());
     let short = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]);
     format!("rook-{readable}-{short:08x}:latest")
+}
+
+/// Whether `name` is one that `entry_name` makes.
+pub(super) fn is_entry_name(name: &str) -> bool {
+    let inner = name
+        .strip_prefix("rook-")
+        .and_then(|rest| rest.strip_suffix(":latest"));
+    let hash = inner.and_then(|inner| inner.rsplit_once('-'));
+    hash.is_some_and(|(_, hash)| hash.len() == 8 && hash.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Rook's sign on its own entry, added beside the model's licences.

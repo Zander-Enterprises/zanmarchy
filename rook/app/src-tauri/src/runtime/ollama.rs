@@ -1,4 +1,4 @@
-//! Ollama, the system service that runs the chat models: its status, which
+//! Ollama, the local server that runs the chat models: its status, which
 //! models are loaded, unloading them, and the locality check for a model.
 
 use std::time::{Duration, Instant};
@@ -110,6 +110,51 @@ impl Ollama {
         let mut models = self.models("/api/tags")?;
         models.retain(|(name, _)| same_name(name, model));
         Ok(models)
+    }
+
+    /// The installed model a chat uses when none is pinned: the first of
+    /// `families`, in that order, else the first by name.
+    pub fn choose(&self, families: &[&str]) -> Result<String, RuntimeError> {
+        let mut names: Vec<String> = self
+            .models("/api/tags")?
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        // Rook's own entries only repeat another model.
+        names.retain(|name| !super::context::is_entry_name(name));
+        names.sort_by_key(|name| (rank(name, families), name.to_ascii_lowercase()));
+        // One damaged model must not keep the others from being used.
+        let mut unreadable = None;
+        for name in names {
+            match self.serves_chat(&name) {
+                Ok(true) => return Ok(name),
+                Ok(false) => {}
+                Err(error) => unreadable = unreadable.or(Some(error)),
+            }
+        }
+        if let Some(error) = unreadable {
+            return Err(error);
+        }
+        Err(RuntimeError::Refused(Refusal::new(
+            "Ollama has no model on this PC that can chat and use tools, and Rook downloads none. \
+             Get one in a terminal with `ollama pull <model>`, then send your message again"
+                .to_string(),
+        )))
+    }
+
+    /// Whether `model` is local, answers in words and takes tools, which every
+    /// chat offers it. An older Ollama doesn't say the last two; then it is tried.
+    fn serves_chat(&self, model: &str) -> Result<bool, RuntimeError> {
+        if self.check(model)? != Locality::Local {
+            return Ok(false);
+        }
+        let details = self.show(model)?;
+        let Some(able) = details["capabilities"].as_array() else {
+            return Ok(true);
+        };
+        Ok(["completion", "tools"]
+            .iter()
+            .all(|need| able.contains(&json!(need))))
     }
 
     fn show(&self, model: &str) -> Result<Value, RuntimeError> {
@@ -275,6 +320,15 @@ fn model_name(entry: &Value) -> Option<String> {
         .as_str()
         .or_else(|| entry["model"].as_str())
         .map(str::to_string)
+}
+
+/// The place of `name`'s family in `families`, or the end.
+fn rank(name: &str, families: &[&str]) -> usize {
+    let family = name.split(':').next().unwrap_or(name);
+    let place = families
+        .iter()
+        .position(|one| family.eq_ignore_ascii_case(one));
+    place.unwrap_or(families.len())
 }
 
 fn same_name(one: &str, other: &str) -> bool {
