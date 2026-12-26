@@ -8,13 +8,14 @@ code is in `rook/app/src-tauri/src/chat/` (issue #50, R9a in the
 
 It knows only the `Engine` trait ([rook-engines.md](rook-engines.md)). Which
 engine and model the app uses is decided in `engines/chosen.rs`: the session's
-pinned model, or else the best one installed: see
-[rook-runtime.md](rook-runtime.md#which-model). If there is none, `chat_send` fails
-with `no_model` and says how to get one.
+pinned model, else the one the owner chose for every chat, or else the best one
+installed: see [rook-runtime.md](rook-runtime.md#which-model). If there is none,
+or the pinned or chosen one is gone, `chat_send` fails with `no_model` and says
+what to do.
 
 ## For the window
 
-Six commands, and five more about [sessions and folders](#sessions-and-folders).
+Nine commands, and five more about [sessions and folders](#sessions-and-folders).
 Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
@@ -25,6 +26,9 @@ Each may take a while and none blocks the window.
 | `chat_stop` | `session: number, answer: number` | `true`, or `false` if that answer had ended already |
 | `chat_decide` | `session: number, answer: number, number: number, decision: "approve" \| "deny"` | `true`, or `false` if nothing happened: see [Answering a card](#answering-a-card) |
 | `chat_set_mode` | `session: number, mode: Mode` | nothing: see [Reading without asking](#reading-without-asking) |
+| `model_list` | none | the models that can be used now, best first: `{ name, engine, place: "this_pc" }[]` |
+| `chat_choose_model` | `session: number, model: string` | nothing: loads the model, then saves it as the choice for every chat |
+| `chat_pin_model` | `session: number, model: string \| null` | nothing: the same for this chat only; `null` unpins |
 
 A command that fails rejects with a `ChatError`. Then nothing was saved or sent,
 so keep the typed message in the box.
@@ -108,6 +112,8 @@ interface ChatView {
   can_read_unasked: boolean;  // whether this chat can be set to "read_in_folder"
   unasked: { [answer: number]: ReadFile[] }; // read without a card, by answer
   changed: { [answer: number]: ChangedFile[] }; // written or tried after a yes
+  pinned_model: string | null;  // to this chat
+  chosen_model: string | null;  // for every chat
 }
 
 interface ChangedFile {

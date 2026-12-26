@@ -5,6 +5,7 @@ mod cards;
 mod delete;
 pub mod engine;
 mod folders;
+mod models;
 mod modes;
 mod writes;
 
@@ -1506,6 +1507,8 @@ fn the_json_is_as_documented() {
         can_read_unasked: true,
         unasked: Private([(7, vec![read])].into()),
         changed: Private([(7, vec![changed])].into()),
+        pinned_model: Some("p:1".into()),
+        chosen_model: Some("c:2".into()),
     };
     let expected = json!({
         "session": 1, "seq": 2,
@@ -1514,6 +1517,7 @@ fn the_json_is_as_documented() {
         "mode": "read_in_folder", "can_read_unasked": true,
         "unasked": { "7": [{ "path": "/a", "kind": "file", "action": "search" }] },
         "changed": { "7": [changed_json] },
+        "pinned_model": "p:1", "chosen_model": "c:2",
     });
     assert_eq!(serde_json::to_value(view).unwrap(), expected);
     let error = ChatError::new(ErrorKind::FolderMissing, "gone");

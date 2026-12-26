@@ -63,6 +63,9 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::chat_stop,
             chat::app::chat_decide,
             chat::app::chat_set_mode,
+            chat::app::model_list,
+            chat::app::chat_choose_model,
+            chat::app::chat_pin_model,
             chat::app::session_list,
             chat::app::project_list,
             chat::app::session_new,
@@ -161,7 +164,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let app = ask::serve(register(tauri::Builder::default()), first)
         .build(tauri::generate_context!())
         .expect("Rook could not start");
-    engines::chosen::start_models(&app.state::<Arc<runtime::Runtime>>());
+    // The chats hold the store, so they are asked for the owner's model choice.
+    let chats = Arc::clone(&app.state::<Arc<chat::Chats>>());
+    engines::chosen::start_models(&app.state::<Arc<runtime::Runtime>>(), move || {
+        chats.chosen_model()
+    });
     app.run(|_, _| {});
     ExitCode::from(cli::EXIT_OK)
 }
@@ -246,6 +253,8 @@ mod tests {
             "chat_retry",
             "chat_decide",
             "chat_set_mode",
+            "chat_choose_model",
+            "chat_pin_model",
             "session_new",
             "session_relink",
             "session_delete",

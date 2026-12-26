@@ -137,6 +137,14 @@ export interface Folder {
   problem?: string;
 }
 
+/** One model the owner may choose, from one engine (#60). */
+export interface ModelEntry {
+  name: string;
+  engine: string;
+  /** Only the runtime's locality check says this. */
+  place: "this_pc";
+}
+
 /** One session in the list. */
 export interface SessionView {
   session: number;
@@ -174,6 +182,10 @@ export interface ChatView {
   unasked: Record<number, ReadFile[]>;
   /** The files written or tried after a yes, by answer. */
   changed: Record<number, ChangedFile[]>;
+  /** The model pinned to this chat (#60). */
+  pinned_model: string | null;
+  /** The model chosen for every chat (#60). */
+  chosen_model: string | null;
 }
 
 /** The part of a rejected command the owner reads. */

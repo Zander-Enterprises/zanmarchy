@@ -58,6 +58,12 @@ pub const MIGRATIONS: &[&str] = &[
         created_ms    INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX changes_by_session ON changes (session_id, id);",
+    // 5: the model the owner chose for all chats (#60). A chat's own pin
+    // stays in `sessions.pinned_model`.
+    "CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;",
 ];
 
 /// Runs each migration the store has not had, one transaction per

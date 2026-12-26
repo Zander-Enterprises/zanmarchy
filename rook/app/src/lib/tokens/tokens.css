@@ -100,6 +100,9 @@
   /* Smaller for a card's call, so that the text box and Stop fit a short window.
      The list of files read without a card is held to it too. */
   --ask-limit: 25dvh;
+  /* The list of models above the composer: its width, and the most height before it scrolls. */
+  --model-picker: min(320px, 100vw - 2 * var(--c));
+  --model-picker-limit: 50dvh;
   /* The lines of a proposed change. Less in a short window, so that they, the file's name above
      them and Refuse below are all in sight at 500 px. */
   --review-limit: min(25dvh, 50dvh - 150px);

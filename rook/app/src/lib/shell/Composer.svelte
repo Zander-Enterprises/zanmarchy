@@ -68,7 +68,9 @@
   {/if}
   {#if tools || actions}
     <div class="row">
-      {@render tools?.()}
+      {#if tools}
+        <div class="tools">{@render tools()}</div>
+      {/if}
       {#if actions}
         <div class="actions">{@render actions(place)}</div>
       {/if}
@@ -124,6 +126,13 @@
   }
   .row {
     justify-content: space-between;
+  }
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--b);
+    min-width: 0;
   }
   .actions {
     margin-inline-start: auto;

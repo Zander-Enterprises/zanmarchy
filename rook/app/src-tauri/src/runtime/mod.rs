@@ -244,6 +244,24 @@ pub struct LoadedModel {
     pub locality: Locality,
 }
 
+/// Where a model's answers are worked out. No model that leaves this machine is
+/// offered yet, so there is one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// It runs on this PC. Only `locality::check` decides this.
+    ThisPc,
+}
+
+/// One model the owner may choose now, from one engine. The engine is there
+/// for other engines later (#70, #81); only OpenCode has entries today.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelEntry {
+    pub name: String,
+    pub engine: String,
+    pub place: Place,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub ollama: Service,
@@ -595,14 +613,66 @@ impl Runtime {
     /// The installed model a chat uses when none is pinned; see `Ollama::choose`.
     /// It waits for an Ollama that is still starting.
     pub fn choose_model(&self, families: &[&str]) -> Result<String, RuntimeError> {
+        self.ready_to_look()?;
+        self.ollama.choose(families)
+    }
+
+    /// The chat models that can be used now, in the order `choose_model` takes
+    /// them. Cloud models, models that can't chat and Rook's own entries are
+    /// left out, so each one listed runs on this PC.
+    pub fn models(&self, families: &[&str]) -> Result<Vec<ModelEntry>, RuntimeError> {
+        self.ready_to_look()?;
+        let mut entries = Vec::new();
+        let mut unreadable = None;
+        for name in self.ollama.chat_candidates(families)? {
+            match self.ollama.serves_chat(&name) {
+                Ok(true) => entries.push(ModelEntry {
+                    name,
+                    engine: "opencode".into(),
+                    place: Place::ThisPc,
+                }),
+                Ok(false) => {}
+                Err(error) => unreadable = unreadable.or(Some(error)),
+            }
+        }
+        if entries.is_empty()
+            && let Some(error) = unreadable
+        {
+            return Err(error);
+        }
+        Ok(entries)
+    }
+
+    /// Whether `model` can answer a chat on this PC now. A model that is gone,
+    /// or that Ollama can't show to be local, reads as false.
+    pub fn can_use_chat_model(&self, model: &str) -> Result<bool, RuntimeError> {
+        self.ready_to_look()?;
+        self.ollama.serves_chat(model)
+    }
+
+    /// Before Ollama is asked about models: only on this machine, and started.
+    fn ready_to_look(&self) -> Result<(), RuntimeError> {
         let endpoint = self.ollama.endpoint();
         if !endpoint.is_loopback() {
             return Err(RuntimeError::NotLocal(format!(
                 "Ollama at {endpoint} is not on this machine"
             )));
         }
-        self.wait_for_ollama(&|| false)?;
-        self.ollama.choose(families)
+        self.wait_for_ollama(&|| false)
+    }
+
+    /// Loads `model` now with the least context, freeing the card from any
+    /// other model: one model loads at a time. Used when the owner chooses.
+    pub fn load_chat_model(&self, model: &str, least: u32) -> Result<(), RuntimeError> {
+        let ended = || false;
+        let ChatModel::Ready(turn) = self.check_chat_model(model, &ended)? else {
+            return Err(RuntimeError::NotLocal(format!(
+                "{model} leaves this machine, so it is not loaded here"
+            )));
+        };
+        self.fit_context(model, least, None, &ended).map(drop)?;
+        drop(turn);
+        Ok(())
     }
 
     /// Waits for the background start of Ollama, within the time it has to

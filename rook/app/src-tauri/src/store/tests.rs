@@ -386,6 +386,44 @@ fn an_older_store_migrates_and_keeps_its_rows() {
 }
 
 #[test]
+fn a_store_from_before_model_choices_keeps_its_rows() {
+    let scratch = Scratch::new("migrate-models");
+    let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..4]).unwrap();
+    assert_eq!(old.schema_version().unwrap(), 4);
+    let id = old.create_session(&project("old"), "old chat").unwrap();
+    old.pin_model(id, Some("pinned:latest")).unwrap();
+    old.add_message(id, Role::User, "from before", None)
+        .unwrap();
+    drop(old);
+
+    let store = scratch.open();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
+    assert_eq!(store.chosen_model().unwrap(), None);
+    let session = store.session(id).unwrap().unwrap();
+    assert_eq!(session.title, "old chat");
+    assert_eq!(session.pinned_model.as_deref(), Some("pinned:latest"));
+    assert_eq!(store.messages(id).unwrap()[0].content, "from before");
+}
+
+#[test]
+fn the_chosen_model_is_saved_for_every_chat_and_survives_a_restart() {
+    let scratch = Scratch::new("chosenmodel");
+    let mut store = scratch.open();
+    assert_eq!(store.chosen_model().unwrap(), None);
+    store.set_chosen_model(Some("qwen3.5:4b")).unwrap();
+    drop(store);
+
+    let mut store = scratch.open();
+    assert_eq!(store.chosen_model().unwrap().as_deref(), Some("qwen3.5:4b"));
+    store.set_chosen_model(None).unwrap();
+    drop(store);
+    assert_eq!(scratch.open().chosen_model().unwrap(), None);
+}
+
+#[test]
 fn an_answer_is_unfinished_until_it_ends_and_then_never_changes() {
     let scratch = Scratch::new("answer");
     let mut store = scratch.open();
@@ -506,7 +544,10 @@ fn a_version_3_store_keeps_its_chats_and_then_an_older_rook_leaves_it_alone() {
     drop(store);
 
     let store = scratch.open();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
     let migrated = (store.sessions().unwrap(), store.messages(id).unwrap());
     assert_eq!(migrated, chats);
     assert!(store.unsettled_changes().unwrap().is_empty());
@@ -514,9 +555,10 @@ fn a_version_3_store_keeps_its_chats_and_then_an_older_rook_leaves_it_alone() {
 
     let before = fs::read(scratch.db()).unwrap();
     let result = Store::open_with(&scratch.db(), version_3);
+    let newest = schema::MIGRATIONS.len() as u32;
     assert!(matches!(
         result,
-        Err(StoreError::TooNew { found: 4, known: 3 })
+        Err(StoreError::TooNew { found, known: 3 }) if found == newest
     ));
     assert_eq!(fs::read(scratch.db()).unwrap(), before);
 }

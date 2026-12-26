@@ -143,8 +143,18 @@ impl Runtime {
     /// again when no one uses the model for five minutes. Only opening Rook takes
     /// the card from no other program: with a model loaded or ComfyUI running,
     /// nothing is loaded before a message is sent.
-    pub(crate) fn warm_up(&self, families: &[&str], least: u32) -> Result<(), RuntimeError> {
-        let model = self.choose_model(families)?;
+    pub(crate) fn warm_up(
+        &self,
+        families: &[&str],
+        chosen: Option<&str>,
+        least: u32,
+    ) -> Result<(), RuntimeError> {
+        let model = match chosen {
+            // The owner's choice that is gone is not replaced by another.
+            Some(model) if !self.can_use_chat_model(model)? => return Ok(()),
+            Some(model) => model.to_string(),
+            None => self.choose_model(families)?,
+        };
         let is_card_used = super::children::answers(self.config.comfyui.addr);
         if is_card_used || !self.ollama.loaded()?.is_empty() {
             return Ok(());

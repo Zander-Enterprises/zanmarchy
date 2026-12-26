@@ -108,6 +108,9 @@ pub struct Log {
     pub ended: usize,
     /// The starts whose copy of a chat was to be removed, counted from 1.
     pub discarded: Vec<usize>,
+    /// Every model a chat asked for, in order: the pin or choice, or None when
+    /// it had neither.
+    pub asked_models: Vec<Option<String>>,
 }
 
 /// Shared by the test and the engine.
@@ -201,6 +204,10 @@ impl Stage {
     }
 
     pub fn chosen(&self, pinned: Option<&str>) -> Chosen {
+        self.lock()
+            .log
+            .asked_models
+            .push(pinned.map(str::to_string));
         Chosen {
             engine: Box::new(Actor(self.clone())),
             model: pinned.unwrap_or(ASKED).to_string(),

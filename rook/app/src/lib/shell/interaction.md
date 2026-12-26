@@ -19,9 +19,14 @@ it, each list of what an answer read without asking is a stop as well, since a
 long one scrolls by itself. In the session list only one button has 0: the one
 with the focus, or else the open session, or the first folder if that session is
 hidden.
-The composer's tools are the mode's button, "Read without asking" or "Always
-ask", where the chat offers it. The composer's row ends with Stop, while an
-answer is written, and Send.
+The composer's tools are the model's button, then the mode's, "Read without
+asking" or "Always ask", where the chat offers it. The composer's row ends with
+Stop, while an answer is written, and Send.
+
+The model's button opens a list above it. The focus goes to the model in use;
+Up and Down move among the models, Enter or Space chooses one, Tab goes on to
+"Pin for this chat", and Escape closes the list and returns to the button. A
+press or the focus anywhere else closes it too.
 
 ## Keys
 

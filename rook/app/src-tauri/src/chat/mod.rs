@@ -13,6 +13,7 @@ mod delete;
 pub mod folders;
 mod ledger;
 mod mode;
+mod models;
 mod prompt;
 #[cfg(test)]
 mod tests;
@@ -374,6 +375,7 @@ impl Inner {
         let session = store.session(id)?.ok_or(ChatError::no_session(id))?;
         let mut messages: Vec<Message> =
             store.messages(id)?.into_iter().map(Message::from).collect();
+        let chosen_model = store.chosen_model()?;
         let changed = Private(by_answer(store.listed_changes(id)?));
         let live = now.live.entry(id).or_default();
         live.seen = live.seq;
@@ -406,6 +408,8 @@ impl Inner {
             can_read_unasked: real_folder.is_ok_and(|folder| self.offers_reading(&folder)),
             unasked,
             changed,
+            pinned_model: session.pinned_model,
+            chosen_model,
         })
     }
 
@@ -418,11 +422,18 @@ impl Inner {
     /// Begins an answer: to `text`, or to the last question again. Nothing is
     /// saved unless it begins.
     fn ask(inner: &Arc<Inner>, id: SessionId, text: Option<String>) -> Result<i64, ChatError> {
-        let session = inner.lock().may_ask(&inner.desk, id)?;
+        let (session, chosen_model) = {
+            let mut now = inner.lock();
+            let session = now.may_ask(&inner.desk, id)?;
+            // The owner's choice for all chats, unless this chat has a pin.
+            let chosen_model = now.store(&inner.desk)?.chosen_model()?;
+            (session, chosen_model)
+        };
         // Looking at the folder may be slow, so without the lock.
         let real_folder = inner.usable(&session.folder)?;
-        let chosen = (inner.desk.engine)(session.pinned_model.as_deref())
-            .map_err(|why| ChatError::new(ErrorKind::NoModel, why))?;
+        let wanted = session.pinned_model.as_deref().or(chosen_model.as_deref());
+        let chosen =
+            (inner.desk.engine)(wanted).map_err(|why| ChatError::new(ErrorKind::NoModel, why))?;
 
         let mut now = inner.lock();
         // Another request, a relink, a delete or the end of Rook may have been quicker.

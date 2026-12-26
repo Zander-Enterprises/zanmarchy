@@ -252,6 +252,9 @@ const MESSAGE_COLUMNS: &str =
 const SESSION_COLUMNS: &str =
     "id, title, folder_kind, folder_path, pinned_model, created_ms, updated_ms";
 
+/// The settings row that holds the model chosen for all chats (#60).
+const CHOSEN_MODEL: &str = "chosen_model";
+
 impl Store {
     /// The store's place for this user: `$XDG_DATA_HOME/rook/rook.db`, or
     /// `~/.local/share/rook/rook.db`.
@@ -431,6 +434,37 @@ impl Store {
             params![id.0, model],
         )?;
         Ok(changed > 0)
+    }
+
+    /// The model the owner chose for every chat (#60), if any.
+    pub fn chosen_model(&self) -> Result<Option<String>, StoreError> {
+        let found = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [CHOSEN_MODEL],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Saves the model chosen for every chat, or clears it with `None`. A
+    /// chat's own pin stays and still wins for that chat.
+    pub fn set_chosen_model(&mut self, model: Option<&str>) -> Result<(), StoreError> {
+        match model {
+            Some(model) => {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                    params![CHOSEN_MODEL, model],
+                )?;
+            }
+            None => {
+                self.conn
+                    .execute("DELETE FROM settings WHERE key = ?1", [CHOSEN_MODEL])?;
+            }
+        }
+        Ok(())
     }
 
     /// Adds a message to the end of a session and marks the session as just

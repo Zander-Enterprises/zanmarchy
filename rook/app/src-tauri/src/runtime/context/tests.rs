@@ -125,16 +125,31 @@ fn near(found: Result<u32, RuntimeError>, best: u32) {
 #[test]
 fn the_best_model_is_loaded_at_start_with_all_the_context_that_fits() {
     let (runtime, stand) = bench(MOST);
-    assert_eq!(runtime.warm_up(&["other"], LEAST), Ok(()));
+    assert_eq!(runtime.warm_up(&["other"], None, LEAST), Ok(()));
     assert_eq!(runtime.context_of(CHAT), Some(MOST));
     assert_eq!(*stand.loaded.lock().unwrap(), [entry_name(CHAT)]);
+}
+
+#[test]
+fn the_chosen_model_is_loaded_at_start_instead_of_the_best_one() {
+    let catalog = BTreeMap::from([(CHAT.into(), model(MOST)), (OTHER.into(), model(MOST))]);
+    let (runtime, stand) = bench_with(catalog, &[]);
+    assert_eq!(runtime.warm_up(&[CHAT], Some(OTHER), LEAST), Ok(()));
+    assert_eq!(*stand.loaded.lock().unwrap(), [entry_name(OTHER)]);
+}
+
+#[test]
+fn a_chosen_model_that_is_gone_is_not_replaced_at_start() {
+    let (runtime, stand) = bench(MOST);
+    assert_eq!(runtime.warm_up(&[], Some("gone:latest"), LEAST), Ok(()));
+    assert!(stand.loaded.lock().unwrap().is_empty());
 }
 
 #[test]
 fn opening_rook_takes_the_card_from_no_other_program() {
     let catalog = || BTreeMap::from([(CHAT.into(), model(MOST)), (OTHER.into(), model(MOST))]);
     let (runtime, stand) = bench_with(catalog(), &[OTHER]);
-    assert_eq!(runtime.warm_up(&[], LEAST), Ok(()));
+    assert_eq!(runtime.warm_up(&[], None, LEAST), Ok(()));
     assert_eq!(*stand.loaded.lock().unwrap(), [OTHER]);
 
     let comfyui = testing::comfyui();
@@ -142,7 +157,7 @@ fn opening_rook_takes_the_card_from_no_other_program() {
     let mut config = Config::from_env();
     config.ollama = Endpoint::parse(&stand.fake.addr.to_string(), ollama::DEFAULT_PORT);
     config.comfyui.addr = comfyui.addr;
-    assert_eq!(Runtime::new(config).warm_up(&[], LEAST), Ok(()));
+    assert_eq!(Runtime::new(config).warm_up(&[], None, LEAST), Ok(()));
     assert!(stand.loaded.lock().unwrap().is_empty());
 }
 
@@ -151,7 +166,7 @@ fn loading_at_start_waits_for_its_turn() {
     let (runtime, stand) = bench(MOST);
     let turn = runtime.free_turn().unwrap();
     std::thread::scope(|scope| {
-        let warm_up = scope.spawn(|| runtime.warm_up(&[], LEAST));
+        let warm_up = scope.spawn(|| runtime.warm_up(&[], None, LEAST));
         while runtime.waited.load(Ordering::SeqCst) == 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -166,7 +181,10 @@ fn loading_at_start_waits_for_its_turn() {
 fn nothing_is_loaded_at_start_once_rook_is_closing() {
     let (runtime, stand) = bench(MOST);
     runtime.stop_all();
-    assert_eq!(runtime.warm_up(&[], LEAST), Err(RuntimeError::Exiting));
+    assert_eq!(
+        runtime.warm_up(&[], None, LEAST),
+        Err(RuntimeError::Exiting)
+    );
     assert!(stand.loaded.lock().unwrap().is_empty());
 }
 

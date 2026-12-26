@@ -7,7 +7,8 @@ use std::thread;
 
 use super::Engine;
 use super::opencode::Adapter;
-use crate::runtime::{Runtime, RuntimeError};
+use crate::policy::Refusal;
+use crate::runtime::{ModelEntry, Runtime, RuntimeError};
 
 /// The model families for a session that has none pinned, best first: the
 /// owner's order. Any other installed model comes after them.
@@ -45,12 +46,16 @@ impl Chosen {
 }
 
 /// Starts Ollama and loads the model of a chat without a pin, all off this
-/// thread. Only the real app calls it.
-pub(crate) fn start_models(runtime: &Arc<Runtime>) {
+/// thread: the one `chosen` names, or else the best one. Only the real app calls
+/// it.
+pub(crate) fn start_models(
+    runtime: &Arc<Runtime>,
+    chosen: impl FnOnce() -> Option<String> + Send + 'static,
+) {
     runtime.start_ollama_in_background();
     let runtime = Arc::clone(runtime);
     // Whatever fails here fails again, with its reason, when a message is sent.
-    let load = move || drop(runtime.warm_up(&FAMILIES, LEAST_CONTEXT));
+    let load = move || drop(runtime.warm_up(&FAMILIES, chosen().as_deref(), LEAST_CONTEXT));
     drop(
         thread::Builder::new()
             .name("rook-warm-up".into())
@@ -58,12 +63,33 @@ pub(crate) fn start_models(runtime: &Arc<Runtime>) {
     );
 }
 
+/// The models the owner may choose now, in the order a chat without a choice
+/// would take them.
+pub fn models(runtime: &Runtime) -> Result<Vec<ModelEntry>, RuntimeError> {
+    runtime.models(&FAMILIES)
+}
+
+/// Loads the model the owner chose, freeing the card from any other one first.
+pub fn load_model(runtime: &Runtime, model: &str) -> Result<(), RuntimeError> {
+    runtime.load_chat_model(model, LEAST_CONTEXT)
+}
+
 /// The engine for a chat whose session has `pinned` as its model, or else the
 /// best one installed. It starts no engine yet, but waits for Ollama's start. Starting it fails unless the runtime knows a recorded pass of
 /// the token gate for the engine's version.
 pub fn for_chat(runtime: &Arc<Runtime>, pinned: Option<&str>) -> Result<Chosen, RuntimeError> {
     let model = match pinned {
-        Some(model) => model.to_string(),
+        Some(model) => {
+            // A pinned or chosen model is never quietly replaced: if it is
+            // gone, the message fails and the owner chooses another.
+            if !runtime.can_use_chat_model(model)? {
+                return Err(RuntimeError::Refused(Refusal::new(format!(
+                    "{model} is missing from Ollama on this PC, or can't chat here, so your \
+                     message was not sent. Choose another model, then send it again"
+                ))));
+            }
+            model.to_string()
+        }
         None => runtime.choose_model(&FAMILIES)?,
     };
     // What Rook last measured for this model, and until then the least.
@@ -83,21 +109,53 @@ pub fn for_chat(runtime: &Arc<Runtime>, pinned: Option<&str>) -> Result<Chosen, 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::runtime::Config;
+    use std::collections::BTreeMap;
 
-    // It starts nothing: a runtime that was only made runs no process.
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::runtime::locality::Endpoint;
+    use crate::runtime::testing;
+    use crate::runtime::{Config, ollama};
+
+    /// A runtime whose Ollama holds `models`, and which starts nothing.
+    fn runtime_with(models: &[(&str, Value)]) -> Arc<Runtime> {
+        let catalog = models
+            .iter()
+            .map(|(name, entry)| (name.to_string(), entry.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let fake = testing::ollama(catalog, &[], false);
+        let mut config = Config::from_env();
+        config.ollama =
+            Endpoint::parse(&format!("http://{}", fake.fake.addr), ollama::DEFAULT_PORT);
+        config.comfyui.addr = testing::free_port();
+        Arc::new(Runtime::new(config))
+    }
+
     #[test]
     fn a_pinned_model_is_the_one_that_is_asked() {
-        let runtime = Arc::new(Runtime::new(Config::from_env()));
+        let runtime = runtime_with(&[("other:latest", json!({}))]);
         let pinned = for_chat(&runtime, Some("other:latest")).unwrap();
         assert_eq!(pinned.model, "other:latest");
         assert_eq!(pinned.engine.name(), "opencode");
     }
 
     #[test]
+    fn a_pinned_model_that_is_gone_is_refused_and_no_other_taken() {
+        let runtime = runtime_with(&[("present:latest", json!({}))]);
+        let Err(error) = for_chat(&runtime, Some("gone:latest")) else {
+            panic!("a model that is gone was taken");
+        };
+        assert!(error.to_string().contains("gone:latest"), "{error}");
+        // The installed model is not quietly taken instead.
+        assert!(!error.to_string().contains("present:latest"), "{error}");
+        let chosen = for_chat(&runtime, Some("present:latest")).unwrap();
+        assert_eq!(chosen.model, "present:latest");
+    }
+
+    #[test]
     fn a_limit_nothing_was_measured_for_is_said_to_be_for_now() {
-        let runtime = Arc::new(Runtime::new(Config::from_env()));
+        let runtime = runtime_with(&[("other:latest", json!({}))]);
         let chosen = for_chat(&runtime, Some("other:latest")).unwrap();
         assert_eq!(
             chosen.too_long(),

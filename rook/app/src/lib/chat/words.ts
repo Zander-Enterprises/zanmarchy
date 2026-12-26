@@ -73,6 +73,7 @@ function whyNot(conversation: Conversation): string {
   if (conversation.folder?.missing) return "Nothing can be sent while the folder is missing.";
   if (conversation.running) return "Rook is answering. You can type now and send when it has ended.";
   if (conversation.asking) return "Sending…";
+  if (conversation.switching) return `${conversation.switching} You can type now and send when it is done.`;
   if (conversation.opening) return "Opening the conversation…";
   return "";
 }

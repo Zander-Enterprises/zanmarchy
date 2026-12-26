@@ -12,14 +12,14 @@ use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
 use crate::engines::{Decision, chosen};
 use crate::policy::Mode;
-use crate::runtime::Runtime;
+use crate::runtime::{ModelEntry, Runtime, RuntimeError};
 use crate::store::Store;
 
 /// Every `ChatEvent` is sent to the window under this name.
 pub const CHAT_EVENT: &str = "rook://chat";
 
-/// Holds the chats, and ends them when Rook exits. The store is opened only
-/// once the window asks for a conversation, so a damaged one can't keep Rook
+/// Holds the chats, and ends them when Rook exits. Setting them up opens no
+/// store: a conversation or the warm-up does, so a damaged one can't keep Rook
 /// from opening.
 pub fn plugin<R: tauri::Runtime>() -> TauriPlugin<R> {
     plugin_with(desk)
@@ -74,10 +74,11 @@ async fn off_main<T: Send + 'static>(
 ) -> Result<T, ChatError> {
     let chats = Arc::clone(&chats);
     let done = tauri::async_runtime::spawn_blocking(move || work(&chats)).await;
-    done.unwrap_or_else(|_| {
-        let message = "Rook made a mistake; try it again";
-        Err(ChatError::new(ErrorKind::Internal, message))
-    })
+    done.unwrap_or_else(|_| Err(mistake()))
+}
+
+fn mistake() -> ChatError {
+    ChatError::new(ErrorKind::Internal, "Rook made a mistake; try it again")
 }
 
 /// `Chats::open`.
@@ -138,6 +139,54 @@ pub async fn chat_set_mode(
     mode: Mode,
 ) -> Result<(), ChatError> {
     off_main(chats, move |chats| chats.set_mode(session, mode)).await
+}
+
+fn no_model(error: RuntimeError) -> ChatError {
+    ChatError::new(ErrorKind::NoModel, error.to_string())
+}
+
+/// The models that can be used now, from the runtime.
+#[tauri::command]
+pub async fn model_list(runtime: State<'_, Arc<Runtime>>) -> Result<Vec<ModelEntry>, ChatError> {
+    let runtime = Arc::clone(&runtime);
+    let done = tauri::async_runtime::spawn_blocking(move || chosen::models(&runtime)).await;
+    done.map_err(|_| mistake())?.map_err(no_model)
+}
+
+/// `Chats::choose_model`, after the runtime has loaded the model.
+#[tauri::command]
+pub async fn chat_choose_model(
+    chats: State<'_, Arc<Chats>>,
+    runtime: State<'_, Arc<Runtime>>,
+    session: i64,
+    model: String,
+) -> Result<(), ChatError> {
+    let runtime = Arc::clone(&runtime);
+    off_main(chats, move |chats| {
+        chats.check_model_change(session)?;
+        chosen::load_model(&runtime, &model).map_err(no_model)?;
+        chats.choose_model(session, &model)
+    })
+    .await
+}
+
+/// `Chats::pin_model`, after the runtime has loaded the model.
+#[tauri::command]
+pub async fn chat_pin_model(
+    chats: State<'_, Arc<Chats>>,
+    runtime: State<'_, Arc<Runtime>>,
+    session: i64,
+    model: Option<String>,
+) -> Result<(), ChatError> {
+    let runtime = Arc::clone(&runtime);
+    off_main(chats, move |chats| {
+        chats.check_model_change(session)?;
+        if let Some(model) = &model {
+            chosen::load_model(&runtime, model).map_err(no_model)?;
+        }
+        chats.pin_model(session, model.as_deref())
+    })
+    .await
 }
 
 /// `Chats::sessions`.

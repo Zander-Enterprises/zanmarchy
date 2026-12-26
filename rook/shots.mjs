@@ -74,7 +74,14 @@ const view = {
   can_read_unasked: false,
   unasked: {},
   changed: {},
+  pinned_model: null,
+  chosen_model: null,
 };
+const installed = ["qwen3.5:4b-q4_K_M", "gemma:12b", "a-long-model-name:30b-instruct-q4_K_M"].map((name) => ({
+  name,
+  engine: "opencode",
+  place: "this_pc",
+}));
 const running = [...view.messages.slice(0, 3), { ...answer, id: 4, state: "running", model: null, text: "Add" }];
 const missing = { ...view, folder: { kind: "project", path: "/home/user/Documents/Projects/gone", missing: true } };
 /** A running answer that waits at a card to read one file. */
@@ -873,6 +880,7 @@ window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(c
   }
   if (command === "project_list") return ${JSON.stringify({ path: projects, real: projects, names: ["app", "site"], left_out: 1 })};
   if (command === "chat_open" && views[location.search]) return views[location.search];
+  if (command === "model_list") return ${JSON.stringify(installed)};
   if (command === "git_look" && git[location.search]) return git[location.search];
   if (command === "git_ask_forgejo" || command === "git_remember") return null;
   if (command === "plugin:event|listen") return 1;
@@ -1409,6 +1417,9 @@ try {
   }
   await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
+  for (const [width, height] of [[1440, 900], [600, 700]]) {
+    await shot(`app-${width}-models`, "/", width, height, { press: ["[aria-label=Composer] .model button"] });
+  }
   // The stand-in knows no chat_send, so this fails.
   await shot("app-1000-failed-send", "/", 1000, 700, { typed: "Is this kept?" });
   await shot("app-1440-backend-down", "/?down", 1440, 900);

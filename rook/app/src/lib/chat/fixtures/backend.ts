@@ -65,6 +65,8 @@ export const viewOf = (more: Partial<ChatView> = {}): ChatView => ({
   can_read_unasked: false,
   unasked: {},
   changed: {},
+  pinned_model: null,
+  chosen_model: null,
   ...more,
 });
 
@@ -109,6 +111,9 @@ export class Backend {
     take_asks: () => [],
     chat_open: () => viewOf(),
     chat_stop: () => true,
+    model_list: () => [],
+    chat_choose_model: () => null,
+    chat_pin_model: () => null,
     session_list: () => [],
     session_kept_files: () => [],
     project_list: () => ({ path: PROJECTS, real: PROJECTS, names: [], left_out: 0 }),

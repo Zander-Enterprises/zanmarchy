@@ -176,6 +176,84 @@ fn no_model_is_chosen_on_another_machine() {
 }
 
 #[test]
+fn the_models_that_can_chat_now_are_listed_from_ollama() {
+    let mut catalog = catalog();
+    catalog.insert("best:embed".to_string(), able(&["embedding"]));
+    catalog.insert(context::entry_name(CHAT), able(&["completion", "tools"]));
+    let ollama = testing::ollama(catalog, &[], false);
+    let runtime = runtime_at(&format!("http://{}", ollama.fake.addr), closed_port());
+
+    let models = runtime.models(&["qwen3.5"]).unwrap();
+    let names: Vec<_> = models.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, [CHAT, OTHER]);
+    for entry in &models {
+        assert_eq!(entry.engine, "opencode");
+        assert_eq!(entry.place, Place::ThisPc);
+    }
+    // The wire form the window reads.
+    assert_eq!(
+        serde_json::to_value(&models[0]).unwrap(),
+        json!({ "name": CHAT, "engine": "opencode", "place": "this_pc" })
+    );
+    // The order is the one a chat with no choice takes.
+    assert_eq!(runtime.choose_model(&["qwen3.5"]).unwrap(), models[0].name);
+    // Cloud models, Rook's own entries and models that can't chat are absent.
+    for name in names {
+        assert!(!name.contains("cloud"), "{name}");
+        assert!(!name.starts_with("rook-"), "{name}");
+    }
+}
+
+#[test]
+fn no_chat_model_means_no_entry() {
+    let mut catalog = BTreeMap::new();
+    catalog.insert(
+        "tiny:cloud".to_string(),
+        json!({"show": {"details": {"format": "gguf"}}}),
+    );
+    catalog.insert("only:embed".to_string(), able(&["embedding"]));
+    let ollama = testing::ollama(catalog, &[], false);
+    let runtime = runtime_at(&format!("http://{}", ollama.fake.addr), closed_port());
+    assert!(runtime.models(&["best"]).unwrap().is_empty());
+}
+
+#[test]
+fn the_model_list_names_a_runtime_that_cannot_be_asked() {
+    let runtime = runtime_at(&format!("http://{}", closed_port()), closed_port());
+    let error = runtime.models(&["best"]).unwrap_err();
+    assert!(matches!(error, RuntimeError::NotRunning(_)), "{error}");
+
+    let runtime = runtime_at("http://192.0.2.7:11434", closed_port());
+    let error = runtime.models(&["best"]).unwrap_err();
+    assert!(matches!(error, RuntimeError::NotLocal(_)), "{error}");
+}
+
+#[test]
+fn a_model_that_is_gone_is_not_a_chat_model() {
+    let (runtime, _ollama, _comfyui) = with_fakes(&[OTHER], false);
+    assert_eq!(runtime.can_use_chat_model(CHAT), Ok(true));
+    assert_eq!(runtime.can_use_chat_model("gone:latest"), Ok(false));
+    assert_eq!(runtime.can_use_chat_model("tiny:cloud"), Ok(false));
+}
+
+#[test]
+fn a_chosen_model_is_loaded_in_place_of_the_other() {
+    let (runtime, ollama, _comfyui) = with_fakes(&[OTHER], false);
+    runtime.load_chat_model(CHAT, 16_384).unwrap();
+    assert_eq!(*ollama.loaded.lock().unwrap(), [context::entry_name(CHAT)]);
+    // The turn is free again for the chat.
+    assert!(runtime.free_turn().is_some());
+}
+
+#[test]
+fn a_cloud_model_is_never_loaded_for_a_choice() {
+    let (runtime, ollama, _comfyui) = with_fakes(&[OTHER], false);
+    let error = runtime.load_chat_model("tiny:cloud", 16_384).unwrap_err();
+    assert!(matches!(error, RuntimeError::NotLocal(_)), "{error}");
+    assert_eq!(*ollama.loaded.lock().unwrap(), [OTHER]);
+}
+
+#[test]
 fn ollama_starts_when_nothing_answers() {
     crate::test_wall::require();
     let addr = free_port();

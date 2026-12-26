@@ -1182,10 +1182,12 @@ fn a_message_that_a_later_chat_overtook_is_not_started_again_over_it() {
 #[test]
 fn the_chat_joins_text_parts_and_names_a_refused_model() {
     let desk = Desk::new("chat", "");
-    let refused = asked_in_the_chat(&desk, Some(CLOUD), &json!({}));
-    assert_eq!(refused.state, State::Failed);
-    assert_eq!(refused.model, None);
-    assert!(refused.problem.unwrap().0.contains("not local"));
+    // Refused before anything is saved, so the owner keeps the message.
+    let (chats, id) = chat_of(&desk, Some(CLOUD));
+    let refused = chats.send(id, json!({}).to_string()).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::NoModel);
+    assert!(refused.message.contains(CLOUD), "{}", refused.message);
+    assert!(chats.open(Some(id)).unwrap().messages.is_empty());
     assert!(desk.bench.launches().is_empty());
 
     let parts = json!({ "grows": ["one ", ["one ", "tw"], ["one ", "two"]] });

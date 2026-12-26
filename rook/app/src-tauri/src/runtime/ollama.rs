@@ -112,9 +112,9 @@ impl Ollama {
         Ok(models)
     }
 
-    /// The installed model a chat uses when none is pinned: the first of
-    /// `families`, in that order, else the first by name.
-    pub fn choose(&self, families: &[&str]) -> Result<String, RuntimeError> {
+    /// The installed models a chat may use, best first: Rook's own entries are
+    /// left out, and the owner's `families` come before the rest, by name.
+    pub(super) fn chat_candidates(&self, families: &[&str]) -> Result<Vec<String>, RuntimeError> {
         let mut names: Vec<String> = self
             .models("/api/tags")?
             .into_iter()
@@ -123,9 +123,15 @@ impl Ollama {
         // Rook's own entries only repeat another model.
         names.retain(|name| !super::context::is_entry_name(name));
         names.sort_by_key(|name| (rank(name, families), name.to_ascii_lowercase()));
+        Ok(names)
+    }
+
+    /// The installed model a chat uses when none is pinned: the first of
+    /// `families`, in that order, else the first by name.
+    pub fn choose(&self, families: &[&str]) -> Result<String, RuntimeError> {
         // One damaged model must not keep the others from being used.
         let mut unreadable = None;
-        for name in names {
+        for name in self.chat_candidates(families)? {
             match self.serves_chat(&name) {
                 Ok(true) => return Ok(name),
                 Ok(false) => {}
@@ -143,12 +149,18 @@ impl Ollama {
     }
 
     /// Whether `model` is local, answers in words and takes tools, which every
-    /// chat offers it. An older Ollama doesn't say the last two; then it is tried.
-    fn serves_chat(&self, model: &str) -> Result<bool, RuntimeError> {
+    /// chat offers it. Only `locality::check` says whether it is local.
+    pub(super) fn serves_chat(&self, model: &str) -> Result<bool, RuntimeError> {
         if self.check(model)? != Locality::Local {
             return Ok(false);
         }
-        let details = self.show(model)?;
+        self.can_chat(model)
+    }
+
+    /// Whether Ollama says `model` writes text and takes tools. An older Ollama
+    /// doesn't say; then it is tried.
+    fn can_chat(&self, model: &str) -> Result<bool, RuntimeError> {
+        let details = self.show(&full_name(model))?;
         let Some(able) = details["capabilities"].as_array() else {
             return Ok(true);
         };

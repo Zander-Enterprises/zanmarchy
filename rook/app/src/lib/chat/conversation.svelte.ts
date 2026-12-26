@@ -20,6 +20,7 @@ import {
   type Refused,
   type SessionView,
 } from "./protocol";
+import { visible } from "./text";
 import { ANSWERING, ASKING, ended } from "./words";
 
 /** Something the owner asked for that didn't happen. */
@@ -63,6 +64,12 @@ export class Conversation {
   unasked = $state<Record<number, ReadFile[]>>({});
   /** The files written or tried after a yes, by answer. */
   changed = $state<Record<number, ChangedFile[]>>({});
+  /** The model pinned to this chat (#60), from the store. */
+  pinnedModel = $state<string | null>(null);
+  /** The model chosen for every chat (#60), from the store. */
+  chosenModel = $state<string | null>(null);
+  /** What is being done to the model, in words; empty when nothing is. */
+  switching = $state("");
 
   opening = $state(true);
   /** Why the conversation could not be opened; empty if it could. */
@@ -95,7 +102,8 @@ export class Conversation {
       this.openProblem === "" &&
       !this.folder?.missing &&
       !this.running &&
-      !this.asking,
+      !this.asking &&
+      this.switching === "",
   );
 
   #listening: Promise<UnlistenFn> | undefined;
@@ -274,6 +282,45 @@ export class Conversation {
     if (this.#wanted === session) await this.open();
   }
 
+  /** Saves `model` for every chat, then shows what the backend holds. */
+  chooseModel(model: string): Promise<void> {
+    return this.#changeModel(
+      "chat_choose_model",
+      model,
+      "The model was not changed.",
+      "A model in another session was not changed.",
+    );
+  }
+
+  /** Pins `model` to this chat, or unpins it with null. */
+  pinModel(model: string | null): Promise<void> {
+    return this.#changeModel(
+      "chat_pin_model",
+      model,
+      "This chat's pinned model was not changed.",
+      "Another session's pinned model was not changed.",
+    );
+  }
+
+  /** Runs one model command, then shows the session the backend holds. */
+  async #changeModel(command: string, model: string | null, here: string, elsewhere: string): Promise<void> {
+    const { session } = this;
+    // One at a time, and none while this chat is answered. The backend refuses
+    // it while another chat is.
+    if (session === null || this.running || this.asking || this.switching !== "") return;
+    // Until it is done, nothing is sent: it would go to the model before.
+    this.switching = model === null ? "Unpinning the model…" : `Loading ${visible(model)}…`;
+    this.#forget(session);
+    try {
+      await invoke(command, { session, model });
+      if (this.#wanted === session) await this.open();
+    } catch (error) {
+      this.problem = { session, here, elsewhere, why: reasonOf(error) };
+    } finally {
+      this.switching = "";
+    }
+  }
+
   /** Takes away the problem if it is one of `session`. */
   #forget(session: number | null): void {
     if (this.problem?.session === session) this.problem = null;
@@ -290,6 +337,8 @@ export class Conversation {
     this.canReadUnasked = false;
     this.unasked = {};
     this.changed = {};
+    this.pinnedModel = null;
+    this.chosenModel = null;
   }
 
   #listen(): Promise<UnlistenFn> {
@@ -360,6 +409,8 @@ export class Conversation {
     this.canReadUnasked = view.can_read_unasked;
     this.unasked = view.unasked;
     this.changed = view.changed;
+    this.pinnedModel = view.pinned_model;
+    this.chosenModel = view.chosen_model;
     this.opening = false;
     if (this.running) {
       this.#keepRefused(this.running.id, view.refused);

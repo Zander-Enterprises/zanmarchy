@@ -7,6 +7,7 @@
   import { Conversation } from "./lib/chat/conversation.svelte";
   import { Drafts } from "./lib/chat/drafts.svelte";
   import ModeControl from "./lib/chat/ModeControl.svelte";
+  import ModelPicker from "./lib/chat/ModelPicker.svelte";
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
   import type { SessionView } from "./lib/chat/protocol";
@@ -245,6 +246,7 @@
     <SendNotice {conversation} sessions={all} onrelink={relinked} {toTextBox} />
   {/snippet}
   {#snippet composerTools()}
+    <ModelPicker {conversation} />
     <ModeControl {conversation} {toTextBox} />
   {/snippet}
   {#snippet composerActions(place)}

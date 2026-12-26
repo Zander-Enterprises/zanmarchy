@@ -427,6 +427,10 @@ pub struct ChatView {
     pub unasked: Private<BTreeMap<i64, Vec<ReadFile>>>,
     /// The files written or tried after a yes, by answer, from the store.
     pub changed: Private<BTreeMap<i64, Vec<ChangedFile>>>,
+    /// The model pinned to this chat (#60).
+    pub pinned_model: Option<String>,
+    /// The model chosen for every chat (#60).
+    pub chosen_model: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

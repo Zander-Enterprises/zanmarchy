@@ -50,8 +50,11 @@ hold any other address, as a second layer.
 
 ## Which model
 
-A pinned model is the one that is asked, or the message fails. Without a pin,
-`Ollama::choose` takes the first installed model of the owner's families, in this
+The owner chooses a model beside the text box, for every chat, or pins one to
+this chat. A pin wins for its chat. A pinned or chosen model is the one that is
+asked, or the message isn't sent: it stays in the box and the error names the
+model. Without either, `Ollama::choose` takes the first installed model of the
+owner's families, in this
 order: `qwen3-coder`, `qwen4`, `qwen3.8`, `gpt-oss`, `qwen3.5` (`FAMILIES` in
 `engines/chosen.rs`), and after them any other by name. It asks Ollama each time a
 message is sent, so a model that was just downloaded or removed counts at once.
@@ -59,11 +62,21 @@ message is sent, so a model that was just downloaded or removed counts at once.
 Left out are models that aren't local (see above), those that Ollama says can't
 write text or use tools, such as embedding models, and the `rook-…` entries that
 Rook makes itself. With none left, the chat says so. Rook downloads no model.
+The list of the picker (`Runtime::models`) leaves out the same, in the same
+order, so without a choice its first entry is the model that answers.
 
-At startup Rook also loads that model (`Runtime::warm_up`), by the same checks as a
-chat, so the first answer comes sooner. A message sent meanwhile waits for it. If
-Ollama has another model loaded or ComfyUI runs, nothing is loaded yet: only a
-message takes the card from another program. Two limits: Rook doesn't see other
+Choosing loads the model at once (`Runtime::load_chat_model`), and nothing can
+be sent until it has loaded. A model that can't be loaded isn't saved. No model
+is changed while an answer is written in any chat.
+
+At startup Rook also loads the model chosen for all chats, or without a choice
+the one it would take itself (`Runtime::warm_up`), by the same checks as a chat,
+so the first answer comes sooner. A chosen model that is gone is not replaced:
+nothing is loaded, and the picker says that it is missing. A store that can't be
+read counts as no choice. Pins of single chats don't count here. A message sent
+meanwhile waits for the load. If Ollama has another model loaded or ComfyUI runs,
+nothing is loaded yet: only a message takes the card from another program. Two
+limits: Rook doesn't see other
 programs that use the card, such as a game, and then fills what they left free;
 and it looks once, so a model that another program loads in the seconds after
 that can still be unloaded.
