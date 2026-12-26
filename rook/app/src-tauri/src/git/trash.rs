@@ -557,7 +557,7 @@ fn numbered(base: &[u8], number: u32) -> OsString {
     OsString::from_vec([stem, number.as_bytes(), ending].concat())
 }
 
-fn percent_encoded(path: &[u8]) -> String {
+pub(crate) fn percent_encoded(path: &[u8]) -> String {
     let mut out = String::with_capacity(path.len());
     for &b in path {
         if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {

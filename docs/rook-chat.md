@@ -850,9 +850,6 @@ no longer shown.
   graphics card, or 16,384 tokens, slowly, where the card can't hold that
   ("Context" in [rook-runtime.md](rook-runtime.md)). It has not been tried with a
   real Ollama.
-- **Provider check for each project folder (#188).** OpenCode is asked for its
-  providers only for its own folder. Its switch against a project's settings and
-  the check of the model that answered cover the rest.
 - **One local answer at a time.** A question waits while another session's answer
   is written, until that ends or opens a card. Nothing tells the owner yet why it
   waits.

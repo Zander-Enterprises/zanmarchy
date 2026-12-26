@@ -5,6 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Permissions};
 use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -17,6 +18,7 @@ use super::context::Fitted;
 use super::locality::Loopback;
 use super::{ChatModel, Runtime, RuntimeError, Turn, http, ollama};
 use crate::engines::{EngineError, KEPT_ENV, Start};
+use crate::git::trash::percent_encoded;
 use crate::policy::Refusal;
 use crate::random::random_hex;
 use crate::sandbox::{Need, Network, SandboxedStart};
@@ -204,7 +206,7 @@ impl Launch {
     /// Checks that the server is a known version and offers its model and
     /// nothing else. Each request may take `limit`. Returns the version.
     fn check(&self, runtime: &Runtime, limit: Duration) -> Result<String, RuntimeError> {
-        let get = |path| runtime.send_to_server(self, "GET", path, None, limit);
+        let get = |path: &str| runtime.send_to_server(self, "GET", path, None, limit);
         let info = get("/api/info")?;
         let version = info["version"].as_str().unwrap_or_default();
         let known = KNOWN_VERSIONS.map(|(known, _)| known);
@@ -215,10 +217,52 @@ impl Launch {
                 known.join(" or ")
             )));
         }
-        self.setup.check_provider(&get("/api/provider")?)?;
-        self.setup.check_model(&get("/api/model")?)?;
+        self.check_offer(get)?;
         Ok(version.to_string())
     }
+
+    /// The one rule for what OpenCode may offer, whichever folder it answers for.
+    fn check_offer(
+        &self,
+        get: impl Fn(&str) -> Result<Value, RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        self.setup.check_provider(&get("/api/provider")?)?;
+        self.setup.check_model(&get("/api/model")?)
+    }
+
+    /// OpenCode keeps settings for each folder, so the session's is asked about
+    /// too. Once for a start is enough: a start has one folder and model, and a
+    /// session goes on only in its own start, so a change of either, or a new
+    /// server, is checked again. See docs/rook-runtime.md.
+    fn check_session_folder(&self, runtime: &Runtime, limit: Duration) -> Result<(), RuntimeError> {
+        let folder = &self.setup.folder;
+        let encoded = percent_encoded(folder.as_os_str().as_bytes());
+        let query = format!("?location[directory]={encoded}");
+        self.check_offer(|path| {
+            let path = format!("{path}{query}");
+            let answer = runtime.send_to_server(self, "GET", &path, None, limit)?;
+            // One that passed over the question would answer for its own folder.
+            if answer["location"]["directory"].as_str().map(Path::new) != Some(folder) {
+                return Err(RuntimeError::Protocol("another folder".into()));
+            }
+            Ok(answer)
+        })
+    }
+}
+
+/// Names the folder by its name only. Of the error, only what Rook worded about
+/// an entry is quoted: the rest can hold the folder's whole path.
+fn refused_folder(folder: &Path, error: RuntimeError) -> RuntimeError {
+    let why = match error {
+        RuntimeError::NotLocal(why) => why,
+        RuntimeError::TimedOut(_) => "it did not answer in time".into(),
+        RuntimeError::NotReady(_) => "it listed nothing for it".into(),
+        _ => "it gave no answer Rook can use".into(),
+    };
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    RuntimeError::Refused(Refusal::new(format!(
+        "OpenCode did not pass Rook's check for the folder {name:?}, so nothing was sent: {why}"
+    )))
 }
 
 /// The server Rook started last.
@@ -888,14 +932,27 @@ impl Runtime {
         launched.folder.remove()
     }
 
-    /// Repeats the check of a new server while it only lacks an answer: it
-    /// answers before it has read its config. Anything it says that isn't as
-    /// Rook set it is an error at once.
+    /// The checks of a new server, before anything is sent to it: the whole one,
+    /// then what it offers in the session's folder.
     fn wait_until_checked(&self, launch: &Launch) -> Result<String, RuntimeError> {
+        let limit = self.config.opencode_check_limit;
+        let version = self.wait_until_settled(|| launch.check(self, limit))?;
+        self.wait_until_settled(|| launch.check_session_folder(self, limit))
+            .map_err(|error| refused_folder(&launch.setup.folder, error))?;
+        Ok(version)
+    }
+
+    /// Repeats `check` while the server only lacks an answer: it answers before
+    /// it has read its config. Anything it says that isn't as Rook set it is an
+    /// error at once.
+    fn wait_until_settled<T>(
+        &self,
+        check: impl Fn() -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
         let started = Instant::now();
         loop {
-            let error = match launch.check(self, self.config.opencode_check_limit) {
-                Ok(version) => return Ok(version),
+            let error = match check() {
+                Ok(passed) => return Ok(passed),
                 Err(error) => error,
             };
             if !self.children.is_running(Name::OpenCode) {

@@ -154,6 +154,11 @@ impl Bench {
         self.reports("launch")
     }
 
+    /// The lists asked for a folder so far, each with its `path` and `folder`.
+    pub(crate) fn looked(&self) -> Vec<Value> {
+        self.reports("looked")
+    }
+
     /// The bodies POSTed so far to a path that ends in `end`.
     pub(crate) fn posted(&self, end: &str) -> Vec<Value> {
         let posts = self.reports("posted").into_iter();
@@ -273,6 +278,7 @@ fn fake_opencode() {
     let login = Client::new(free_port(), &password).authorization;
     let mut booting = fault == "slow";
     let mut provider_lists = 0;
+    let mut folder_lists = 0;
     let mut sessions = sessions::Sessions::new(&fault, &config);
     for stream in TcpListener::bind(addr).unwrap().incoming().flatten() {
         let Some(request) = read_request(&stream) else {
@@ -293,6 +299,13 @@ fn fake_opencode() {
             if fault == "late" && provider_lists == 2 {
                 std::thread::sleep(LATE);
             }
+        }
+        // A list asked for a folder has that folder's own settings.
+        if let Some((list, folder)) = path.split_once("?location[directory]=") {
+            let folder = decoded(folder);
+            report(ollama, "looked", &json!({ "path": list, "folder": folder }));
+            in_folder(stream, list, &folder, &config, &fault, &mut folder_lists);
+            continue;
         }
         // What is wrong only in one of the provider lists it sends.
         let fault = match (fault.as_str(), provider_lists) {
@@ -359,6 +372,50 @@ fn reply(mut stream: TcpStream, status: u16, body: &Value) {
     );
 }
 
+/// Answers a list asked for `folder`. A fault "in folder: ..." is wrong only
+/// there, and "in marked folder: ..." only where the folder holds `marked`.
+fn in_folder(
+    stream: TcpStream,
+    list: &str,
+    folder: &str,
+    config: &Value,
+    fault: &str,
+    lists: &mut usize,
+) {
+    *lists += 1;
+    let marked = fault.strip_prefix("in marked folder: ");
+    let marked = marked.filter(|_| Path::new(folder).join("marked").exists());
+    let fault = marked.or(fault.strip_prefix("in folder: ")).unwrap_or("");
+    let fault = match (fault, *lists) {
+        ("empty at first", 1) => "no provider",
+        (fault, _) => fault,
+    };
+    match fault {
+        "silent" => std::thread::sleep(Duration::from_secs(600)),
+        "broken" => reply(stream, 500, &json!({ "error": folder })),
+        _ => {
+            let mut body = offer(list, config, fault).unwrap();
+            body["location"] = match fault {
+                "no location" => json!({}),
+                "another location" => json!({ "directory": "/elsewhere" }),
+                _ => json!({ "directory": folder }),
+            };
+            reply(stream, 200, &body);
+        }
+    }
+}
+
+/// A query value with its `%XX` turned back into bytes.
+fn decoded(value: &str) -> String {
+    let mut parts = value.split('%');
+    let mut out = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        out.push(u8::from_str_radix(&part[..2], 16).unwrap());
+        out.extend_from_slice(&part.as_bytes()[2..]);
+    }
+    String::from_utf8(out).unwrap()
+}
+
 /// What a server with `config` answers, changed by `fault`.
 fn offer(path: &str, config: &Value, fault: &str) -> Option<Value> {
     let (id, provider) = config["providers"].as_object()?.iter().next()?;
@@ -395,6 +452,9 @@ fn offer(path: &str, config: &Value, fault: &str) -> Option<Value> {
             let mut list = vec![entry];
             if fault == "extra model" {
                 list.push(json!({"id": "tiny:cloud", "providerID": id}));
+            }
+            if fault == "replaced model" {
+                list = vec![json!({"id": "tiny:cloud", "providerID": id})];
             }
             list
         }

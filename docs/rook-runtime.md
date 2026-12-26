@@ -363,6 +363,19 @@ A private prompt must only reach a model on this PC. In this order:
    while it gives no answer, answers 503 or lists nothing. If `opencode_again`
    gets no answer in time, that is an error too, but OpenCode runs on: it may
    just be busy, and stopping it would end every conversation in it.
+7. OpenCode keeps settings for each folder, so a new server is then asked for
+   the providers and models of the chat's folder, before a session or prompt
+   goes there. It has to say that it answered for that folder, with that one
+   provider and model. Anything else, no answer too, stops OpenCode, and the
+   message names the folder by its name. This is a second line of defence
+   behind the switch against a project's config (step 3).
+
+   It is not asked again before later prompts. A server is started for one
+   conversation, model and folder, and a conversation goes on only in its own
+   server, with that model and while that folder is the same one. So a change of
+   any of them, or a restart, starts and checks a new server. What this leaves
+   out: a settings file that appears in the folder during a conversation is not
+   looked at until the next start.
 
 A request must also name `model()`, or OpenCode picks a model by itself. For
 another model, context length or folder, OpenCode is started again, which ends

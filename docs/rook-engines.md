@@ -872,6 +872,8 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   from inside, OpenCode doesn't start, and the message says what to do.
 - **Folder.** Each session is started in its own folder, and the server's answer
   is compared with it. OpenCode itself starts in a folder that no session may use.
+  Before a session is made, OpenCode must also offer only Rook's one model when
+  asked for that folder ([rook-runtime.md](rook-runtime.md), step 7).
 - **Mercurial.** In a Mercurial repository OpenCode runs `hg log` when a session
   begins. `hg` obeys the folder's own `.hg/hgrc`, which can start any program. So
   the adapter refuses the session. It looks where OpenCode does: from the folder
