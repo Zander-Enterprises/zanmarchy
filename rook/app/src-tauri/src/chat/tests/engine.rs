@@ -67,6 +67,8 @@ struct Script {
     slow_send: bool,
     /// The model is partly outside the graphics card.
     slow_model: bool,
+    /// The longest first prompt it takes, if it holds it to any.
+    longest: Option<usize>,
     /// The next prompt does not arrive.
     fails_send: bool,
     /// Getting ready for a yes waits for `go`, as for the GPU's turn.
@@ -152,6 +154,10 @@ impl Stage {
 
     pub fn has_a_slow_model(&self) {
         self.lock().slow_model = true;
+    }
+
+    pub fn takes_first_prompts_of(&self, bytes: usize) {
+        self.lock().longest = Some(bytes);
     }
 
     pub fn gets_ready_slowly(&self) {
@@ -295,6 +301,10 @@ impl EngineSession for Acting {
 
     fn is_slow(&self) -> bool {
         self.stage.lock().slow_model
+    }
+
+    fn longest_first_prompt(&self) -> Option<usize> {
+        self.stage.lock().longest
     }
 
     fn discarder(&self) -> Discarder {

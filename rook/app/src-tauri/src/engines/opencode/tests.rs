@@ -220,6 +220,9 @@ fn a_message_let_in_for_more_room_than_the_model_has_is_not_sent() {
         .unwrap()
     };
     let long = json!({ "pad": "x".repeat(20_000) }).to_string();
+    // It says so before the prompt is built, so that a history can shrink.
+    assert_eq!(talk_expecting_more().longest_first_prompt(), Some(16_384));
+    assert_eq!(desk.start().ok().unwrap().longest_first_prompt(), None);
     let answer = talk_expecting_more().send(CHAT, &long);
     assert!(is_refusal(answer, "room for only 16384"));
     assert!(desk.bench.posted("/prompt").is_empty());

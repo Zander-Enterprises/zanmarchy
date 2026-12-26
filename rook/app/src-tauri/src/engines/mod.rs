@@ -264,6 +264,12 @@ pub trait EngineSession: Send {
         false
     }
 
+    /// The longest first prompt, in bytes, that `send` won't refuse as too
+    /// long, if the engine holds it to any.
+    fn longest_first_prompt(&self) -> Option<usize> {
+        None
+    }
+
     /// For a chat that the owner deletes. An engine that runs only for this
     /// session is ended, with the copy it keeps. One that another session has
     /// by now is left alone.
@@ -423,6 +429,11 @@ impl Conversation {
         self.nothing_waits()?;
         self.model = None;
         self.engine.send(model, prompt, ended)
+    }
+
+    /// See `EngineSession::longest_first_prompt`.
+    pub fn longest_first_prompt(&self) -> Option<usize> {
+        self.engine.longest_first_prompt()
     }
 
     /// See `EngineSession::latest_request`.

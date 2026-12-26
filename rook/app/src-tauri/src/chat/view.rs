@@ -24,6 +24,10 @@ pub const SLOW_WARNING: &str = "This model doesn't fit on the graphics card, so 
     slow. For fast answers, close programs that use the card, or choose a smaller model. Without \
     a graphics card that Rook's models can use, every answer is slow.";
 
+/// Kept under an answer whose engine got the chat again, and not all of it.
+pub const CUT_HISTORY: &str = "The model didn't get all of the earlier messages: this chat is too \
+    long to repeat in full.";
+
 /// Words of a conversation. `Debug` doesn't show them, so they can't reach a
 /// log or a panic message by accident.
 #[derive(Clone, PartialEq, Eq, Default, Serialize)]

@@ -722,6 +722,36 @@ fn a_slow_model_is_said_before_its_answer_and_stays_under_it() {
 }
 
 #[test]
+fn an_answer_to_a_chat_that_was_not_repeated_whole_says_so_and_keeps_it() {
+    let room = Room::new("cut");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage
+        .plays([Does::SayBytes(20_000), Does::Done(Some("m"))]);
+    let first = chats.send(id, "one".into()).unwrap();
+    assert_eq!(room.end_of(first).2, "");
+
+    // An engine that wasn't there gets the chat again, within what it takes.
+    room.stage.loses_its_sessions();
+    room.stage.takes_first_prompts_of(1024);
+    room.stage.plays([Does::Wait, Does::Done(Some("m"))]);
+    let answer = chats.send(id, "two".into()).unwrap();
+    room.engine_did(|log| log.prompts.len() == 2 && log.waits == 1);
+
+    let sent = room.stage.log().prompts[1].2.clone();
+    assert!(sent.len() <= 1024, "{}", sent.len());
+    assert!(sent.starts_with("This goes on") && sent.ends_with("\ntwo"));
+    // Saved before the answer ends, so a reload has it.
+    let note = view::CUT_HISTORY.to_string();
+    assert_eq!(room.saved(id).pop().unwrap().problem, Some(note.clone()));
+    room.stage.go();
+    assert_eq!(room.end_of(answer).2, note);
+    drop(chats);
+    let view = room.chats().open(Some(id)).unwrap();
+    assert_eq!(view.messages[3].problem, Some(Private(note)));
+}
+
+#[test]
 fn a_model_that_turns_slow_in_an_answer_that_fails_has_both_sentences() {
     let room = Room::new("turns-slow");
     let chats = room.chats();

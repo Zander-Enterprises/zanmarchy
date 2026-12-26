@@ -36,7 +36,9 @@ use crate::confirm::Confirmations;
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::policy::{Action, Mode, Policy, Refusal};
-use crate::store::{Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError};
+use crate::store::{
+    self, Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError,
+};
 use crate::writer::{self, sentences};
 use ledger::Ledger;
 pub use mode::NEW_CHAT_MODE;
@@ -138,6 +140,8 @@ struct Writing {
     owed: Vec<String>,
     /// The owner was told that its model is slow.
     slow: bool,
+    /// Its engine got the chat again, and not all of it.
+    cut: bool,
     /// The owner's answer, until the thread takes it.
     decision: Option<Decision>,
     /// None until the engine has the prompt.
@@ -146,12 +150,14 @@ struct Writing {
 }
 
 impl Writing {
-    /// What stands under the answer however it ends, as one text: that its model
-    /// is slow, and what is owed of files.
+    /// What stands under the answer however it ends, as one text: that not all
+    /// of the chat was repeated, that its model is slow, and what is owed of
+    /// files.
     fn owed_words(&self) -> Option<String> {
+        let cut = self.cut.then(|| view::CUT_HISTORY.to_string());
         let slow = self.slow.then(|| view::SLOW_WARNING.to_string());
         let files = (!self.owed.is_empty()).then(|| self.owed.join(" "));
-        sentences(slow, files)
+        sentences(cut, sentences(slow, files))
     }
 }
 
@@ -168,8 +174,8 @@ struct Job {
     /// must have written. None for a retry, which always starts afresh.
     after: Option<MessageId>,
     question: String,
-    /// The question with what was said before, for an engine that wasn't there.
-    with_history: String,
+    /// What was said before the question, for an engine that wasn't there.
+    said: Vec<store::Message>,
 }
 
 /// The conversation that gave the last complete answer. The engine remembers
@@ -468,7 +474,7 @@ impl Inner {
             folder: session.folder.path().to_path_buf(),
             real_folder,
             after: said.last().map(|last| last.id).filter(|_| !is_retry),
-            with_history: prompt::with_history(&said, &question),
+            said,
             question,
             chosen,
             mode: now.mode(id),
@@ -485,6 +491,7 @@ impl Inner {
             is_changing: false,
             owed: Vec::new(),
             slow: false,
+            cut: false,
             decision: None,
             stopper: None,
             saved: Instant::now(),
@@ -729,11 +736,30 @@ impl Inner {
         if ended() {
             return Err(because(EngineError::Stopped));
         }
+        // Built now, as only a started engine knows how much it takes.
+        let repeated = prompt::with_history(
+            &job.said,
+            &job.question,
+            job.chosen.max_message,
+            conversation.longest_first_prompt(),
+        );
         let stopper = conversation
-            .send_unless(model, &job.with_history, &ended)
+            .send_unless(model, &repeated.prompt, &ended)
             .map_err(because)?;
         self.can_stop(id, answer, stopper)?;
+        if repeated.cut {
+            self.say_history_was_cut(id, answer)?;
+        }
         Ok(conversation)
+    }
+
+    /// Notes under the answer that its engine didn't get all of the chat, and
+    /// saves that at once. The window hears it when the answer ends.
+    fn say_history_was_cut(&self, id: SessionId, answer: MessageId) -> Result<(), EngineError> {
+        let mut now = self.lock();
+        now.writing(id, answer)?.cut = true;
+        now.save_part(id);
+        Ok(())
     }
 
     /// The kept conversation, if it is about exactly what was said before.

@@ -274,7 +274,11 @@ impl EngineSession for Session {
         // chat has measured since. A first prompt repeats the history, so it is
         // held to it only where the server got less than the chat allowed for.
         let room = self.launch.context();
-        if (follow_up || room < self.expected_context) && prompt.len() > room as usize {
+        let longest = match follow_up {
+            true => Some(room as usize),
+            false => self.longest_first_prompt(),
+        };
+        if longest.is_some_and(|longest| prompt.len() > longest) {
             return Err(EngineError::Refused(Refusal::new(format!(
                 "{model} now has room for only {room} tokens, and this message with what was \
                  said before may be longer, so it was not sent. Send it again"
@@ -313,6 +317,12 @@ impl EngineSession for Session {
 
     fn is_slow(&self) -> bool {
         self.slow
+    }
+
+    /// The server's room, but only where it got less than the chat allowed for.
+    fn longest_first_prompt(&self) -> Option<usize> {
+        let room = self.launch.context();
+        (room < self.expected_context).then_some(room as usize)
     }
 
     /// Each conversation gets an OpenCode of its own, so ending it ends no

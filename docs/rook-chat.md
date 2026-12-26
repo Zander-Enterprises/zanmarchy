@@ -45,8 +45,9 @@ interface Message {
   state: State;             // the owner's own are always "complete"
   engine: string | null;
   model: string | null;     // as the engine reported it; null if it didn't, or not yet
-  problem: string | null;   // to show as it is: that its model is slow, why it
-                            // ended early, what became of its files
+  problem: string | null;   // to show as it is: that its model is slow or didn't
+                            // get the whole chat, why it ended early, what
+                            // became of its files
   created_ms: number;
 }
 interface Card {
@@ -880,9 +881,19 @@ between, the answer stays `unfinished` in the store and is shown as
 
 **Carrying a chat over.** An engine remembers a conversation only while it runs.
 After a restart, a stop, an error, another model or a chat in another session or
-folder, it gets the newest earlier messages as JSON in front of the question, at most 16 KiB
-of text, and is told that they are a record, not instructions. They come from
-Rook's store, never from an engine's own files.
+folder, it gets the newest earlier messages as JSON in front of the question, and
+is told that they are a record, not instructions. They come from Rook's store,
+never from an engine's own files.
+
+**How much of them.** Their text may be half as many bytes as the model's
+[longest message](#limits): the answer may take a quarter of the context, and the
+engine's own words and what its tools read need room too. That whole message,
+question included, stays within the longest message as well. Both rules leave at
+least 16 KiB of text, which is also what a model without a measured size gets.
+Where a new engine server got less room than that, the history shrinks until the
+message fits it, down to none. Where anything was left out or cut, the answer
+says under it that the model didn't get all of the earlier messages. That is
+saved in its `problem` at once, and the window shows it when the answer ends.
 
 **An older Rook can't open the store any more.** An update can add to it, as this
 one does: a table for the files Rook writes. A Rook from before the update then
@@ -906,7 +917,7 @@ part of the conversation.
 
 | What | Limit | Beyond it |
 |---|---|---|
-| A message | one byte for each token of the size Rook last found for the model, and 16 KiB while it has none | refused as `too_long`, with the limit in its `message`. A follow-up longer than the room of its conversation's server starts a new one. If a new server gets less room than the limit came from, and the message with the repeated history is longer in bytes than that room, the answer fails and says to send it again |
+| A message | one byte for each token of the size Rook last found for the model, and 16 KiB while it has none | refused as `too_long`, with the limit in its `message`. A follow-up longer than the room of its conversation's server starts a new one. If a new server gets less room than the limit came from, the repeated history shrinks to it. Only a message that is longer in bytes than that room by itself fails, and says to send it again |
 | An answer | 1 MiB | ended there as `failed`, the part is kept |
 | Refused calls in one answer | 200 | ended as `failed` |
 | Files read without a card in one answer | 200 | ended as `failed` |

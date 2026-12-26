@@ -313,9 +313,8 @@ it chats slowly at that size and says so (#252, "Slow" below).
     another size, larger or not, the chat drops that conversation, starts a new
     server with the earlier messages and sends the same message, so the owner sees
     no refusal. They do in two cases: after an approval card in the middle of an
-    answer (the answer ends, and they send again), and where the message with the
-    repeated history is longer in bytes than the smaller room. Apart from these
-    two, a follow-up is refused as any load is where not even 16,384 fits in
+    answer (the answer ends, and they send again), and where the message is by
+    itself longer in bytes than the smaller room. Apart from these two, a follow-up is refused as any load is where not even 16,384 fits in
     memory.
   - **The owner's decision:** a model not loaded before is refused this way, also
     one that may fit wholly on the card, since Rook can't know that before it
@@ -347,9 +346,10 @@ it chats slowly at that size and says so (#252, "Slow" below).
   may have found more for the model since. A follow-up longer in bytes than the
   room of its conversation's server is not sent to it: the chat starts a new one,
   with the earlier messages. A server's first message repeats those, so it is held
-  to the room only where the server got less than the chat's limit came from. It
-  is then not sent, and the chat says to send it again. The next send goes by the
-  new size. Nothing else is counted: OpenCode's own instructions, what the
+  to the room only where the server got less than the chat's limit came from. The
+  history then [shrinks to fit](rook-chat.md#what-is-saved). Only a message that
+  is too long by itself is not sent, and the chat says to send it again. The next
+  send goes by the new size. Nothing else is counted: OpenCode's own instructions, what the
   server already holds and the files read also take room, and Ollama cuts what
   doesn't fit without an error.
 
