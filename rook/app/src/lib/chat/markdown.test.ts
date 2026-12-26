@@ -100,34 +100,56 @@ test("a very long piece of words is shown plain, a long block of code is not", (
   expect(isTooLong(`\`\`\`\n${"a".repeat(LONGEST)}`)).toBe(false);
 });
 
-// Each would take many seconds, or overflow the stack, if a step were not linear.
-test.each([
-  ["many opened styles", "*a ".repeat(100_000)],
-  ["styles opened and closed", `${"*a ".repeat(30_000)}${"a* ".repeat(30_000)}`],
-  ["underscores and stars in turn", "**_a ".repeat(40_000) + "a_** ".repeat(40_000)],
-  ["many brackets", "[".repeat(100_000) + "]".repeat(100_000)],
-  ["many links that never close", "[a](".repeat(20_000)],
-  ["backtick runs of every length", Array.from({ length: 600 }, (_, at) => `${"`".repeat(at + 1)} `).join("")],
-  ["deep quotes", `${">".repeat(100_000)} a`],
-  ["deeper and deeper lists", Array.from({ length: 700 }, (_, at) => `${" ".repeat(at * 2)}- a`).join("\n")],
-  ["markers on one line", "- ".repeat(100_000)],
-  ["a table with a very wide head", `${"|a".repeat(30_000)}\n${"|-".repeat(30_000)}\n${"|b\n".repeat(30_000)}`],
-  ["spaces before a closing mark", `# a${" ".repeat(200_000)}b`],
-  ["blank lines in a list", `- a${"\n".repeat(200_000)}b`],
-  ["a fence with an odd line end", `${"`".repeat(100_000)}\u2028x\``],
-  ["a long run of rule marks", `${"- ".repeat(100_000)}x`],
-])("%s doesn't hold up the window", { timeout: 2000 }, (_, text) => {
-  const before = performance.now();
-  for (const piece of piecesOf(text)) parse(piece, true);
-  expect(performance.now() - before).toBeLessThan(1500);
+/**
+ * How much longer the text of `make(4)`, four times as long as that of `make(1)`, takes to be
+ * taken apart. About 4 if every step is linear, 16 if one grows with the square. Each is timed
+ * a few times in turn and the fastest counts, so that a busy PC doesn't decide it.
+ */
+function growth(make: (times: number) => string): number {
+  const texts = [make(1), make(4)];
+  const fastest = texts.map(() => Infinity);
+  for (let run = 0; run < 3; run++) {
+    texts.forEach((text, at) => {
+      const before = performance.now();
+      for (const piece of piecesOf(text)) parse(piece, true);
+      fastest[at] = Math.min(fastest[at] as number, performance.now() - before);
+    });
+  }
+  // Below some milliseconds a timing is mostly noise.
+  return (fastest[1] as number) / Math.max(fastest[0] as number, 5);
+}
+
+/** `count` runs of backticks, each one longer than the last. */
+const runs = (count: number) => Array.from({ length: count }, (_, at) => `${"`".repeat(at + 1)} `).join("");
+/** `count` list items, each one deeper than the last. */
+const steps = (count: number) => Array.from({ length: count }, (_, at) => `${" ".repeat(at * 2)}- a`).join("\n");
+const ANSWER = "## Head\n\nSome **bold** words, `code` and [a link](http://x.test).\n\n- one\n- two\n\n| a |\n|---|\n| 1 |\n\n";
+const answerOf = (length: number) => ANSWER.repeat(Math.ceil(length / ANSWER.length));
+
+// Each would take many seconds, or overflow the stack, if a step were not linear. The text grows
+// with `n`; where it grows with the square of a count, the count only doubles.
+test.each<[string, (n: number) => string]>([
+  ["many opened styles", (n) => "*a ".repeat(25_000 * n)],
+  ["styles opened and closed", (n) => `${"*a ".repeat(7_500 * n)}${"a* ".repeat(7_500 * n)}`],
+  ["underscores and stars in turn", (n) => "**_a ".repeat(10_000 * n) + "a_** ".repeat(10_000 * n)],
+  ["many brackets", (n) => "[".repeat(25_000 * n) + "]".repeat(25_000 * n)],
+  ["many links that never close", (n) => "[a](".repeat(5_000 * n)],
+  ["backtick runs of every length", (n) => runs(300 * Math.sqrt(n))],
+  ["deep quotes", (n) => `${">".repeat(25_000 * n)} a`],
+  ["deeper and deeper lists", (n) => steps(350 * Math.sqrt(n))],
+  ["markers on one line", (n) => "- ".repeat(25_000 * n)],
+  ["a table with a very wide head", (n) => ["|a", "|-", "|b\n"].map((cell) => cell.repeat(7_500 * n)).join("\n")],
+  ["spaces before a closing mark", (n) => `# a${" ".repeat(50_000 * n)}b`],
+  ["blank lines in a list", (n) => `- a${"\n".repeat(50_000 * n)}b`],
+  ["a fence with an odd line end", (n) => `${"`".repeat(25_000 * n)}\u2028x\``],
+  ["a long run of rule marks", (n) => `${"- ".repeat(25_000 * n)}x`],
+  ["an answer of 200 KB", (n) => answerOf(50_000 * n)],
+])("%s doesn't hold up the window", { timeout: 30_000 }, (_, make) => {
+  expect(growth(make)).toBeLessThan(10);
 });
 
-test("an answer of 200 KB is cut and taken apart quickly", { timeout: 4000 }, () => {
-  const part = "## Head\n\nSome **bold** words, `code` and [a link](http://x.test).\n\n- one\n- two\n\n| a |\n|---|\n| 1 |\n\n";
-  const text = part.repeat(Math.ceil(200_000 / part.length));
-  const before = performance.now();
-  const blocks = piecesOf(text).flatMap((piece) => parse(piece));
-  expect(performance.now() - before).toBeLessThan(1000);
+test("an answer of 200 KB is cut and taken apart", () => {
+  const blocks = piecesOf(answerOf(200_000)).flatMap((piece) => parse(piece));
   expect(blocks.length).toBeGreaterThan(5000);
 });
 

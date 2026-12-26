@@ -12,7 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::replacer::fd_path;
 use crate::store::file;
@@ -26,6 +26,14 @@ pub(super) const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 64;
 /// How many launch folders one cleanup looks at.
 const MAX_FOLDERS: usize = 10_000;
+
+/// The longest a cleanup waits for a folder that seems in use. A program that
+/// is just being started holds copies of Rook's open files, the locked mark
+/// too, until it runs: milliseconds, far longer on a busy PC. A second covers
+/// that and is short beside a start of OpenCode. What really uses the folder
+/// stays, however long Rook waits.
+pub(super) const WAIT: Duration = Duration::from_secs(1);
+const TICK: Duration = Duration::from_millis(50);
 
 /// Why a folder was left. It never names a file, since a name could hold words
 /// of a chat.
@@ -87,10 +95,12 @@ pub(super) fn sweep(all: &Path) -> Vec<String> {
     };
     let mut left = MAX_ENTRIES;
     let mut failed = Vec::new();
+    // One wait for all of them, so that many held folders don't add up.
+    let until = Instant::now() + WAIT;
     for entry in entries.flatten().take(MAX_FOLDERS) {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if let Err(Kept::Failed(why)) = clear(&dir, name, &mut left) {
+        if let Err(Kept::Failed(why)) = clear(&dir, name, &mut left, until) {
             failed.push(format!("{name}: {why}"));
         }
     }
@@ -113,8 +123,9 @@ pub(super) fn open_all(all: &Path) -> io::Result<File> {
 
 /// Deletes the launch folder `name` in `all`, and at most `left` files and
 /// folders in it. The mark goes last, so a later cleanup can finish what this
-/// one could not.
-pub(super) fn clear(all: &File, name: &str, left: &mut usize) -> Result<(), Kept> {
+/// one could not. A folder that seems in use is asked about again until
+/// `until`, and at least once.
+pub(super) fn clear(all: &File, name: &str, left: &mut usize, until: Instant) -> Result<(), Kept> {
     if !is_launch_name(name) {
         return Err(Kept::NotRooks);
     }
@@ -137,23 +148,32 @@ pub(super) fn clear(all: &File, name: &str, left: &mut usize) -> Result<(), Kept
     if says != name.as_bytes() {
         return Err(Kept::NotRooks);
     }
-    match mark.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err(Kept::InUse),
-        Err(TryLockError::Error(e)) => return Err(Kept::Failed(e.to_string())),
-    }
+    wait_until(until, || match mark.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    })?;
+    // A program that Rook is just starting holds copies of the folders opened
+    // here too.
+    wait_until(until, || is_used(name).map(|used| !used))?;
     let failed = |e: io::Error| Kept::Failed(e.to_string());
-    if is_used(name).map_err(failed)? {
-        // A program that Rook is just starting holds copies of the folders
-        // opened here for a moment.
-        std::thread::sleep(Duration::from_millis(50));
-        if is_used(name).map_err(failed)? {
-            return Err(Kept::InUse);
-        }
-    }
     empty(&root, Some(MARK), MAX_DEPTH, left).map_err(failed)?;
     unlink(&root, OsStr::new(MARK), 0).map_err(failed)?;
     unlink(all, OsStr::new(name), libc::AT_REMOVEDIR).map_err(failed)
+}
+
+/// Asks `is_free` again until it says yes or `until` has passed, and at least
+/// once.
+fn wait_until(until: Instant, mut is_free: impl FnMut() -> io::Result<bool>) -> Result<(), Kept> {
+    let mut asks_again = true;
+    while !is_free().map_err(|e| Kept::Failed(e.to_string()))? {
+        if !asks_again {
+            return Err(Kept::InUse);
+        }
+        std::thread::sleep(TICK);
+        asks_again = Instant::now() < until;
+    }
+    Ok(())
 }
 
 /// The form of `random_hex::<16>()`.

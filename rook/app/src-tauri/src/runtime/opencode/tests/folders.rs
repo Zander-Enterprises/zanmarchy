@@ -2,9 +2,9 @@
 //! `/tmp`.
 
 use std::os::unix::fs::symlink;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
-use super::super::cleanup::{Kept, clear, open_all, sweep};
+use super::super::cleanup::{self, Kept, clear, open_all, sweep};
 use super::*;
 
 /// A launch folder with a chat copy in it, in a data folder of its own.
@@ -99,7 +99,7 @@ fn a_folder_in_use_stays_until_it_is_free() {
     let all = data.join("opencode");
     let (root, name) = (folder.root.clone(), name_of(&folder));
     let chat = root.join("data/opencode/secret words/chat.db");
-    let clear = || clear(&open_all(&all).unwrap(), &name, &mut 1000);
+    let clear = || clear(&open_all(&all).unwrap(), &name, &mut 1000, Instant::now());
 
     // Another Rook still has it.
     assert_eq!(clear(), Err(Kept::InUse));
@@ -125,6 +125,115 @@ fn a_folder_in_use_stays_until_it_is_free() {
     finish(&all, &root);
 }
 
+/// Another program that holds the mark of `root` locked until its input closes.
+fn holds_the_mark(root: &Path) -> Child {
+    let mut holder = Command::new("/usr/bin/flock")
+        .arg(root.join("rook-launch"))
+        .args(["/bin/sh", "-c", "echo; exec /bin/cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its line says that it has the lock.
+    let out = holder.stdout.as_mut().unwrap();
+    assert_eq!(out.read(&mut [0]).unwrap(), 1);
+    holder
+}
+
+/// Another program with a folder in `root` as its working folder, until its
+/// input closes. The mark is free.
+fn works_in(root: &Path) -> Child {
+    Command::new("/bin/cat")
+        .current_dir(root.join("work"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn end(mut holder: Child) {
+    drop(holder.stdin.take());
+    holder.wait().unwrap();
+}
+
+/// Ends `holder` well after a cleanup's first two questions, and well within
+/// its wait.
+fn lets_go_soon(holder: Child) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(300));
+        end(holder);
+    })
+}
+
+#[test]
+fn a_cleanup_waits_for_a_program_that_lets_go_soon() {
+    crate::test_wall::require();
+    for hold in [holds_the_mark, works_in] {
+        let (data, folder) = used_folder();
+        let root = folder.root.clone();
+        folder.release();
+
+        let ending = lets_go_soon(hold(&root));
+        assert_eq!(sweep(&data.join("opencode")), Vec::<String>::new());
+        assert!(!root.exists());
+        ending.join().unwrap();
+    }
+}
+
+#[test]
+fn a_discard_waits_for_a_program_that_lets_go_soon() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let launch = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    // Already ended, so that the time until the folder goes is the cleanup's.
+    bench.runtime.children.stop(Name::OpenCode);
+
+    let ending = lets_go_soon(works_in(&launch.root));
+    assert!(bench.runtime.discard_opencode(&launch));
+    assert_eq!(bench.launch_folders(), 0);
+    ending.join().unwrap();
+}
+
+#[test]
+fn a_sweep_gives_up_on_folders_that_stay_in_use() {
+    crate::test_wall::require();
+    let (data, first) = used_folder();
+    let second = LaunchFolder::new(&data, &json!({})).unwrap();
+    let roots = [first.root.clone(), second.root.clone()];
+    first.release();
+    second.release();
+    let holders = [holds_the_mark(&roots[0]), works_in(&roots[1])];
+
+    let began = Instant::now();
+    assert_eq!(sweep(&data.join("opencode")), Vec::<String>::new());
+    let took = began.elapsed();
+
+    assert!(roots.iter().all(|root| root.exists()));
+    // One wait for both, not one for each.
+    assert!(
+        took >= cleanup::WAIT && took < 2 * cleanup::WAIT,
+        "{took:?}"
+    );
+    holders.into_iter().for_each(end);
+}
+
+#[test]
+fn closing_rook_does_not_wait_for_a_folder_in_use() {
+    crate::test_wall::require();
+    let bench = Bench::new("");
+    let launch = bench.opencode(CHAT, CONTEXT).unwrap().launch().clone();
+    bench.runtime.children.stop(Name::OpenCode);
+    let holder = works_in(&launch.root);
+
+    let began = Instant::now();
+    bench.runtime.stop_all();
+    let took = began.elapsed();
+
+    assert!(took < cleanup::WAIT, "{took:?}");
+    assert_eq!(bench.launch_folders(), 1);
+    end(holder);
+}
+
 #[test]
 fn a_cleanup_that_fails_halfway_is_finished_later() {
     crate::test_wall::require();
@@ -133,7 +242,7 @@ fn a_cleanup_that_fails_halfway_is_finished_later() {
     let (root, name) = (folder.root.clone(), name_of(&folder));
     folder.release();
 
-    let result = clear(&open_all(&all).unwrap(), &name, &mut 3);
+    let result = clear(&open_all(&all).unwrap(), &name, &mut 3, Instant::now());
     let Err(Kept::Failed(why)) = result else {
         panic!("{result:?}");
     };

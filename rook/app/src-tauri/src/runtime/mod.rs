@@ -761,7 +761,9 @@ impl Runtime {
         }
         self.ollama_started.notify_all();
         let ended = self.children.stop_all();
-        self.forget_opencode(ended);
+        // This is Tauri's main thread: no wait for a folder that is held. The
+        // next start of OpenCode deletes it.
+        self.forget_opencode(ended, Duration::ZERO);
     }
 }
 

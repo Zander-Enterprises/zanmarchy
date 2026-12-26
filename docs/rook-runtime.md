@@ -477,6 +477,11 @@ caller accepts; the model gets as much as fits (see "Context").
   when you delete the chat it was started for. What a crash
   left goes when Rook starts OpenCode the next time. **It can't be recovered.**
   Rook's own store isn't touched. The code is in `runtime/opencode/cleanup.rs`.
+  - *A folder that seems in use.* A program that Rook is just starting holds
+    copies of Rook's open files for a moment. So Rook asks again for up to a
+    second before it leaves a folder: once per folder, and once for all that a
+    start finds left over. When Rook closes it asks only once more, so that
+    closing doesn't wait.
   - *Which.* Only a real folder of the owner directly in `rook/opencode/`, with a
     name of 32 hex digits and the file `rook-launch`, which holds that name. Rook
     puts that sign there at the start. Folders from before this change have none

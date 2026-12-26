@@ -921,14 +921,15 @@ impl Runtime {
     /// False if the server's folder stays.
     fn stop_opencode(&self) -> bool {
         let ended = self.children.stop(Name::OpenCode);
-        self.forget_opencode(ended)
+        self.forget_opencode(ended, cleanup::WAIT)
     }
 
-    /// Forgets the server Rook stopped, and removes its folder if it `ended`.
-    /// If not, for example because another thread is still stopping it, the
-    /// folder stays, locked until Rook exits: OpenCode must not run on without
-    /// its config. False if it stays.
-    pub(super) fn forget_opencode(&self, ended: bool) -> bool {
+    /// Forgets the server Rook stopped, and removes its folder if it `ended`,
+    /// waiting at most `wait` for a folder that seems in use. If it did not end,
+    /// for example because another thread is still stopping it, the folder
+    /// stays, locked until Rook exits: OpenCode must not run on without its
+    /// config. False if it stays.
+    pub(super) fn forget_opencode(&self, ended: bool, wait: Duration) -> bool {
         let Some(launched) = lock(&self.opencode).take() else {
             return true;
         };
@@ -937,7 +938,7 @@ impl Runtime {
             std::mem::forget(launched.folder.lock);
             return false;
         }
-        launched.folder.remove()
+        launched.folder.remove(wait)
     }
 
     /// The checks of a new server, before anything is sent to it: the whole one,
@@ -1069,8 +1070,9 @@ impl LaunchFolder {
 
     /// Deletes the folder and all that OpenCode wrote there, chat copies
     /// included. Call it only once OpenCode has ended. If it fails, the folder
-    /// stays, the next launch tries again, and this is false.
-    fn remove(self) -> bool {
+    /// stays, the next launch tries again, and this is false. `wait` is for a
+    /// folder that seems in use.
+    fn remove(self, wait: Duration) -> bool {
         let root = self.root.clone();
         self.release();
         let (Some(all), Some(name)) = (root.parent(), root.file_name().and_then(OsStr::to_str))
@@ -1080,7 +1082,7 @@ impl LaunchFolder {
         let mut left = cleanup::MAX_ENTRIES;
         let done = cleanup::open_all(all)
             .map_err(cleanup::Kept::from)
-            .and_then(|all| cleanup::clear(&all, name, &mut left));
+            .and_then(|all| cleanup::clear(&all, name, &mut left, Instant::now() + wait));
         if let Err(why) = &done {
             say_kept(&format!("{name}: {why}"));
         }
@@ -1094,7 +1096,7 @@ struct Unused(Option<LaunchFolder>);
 impl Drop for Unused {
     fn drop(&mut self) {
         if let Some(folder) = self.0.take() {
-            folder.remove();
+            folder.remove(cleanup::WAIT);
         }
     }
 }
