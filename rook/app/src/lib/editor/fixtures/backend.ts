@@ -119,6 +119,15 @@ export class EditorBackend {
     const path = String(args.path ?? "");
     const folder = String(args.folder ?? "");
     if (command === "editor_list") return this.#list(session, folder);
+    // Every line that the other text holds nowhere; the real search is the backend's.
+    if (command === "editor_compare") {
+      const only = (text: unknown, other: unknown) => {
+        const there = new Set(String(other).split("\n"));
+        return String(text).split("\n").flatMap((line, at) => (there.has(line) ? [] : [at + 1]));
+      };
+      return { kind: "marked", mine: only(args.mine, args.disk), disk: only(args.disk, args.mine) };
+    }
+    if (command === "editor_files") return { files: [...(this.#files.get(session)?.keys() ?? [])], cut: false };
     if (command === "editor_open") return this.#open(session, path, args.confirmed as string | null | undefined);
     if (command === "editor_save") {
       return this.#save(

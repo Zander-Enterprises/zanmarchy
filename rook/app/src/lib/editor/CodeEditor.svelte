@@ -23,6 +23,7 @@
     lineNumbers,
     type ViewUpdate,
   } from "@codemirror/view";
+  import { type Marked, marksOf } from "./marks";
   import { theme } from "./theme";
 
   /** What is kept of a file while another one is shown: cursor, undo and scroll place. */
@@ -70,7 +71,13 @@
     view.dispatch({ selection: EditorSelection.cursor(line.to - 1), userEvent: "select" });
   }
 
-  function newState(text: string, label: string, isRust: boolean, isReadOnly: boolean): EditorState {
+  function newState(
+    text: string,
+    label: string,
+    isRust: boolean,
+    isReadOnly: boolean,
+    marked?: Marked,
+  ): EditorState {
     return EditorState.create({
       doc: text,
       extensions: [
@@ -79,6 +86,7 @@
         // What is pasted or dropped takes the file's own line breaks.
         EditorView.clipboardInputFilter.of((pasted, state) => pasted.replace(/\r\n?|\n/g, state.lineBreak)),
         lineNumbers(),
+        marked ? marksOf(marked) : [],
         history(),
         drawSelection(),
         highlightActiveLineGutter(),
@@ -127,13 +135,16 @@
     file?: object;
     isRust?: boolean;
     isReadOnly?: boolean;
+    /** Lines to mark, as the text was when the editor was made. */
+    marked?: Marked;
     /** The owner typed; `file` says into which. */
     onchange?: (file: object, text: string) => void;
     /** Where the cursor is, both from 1. */
     onplace?: (line: number, column: number) => void;
   }
 
-  let { label, text, version = 0, file, isRust = false, isReadOnly = false, onchange, onplace }: Props = $props();
+  let { label, text, version = 0, file, isRust = false, isReadOnly = false, marked, onchange, onplace }: Props =
+    $props();
 
   let view = $state.raw<EditorView>();
   /** What the view shows now. */
@@ -178,7 +189,7 @@
       if (memory.version !== version) reload(editor);
       editor.dispatch({ effects: memory.scroll });
     } else {
-      editor.setState(newState(text, label, isRust, isReadOnly));
+      editor.setState(newState(text, label, isRust, isReadOnly, marked));
     }
     tellPlace(editor.state);
   }

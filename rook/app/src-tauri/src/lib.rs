@@ -144,6 +144,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             editor::app::editor_unsaved,
             zanmarchy::zanmarchy_models,
             zanmarchy::zanmarchy_apps,
+            editor::app::editor_files,
+            editor::app::editor_compare,
             //
         ])
 }

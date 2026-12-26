@@ -13,6 +13,18 @@ const frame = EditorView.theme(
     // Only the number: a background on the line itself would cover the selection.
     ".cm-activeLineGutter": { color: "var(--primary)", backgroundColor: "var(--soft)" },
     ".cm-cursor": { borderLeftColor: "var(--primary)" },
+    // A frame, not a background, which would cover the selection. The words are
+    // only for a screen reader: the sign beside the line says it to the eye.
+    ".cm-marked": { boxShadow: "var(--chosen)" },
+    ".cm-marks": { color: "var(--primary)", paddingInline: "var(--a)" },
+    ".cm-markWords": {
+      position: "absolute",
+      width: "var(--hidden)",
+      height: "var(--hidden)",
+      overflow: "hidden",
+      clipPath: "inset(50%)",
+      whiteSpace: "nowrap",
+    },
     // As specific as CodeMirror's own rule, which would win otherwise.
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": {
       backgroundColor: "var(--edge)",

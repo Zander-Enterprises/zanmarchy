@@ -6,6 +6,8 @@ use std::sync::Arc;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, State};
 
+use super::compare::{Compared, compare};
+use super::names::Names;
 use super::save::SaveAnswer;
 use super::{Desk, Editor, Listing, OpenAnswer};
 use crate::store::Store;
@@ -49,6 +51,22 @@ pub async fn editor_list(
     folder: String,
 ) -> Result<Listing, String> {
     off_main(editor, move |editor| editor.list(session, &folder)).await
+}
+
+/// `Editor::files`.
+#[tauri::command]
+pub async fn editor_files(editor: State<'_, Arc<Editor>>, session: i64) -> Result<Names, String> {
+    off_main(editor, move |editor| editor.files(session)).await
+}
+
+/// `compare::compare`.
+#[tauri::command]
+pub async fn editor_compare(
+    editor: State<'_, Arc<Editor>>,
+    mine: String,
+    disk: String,
+) -> Result<Compared, String> {
+    off_main(editor, move |_| Ok(compare(&mine, &disk))).await
 }
 
 /// `Editor::open`.
@@ -111,6 +129,8 @@ mod tests {
                 crate::editor::app::editor_list,
                 crate::editor::app::editor_open,
                 crate::editor::app::editor_save,
+                crate::editor::app::editor_files,
+                crate::editor::app::editor_compare,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -138,6 +158,21 @@ mod tests {
         assert_eq!(opened["kind"], "text");
         assert_eq!(opened["text"], "hello\r\n");
         assert!(opened["stamp"].is_string());
+
+        let names = call(&window, "editor_files", json!({ "session": session })).unwrap();
+        assert_eq!(names["files"], json!([".env", "hello.txt"]));
+        assert_eq!(names["cut"], json!(false));
+
+        let compared = call(
+            &window,
+            "editor_compare",
+            json!({ "mine": "a\n", "disk": "b\n" }),
+        )
+        .unwrap();
+        assert_eq!(
+            compared,
+            json!({ "kind": "marked", "mine": [1], "disk": [1] })
+        );
 
         let asked = call(
             &window,

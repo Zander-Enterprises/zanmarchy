@@ -15,6 +15,7 @@
   import EditorQuestions from "./EditorQuestions.svelte";
   import { filesOf, type Tab } from "./files.svelte";
   import FileTree from "./FileTree.svelte";
+  import OpenByName from "./OpenByName.svelte";
   import TabStrip from "./TabStrip.svelte";
   import { baseName } from "./tree";
 
@@ -52,6 +53,9 @@
   let comparison = $state.raw<{ tab: Tab; disk: string | null; diskVersion: number } | null>(null);
   let comparisonSeq = 0;
   let bar = $state<HTMLElement>();
+  let isFinding = $state(false);
+  /** What had the focus before the box for a name. */
+  let beforeFinding: Element | null = null;
 
   const tab = $derived(files.tabs.find((one) => one.path === files.active));
   const isRust = $derived(tab?.path.endsWith(".rs") ?? false);
@@ -95,6 +99,7 @@
     shownFiles = files;
     hasListed = false;
     wanted = null;
+    isFinding = false;
     comparisonSeq++;
     comparison = null;
     void files.reload();
@@ -182,6 +187,22 @@
     wanted = to.path;
   }
 
+  function findByName() {
+    beforeFinding = document.activeElement;
+    isFinding = true;
+  }
+
+  /** Opens the chosen file, or gives the focus back. */
+  async function found(path: string | null) {
+    isFinding = false;
+    await tick();
+    if (path !== null) return open(path);
+    // The editor's text is in a shadow root, which only it can focus.
+    if (beforeFinding?.shadowRoot) editor?.focus();
+    else (beforeFinding as HTMLElement | null)?.focus();
+    await keepFocus();
+  }
+
   /** Ctrl+S from anywhere in the window; the other keys only from in here. */
   function shortcut(event: KeyboardEvent) {
     const isChord = event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey;
@@ -191,6 +212,9 @@
     if (key === "s") {
       event.preventDefault();
       if (!event.repeat) void save();
+    } else if (isInside && key === "p") {
+      event.preventDefault();
+      if (!event.repeat) findByName();
     } else if (isInside && key === "w" && files.active !== null) {
       event.preventDefault();
       if (!event.repeat) close(files.active);
@@ -297,6 +321,9 @@
 </div>
 
 <EditorQuestions {files} onanswered={keepFocus} />
+{#if isFinding}
+  <OpenByName session={files.session} onclose={found} />
+{/if}
 
 <style>
   .page {

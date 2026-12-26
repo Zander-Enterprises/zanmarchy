@@ -7,8 +7,10 @@ use std::fs::{self, File, Metadata, ReadDir};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use super::changes::is_named_as_rooks;
+use super::git_side::GitSide;
 use super::login::LoginFiles;
 use super::paths::{self, ASK_AGAIN, Budget, Found, Id};
 use super::secrets::Secrets;
@@ -63,8 +65,14 @@ pub(crate) struct EditorFolder {
     real: PathBuf,
     /// The folder that was judged, held so that nothing put in its place is listed.
     handle: File,
-    secrets: Secrets,
+    secrets: Rc<Secrets>,
 }
+
+/// The deny list of the last folder judged, with the credential files Git's
+/// settings named there. A walk over many folders builds it again only when
+/// those differ, since they are all that changes it from folder to folder.
+#[derive(Default)]
+pub(crate) struct DenyList(Option<(Vec<PathBuf>, Rc<Secrets>)>);
 
 /// What the listing needs to know about one entry in an `EditorFolder`.
 pub(crate) struct EditorEntry {
@@ -130,17 +138,25 @@ impl Policy {
         folder: &Path,
         relative: &Path,
     ) -> Result<EditorFolder, Refusal> {
+        self.editor_folder_in_walk(folder, relative, &mut DenyList::default())
+    }
+
+    /// `editor_folder` for one of many folders of a project: the same rules,
+    /// keeping the deny list in `last` for the next one.
+    pub(crate) fn editor_folder_in_walk(
+        &self,
+        folder: &Path,
+        relative: &Path,
+        last: &mut DenyList,
+    ) -> Result<EditorFolder, Refusal> {
         check_editor_spelling(relative, true)?;
         let named = folder.join(relative);
         refuse_leaving(folder, &named, relative)?;
         let plain = paths::plain(&named);
         let found = paths::resolve(&named).map_err(|lost| lost.refusal(&named))?;
         refuse_outside(folder, &found.real, relative)?;
-        let (mut secrets, _) = self.secrets(
-            &[folder, plain.as_path(), found.real.as_path()],
-            Budget::full(),
-        )?;
-        secrets.named_in = Some(folder.to_path_buf());
+        let around = [folder, plain.as_path(), found.real.as_path()];
+        let secrets = self.walk_secrets(folder, &around, last)?;
         secrets.refuse(&plain, &found)?;
         if !found.node.as_ref().is_some_and(|node| node.is_dir) {
             return Err(Refusal::new(format!(
@@ -153,6 +169,29 @@ impl Policy {
             real: found.real,
             secrets,
         })
+    }
+
+    /// The deny list around `paths`: the one in `last` if it was built from the
+    /// same credential files, else a new one.
+    fn walk_secrets(
+        &self,
+        folder: &Path,
+        paths: &[&Path],
+        last: &mut DenyList,
+    ) -> Result<Rc<Secrets>, Refusal> {
+        let git = GitSide::around(&self.places, paths)?;
+        let mut credentials: Vec<PathBuf> = git.credentials.into_keys().collect();
+        credentials.sort();
+        if let Some((known, secrets)) = &last.0
+            && *known == credentials
+        {
+            return Ok(Rc::clone(secrets));
+        }
+        let mut secrets = Secrets::now(&self.places, credentials.clone(), Budget::full())?;
+        secrets.named_in = Some(folder.to_path_buf());
+        let secrets = Rc::new(secrets);
+        last.0 = Some((credentials, Rc::clone(&secrets)));
+        Ok(secrets)
     }
 
     /// Refuses a save to `relative` or its real path `target`: names of Rook's

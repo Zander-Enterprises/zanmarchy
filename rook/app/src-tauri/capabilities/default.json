@@ -94,6 +94,8 @@
     "allow-editor-save",
     "allow-editor-unsaved",
     "allow-zanmarchy-models",
-    "allow-zanmarchy-apps"
+    "allow-zanmarchy-apps",
+    "allow-editor-files",
+    "allow-editor-compare"
   ]
 }

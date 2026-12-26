@@ -32,6 +32,28 @@ export function listFolder(session: number, folder: string): Promise<Listing> {
   return invoke<Listing>("editor_list", { session, folder });
 }
 
+export interface Names {
+  /** Paths from the project's folder, only of files that can be opened. */
+  files: string[];
+  /** A limit was reached or a folder couldn't be read, so files are missing. */
+  cut: boolean;
+}
+
+/** Every file of a session's project, by name. */
+export function listNames(session: number): Promise<Names> {
+  return invoke<Names>("editor_files", { session });
+}
+
+/** The lines only on one side, from 1; or why none are marked. */
+export type Compared =
+  | { kind: "marked"; mine: number[]; disk: number[] }
+  | { kind: "too_much"; reason: string };
+
+/** Compares the owner's text with the disk's by whole lines. */
+export function compareTexts(mine: string, disk: string): Promise<Compared> {
+  return invoke<Compared>("editor_compare", { mine, disk });
+}
+
 /** Opens one file, with the confirmation for a question if there was one. */
 export function openFile(session: number, path: string, confirmed: string | null): Promise<OpenAnswer> {
   return invoke<OpenAnswer>("editor_open", { session, path, confirmed });

@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use changes::{START_MARK, starts_programs};
-pub(crate) use editor::{EditorFolder, EditorTarget, EditorVerdict, identity_of};
+pub(crate) use editor::{DenyList, EditorFolder, EditorTarget, EditorVerdict, identity_of};
 pub(crate) use paths::{ASK_AGAIN, is_unseen, open_real_folder, plain, vet};
 pub use secrets::SignIn;
 pub(crate) use view::{Look, Survey, View, is_in, shown_of_owner};

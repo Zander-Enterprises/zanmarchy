@@ -6,11 +6,14 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use super::list_folder;
+use super::names::Limits;
 use super::{Desk, Editor, EntryKind, Listing, MAX_BYTES, MAX_ENTRIES, OpenAnswer};
+use crate::git::run::{Args, Git};
 use crate::policy::Policy;
 use crate::policy::testing::Scratch;
 use crate::store::{Folder, Store, file};
@@ -623,4 +626,156 @@ fn a_listing_stops_at_five_thousand_entries_and_says_it_was_cut() {
     let listing = editor.list(session, "many").unwrap();
     assert_eq!(listing.entries.len(), MAX_ENTRIES);
     assert!(listing.cut);
+}
+
+fn git_init(folder: &Path) {
+    let git = Git::find().unwrap();
+    git.change(folder, &Args::new("init").opt("--quiet"))
+        .unwrap();
+}
+
+#[test]
+fn the_names_are_of_the_files_that_the_tree_would_open() {
+    let room = Room::new("names");
+    let session = room.project_session();
+    let project = room.project();
+    let outside = room.scratch.root.join("outside");
+    room.file(&outside.join("private-name.txt"), "outside");
+    for name in [
+        "b.txt",
+        ".env",
+        "sub/deep/c.txt",
+        ".netrc",
+        ".ssh/id_rsa",
+        "space ",
+        ".git/inside",
+    ] {
+        room.file(&project.join(name), "x");
+    }
+    room.link(&project.join("b.txt"), &project.join("a-link"));
+    room.link(&project.join("sub"), &project.join("folder-link"));
+    room.link(&outside, &project.join("out-folder"));
+    room.link(&outside.join("private-name.txt"), &project.join("out-file"));
+    room.fifo(&project.join("pipe"));
+
+    let names = room.editor().files(session).unwrap();
+    assert_eq!(names.files, [".env", "a-link", "b.txt", "sub/deep/c.txt"]);
+    assert!(!names.cut);
+}
+
+// The root's deny list knows no credential file; the nested repository's does.
+#[test]
+fn the_names_follow_the_deny_list_of_a_nested_repository() {
+    let room = Room::new("names-nested");
+    let session = room.project_session();
+    let project = room.project();
+    let kept = project.join("vendor/kept-by-git");
+    let config = format!("[credential]\n\thelper = store --file={}\n", kept.display());
+    room.scratch.repository(&project.join("vendor"), &config);
+    room.file(&kept, "not a real password");
+    room.file(&project.join("vendor/ok.txt"), "ok");
+
+    let editor = room.editor();
+    let listed = editor.list(session, "vendor").unwrap();
+    assert!(
+        listed
+            .entries
+            .iter()
+            .any(|entry| entry.name == "kept-by-git" && entry.refused)
+    );
+    assert_eq!(editor.files(session).unwrap().files, ["vendor/ok.txt"]);
+}
+
+#[test]
+fn without_git_built_and_downloaded_folders_are_left_out() {
+    let room = Room::new("names-built");
+    let session = room.project_session();
+    let project = room.project();
+    for name in [
+        "target/debug/app",
+        "node_modules/a/index.js",
+        "src/target",
+        "src/main.rs",
+    ] {
+        room.file(&project.join(name), "x");
+    }
+    let names = room.editor().files(session).unwrap();
+    assert_eq!(names.files, ["src/main.rs", "src/target"]);
+}
+
+#[test]
+fn what_git_ignores_is_left_out_and_nothing_else() {
+    let room = Room::new("names-ignored");
+    let session = room.project_session();
+    let project = room.project();
+    room.file(&project.join(".gitignore"), "built/\n*.log\n");
+    for name in [
+        "built/out",
+        "a.log",
+        "src/b.log",
+        "src/main.rs",
+        "target/kept",
+    ] {
+        room.file(&project.join(name), "x");
+    }
+    git_init(&project);
+
+    let names = room.editor().files(session).unwrap();
+    assert_eq!(names.files, [".gitignore", "src/main.rs", "target/kept"]);
+}
+
+#[test]
+fn a_project_that_an_outer_repository_ignores_keeps_the_rule_without_git() {
+    let room = Room::new("names-outer");
+    let session = room.project_session();
+    let project = room.project();
+    let outer = project.parent().unwrap();
+    let folder = project.file_name().unwrap().to_str().unwrap();
+    room.file(&outer.join(".gitignore"), &format!("{folder}/\n"));
+    room.file(&project.join("node_modules/a.js"), "x");
+    room.file(&project.join("main.rs"), "x");
+    git_init(outer);
+
+    assert_eq!(room.editor().files(session).unwrap().files, ["main.rs"]);
+}
+
+#[test]
+fn the_names_are_cut_at_each_limit_and_say_so() {
+    let room = Room::new("names-limits");
+    let session = room.project_session();
+    let project = room.project();
+    for name in ["a", "b", "one/c", "one/two/d"] {
+        room.file(&project.join(name), "x");
+    }
+    let editor = room.editor();
+    let limits = |files, depth, seconds| Limits {
+        files,
+        depth,
+        time: Duration::from_secs(seconds),
+    };
+    let within = |limits| editor.files_within(session, limits).unwrap();
+
+    let all = within(limits(4, 2, 60));
+    assert_eq!(all.files, ["a", "b", "one/c", "one/two/d"]);
+    assert!(!all.cut);
+
+    let few = within(limits(3, 2, 60));
+    assert_eq!(few.files, ["a", "b", "one/c"]);
+    assert!(few.cut);
+
+    let shallow = within(limits(4, 1, 60));
+    assert_eq!(shallow.files, ["a", "b", "one/c"]);
+    assert!(shallow.cut);
+
+    let late = within(limits(4, 2, 0));
+    assert!(late.files.is_empty());
+    assert!(late.cut);
+}
+
+#[test]
+fn a_home_session_gets_no_names() {
+    let room = Room::new("names-home");
+    let session = room.session_in(Folder::Home(room.home()));
+    let why = refused(room.editor().files(session));
+    assert!(why.contains("project folders only"), "{why}");
 }

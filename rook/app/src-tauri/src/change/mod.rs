@@ -18,7 +18,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub use diff::Diff;
-use diff::TooMuch;
+pub(crate) use diff::{TooMuch, diff as diff_lines};
 use marks::Marks;
 pub(crate) use place::why_impossible_in;
 pub use style::Kept;

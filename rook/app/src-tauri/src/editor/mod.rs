@@ -3,6 +3,8 @@
 //! docs/rook-editor.md.
 
 pub mod app;
+pub mod compare;
+pub mod names;
 pub mod save;
 #[cfg(test)]
 mod tests;

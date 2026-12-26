@@ -293,7 +293,7 @@ test("changed on disk: compare shows both, read only, and changes nothing", asyn
   // first editor, throws as it makes the second.
   button("Compare").focus();
   button("Compare").click();
-  await vi.waitFor(() => expect($("[aria-label=Comparison]")).toBeTruthy());
+  await vi.waitFor(() => expect($$("[aria-label=Comparison] .side > div")).toHaveLength(2));
   const sides = $$("[aria-label=Comparison] .side > div").map((host) => {
     const content = host.shadowRoot!.querySelector<HTMLElement>(".cm-content")!;
     const side = EditorView.findFromDOM(content)!;
@@ -309,6 +309,37 @@ test("changed on disk: compare shows both, read only, and changes nothing", asyn
   expect(text()).toBe("mine one");
   expect(files.tabs[0]!.isChangedOnDisk).toBe(true);
   expect(backend.read(session, "a.ts")).toBe("disk");
+});
+
+/** Each side's marked lines: the sign beside them and what is read with them. */
+const marks = () =>
+  $$("[aria-label=Comparison] .side > div").map((host) => ({
+    lines: [...host.shadowRoot!.querySelectorAll(".cm-marked")].map((line) => line.textContent),
+    signs: [...host.shadowRoot!.querySelectorAll(".cm-marks .cm-gutterElement")].filter(
+      (one) => one.textContent === "+" && (one as HTMLElement).style.visibility !== "hidden",
+    ).length,
+  }));
+const comparison = () => $("[aria-label=Comparison] [role=status]")?.textContent;
+
+test("compare marks the lines that only one side has, with a sign and in words", async () => {
+  await changedOnDisk();
+  button("Compare").focus();
+  button("Compare").click();
+  await vi.waitFor(() => expect($$("[aria-label=Comparison] .side > div")).toHaveLength(2));
+  expect(marks()).toEqual([
+    { lines: ["Only in yours: mine one"], signs: 1 },
+    { lines: ["Only on the disk: disk"], signs: 1 },
+  ]);
+  expect(comparison()).toBe("+ marks a line that only one side has: 1 line in yours, 1 line on the disk.");
+});
+
+test("compare says why when no line could be marked", async () => {
+  const { backend } = await changedOnDisk();
+  backend.replies.editor_compare = () => ({ kind: "too_much", reason: "more than 2000 lines differ" });
+  button("Compare").focus();
+  button("Compare").click();
+  await vi.waitFor(() => expect(comparison()).toBe("No line is marked: more than 2000 lines differ."));
+  expect(marks().map((side) => side.lines)).toEqual([[], []]);
 });
 
 test("a file that may hold secrets asks before it opens; no closes the tab", async () => {
@@ -425,7 +456,7 @@ test("a second disk change while comparing is read again, and a late answer lose
   const { backend, session, files } = await changedOnDisk();
   button("Compare").focus();
   button("Compare").click();
-  await vi.waitFor(() => expect($("[aria-label=Comparison]")).toBeTruthy());
+  await vi.waitFor(() => expect($$("[aria-label=Comparison] .side > div")).toHaveLength(2));
   const sides = () =>
     $$("[aria-label=Comparison] .side > div").map((host) => {
       const content = host.shadowRoot!.querySelector<HTMLElement>(".cm-content")!;
@@ -695,4 +726,84 @@ test("the window's right-click menu opens only over editable text or a selection
   paragraph.dispatchEvent(selected);
   expect(selected.defaultPrevented).toBe(false);
   selection.removeAllRanges();
+});
+
+const box = () => $<HTMLInputElement>("[role=combobox]")!;
+const options = () => $$("[role=option]").map((one) => one.textContent?.trim());
+const said = () => dialog()?.querySelector("[role=status]")?.textContent;
+
+function typeName(query: string) {
+  box().value = query;
+  box().dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
+async function find(at: EventTarget) {
+  const event = press("p", { ctrlKey: true }, at);
+  await vi.waitFor(() => expect(said()).not.toBe("Listing the files…"));
+  return event;
+}
+
+test("Ctrl+P opens a file by parts of its name, by keyboard alone", async () => {
+  const { backend, session, files } = show({ "a.ts": "one", "src/tide-table.ts": "low", "src/waves.ts": "up" });
+  await open("a.ts");
+  view().focus();
+
+  expect((await find(view().contentDOM)).defaultPrevented).toBe(true);
+  expect(backend.given("editor_files")).toEqual([{ session }]);
+  expect(document.activeElement).toBe(box());
+  typeName("src ts");
+  expect(options()).toEqual(["src/waves.ts", "src/tide-table.ts"]);
+  expect(press("p", { ctrlKey: true }).defaultPrevented).toBe(true);
+  press("ArrowDown");
+  press("ArrowDown");
+  expect(box().getAttribute("aria-activedescendant")).toBe($("[role=option][aria-selected=true]")!.id);
+  press("ArrowUp");
+  press("ArrowDown");
+  press("Enter");
+
+  await vi.waitFor(() => expect(files.active).toBe("src/tide-table.ts"));
+  expect(dialog()).toBeNull();
+  await vi.waitFor(() => expect(view().hasFocus).toBe(true));
+  expect(text()).toBe("low");
+});
+
+test("Escape closes the box for a name and gives the focus back", async () => {
+  const { files } = show({ "a.ts": "one" });
+  await open("a.ts");
+  view().focus();
+  await find(view().contentDOM);
+  press("Escape");
+  await vi.waitFor(() => expect(view().hasFocus).toBe(true));
+  expect(dialog()).toBeNull();
+  expect(files.tabs).toHaveLength(1);
+
+  row("a.ts").focus();
+  await find(row("a.ts"));
+  press("Escape");
+  await vi.waitFor(() => expect(document.activeElement).toBe(row("a.ts")));
+});
+
+test("the box for a name says when files are missing, none matches or listing failed", async () => {
+  const many = Array.from({ length: 60 }, (_, at) => `f${at}.ts`);
+  const { backend } = show({ "a.ts": "one" }, (backend) => {
+    backend.replies.editor_files = () => ({ files: [...many, "odd\u202ename"], cut: true });
+  });
+  await vi.waitFor(() => expect(row("a.ts")).toBeTruthy());
+  await find(row("a.ts"));
+  expect(said()).toBe("61 files; the first 50 are shown.");
+  expect(options()).toHaveLength(50);
+  expect(dialog()!.textContent).toContain("Not every file is listed");
+  typeName("odd");
+  expect(options()).toEqual(["odd\\u{202e}name"]);
+  typeName("nothing");
+  expect(said()).toBe("No file matches.");
+  press("Enter");
+  expect(dialog()).toBeTruthy();
+  press("Escape");
+
+  backend.errors.editor_files = "no such conversation";
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  press("p", { ctrlKey: true }, row("a.ts"));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("no such conversation"));
 });

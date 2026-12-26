@@ -22,6 +22,26 @@ inside a line (mixed line breaks or a lone CR) is marked, and End, Shift+End
 and a click behind the line stop before it, while other keys can pass it;
 what is saved is byte for byte what the file held, plus what was typed.
 
+Ctrl+P opens a file by parts of its name (`editor/OpenByName.svelte`). The list
+comes from `editor_files` each time the box opens, and the page searches it: every
+part must be in the path, files whose own name holds them all come first, then
+shorter paths. The first 50 matches are drawn.
+
+"Compare" marks each line that only one side has: a `+` beside it, a frame round
+it, and "Only in yours:" or "Only on the disk:" for a screen reader. The lines
+come from `editor_compare(mine, disk)`, which uses the line search of the chat's
+change cards (`change/diff.rs`) and answers `{ kind: "marked", mine, disk }`
+with line numbers, or `{ kind: "too_much", reason }` when more than 2,000 lines
+differ or the search would take too long. Then nothing is marked and Compare
+says why. A line's ending is part of the line, so a line that differs only in
+that is marked.
+
+On the Git page, a chosen changed file has "Open in the editor" when a chat's
+project folder holds it and the file is there. It shows that chat's files with
+the file open; if several chats hold it, the one used last. A deleted file, a
+submodule, a repository inside this one, and a name that isn't UTF-8 don't have
+it (`editor/fromGit.ts`).
+
 Keys are in `rook/app/src/lib/shell/interaction.md`.
 
 ### Limits
@@ -29,8 +49,8 @@ Keys are in `rook/app/src/lib/shell/interaction.md`.
 - Unsaved text is only in memory. Closing Rook's window asks first, but a crash, a
   signal or a restart of the PC loses it.
 - Only Rust files are coloured. Another language needs a package.
-- Compare shows both texts without marking what differs. When the disk's version
-  asks first, Compare only says it can't show it; "Take the disk's" asks.
+- Compare marks whole lines only, not what differs inside one. When the disk's
+  version asks first, Compare only says it can't show it; "Take the disk's" asks.
 - After taking a disk version with other line breaks (Windows or Unix), the text
   that Undo brings back has the disk's kind.
 - A refused entry in the tree has one general reason, since the listing gives none.
@@ -72,6 +92,23 @@ project; it never supplies the project's folder. The policy entry point is
   cannot be shown faithfully, is also refused.
 - At most 5,000 entries are returned. If there are more, `cut` is `true` and
   the rest are left out.
+
+## `editor_files(session)`
+
+The names for "open by name": `{ files: [path], cut }`, the shallow ones first.
+Each folder is judged as `editor_list` judges it, and refused entries are left
+out. Files that would ask first, such as `.env`, are named; opening one asks.
+
+- `.git` is left out, and so is what Git ignores, as `git ls-files --others
+  --ignored` tells it in the project's folder.
+- **Limit:** where Git can't say (no repository, repository settings Rook won't
+  run Git with, more than 3 seconds, or a project that a repository around it
+  ignores as a whole), folders named `node_modules` or `target` are left out
+  instead. A repository inside the project keeps its own ignored files in the list.
+- **Limit:** a folder reached through a link is not entered. What it holds is
+  named where it really is, if that is in the project.
+- At most 20,000 files, 32 folders deep, in 5 seconds. `cut` says that a limit
+  was reached or a folder could not be read.
 
 ## `editor_open(session, path, confirmed)`
 

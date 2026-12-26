@@ -3,6 +3,7 @@
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
   import ErrorPanel from "../../components/ErrorPanel.svelte";
+  import OpenInEditor from "../../editor/OpenInEditor.svelte";
   import Spinner from "../../components/Spinner.svelte";
   import type { Changes } from "./changes.svelte";
   import DiffFrame from "./DiffFrame.svelte";
@@ -15,6 +16,7 @@
   const name = $derived(changes.chosen ? nameOf(changes.chosen) : "");
   const sides = $derived([changes.file?.unstaged, changes.file?.staged].filter((side) => !!side));
   const hasLines = $derived(sides.some(({ content }) => content.kind === "text" || content.kind === "raw_text"));
+  const change = $derived(changes.look?.status.changes.find(({ path }) => path.id === changes.chosen?.id));
 </script>
 
 {#if !changes.chosen}
@@ -27,6 +29,7 @@
     {/if}
   </div>
 {:else}
+  <OpenInEditor repository={changes.repository} {change} />
   <DiffFrame title={name} {hasLines}>
     {#snippet children(isSplit)}
       {#if changes.fileProblem}

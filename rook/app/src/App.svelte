@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { onMount, tick, untrack } from "svelte";
+  import { onMount, setContext, tick, untrack } from "svelte";
   import { receiveAsks } from "./ask";
   import ApprovalCard from "./lib/approvals/ApprovalCard.svelte";
   import ChatView from "./lib/chat/ChatView.svelte";
@@ -11,7 +11,8 @@
   import SendNotice from "./lib/chat/SendNotice.svelte";
   import type { SessionView } from "./lib/chat/protocol";
   import { ASKED, hintFor, opened } from "./lib/chat/words";
-  import { forgetFiles, setFolder, unsavedOf } from "./lib/editor/files.svelte";
+  import { filesOf, forgetFiles, setFolder, unsavedOf } from "./lib/editor/files.svelte";
+  import { chatHolding, OPEN_FROM_GIT, type OpenFromGit } from "./lib/editor/fromGit";
   import ClosingQuestion from "./lib/git/sync/ClosingQuestion.svelte";
   import { folderName, type Location } from "./lib/shell/location";
   import Shell from "./lib/shell/Shell.svelte";
@@ -60,6 +61,21 @@
     const tray = getComputedStyle(document.documentElement).getPropertyValue("--tray-position");
     if (tray.trim() === "static") isTrayOpen = true;
     location = { kind: "files", session: filesPlace.session };
+  }
+
+  setContext<OpenFromGit>(OPEN_FROM_GIT, (file) => {
+    const chat = chatHolding(all.list, file);
+    return chat && (() => void openInFiles(chat.session, chat.path));
+  });
+
+  /** Shows the chat, then its files with this one open. */
+  async function openInFiles(session: number, path: string) {
+    await openSession(session);
+    await tick();
+    // Not if the owner has gone elsewhere, or the chat's folder turned out gone.
+    if (location.kind !== "session" || filesPlace?.session !== session) return;
+    void filesOf(session, filesPlace.folder).open(path);
+    openFiles();
   }
 
   async function backToChat() {
