@@ -181,6 +181,15 @@
   }
 }
 
+/* The editor: a row's height, a tab's most, and the tree's width, which goes by the page's own
+   (the container "editor", resolved where it is used). */
+:root {
+  --editor-row: 26px;
+  --editor-tab: 240px;
+  --editor-side-least: 340px;
+  --editor-tree: clamp(150px, 26cqi, 264px);
+}
+
 /* The handoff's narrow layout (its 960 px frames). */
 @media (max-width: 1050px) {
   :root {

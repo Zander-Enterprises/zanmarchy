@@ -22,6 +22,9 @@
     prepare?: () => Promise<boolean>;
     /** Shown meanwhile. */
     waiting?: string;
+    /** A third choice that loses nothing, between the two. */
+    also?: string;
+    onalso?: () => void;
     onanswer: (isConfirmed: boolean) => void;
     /** The facts, read out with the title. */
     children: Snippet;
@@ -29,8 +32,20 @@
     problem?: Snippet;
   }
 
-  let { title, yes, no = "Cancel", form, byEnter = true, prepare, waiting = "", onanswer, children, problem }: Props =
-    $props();
+  let {
+    title,
+    yes,
+    no = "Cancel",
+    form,
+    byEnter = true,
+    prepare,
+    waiting = "",
+    also,
+    onalso,
+    onanswer,
+    children,
+    problem,
+  }: Props = $props();
 
   const id = $props.id();
   let dialog: HTMLDialogElement;
@@ -49,6 +64,12 @@
   function answer(isConfirmed: boolean) {
     dialog.close();
     onanswer(isConfirmed);
+  }
+
+  function chooseAlso() {
+    if (isBusy) return;
+    dialog.close();
+    onalso?.();
   }
 
   /** Not while the yes is on its way: it would count after a "Cancel". */
@@ -100,6 +121,7 @@
     {@render problem?.()}
     <div class="row">
       <div bind:this={safePlace}><Button onclick={cancel}>{no}</Button></div>
+      {#if also}<Button onclick={chooseAlso}>{also}</Button>{/if}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       {#if yes}<div onkeydown={pressedYes}><Button {form} onclick={confirm}>{yes}</Button></div>{/if}
     </div>

@@ -1,10 +1,56 @@
-# Rook's editor backend (ED3)
+# Rook's editor (ED3 and ED4)
 
-The editor's three commands are in `rook/app/src-tauri/src/editor/`. All run off
-the main thread. The page names a session and a path relative to the session's
+## The page (ED4)
+
+A chat that works in a project folder has a **Files** button in its header. A Home
+chat and a chat whose folder is gone have none. The button opens the editor
+(`rook/app/src/lib/editor/EditorPage.svelte`) with the chat in the tray beside it;
+in a window under 1200 px the tray would cover the editor, so it stays closed.
+"‹ Chat" and the tray's "Full page" lead back.
+
+All logic is in `editor/files.svelte.ts`: tabs, unsaved text, saving, the
+questions and "changed on disk". It outlives the page, so leaving loses nothing.
+Open files are kept by chat and folder. If the chat gets another folder, tabs with
+unsaved text come along, marked as changed on the disk. A tab whose file
+is being saved cannot be discarded until the save ends.
+`CodeEditor.svelte` keeps each tab's cursor, scroll place and undo history.
+
+A tab whose file changed on the disk offers "Keep mine", "Take the disk's" and
+"Compare". After taking the disk's text, Undo brings the owner's text back; it
+then counts as unsaved, and a save goes by the disk's new stamp. A carriage return
+inside a line (mixed line breaks or a lone CR) is marked, and End, Shift+End
+and a click behind the line stop before it, while other keys can pass it;
+what is saved is byte for byte what the file held, plus what was typed.
+
+Keys are in `rook/app/src/lib/shell/interaction.md`.
+
+### Limits
+
+- Unsaved text is only in memory. Closing Rook's window asks first, but a crash, a
+  signal or a restart of the PC loses it.
+- Only Rust files are coloured. Another language needs a package.
+- Compare shows both texts without marking what differs. When the disk's version
+  asks first, Compare only says it can't show it; "Take the disk's" asks.
+- After taking a disk version with other line breaks (Windows or Unix), the text
+  that Undo brings back has the disk's kind.
+- A refused entry in the tree has one general reason, since the listing gives none.
+- A file Rook refuses is not offered to Sublime Text, which the plan asked for:
+  there is no command for that.
+- When a chat gets another folder, an unsaved tab stays with the old one if the new
+  one has unsaved text under the same name; it shows again only there. A save already
+  sent before the folder changed can still reach the backend; one that has not yet
+  been sent is refused once its folder is no longer the chat's.
+- Not tried in the built app or with a screen reader. Scroll place is kept by
+  CodeMirror's own snapshot and no test covers it, since the test window has no
+  layout.
+
+## The backend (ED3)
+
+The editor's commands are in `rook/app/src-tauri/src/editor/`. The file commands
+run off the main thread. The page names a session and a path relative to the session's
 project; it never supplies the project's folder. The policy entry point is
 `rook/app/src-tauri/src/policy/editor.rs`, which uses the engines' `resolve`,
-`Secrets::refuse`, and sign-in ask list. The editor page is a later step.
+`Secrets::refuse`, and sign-in ask list.
 
 ## `editor_list(session, folder)`
 
@@ -89,6 +135,13 @@ project; it never supplies the project's folder. The policy entry point is
   a part of the new one. Nothing tells the owner of it, and the
   editor keeps no record, unlike the chat's changes.
 
+## `editor_unsaved(count)`
+
+The page sends how many files, over all sessions, have text that isn't saved, once
+at its start and whenever that number changes. The backend only keeps the number;
+`closing::ask_first` holds the window open while it is not zero and asks before
+closing, but a crash, a signal or a logout still loses unsaved text.
+
 ## What is not tested
 
 - A file changed between the policy judgment and the open is refused if its
@@ -107,5 +160,4 @@ project; it never supplies the project's folder. The policy entry point is
 - Saving does not test a swap that can't be taken back, a failed write of the new
   file, a full disk, another drive, a file of another user, or an
   error of the system while Rook looks at the file again. The replacer's and the
-  chat's own tests cover most of these. The editor page and everything from ED4
-  onward are not part of this step.
+  chat's own tests cover most of these.

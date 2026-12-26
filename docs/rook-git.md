@@ -1769,27 +1769,33 @@ about. An answer that needs a question then (Forgejo gave none before a pull, th
 changed before a force-push, or the GitHub-only question) becomes a plain message: nothing
 was done, press the button again. Closing Rook loses all of this.
 
-### Closing during a push
+### Closing during a push or with unsaved text
 
 The owner decided that this always asks, every time. A push that is stopped may have
 arrived or not, and only a later fetch shows which. The same question comes while a pull
-request is being merged or opened (G11), where closing loses the host's answer.
+request is being merged or opened (G11), where closing loses the host's answer, and while
+the editor holds unsaved text, where closing loses that text.
 
 - `closing::ask_first` holds back the window's own close request while a push runs in any
-  repository, or a merge or an opening is being sent, and `ClosingQuestion.svelte` asks.
-  It starts on "Keep Rook open". A yes closes the window, and `Exchange::shut` then stops
-  the push as always. A merge or an opening is not called back: the host may still do it.
-- If what it asked about ends while the question is open, the question says so and stays.
-  Rook never closes by itself.
+  repository, a merge or an opening is being sent, or the editor's unsaved count is not
+  zero, and `ClosingQuestion.svelte` asks. It starts on "Keep Rook open". With unsaved text
+  it says how many files have text that isn't saved and that closing loses it, and its yes
+  is "Close and lose the changes"; with a push or pull request too, both reasons are in
+  one question. A yes closes the window, and `Exchange::shut` then stops the push as
+  always. A merge or an opening is not called back: the host may still do it.
+- The page sends its unsaved count with `editor_unsaved` when it changes and once at its
+  start, so a reload does not leave an old number behind.
+- If the last reason ends while the question is open, the question says so and stays.
+  Rook never closes by itself. This includes saving the last unsaved file while asked.
 - A signal still ends Rook at once, with no question. A logout that first asks windows to
   close gets the question on the screen instead of a closed window, and then goes on when
   its own wait is over. Rook adds nothing to that wait.
-- A page that has crashed can't ask, and must not keep the window open until the push ends.
-  The page calls `git_is_pushing` and `git_pull_sending` on every closing event; the first
-  shows that it works. If it has not done so, a close request that comes at least 2 seconds
-  after the first unanswered one closes the window, and a push is stopped as always. So
-  with a dead page the owner presses the close button a second time. A page that works
-  still asks every time.
+- A page that has crashed can't ask, and must not keep the window open until the push ends
+  or the text is saved. The page calls `git_is_pushing` and `git_pull_sending` on every
+  closing event; the first shows that it works. If it has not done so, a close request that
+  comes at least 2 seconds after the first unanswered one closes the window, and a push is
+  stopped as always. So with a dead page the owner presses the close button a second time.
+  A page that works still asks every time.
 
 ### Other decisions of the owner
 

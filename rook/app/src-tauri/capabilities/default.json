@@ -91,6 +91,7 @@
     "allow-hub-app-remove",
     "allow-editor-list",
     "allow-editor-open",
-    "allow-editor-save"
+    "allow-editor-save",
+    "allow-editor-unsaved"
   ]
 }

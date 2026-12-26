@@ -1,7 +1,8 @@
 <!--
   Asks before Rook closes during a push, a merge or the opening of a pull
-  request. The backend holds the window open and sends the event; only a yes here
-  closes it. The question stays when what it is about has ended.
+  request, or with unsaved editor text. The backend holds the window open and
+  sends the event; only a yes here closes it. The question stays when what it is
+  about has ended.
 -->
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
@@ -9,6 +10,7 @@
   import { onMount } from "svelte";
   import { reasonOf } from "../../chat/protocol";
   import { visible } from "../../chat/text";
+  import { unsavedCount } from "../../editor/files.svelte";
   import { PULLS_EVENT, type Sending } from "../pulls/protocol";
   import Question from "../Question.svelte";
   import { CLOSING_EVENT, SYNC_EVENT, type SyncEvent } from "./protocol";
@@ -20,6 +22,11 @@
     merge: "Close Rook during a merge?",
     opening: "Close Rook while a pull request is being opened?",
   };
+  const WITH_UNSAVED: Record<About, string> = {
+    push: "Close Rook during a push with unsaved text?",
+    merge: "Close Rook during a merge with unsaved text?",
+    opening: "Close Rook while a pull request is being opened with unsaved text?",
+  };
   const ENDED: Record<About, string> = { push: "push", merge: "merge", opening: "opening of the pull request" };
 
   let isAsking = $state(false);
@@ -28,10 +35,44 @@
   let writing = $state<Sending | null>(null);
   /** What the question was last about; null if that had ended before it could be asked. */
   let was = $state<About | null>(null);
+  /** Whether unsaved text was a reason since the question opened. */
+  let wasUnsaved = $state(false);
   let failed = $state("");
 
   const now = $derived(isPushing ? "push" : writing);
-  const ended = $derived(was ? `The ${ENDED[was]}` : "What Rook was doing");
+  const unsaved = $derived(unsavedCount());
+  const hasReason = $derived(now !== null || unsaved > 0);
+  const title = $derived.by(() => {
+    if (now && unsaved > 0) return WITH_UNSAVED[now];
+    if (now) return TITLES[now];
+    if (unsaved > 0) return "Close Rook with unsaved text?";
+    if (was && wasUnsaved) return `The ${ENDED[was]} has ended and nothing is unsaved any more. Close Rook?`;
+    if (was) return `The ${ENDED[was]} has ended. Close Rook?`;
+    if (wasUnsaved) return "Nothing is unsaved any more. Close Rook?";
+    return "What Rook was doing has ended. Close Rook?";
+  });
+  const endedBody = $derived.by(() => {
+    if (was && wasUnsaved) {
+      return `The ${ENDED[was]} ended and the unsaved text was saved or let go while you were asked, so closing stops nothing and loses nothing. Keep Rook open to see what came of it.`;
+    }
+    if (was) {
+      return `The ${ENDED[was]} ended while you were asked, so closing stops nothing. Keep Rook open to see what came of it.`;
+    }
+    if (wasUnsaved) {
+      return "The unsaved text was saved or let go while you were asked, so closing loses nothing. Keep Rook open to see your files.";
+    }
+    return "What Rook was doing ended while you were asked, so closing stops nothing. Keep Rook open to see what came of it.";
+  });
+
+  // Tell the backend the number whenever it changes, and once at the start.
+  $effect(() => {
+    const count = unsaved;
+    void invoke("editor_unsaved", { count }).catch(() => {});
+  });
+
+  $effect(() => {
+    if (isAsking && unsaved > 0) wasUnsaved = true;
+  });
 
   onMount(() => {
     const again = () => {
@@ -52,6 +93,7 @@
   });
 
   async function look() {
+    if (unsaved > 0) wasUnsaved = true;
     try {
       [isPushing, writing] = await Promise.all([
         invoke<boolean>("git_is_pushing"),
@@ -78,16 +120,23 @@
 
 {#if isAsking}
   <Question
-    title={now ? TITLES[now] : `${ended} has ended. Close Rook?`}
+    {title}
     no="Keep Rook open"
-    yes={isPushing ? "Stop the push and close" : writing ? "Close Rook anyway" : "Close Rook"}
-    form={now ? "danger" : "secondary"}
+    yes={unsaved > 0
+      ? "Close and lose the changes"
+      : isPushing
+        ? "Stop the push and close"
+        : writing
+          ? "Close Rook anyway"
+          : "Close Rook"}
+    form={hasReason ? "danger" : "secondary"}
     prepare={close}
     waiting="Closing…"
     onanswer={() => {
       isAsking = false;
       // The next question is about what runs then.
       was = null;
+      wasUnsaved = false;
     }}
   >
     <div role="status">
@@ -104,8 +153,13 @@
           next start to see.
         </p>
       {/if}
-      {#if !now}
-        <p>{ended} ended while you were asked, so closing stops nothing. Keep Rook open to see what came of it.</p>
+      {#if unsaved > 0}
+        <p>
+          {unsaved === 1 ? "1 file has" : `${unsaved} files have`} text that isn't saved. Closing loses it.
+        </p>
+      {/if}
+      {#if !hasReason}
+        <p>{endedBody}</p>
       {/if}
     </div>
     {#snippet problem()}

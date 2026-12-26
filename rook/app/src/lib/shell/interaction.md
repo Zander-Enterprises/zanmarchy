@@ -44,6 +44,11 @@ answer is written, and Send.
 | Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Left to the file's box, which stages or unstages it, and Right back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
+| Editor's file tree | One stop for Tab. Up, Down, Home and End move, Right opens a folder or goes into it, Left closes it or goes to the one that holds it, a letter jumps to the next name that starts with it. Enter or Space opens a file and puts the focus in it, or opens and closes a folder |
+| Editor's tabs | One stop for Tab on the open tab; the × is for the mouse only and is out of the tab order. Left, Right, Home and End switch, Delete and Ctrl+W close. Each tab controls the editor's tab panel and says that Delete or Ctrl+W closes it |
+| The editor | Ctrl+S saves, from anywhere in the window. With the focus on the editor's page, Ctrl+W closes the open file and Ctrl+PageUp and Ctrl+PageDown switch. Tab leaves the text. Ctrl+S and Ctrl+W do nothing while a dialog is open |
+| The editor's questions | About a file that may hold secrets: starts on Cancel. About closing unsaved text: Cancel, Save and close, Discard changes; it starts on Cancel, and Enter never discards. While the file is being saved: Cancel and Close when saved, with no discard. When the save ends and text is still unsaved, the usual question comes, or, after Close when saved, the tab stays open; if nothing is unsaved, the tab closes only after Close when saved. Escape means Cancel |
+| Right-click | The window's menu opens only over something that can be edited (including the editor in its shadow root) or when text is selected; elsewhere it is prevented, as it can hold Reload, which drops unsaved text. Whether it holds Reload over editable text was not tried in the built app |
 | Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
 | Last commit | Amend and Undo are buttons. Amend opens a form with the old message and puts the focus in its title; Ctrl+Enter there asks, if "Amend commit" is on, and "Keep the commit" closes the form and puts the focus on Amend, or on the section if Amend is off by then. Both ask before doing anything, and Enter on a new question means Cancel |
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
@@ -54,6 +59,10 @@ answer is written, and Send.
 ## Where focus goes
 
 - **Opening a section or Chat:** focus stays on the sidebar item.
+- **Files, in a chat's header:** to the tree, or to the open file if there is one.
+  "‹ Chat" leads to the text box. Closing a tab, and answering a question of the editor,
+  leads to the open file, or else to the tree. Closing a tab that is not shown brings
+  it to the screen before it asks.
 - **Opening the chat tray:** to the text box, never to a card's button. Allow this once,
   Review changes and the yes to a change wait their second again, as they do whenever the
   chat moves between the page and the tray. A card opens no tray by itself.
@@ -163,7 +172,8 @@ or removed and its number, and a marked character is read as what it is, such as
 character U+202E". After a session is opened: its title, its folder or Home
 with broad access, and whether it is answering. After a chat is deleted: its title, and the
 session that opened in its place, if it was the open one. The question about deleting is read
-out with the chat's title, its folder and what goes. An answer's text isn't read out while it is
+out with the chat's title, its folder and what goes. An editor tab says that Delete or Ctrl+W
+closes it. An answer's text isn't read out while it is
 written; it is in the conversation to be read.
 
 On the Git page: the chosen repository and host after each change, how many

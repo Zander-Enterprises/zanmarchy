@@ -5,6 +5,7 @@
 <script lang="ts">
   import { reasonOf, type SessionView } from "../chat/protocol";
   import { visible } from "../chat/text";
+  import { unsavedOf } from "../editor/files.svelte";
   import { dropRepeat } from "../git/focus";
   import Question from "../git/Question.svelte";
   import { folderLabel } from "../shell/location";
@@ -101,6 +102,7 @@
       {/if}
       {#if unsaid}<p role="alert">Rook couldn't look for files it may have left there: {visible(unsaid)}</p>{/if}
       {#if hasDraft}<p>The unsent text in its box is lost too.</p>{/if}
+      {#if unsavedOf(session)}<p>Changes to its files that you have not saved are lost too.</p>{/if}
     {/if}
     {#snippet problem()}
       {#if failed}

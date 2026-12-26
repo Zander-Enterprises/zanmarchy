@@ -1,0 +1,49 @@
+// What the editor backend sends the editor, as docs/rook-editor.md has it.
+import { invoke } from "@tauri-apps/api/core";
+
+export type EntryKind = "file" | "folder";
+
+export interface Entry {
+  name: string;
+  /** Relative to the project's folder. */
+  path: string;
+  kind: EntryKind;
+  /** The policy refuses it, so it can't be opened. */
+  refused?: boolean;
+}
+
+export interface Listing {
+  entries: Entry[];
+  /** More than 5,000 entries exist and the rest were left out. */
+  cut: boolean;
+}
+
+export type OpenAnswer =
+  | { kind: "text"; text: string; stamp: string }
+  | { kind: "ask"; file: string };
+
+export type SaveAnswer =
+  | { kind: "saved"; stamp: string; file: string | null }
+  | { kind: "changed" }
+  | { kind: "ask"; file: string };
+
+/** Lists one folder of a session's project; `""` is the project itself. */
+export function listFolder(session: number, folder: string): Promise<Listing> {
+  return invoke<Listing>("editor_list", { session, folder });
+}
+
+/** Opens one file, with the confirmation for a question if there was one. */
+export function openFile(session: number, path: string, confirmed: string | null): Promise<OpenAnswer> {
+  return invoke<OpenAnswer>("editor_open", { session, path, confirmed });
+}
+
+/** Saves one file only if `stamp` still names the version on disk. */
+export function saveFile(
+  session: number,
+  path: string,
+  text: string,
+  stamp: string,
+  confirmed: string | null,
+): Promise<SaveAnswer> {
+  return invoke<SaveAnswer>("editor_save", { session, path, text, stamp, confirmed });
+}

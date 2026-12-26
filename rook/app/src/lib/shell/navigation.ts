@@ -12,8 +12,17 @@ export interface Section {
   /** The view takes the whole space beside the sidebar and scrolls by itself. */
   fills?: boolean;
   /** Loads the section's view the first time it is opened. */
-  view: () => Promise<{ default: Component }>;
+  // Any properties: what a view takes is between it and whoever opens it.
+  view: () => Promise<{ default: Component<any> }>;
 }
+
+/** A chat's files. Not in the sidebar: it is opened from the chat it belongs to. */
+export const filesPage: Section = {
+  id: "files",
+  label: "Files",
+  fills: true,
+  view: () => import("../editor/EditorPage.svelte"),
+};
 
 // Parallel branches add lines here: one section per line, new ones at the end.
 // A line looks like this, and needs no import:

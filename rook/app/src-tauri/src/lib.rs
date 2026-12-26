@@ -140,6 +140,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             editor::app::editor_list,
             editor::app::editor_open,
             editor::app::editor_save,
+            editor::app::editor_unsaved,
             //
         ])
 }

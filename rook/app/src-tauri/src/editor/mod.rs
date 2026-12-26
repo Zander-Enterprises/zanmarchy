@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
@@ -43,6 +44,8 @@ pub struct Desk {
 pub struct Editor {
     desk: Desk,
     store: Mutex<Option<Store>>,
+    /// Files with text that isn't saved, over all chats.
+    unsaved: AtomicUsize,
 }
 
 /// What one entry directly in a folder is.
@@ -94,7 +97,18 @@ impl Editor {
         Editor {
             desk,
             store: Mutex::new(None),
+            unsaved: AtomicUsize::new(0),
         }
+    }
+
+    /// Notes how many files have unsaved text, over all chats.
+    pub fn set_unsaved(&self, count: usize) {
+        self.unsaved.store(count, Ordering::SeqCst);
+    }
+
+    /// Whether any file has unsaved text.
+    pub fn has_unsaved(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst) != 0
     }
 
     /// Entries directly in `folder`, a path relative to the session's project.

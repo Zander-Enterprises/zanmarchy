@@ -736,7 +736,55 @@ const pullAnswers = {
   },
   git_pull_merge: { state: "merged", message: "Pull request #12 is merged." },
 };
+// The editor: "/?editor", a project's chat, with the files of its folder.
+const editorFolder = { kind: "project", path: `${projects}/moonseed`, missing: false };
+views["?editor"] = { ...view, folder: editorFolder };
+const inFolder = (path, kind = "file", more = {}) => ({ name: path.split("/").at(-1), path, kind, ...more });
+const editorLists = {
+  "": [
+    inFolder("src", "folder"),
+    inFolder("tests", "folder"),
+    inFolder(".env"),
+    inFolder("Cargo.toml"),
+    inFolder("README.md"),
+    inFolder("deploy.key", "file", { refused: true }),
+  ],
+  src: [
+    inFolder("src/harbour", "folder"),
+    inFolder("src/lib.rs"),
+    inFolder("src/main.rs"),
+    inFolder("src/tides.rs"),
+    inFolder("src/a_very_long_file_name_that_does_not_fit_in_the_tree.rs"),
+  ],
+  "src/harbour": [inFolder("src/harbour/lib.rs")],
+};
+const rustText = `//! The tides of one harbour.
+
+use std::f64::consts::PI;
+
+/// How high the water stands at an hour of the day.
+pub fn height(moon: &Moon, hour: f64) -> f64 {
+    let turn = (hour / 6.21) * PI;
+    // Two high waters a day.
+    moon.pull * turn.sin()
+}
+
+pub struct Moon {
+    pub pull: f64,
+    pub name: &'static str,
+}
+${Array.from({ length: 30 }, (_, at) => `\nconst HARBOUR_${at}: u32 = ${at};`).join("")}
+`;
+const editorTexts = {
+  "src/tides.rs": rustText,
+  "src/lib.rs": "pub mod tides;\n",
+  "src/harbour/lib.rs": "// The harbour.\n",
+  "README.md": "# moonseed\n\nTide tables for one harbour.\n",
+  ".env": "TIDE_KEY=example\n",
+};
 const bridge = `const views = ${JSON.stringify(views)};
+const editorLists = ${JSON.stringify(editorLists)};
+const editorTexts = ${JSON.stringify(editorTexts)};
 const git = ${JSON.stringify(git)};
 const sync = ${JSON.stringify(syncs)}[location.search] ?? ${JSON.stringify(syncs["?git"])};
 const changedFiles = ${JSON.stringify(changedFiles)};
@@ -747,6 +795,19 @@ const callbacks = [];
 window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(callback) - 1, invoke: async (command, args) => {
   if (command === "plugin:event|listen" && args.event === "rook://git-closing") window.askToClose = callbacks[args.handler];
   if (command === "git_is_pushing") return true;
+  if (command === "editor_list") return { entries: editorLists[args.folder] ?? [], cut: args.folder === "src/harbour" };
+  if (command === "editor_open") {
+    if (args.path === ".env" && args.confirmed === null) return { kind: "ask", file: "1" };
+    if (!(args.path in editorTexts)) throw "This file is not text, so Rook's editor does not open it.";
+    // With "#changed", the disk holds other text by the time it is read again.
+    const isChanged = location.hash === "#changed" && window.isSaved;
+    const text = editorTexts[args.path];
+    return isChanged ? { kind: "text", text: text.replace("6.21", "6.0"), stamp: "2" } : { kind: "text", text, stamp: "1" };
+  }
+  if (command === "editor_save") {
+    window.isSaved = true;
+    return location.hash === "#changed" ? { kind: "changed" } : { kind: "saved", stamp: "2", file: null };
+  }
   // With "#earlier", a merge from before the page was opened is still on its way.
   if (command === "git_pull_sending") return location.hash === "#earlier" ? "merge" : null;
   if (command === "git_pull_browse" && /[^ -~]/.test(args.url)) throw "Rook did not open this address. It opens only http and https addresses written in plain characters, so none with an international domain name, and none with a user name.";
@@ -903,6 +964,8 @@ async function shot(name, path, width, height, options = {}) {
   const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false, wait = 0 } =
     options;
   const { scheme = "", held = 0, first = "", end = "", into = "", keys = [], back = 0 } = options;
+  // For the editor: text typed into it, then the buttons pressed after, and a row of the tree to focus.
+  const { edit = "", after = [], focus = "" } = options;
   complaints.length = 0;
   await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   const features = scheme ? [{ name: "prefers-color-scheme", value: scheme }] : [];
@@ -949,10 +1012,28 @@ async function shot(name, path, width, height, options = {}) {
     }`);
     await pause(200);
   }
+  if (edit) {
+    await evaluate(`document.querySelector(".code > div").shadowRoot.querySelector(".cm-content").focus()`);
+    await call("Input.insertText", { text: edit });
+    await pause(200);
+  }
   for (const key of [...Array(tabs).fill("Tab"), ...keys]) {
     for (const type of ["keyDown", "keyUp"]) {
-      await call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: KEY_CODES[key] });
+      const chord = { type, key: "s", code: "KeyS", modifiers: 2, windowsVirtualKeyCode: 83 };
+      const plain = { type, key, code: key, windowsVirtualKeyCode: KEY_CODES[key] };
+      await call("Input.dispatchKeyEvent", key === "save" ? chord : plain);
     }
+    await pause(key === "save" ? 200 : 0);
+  }
+  for (const label of after) {
+    await evaluate(`[...document.querySelectorAll("button")]
+      .find((b) => (b.getAttribute("aria-label") ?? b.textContent) === ${JSON.stringify(label)}).click()`);
+    await pause(200);
+  }
+  if (focus) {
+    await evaluate(`[...document.querySelectorAll("[role=treeitem]")]
+      .find((b) => b.querySelector(".name").textContent === ${JSON.stringify(focus)}).focus()`);
+    await pause(200);
   }
   if (typed) {
     // Not with Tab: in a short window that scrolls, and one more button appears.
@@ -1026,7 +1107,37 @@ async function shot(name, path, width, height, options = {}) {
   console.log(name, JSON.stringify({ ...facts, complaints }));
 }
 
+/** A press on the file tree's row with this name. */
+const inTree = (name) => `[role=treeitem][title$="${name}"]`;
+
+/** The editor's pictures: the files page of a project's chat, with files open. */
+async function editorShots() {
+  const files = [inTree("src"), inTree("harbour"), inTree("src/harbour/lib.rs"), inTree("src/lib.rs"), inTree("tides.rs")];
+  const typed = { press: files, edit: "// Spring tides run higher.\n" };
+  const editor = (name, width, height, more = {}, hash = "") =>
+    shot(`editor-${name}`, `/?editor${hash}`, width, height, { click: "Files", ...more });
+  await editor("1440-tree", 1440, 900, { press: files });
+  await editor("1440-full", 1440, 900, { ...typed, after: ["Close chat tray"] });
+  await editor("1440-unsaved", 1440, 900, typed);
+  await editor("1440-changed", 1440, 900, { ...typed, keys: ["save"] }, "#changed");
+  const compare = { ...typed, keys: ["save"], after: ["Compare"] };
+  await editor("1440-compare", 1440, 900, compare, "#changed");
+  await editor("1440-secret", 1440, 900, { press: [inTree(".env")] });
+  await editor("1440-close", 1440, 900, { ...typed, after: ["Close src/tides.rs"] });
+  await editor("1000-empty", 1000, 700);
+  await editor("1000-refused", 1000, 700, { press: [inTree("src")], focus: "deploy.key" });
+  await editor("1000-not-opened", 1000, 700, { press: [inTree("Cargo.toml")] });
+  // The tray is open here, and the page is 690 wide beside it.
+  await editor("tray", 1440, 900, typed);
+  await editor("690", 690, 700, typed);
+  await editor("690-changed", 690, 700, { ...typed, keys: ["save"] }, "#changed");
+  await editor("690-compare", 690, 700, compare, "#changed");
+  await editor("600-high", 1000, 600, typed);
+  await shot("editor-header", "/?editor", 1000, 700);
+}
+
 try {
+  await editorShots();
   for (const [width, height] of [[1440, 900], [1280, 800], [1000, 700], [960, 700]]) {
     await shot(`app-${width}`, "/", width, height);
     await shot(`design-${width}`, "/design/Rook.html#v1", width, height);

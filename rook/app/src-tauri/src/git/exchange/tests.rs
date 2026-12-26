@@ -47,6 +47,7 @@ impl Room {
         let app = mock_builder()
             .plugin(screen::plugin_with(desk))
             .plugin(plugin_with(Closing::new(move || *shown.lock().unwrap())))
+            .plugin(crate::editor::app::plugin())
             .plugin(crate::git::changes::plugin())
             .plugin(crate::git::history::plugin())
             .invoke_handler(tauri::generate_handler![
@@ -71,6 +72,7 @@ impl Room {
                 crate::git::exchange::git_branch_stop,
                 crate::git::closing::git_is_pushing,
                 crate::git::closing::git_close_rook,
+                crate::editor::app::editor_unsaved,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -1004,6 +1006,96 @@ fn closing_during_a_push_waits_for_the_owners_answer() {
 fn a_page_that_does_not_answer_cannot_keep_rook_open_during_a_push() {
     let seen = close_during_a_push("exchange-dead-page", false, [0, 1, 1]);
     assert_eq!(seen, ["asks", "asks", "closes"]);
+}
+
+/// Presses the window's close button after each of these seconds with unsaved
+/// editor text and no push, and gives what each press led to.
+fn close_with_unsaved(
+    name: &str,
+    count: usize,
+    does_page_answer: bool,
+    waits: [u64; 3],
+) -> Vec<&'static str> {
+    let room = Room::new(name);
+    let Room {
+        window, app, clock, ..
+    } = room;
+    let (tell, told) = mpsc::channel();
+    let asks = tell.clone();
+    app.listen_any("rook://git-closing", move |_| asks.send("asks").unwrap());
+    let (ready, is_ready) = mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        is_ready.recv().unwrap();
+        call(&window, "editor_unsaved", json!({ "count": count })).unwrap();
+        let mut seen = Vec::new();
+        for seconds in waits {
+            *clock.lock().unwrap() += Duration::from_secs(seconds);
+            window.close().unwrap();
+            seen.push(told.recv_timeout(Duration::from_secs(20)).unwrap());
+            if seen.ends_with(&["closes"]) {
+                return seen;
+            }
+            if does_page_answer {
+                let is_pushing = call(&window, "git_is_pushing", json!({}));
+                assert_eq!(is_pushing, Ok(json!(false)));
+            }
+        }
+        call(&window, "git_close_rook", json!({})).unwrap();
+        seen
+    });
+    app.run_return(move |_, event| match event {
+        RunEvent::Ready => ready.send(()).unwrap(),
+        RunEvent::Exit => drop(tell.send("closes")),
+        _ => {}
+    });
+    owner.join().unwrap()
+}
+
+#[test]
+fn closing_with_unsaved_text_waits_for_the_owners_answer() {
+    let seen = close_with_unsaved("exchange-unsaved", 1, true, [0, 2, 3600]);
+    assert_eq!(seen, ["asks", "asks", "asks"]);
+}
+
+#[test]
+fn without_unsaved_text_the_window_closes_at_once() {
+    let seen = close_with_unsaved("exchange-unsaved-zero", 0, true, [0, 1, 1]);
+    assert_eq!(seen, ["closes"]);
+}
+
+#[test]
+fn a_dead_page_cannot_keep_rook_open_with_unsaved_text() {
+    let seen = close_with_unsaved("exchange-unsaved-dead", 1, false, [0, 1, 1]);
+    assert_eq!(seen, ["asks", "asks", "closes"]);
+}
+
+#[test]
+fn unsaved_text_holds_the_window_again_after_it_was_zero() {
+    let room = Room::new("exchange-unsaved-again");
+    let Room { window, app, .. } = room;
+    let (tell, told) = mpsc::channel();
+    let asks = tell.clone();
+    app.listen_any("rook://git-closing", move |_| asks.send("asks").unwrap());
+    let (ready, is_ready) = mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        is_ready.recv().unwrap();
+        call(&window, "editor_unsaved", json!({ "count": 0 })).unwrap();
+        call(&window, "editor_unsaved", json!({ "count": 1 })).unwrap();
+        window.close().unwrap();
+        assert_eq!(told.recv_timeout(Duration::from_secs(20)).unwrap(), "asks");
+        assert_eq!(call(&window, "git_is_pushing", json!({})), Ok(json!(false)));
+        call(&window, "editor_unsaved", json!({ "count": 0 })).unwrap();
+        call(&window, "editor_unsaved", json!({ "count": 1 })).unwrap();
+        window.close().unwrap();
+        assert_eq!(told.recv_timeout(Duration::from_secs(20)).unwrap(), "asks");
+        call(&window, "git_close_rook", json!({})).unwrap();
+    });
+    app.run_return(move |_, event| match event {
+        RunEvent::Ready => ready.send(()).unwrap(),
+        RunEvent::Exit => drop(tell.send("closes")),
+        _ => {}
+    });
+    owner.join().unwrap();
 }
 
 #[test]

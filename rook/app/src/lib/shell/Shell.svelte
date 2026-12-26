@@ -20,7 +20,7 @@
   import Breadcrumb from "./Breadcrumb.svelte";
   import Composer from "./Composer.svelte";
   import { breadcrumb, type ChatPlace, findSection, type Location, type SessionFolder } from "./location";
-  import { sections as defaultSections, type Section } from "./navigation";
+  import { sections as defaultSections, filesPage, type Section } from "./navigation";
   import SectionView from "./SectionView.svelte";
   import { unheard } from "./unheard.svelte";
   import Sidebar from "./Sidebar.svelte";
@@ -53,6 +53,12 @@
     composerTools?: Snippet;
     composerActions?: Snippet<[ChatPlace]>;
     status?: Snippet;
+    /** Opens the chat's files; the chat page's header has a button for it then. */
+    onfiles?: () => void;
+    /** Some of those files have text that is not saved. */
+    filesUnsaved?: boolean;
+    /** What the files page is given. */
+    filesGiven?: Record<string, unknown>;
   }
 
   let {
@@ -75,6 +81,9 @@
     composerTools,
     composerActions,
     status,
+    onfiles,
+    filesUnsaved = false,
+    filesGiven,
   }: Props = $props();
 
   let sidebar = $state<ReturnType<typeof Sidebar>>();
@@ -86,7 +95,7 @@
   }
 
   // A section that is no longer in the list falls back to the session.
-  const section = $derived(findSection(location, sections));
+  const section = $derived(location.kind === "files" ? filesPage : findSection(location, sections));
   const here: Location = $derived(section ? location : { kind: "session" });
   const trail = $derived(breadcrumb(section, folder, sessionTitle));
   const page = $derived(trail[trail.length - 1]);
@@ -166,11 +175,22 @@
     {#if !section?.fills}
       <header>
         <Breadcrumb {trail} />
+        {#if !section && onfiles}
+          <div class="files">
+            <Button onclick={onfiles}
+              ><Icon name="folder" />Files{#if filesUnsaved}<span class="unsaved">· unsaved</span>{/if}</Button
+            >
+          </div>
+        {/if}
       </header>
     {/if}
     {#if section}
       <section class="content" aria-label={page}>
-        <SectionView {section} onretry={() => sidebar?.focusCurrent()} />
+        <SectionView
+          {section}
+          given={location.kind === "files" ? filesGiven : undefined}
+          onretry={() => sidebar?.focusCurrent()}
+        />
       </section>
     {/if}
     <!-- One element in both places, so that nothing in it is made anew. -->
@@ -264,6 +284,14 @@
     min-height: var(--bar-height);
     padding: var(--b) var(--bar-inset);
     border-bottom: var(--line);
+  }
+  .files {
+    flex: none;
+    margin-left: auto;
+    padding-left: var(--c);
+  }
+  .unsaved {
+    color: var(--secondary);
   }
   /* Padding instead of a wrapper centres the page column and keeps the
      scrollbar at the window's edge. */

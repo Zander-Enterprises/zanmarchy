@@ -28,9 +28,11 @@
     section: Section;
     /** Called after "Try again", whose button goes away: move focus somewhere. */
     onretry: () => void;
+    /** What the view is given; the sidebar's sections take nothing. */
+    given?: Record<string, unknown>;
   }
 
-  let { section, onretry }: Props = $props();
+  let { section, onretry, given = {} }: Props = $props();
 
   // Bumped by "Try again", so the load below runs again for the same section.
   let attempt = $state(0);
@@ -45,7 +47,7 @@
   {#await load(section)}
     <Spinner>Loading {section.label}…</Spinner>
   {:then module}
-    <module.default />
+    <module.default {...given} />
   {:catch error}
     <ErrorPanel level={1} title="{section.label} did not load" reason={String(error)}>
       <Button onclick={tryAgain}>Try again</Button>

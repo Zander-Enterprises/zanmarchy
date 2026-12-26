@@ -65,6 +65,12 @@ pub async fn editor_open(
     .await
 }
 
+/// `Editor::set_unsaved`.
+#[tauri::command]
+pub fn editor_unsaved(editor: State<'_, Arc<Editor>>, count: usize) {
+    editor.set_unsaved(count);
+}
+
 /// `Editor::save`.
 #[tauri::command]
 pub async fn editor_save(

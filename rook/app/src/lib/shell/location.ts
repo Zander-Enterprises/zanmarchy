@@ -3,8 +3,8 @@
 import { visible } from "../chat/text";
 import type { Section } from "./navigation";
 
-/** Where the shell is: the open session (chat), or one of the sections. */
-export type Location = { kind: "session" } | { kind: "section"; id: string };
+/** Where the shell is: the open session (chat), one of the sections, or a chat's files. */
+export type Location = { kind: "session" } | { kind: "section"; id: string } | { kind: "files"; session: number };
 
 /**
  * The folder a session runs in. Home has broad access to the owner's files;
@@ -24,8 +24,8 @@ export function findSection(location: Location, list: readonly Section[]): Secti
 
 /** True when two locations are the same place. */
 export function sameLocation(a: Location, b: Location): boolean {
-  if (a.kind === "session" || b.kind === "session") return a.kind === b.kind;
-  return a.id === b.id;
+  if (a.kind === "section" && b.kind === "section") return a.id === b.id;
+  return a.kind === b.kind;
 }
 
 /**

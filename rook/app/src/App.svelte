@@ -11,8 +11,9 @@
   import SendNotice from "./lib/chat/SendNotice.svelte";
   import type { SessionView } from "./lib/chat/protocol";
   import { ASKED, hintFor, opened } from "./lib/chat/words";
+  import { forgetFiles, setFolder, unsavedOf } from "./lib/editor/files.svelte";
   import ClosingQuestion from "./lib/git/sync/ClosingQuestion.svelte";
-  import type { Location } from "./lib/shell/location";
+  import { folderName, type Location } from "./lib/shell/location";
   import Shell from "./lib/shell/Shell.svelte";
   import NewSession from "./lib/sidebar/NewSession.svelte";
   import SessionList from "./lib/sidebar/SessionList.svelte";
@@ -37,6 +38,40 @@
   });
 
   const toTextBox = () => shell?.focusComposer();
+
+  /** The chat on the screen, if it works in a project folder that is there. */
+  const filesPlace = $derived(
+    conversation.folder?.kind === "project" &&
+      !conversation.folder.missing &&
+      !conversation.opening &&
+      conversation.session !== null
+      ? { session: conversation.session, folder: conversation.folder.path }
+      : null,
+  );
+
+  // Before the page changes, so that another folder's files can't save.
+  $effect.pre(() => {
+    if (filesPlace !== null) setFolder(filesPlace.session, filesPlace.folder);
+  });
+
+  function openFiles() {
+    if (filesPlace === null) return;
+    // The chat stands beside the files, unless the tray would lie over them (tokens.css).
+    const tray = getComputedStyle(document.documentElement).getPropertyValue("--tray-position");
+    if (tray.trim() === "static") isTrayOpen = true;
+    location = { kind: "files", session: filesPlace.session };
+  }
+
+  async function backToChat() {
+    location = { kind: "session" };
+    await tick();
+    toTextBox();
+  }
+
+  // Files are always those of the chat on the screen, which a delete can change.
+  $effect.pre(() => {
+    if (location.kind === "files" && location.session !== conversation.session) location = { kind: "session" };
+  });
 
   onMount(() =>
     receiveAsks(async (texts) => {
@@ -111,6 +146,7 @@
   async function deleted(entry: SessionView) {
     const wasOpen = conversation.place === entry.session;
     drafts.drop(entry.session);
+    forgetFiles(entry.session);
     await conversation.drop(entry.session);
     await all.refresh();
     const said = `Deleted the chat ${titleOf(entry)}.`;
@@ -121,10 +157,31 @@
     void all.refresh();
     if (conversation.session === session) void conversation.open();
   }
+
+  function canEdit(node: EventTarget): boolean {
+    if (!(node instanceof HTMLElement)) return false;
+    if (node.isContentEditable) return true;
+    const editable = node.getAttribute("contenteditable");
+    if (editable !== null && editable.toLowerCase() !== "false") return true;
+    if (node instanceof HTMLTextAreaElement) return !node.readOnly && !node.disabled;
+    if (node instanceof HTMLInputElement) {
+      const type = node.type.toLowerCase();
+      const notText = ["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"];
+      return !node.readOnly && !node.disabled && !notText.includes(type);
+    }
+    return false;
+  }
+
+  /** Reload would drop unsaved text, so the menu is kept to editable text or a selection. */
+  function contextMenu(event: MouseEvent) {
+    if ((window.getSelection()?.toString() ?? "") !== "") return;
+    if (event.composedPath().some(canEdit)) return;
+    event.preventDefault();
+  }
 </script>
 
 <!-- Folders are moved in other programs, so look again when the owner is back. -->
-<svelte:window onfocus={() => all.refresh()} />
+<svelte:window onfocus={() => all.refresh()} oncontextmenu={contextMenu} />
 
 <Shell
   bind:this={shell}
@@ -139,6 +196,16 @@
   composerHint={hintFor(conversation, drafts.hasAsked, drafts.held)}
   showsWholeDraft={drafts.hasAsked}
   onsend={pressEnter}
+  onfiles={filesPlace === null ? undefined : openFiles}
+  filesUnsaved={filesPlace !== null && unsavedOf(filesPlace.session)}
+  filesGiven={location.kind === "files"
+    ? {
+        session: location.session,
+        folder: conversation.folder?.path ?? "",
+        project: conversation.folder ? folderName(conversation.folder.path) : "",
+        onback: backToChat,
+      }
+    : undefined}
 >
   {#snippet sessions()}
     <NewSession sessions={all} onstart={startSession} />

@@ -60,4 +60,8 @@ test("two locations are the same place only when kind and section match", () => 
   expect(sameLocation(one, { kind: "section", id: "two" })).toBe(false);
   expect(sameLocation(one, session)).toBe(false);
   expect(sameLocation(session, one)).toBe(false);
+  // A chat's files are no item of the sidebar.
+  const files = { kind: "files" as const, session: 1 };
+  expect([sameLocation(files, session), sameLocation(files, one)]).toEqual([false, false]);
+  expect(sameLocation(files, files)).toBe(true);
 });

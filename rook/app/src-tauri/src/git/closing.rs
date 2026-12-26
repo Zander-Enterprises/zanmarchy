@@ -1,5 +1,5 @@
 //! Asks the owner before Rook closes during a push, a merge or the opening of a
-//! pull request: cut off, each may have arrived or not. Its tests are in
+//! pull request, or with unsaved editor text. Its tests are in
 //! `exchange/tests.rs` and `forge/commands/tests.rs`.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, WindowEvent};
 
 use super::exchange::{Exchange, Held};
 use super::forge::commands::Pulls;
+use crate::editor::Editor;
 
 /// Tells the page to ask. The window stays open until the owner answers.
 pub const CLOSING_EVENT: &str = "rook://git-closing";
@@ -58,12 +59,19 @@ pub(super) fn ask_first<R: Runtime>(app: &AppHandle<R>, exchange: &Exchange, eve
         return;
     };
     // Without a page nobody can ask, so the window closes as if nothing ran.
-    if !is_sending(app, exchange) || exchange.closing.is_page_dead() {
+    let should_ask = is_sending(app, exchange) || has_unsaved_text(app);
+    if !should_ask || exchange.closing.is_page_dead() {
         return;
     }
     if app.emit(CLOSING_EVENT, ()).is_ok() {
         api.prevent_close();
     }
+}
+
+/// Whether any file in the editor has unsaved text.
+fn has_unsaved_text<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<Arc<Editor>>()
+        .is_some_and(|editor| editor.has_unsaved())
 }
 
 /// Whether something is on its way to a host.
