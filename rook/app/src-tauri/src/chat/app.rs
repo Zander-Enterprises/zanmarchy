@@ -64,7 +64,10 @@ fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
         }),
         var: Box::new(|name| std::env::var_os(name)),
         // Fails only while the window closes, when nobody looks.
-        tell: Box::new(move |event| drop(for_events.emit(CHAT_EVENT, event))),
+        tell: Box::new(move |event| {
+            crate::notices::tell(&for_events, event);
+            drop(for_events.emit(CHAT_EVENT, event));
+        }),
         save_every: SAVE_EVERY,
     }
 }

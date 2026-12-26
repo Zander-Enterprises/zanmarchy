@@ -790,6 +790,48 @@ folder. Cancel has the focus, and Enter never says yes. The code is in
   OpenCode. Rook tries again at a later start of OpenCode, after one that did not
   end only once Rook was closed and reopened. See "What the engine keeps" below.
 
+## Notifications
+
+So that you can leave Rook working and look away, the desktop shows a
+notification when an answer is ready, has failed or waits for your permission,
+and Rook's window does not have the focus (`notices.rs`). An answer that you
+stopped, or that ended because Rook was closed or reloaded, shows none. Settings
+has a switch for this. It is on at first and is kept over a restart in
+`$XDG_DATA_HOME/rook/settings.json` (`prefs.rs`).
+
+**What it says.** One of "An answer is ready", "An answer failed" and "Rook waits
+for your permission", and for a chat in a project the project folder's name.
+Never the question, the answer, a file or a path. The chat's title is left out,
+because it is the start of the question. **A lock screen may show
+notifications**, so anyone who sees the screen can read this.
+
+Rook starts the system's `notify-send`, found in an absolute folder of `PATH`,
+and ends it after five seconds. Without the program there are no notifications
+and no error. A later notification of a chat takes the place of its earlier one.
+
+A click on a notification does nothing: `notify-send` reports a click only while
+it waits for the notification to close, which the time limit rules out. A
+notification that waits stays until the desktop removes it, also after you have
+answered in Rook. It was tried only with a stand-in for `notify-send`, not on a
+desktop.
+
+## Text size
+
+Ctrl with plus, minus or 0 makes everything in Rook larger, smaller or normal,
+also with the focus in the text box or the editor and on the number pad.
+Settings shows the size with the same three choices. The steps are 80, 90, 100,
+110, 125, 150, 175 and 200 percent (`text_size.rs`). It is the web view's own
+zoom, so the window's layout sees a smaller window as it grows, and the narrow
+and short layouts in `tokens.css` take over by themselves. The size is kept over
+a restart, with the notification switch.
+
+**At 200 percent** a window of 1000 by 700 has the room of 500 by 350. The
+narrow and short layouts apply, but none is narrower than that: the sidebar stays
+226 wide, which leaves 274 for the chat, and the height is below what a card was
+laid out for (500). Use a larger window at the large sizes. This follows from the
+sizes in `tokens.css`; no size was looked at in a real window, and neither was
+the zoom itself or the keys in WebKit.
+
 ## What is saved
 
 Rook's store is the one history that counts. The question and an `unfinished`

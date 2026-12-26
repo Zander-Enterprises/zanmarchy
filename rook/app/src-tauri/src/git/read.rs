@@ -102,7 +102,7 @@ pub(super) fn is_whole_id(id: &str) -> bool {
 
 /// Untrusted text with control characters, and those that reorder the text
 /// around them, written out as escapes such as `\n` and `\u{202e}`.
-pub(super) fn plain(text: &str, keep_tabs: bool) -> String {
+pub(crate) fn plain(text: &str, keep_tabs: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         let reorders = matches!(

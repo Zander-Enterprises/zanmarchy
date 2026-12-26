@@ -14,7 +14,9 @@ pub mod git;
 mod group_signal;
 pub mod hub;
 pub mod instance;
+pub mod notices;
 pub mod policy;
+pub mod prefs;
 mod random;
 mod replacer;
 pub mod runtime;
@@ -24,6 +26,7 @@ pub mod store;
 mod test_program;
 #[cfg(test)]
 mod test_wall;
+pub mod text_size;
 mod version;
 pub mod writer;
 mod zanmarchy;
@@ -52,6 +55,9 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(git::forge::commands::plugin())
         .plugin(hub::commands::plugin())
         .plugin(editor::app::plugin())
+        .plugin(prefs::plugin())
+        .plugin(notices::plugin())
+        .plugin(text_size::plugin())
         // Each command also needs allow-<name> in capabilities/default.json.
         .invoke_handler(tauri::generate_handler![
             version::app_version,
@@ -151,6 +157,10 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             zanmarchy::zanmarchy_apps,
             editor::app::editor_files,
             editor::app::editor_compare,
+            notices::notices_on,
+            notices::notices_set,
+            text_size::text_size,
+            text_size::text_size_change,
             //
         ])
 }

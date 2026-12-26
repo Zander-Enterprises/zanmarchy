@@ -37,9 +37,9 @@ export async function open(backend = new HubBackend()) {
 }
 
 export const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector);
-export const all = (selector: string, within: ParentNode = document) => [
-  ...within.querySelectorAll<HTMLElement>(selector),
-];
+/** All but what is in the app's own block, which these tests aren't about. */
+export const all = (selector: string, within: ParentNode = document) =>
+  [...within.querySelectorAll<HTMLElement>(selector)].filter((one) => !one.closest("[data-app-settings]"));
 export const textIn = (element: Element | null | undefined) => element?.textContent?.replace(/\s+/g, " ").trim() ?? "";
 export const alerts = (within?: ParentNode) => all("[role=alert]", within).map(textIn);
 

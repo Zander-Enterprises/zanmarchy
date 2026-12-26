@@ -101,6 +101,10 @@
     "allow-zanmarchy-models",
     "allow-zanmarchy-apps",
     "allow-editor-files",
-    "allow-editor-compare"
+    "allow-editor-compare",
+    "allow-notices-on",
+    "allow-notices-set",
+    "allow-text-size",
+    "allow-text-size-change"
   ]
 }

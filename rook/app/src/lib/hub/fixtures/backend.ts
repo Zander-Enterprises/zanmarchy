@@ -90,7 +90,8 @@ export class HubBackend {
     };
     mockIPC((command, args) => {
       const given = (args ?? {}) as Record<string, unknown>;
-      this.calls.push({ command, args: given });
+      // Settings has blocks of its own, whose calls are not the hub's.
+      if (command.startsWith("hub_")) this.calls.push({ command, args: given });
       return this.replies[command]?.(given);
     });
   }

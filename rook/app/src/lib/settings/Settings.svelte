@@ -2,6 +2,7 @@
 <script lang="ts">
   import ConnectServer from "../hub/ConnectServer.svelte";
   import HubApps from "../hub/HubApps.svelte";
+  import Preferences from "./Preferences.svelte";
 
   /** The address of the connected server while it can be used. */
   let server = $state<string | null>(null);
@@ -16,6 +17,7 @@
       <HubApps />
     {/key}
   {/if}
+  <Preferences />
 </div>
 
 <style>
