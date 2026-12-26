@@ -1,0 +1,88 @@
+#!/bin/bash
+# Builds Rook as an installable program in rook/app/target/rook-package/, which
+# `zanmarchy apply` installs. Installs nothing itself. Docs: docs/LOCAL-DEV.md
+
+set -uo pipefail
+self=$(readlink -f "${BASH_SOURCE[0]}")
+repo=$(dirname "$(dirname "$self")")
+app=$repo/rook/app
+out=$app/target/rook-package
+fail() { echo "rook/package: $*" >&2; exit 1; }
+(($# == 0)) || fail "takes no arguments"
+((EUID != 0)) || fail "run it as yourself, never with sudo"
+cd "$app" || fail "$app is missing"
+
+# mise runs the pinned Node, as in rook/verify.
+node=$(<.node-version)
+if [[ $(node --version 2>/dev/null) != "v$node" && -z ${ROOK_PACKAGE_MISE:-} ]] && command -v mise >/dev/null; then
+  ROOK_PACKAGE_MISE=1 exec mise exec "node@$node" -- "$self"
+fi
+
+# Names everything that is missing at once, each with the command that gets it.
+check_tools() {
+  local rust tool missing=() packages=()
+  rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+  { command -v cc && command -v pkg-config; } >/dev/null || packages+=(base-devel)
+  pkg-config --exists webkit2gtk-4.1 2>/dev/null || packages+=(webkit2gtk-4.1)
+  command -v magick >/dev/null || packages+=(imagemagick)
+  ((${#packages[@]} == 0)) || missing+=("system packages. The PC's owner runs: sudo pacman -S --needed ${packages[*]}")
+  [[ $(cargo --version 2>/dev/null) == "cargo $rust "* ]] ||
+    missing+=("Rust $rust through rustup, without sudo: docs/LOCAL-DEV.md, step 2")
+  [[ $(node --version 2>/dev/null) == "v$node" ]] || missing+=("Node $node, without sudo: mise install node@$node")
+  ((${#missing[@]} == 0)) && return
+  echo "rook/package: nothing was built. Missing:" >&2
+  for tool in "${missing[@]}"; do echo "  $tool" >&2; done
+  exit 1
+}
+
+# The version, with the commit it is built from, and whether that is all of it.
+build_version() {
+  local base commit changes
+  base=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml)
+  if ! commit=$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null) ||
+    ! changes=$(git -C "$repo" status --porcelain -- rook 2>/dev/null); then
+    echo "$base+unknown"
+    return
+  fi
+  echo "$base+$commit${changes:+.dirty}"
+}
+
+# An optimised program with the pages inside, from the locked packages and crates.
+build() {
+  local installed=node_modules/.package-lock.json
+  if [[ ! $installed -nt package-lock.json || ! $installed -nt package.json ]]; then
+    npm ci || fail "npm ci failed; the package was not changed"
+  fi
+  # The pages too are built below target/, the one build folder that tests/walled can write.
+  local pages='{"build":{"frontendDist":"../target/dist","beforeBuildCommand":"npm run build -- --outDir target/dist --emptyOutDir"}}'
+  CARGO_TARGET_DIR=$app/target CARGO_PROFILE_RELEASE_STRIP=true ROOK_VERSION=$version \
+    npm run tauri build -- --config "$pages" -- --locked || fail "the build failed; the package was not changed"
+}
+
+# The program, the launcher entry, the icons and a hash of each, in $1.
+assemble() {
+  local new=$1 size folder
+  mkdir -p "$new/bin" "$new/share/applications" &&
+    cp target/release/rook "$new/bin/rook" &&
+    cp "$repo/rook/rook.desktop" "$new/share/applications/rook.desktop" || return
+  # No dates in the PNGs, so an unchanged icon stays the same file.
+  for size in 32 48 64 128; do
+    folder=$new/share/icons/hicolor/${size}x$size/apps
+    mkdir -p "$folder" &&
+      magick src-tauri/icons/icon.png -resize "${size}x$size" -strip -define png:exclude-chunks=date,time \
+        "PNG32:$folder/rook.png" || return
+  done
+  echo "$version" >"$new/VERSION" &&
+    (cd "$new" && find . -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS)
+}
+
+check_tools
+version=$(build_version)
+[[ $version != *@(.dirty|+unknown) ]] ||
+  echo "rook/package: this is not a build of a committed state, and its version says so: $version" >&2
+build
+rm -rf -- "${out:?}.new"
+assemble "$out.new" || fail "the package could not be put together"
+rm -rf -- "${out:?}" && mv -T -- "$out.new" "$out" || fail "the package could not be put in place"
+echo "Packaged Rook $version. Nothing is installed yet. To install it:"
+printf '  %q plan --only rook\n  %q apply --only rook\n' "$repo/bin/zanmarchy" "$repo/bin/zanmarchy"

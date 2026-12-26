@@ -11,6 +11,9 @@ running Rook does with a request).
 - `rook --ask TEXT` does the same and puts TEXT in the message box. TEXT is one
   argument and is taken as it is, even when it starts with a dash. It is added
   below anything already typed.
+- `rook --version` prints the version and ends, without a window or a running Rook.
+  A build by `rook/package` adds the commit, and `.dirty` or `unknown` when it was
+  not built from exactly that commit.
 
 **The text is never sent.** Any program can run `rook --ask`, and a cloud engine
 must never get a prompt the owner has not seen. So the box grows to show the text,

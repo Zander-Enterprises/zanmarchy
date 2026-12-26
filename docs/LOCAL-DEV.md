@@ -104,6 +104,65 @@ target/debug/rook
 
 Plain `cargo build` is not enough for that: the result looks for the dev server.
 
+## Install Rook
+
+This turns the checkout into a normal app: a program, an icon and a **Rook** entry
+in the app launcher. It installs Rook and changes nothing else of Zanmarchy on the
+PC. It is for laptops and desktops. Why it is built on the PC, and what apply
+writes, are in [`apply.md`](apply.md#rook-the-built-program).
+
+**Rook needs two other programs to be useful, and this installs neither:**
+
+- [Ollama](https://ollama.com), running, with a model pulled: it runs the local model.
+- OpenCode, in a version Rook has checked (2.6.6 today): Rook's chat works through
+  it, and refuses any other version. `opencode --version` shows yours.
+
+Both are in Zanmarchy's app list (`apps/packages`). Rook opens without them.
+
+Set the PC up as [above](#set-up-a-pc), steps 1 to 3. The icons also need
+ImageMagick, which Zanmarchy's app list has (`sudo pacman -S --needed imagemagick`).
+Then, from the `zanmarchy` folder:
+
+```sh
+rook/package                      # builds; installs nothing
+bin/zanmarchy plan --only rook    # shows what would change
+bin/zanmarchy apply --only rook
+```
+
+`rook/package` names everything that is missing before it builds, and never uses
+sudo. `--only rook` installs the six files of `config/apply.d/rook`, and fails with
+the reason if nothing usable is packaged. A plain `bin/zanmarchy apply` installs
+**all of Zanmarchy**, Rook included. Use `bin/zanmarchy` from the checkout: an
+installed `zanmarchy` from before `--only` doesn't know it.
+
+**Update it:**
+
+```sh
+git pull
+rook/package
+bin/zanmarchy apply --only rook
+```
+
+Then close Rook and open it again. To go back one version, run the `restore.sh` that
+this `apply` printed.
+
+**Take it off.** Remove the package first, or the next `apply` installs Rook again:
+
+```sh
+rm -r rook/app/target/rook-package
+rm ~/.local/bin/rook ~/.local/share/applications/rook.desktop \
+  ~/.local/share/icons/hicolor/{32x32,48x48,64x64,128x128}/apps/rook.png
+```
+
+Your conversations and settings stay.
+
+**What was tried** on 2026-12-26, on a 12-thread PC, inside `tests/walled`: the
+build from an empty release folder took about two and a half minutes while other
+builds ran, left 1.2 GB in `rook/app/target/release` and made a 15 MB package.
+The program from it, copied out of the checkout, opened in an off-screen Sway with
+app id `rook`, showed its pages with no dev server, and took `rook --ask` from a
+second call. Nothing was installed on a real PC.
+
 ## Adding to Rook
 
 Several branches add lines to the same places. Put one entry per line, at the

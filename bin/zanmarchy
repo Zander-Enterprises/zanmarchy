@@ -30,6 +30,9 @@ Commands:
             --replace-links turns links into ~/dotfiles that are in the way into real
             copies; without it, what is behind them is left alone. ~/.config/hypr stays a
             link until login-guard keeps good copies of a real folder there (#46).
+  plan --only rook, apply --only rook
+            Only that built program's files: nothing else of Zanmarchy. It fails
+            if nothing usable is packaged. Takes --profile, not --replace-links.
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
   models    status | verify | install --all --dry-run (offline estimates)
   help      Show this help.

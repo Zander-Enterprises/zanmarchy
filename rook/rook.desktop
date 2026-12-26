@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Rook
+Comment=The on-device assistant
+Exec=rook
+Icon=rook
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+StartupWMClass=rook

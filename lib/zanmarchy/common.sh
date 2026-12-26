@@ -68,6 +68,9 @@ zm_private_folder() {
 # Zanmarchy's shared Hyprland settings. Apply swaps this folder whole (docs/apply.md).
 ZM_FOLDER='~/.config/hypr/zanmarchy'
 
+# Where rook/package leaves what it built, below the checkout.
+ZM_PACKAGE=rook/app/target/rook-package
+
 # True if Omarchy seeds the path ("~/..."): it is in /etc/skel or Omarchy's shipped config.
 zm_omarchy_seeds() {
   local below=${1#\~/}
@@ -137,7 +140,10 @@ zm_check_entry() {
     return
   fi
   [[ $mode =~ ^0[0-7]{3}$ ]] || zm_err "$where" "bad mode '$mode': use four octal digits starting with 0, such as 0644"
-  [[ $method == copy || $method == render ]] || zm_err "$where" "unknown method '$method': use copy or render"
+  [[ $method == @(copy|render|package) ]] || zm_err "$where" "unknown method '$method': use copy, render or package"
+  # A built file is not tracked by git, so nothing outside the package may be one.
+  [[ $method != package || ($class == own && $source == "$ZM_PACKAGE"/?* && $source != */ && $dest != "$ZM_FOLDER"/*) ]] ||
+    zm_err "$where" "a package entry is 'own', its source is one file below $ZM_PACKAGE/, and it is not in $ZM_FOLDER"
   if [[ ($source == */ && $dest != */) || ($source != */ && $dest == */) ]]; then
     zm_err "$where" "the source and destination must both end in / or neither"
   fi
@@ -164,7 +170,8 @@ zm_check_entry() {
     esac
     # The index can't see what is on disk: every part of the path in the checkout must
     # be a real folder or file, never a link, or a link to a private file could be read.
-    if ! zm_real_source "$repo" "$file"; then
+    # A packaged file is checked against the package's own hashes instead (engine.sh).
+    if [[ $method != package ]] && ! zm_real_source "$repo" "$file"; then
       zm_err "$where" "$file is $ZM_SOURCE_PROBLEM in the checkout; a source must be a real file"
       continue
     fi
@@ -186,7 +193,7 @@ zm_check_entry() {
     ZM_FILES+=("${#ZM_ENTRIES[@]}|$target")
     # The line starts "mode object stage".
     sub=${line#* } ZM_BLOBS[$file]=${sub%% *}
-  done < <(GIT_LITERAL_PATHSPECS=1 git -C "$repo" ls-files -s -z --recurse-submodules -- "$source" 2>/dev/null)
+  done < <(zm_listed "$repo" "$method" "$source")
   ((count)) || zm_err "$where" "source $source matches no file tracked by git"
   # What is read must be what git tracks.
   if ((count)) && ((${#ZM_ERRORS[@]} == before)) && ! GIT_LITERAL_PATHSPECS=1 git -C "$repo" diff --quiet -- "$source" 2>/dev/null; then
@@ -199,6 +206,13 @@ zm_check_entry() {
     ZM_FILES=("${keep[@]}")
     return 1
   fi
+}
+
+# zm_listed REPO METHOD SOURCE: the files of a source, as `git ls-files -s -z` prints them.
+# A packaged one is listed whether or not it has been built.
+zm_listed() {
+  if [[ $2 == package ]]; then printf '100644 - 0\t%s\0' "$3"; return; fi
+  GIT_LITERAL_PATHSPECS=1 git -C "$1" ls-files -s -z --recurse-submodules -- "$3" 2>/dev/null
 }
 
 # zm_real_source REPO FILE: true if every part of FILE below REPO is a real folder or

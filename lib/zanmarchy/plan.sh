@@ -12,24 +12,61 @@ zm_refuse() {
   fi
 }
 
+# zm_check_only NAME...: what --only was given, checked before anything is read. Sets
+# ZM_ONLY, or returns 2 with ZM_USAGE set.
+zm_check_only() {
+  if (($# > 1)); then ZM_USAGE="--only is given once"
+  elif [[ ! $1 =~ ^[a-z0-9][a-z0-9-]*$ ]]; then ZM_USAGE="--only needs a manifest's name, such as rook: small letters, digits and hyphens"
+  elif ((ZM_REPLACE_LINKS)); then ZM_USAGE="--only and --replace-links don't go together: --only installs a program and replaces no link"
+  else ZM_ONLY=$1; return 0; fi
+  return 2
+}
+
+# True if every entry of the manifest NAME is a built program's file, and there is one. Only
+# such a manifest can be installed alone: the folder and the marked lines need all of them.
+zm_is_program() {
+  local i method found=1
+  for i in "${!ZM_ENTRIES[@]}"; do
+    zm_from_manifest "$i" "$1" || continue
+    IFS='|' read -r _ _ _ _ _ method _ <<<"${ZM_ENTRIES[i]}"
+    [[ $method == package ]] || return 1
+    found=0
+  done
+  return "$found"
+}
+
+# With --only nothing else was asked for, so having nothing to install is a failure. True,
+# with why in ZM_PROBLEM, if so.
+zm_only_problem() {
+  [[ -n $ZM_ONLY ]] || return 1
+  if [[ -n $ZM_PACKAGE_NOTE ]]; then ZM_PROBLEM=$ZM_PACKAGE_NOTE
+  elif ((!${#ZM_PLAN[@]})); then ZM_PROBLEM="config/apply.d/$ZM_ONLY has nothing for the $ZM_PLAN_PROFILE profile"
+  else return 1; fi
+}
+
 # zm_prepare COMMAND JSON ARGS...: what `plan` and `apply` share before a file is decided.
 # Reads the arguments, checks the never-manage list and every manifest, and picks the
-# profile. Sets ZM_REPLACE_LINKS, ZANMARCHY_REPO_DIR, ZM_PLAN_PROFILE and
+# profile. Sets ZM_REPLACE_LINKS, ZM_ONLY, ZANMARCHY_REPO_DIR, ZM_PLAN_PROFILE and
 # ZM_PLAN_PROFILE_SOURCE. Returns 2 with ZM_USAGE set for a usage error, before printing
 # anything, and 1 after printing any other error.
 zm_prepare() {
   local command=$1 json=$2 profile='' repo r
-  local -a errors=()
+  local -a errors=() only=()
   shift 2
-  ZM_REPLACE_LINKS=0
+  ZM_REPLACE_LINKS=0 ZM_ONLY=''
   while (($#)); do
     case $1 in
       --profile) profile=${2:-}; shift 2 || { ZM_USAGE="--profile needs a value"; return 2; } ;;
       --profile=*) profile=${1#*=}; shift ;;
+      --only) only+=("${2:-}"); shift 2 || shift ;;
+      --only=*) only+=("${1#*=}"); shift ;;
       --replace-links) ZM_REPLACE_LINKS=1; shift ;;
-      *) ZM_USAGE="$command takes only --profile and --replace-links"; return 2 ;;
+      *) ZM_USAGE="$command takes only --profile, --only and --replace-links"; return 2 ;;
     esac
   done
+  if ((${#only[@]})); then
+    zm_check_only "${only[@]}" || return
+  fi
   # Without --profile, zm_detect_profile (lib/zanmarchy/profile.sh) decides, after the
   # checks below, which read nothing in HOME.
   local profile_source=given
@@ -42,11 +79,17 @@ zm_prepare() {
 
   if ! repo=$(zm_find_repo "$here"); then
     errors+=("repository|no checkout found; set ZANMARCHY_REPO to the repository folder")
+  elif [[ -n $ZM_ONLY && ! -f $repo/config/apply.d/$ZM_ONLY ]]; then
+    ZM_USAGE="there is no manifest config/apply.d/$ZM_ONLY"
+    return 2
   elif ! zm_load_never_list "$repo"; then
     errors+=("never-manage|config/apply.d/never-manage.list is missing, unreadable or empty")
   else
     zm_read_manifests "$repo"
     for r in "${ZM_ERRORS[@]}"; do errors+=("manifest|$r"); done
+    if [[ -n $ZM_ONLY ]] && ((!${#errors[@]})) && ! zm_is_program "$ZM_ONLY"; then
+      errors+=("only|--only takes the manifest of a built program, such as rook, and config/apply.d/$ZM_ONLY is not one")
+    fi
   fi
   if ((${#errors[@]} == 0)) && [[ $profile_source == detected ]]; then
     profile=$(zm_detect_profile 2>/dev/null)
@@ -134,6 +177,7 @@ zm_plan_text() {
 
 zm_plan_json() {
   local outcome class dest source mode method private skipped reason path diff
+  [[ -n $1 ]] || { printf null; return; } # a marked line that was not looked at
   IFS=$ZM_SEP read -r outcome class dest source mode method private skipped reason path <<<"$1"
   diff=$(zm_plan_diff "$1")
   printf '{"destination":%s,"class":"%s","source":%s,"mode":%s,"method":%s,"outcome":"%s","reason":%s,"private":%s,"diff":%s}' \
@@ -149,8 +193,11 @@ zm_plan_data() {
   for r in "${ZM_PLAN[@]}"; do list+="${list:+,}$(zm_plan_json "$r")"; done
   for r in "${ZM_LINKS[@]}"; do links+="${links:+,}$(zm_json_str "$r")"; done
   read -r create update unchanged leave < <(zm_plan_counts)
-  printf '"profile":"%s","profile_source":"%s","links":[%s],"files":[%s],"line":%s,"editor_line":%s,' \
-    "$ZM_PLAN_PROFILE" "$ZM_PLAN_PROFILE_SOURCE" "$links" "$list" "$(zm_plan_json "$ZM_LINE")" "$(zm_plan_json "$ZM_EDITOR_LINE")"
+  printf '"profile":"%s","profile_source":"%s","only":%s,' "$ZM_PLAN_PROFILE" "$ZM_PLAN_PROFILE_SOURCE" \
+    "$([[ -n $ZM_ONLY ]] && zm_json_str "$ZM_ONLY" || echo null)"
+  printf '"links":[%s],"files":[%s],"line":%s,"editor_line":%s,' \
+    "$links" "$list" "$(zm_plan_json "$ZM_LINE")" "$(zm_plan_json "$ZM_EDITOR_LINE")"
+  printf '"package_note":%s,' "$([[ -n $ZM_PACKAGE_NOTE ]] && zm_json_str "$ZM_PACKAGE_NOTE" || echo null)"
   printf '"summary":{"create":%d,"update":%d,"unchanged":%d,"leave":%d}' "$create" "$update" "$unchanged" "$leave"
 }
 
@@ -161,13 +208,14 @@ zm_plan_command() {
   zm_prepare plan "$@" || return
   if ! zm_load_journal; then zm_refuse plan "$json" "journal|$ZM_JOURNAL_ERROR"; return 1; fi
   zm_plan "$ZM_PLAN_PROFILE"
+  if zm_only_problem; then zm_refuse plan "$json" "only|$ZM_PROBLEM"; return 1; fi
   if ((json)); then zm_envelope plan true "{$(zm_plan_data)}"; return 0; fi
 
-  echo "zanmarchy plan, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE). This changes nothing; zanmarchy apply would do this:"
+  echo "zanmarchy plan, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE). This changes nothing; zanmarchy apply${ZM_ONLY:+ --only $ZM_ONLY} would do this:"
   for r in "${ZM_LINKS[@]}"; do
     printf '\nreplace    %s, a link, with a real copy of what it leads to. ~/dotfiles keeps its own\n' "$r"
   done
-  for r in "${ZM_PLAN[@]}" "$ZM_LINE" "$ZM_EDITOR_LINE"; do
+  for r in "${ZM_RECORDS[@]}"; do
     echo
     zm_plan_text "$r"
     IFS=$ZM_SEP read -r _ _ _ _ _ _ private _ <<<"$r"
@@ -177,5 +225,6 @@ zm_plan_command() {
   read -r create update unchanged leave < <(zm_plan_counts)
   echo
   echo "$create to create, $update to update, $unchanged unchanged, $leave left alone."
+  [[ -z $ZM_PACKAGE_NOTE ]] || echo "$ZM_PACKAGE_NOTE"
   return 0
 }

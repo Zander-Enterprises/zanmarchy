@@ -149,11 +149,52 @@ zm_load_values() {
   done <"$file"
 }
 
+# The hashes of the package's files, by their path below the checkout.
+declare -gA ZM_PACKAGE_SUMS=()
+
+# zm_check_package SOURCE...: what rook/package built is used whole or not at all. Every file
+# in SHA256SUMS must have its hash, and every SOURCE must be listed there. Returns 1 with why
+# in ZM_PACKAGE_PROBLEM.
+zm_check_package() {
+  local sums=$ZM_PACKAGE/SHA256SUMS hash file source
+  ZM_PACKAGE_SUMS=() ZM_PACKAGE_PROBLEM=''
+  [[ -e $ZANMARCHY_REPO_DIR/$sums ]] || { ZM_PACKAGE_PROBLEM="nothing is packaged"; return 1; }
+  zm_real_source "$ZANMARCHY_REPO_DIR" "$sums" || { ZM_PACKAGE_PROBLEM="the package is damaged: SHA256SUMS is $ZM_SOURCE_PROBLEM"; return 1; }
+  while read -r hash file; do
+    [[ $hash =~ ^[0-9a-f]{64}$ && /$file/ != */../* ]] && zm_real_source "$ZANMARCHY_REPO_DIR" "$ZM_PACKAGE/$file" &&
+      [[ $(zm_sha <"$ZANMARCHY_REPO_DIR/$ZM_PACKAGE/$file") == "$hash" ]] ||
+      { ZM_PACKAGE_PROBLEM="the package is damaged: ${file//[[:cntrl:]]/ } is missing or not as it was built"; return 1; }
+    ZM_PACKAGE_SUMS[$ZM_PACKAGE/$file]=$hash
+  done <"$ZANMARCHY_REPO_DIR/$sums"
+  for source; do
+    [[ -n ${ZM_PACKAGE_SUMS[$source]:-} ]] ||
+      { ZM_PACKAGE_PROBLEM="the package is damaged: ${source#"$ZM_PACKAGE/"} is not in SHA256SUMS"; return 1; }
+  done
+}
+
+# Takes every packaged file out of the caller's `win` if the package can't be used, and
+# says so in ZM_PACKAGE_NOTE.
+zm_decide_package() {
+  local target source method _
+  local -a packaged=() sources=()
+  ZM_PACKAGE_NOTE=''
+  for target in "${!win[@]}"; do
+    IFS='|' read -r _ _ source _ _ method _ <<<"${ZM_ENTRIES[${win[$target]}]}"
+    [[ $method == package ]] && packaged+=("$target") sources+=("$source")
+  done
+  ((${#packaged[@]})) || return 0
+  zm_check_package "${sources[@]}" && return
+  ZM_PACKAGE_NOTE="Rook was not installed or updated: $ZM_PACKAGE_PROBLEM. Run rook/package in the checkout, then apply again."
+  for target in "${packaged[@]}"; do unset 'win[$target]'; done
+}
+
 # Prints a source's content. "git:PATH" is a repository file, read from the git object the
 # manifest check saw, never from the disk: a file swapped for a link after that check could
-# leak a private one. Anything else is a machine override's path.
+# leak a private one. "pkg:PATH" is a built file, whose hash zm_check_package has checked.
+# Anything else is a machine override's path.
 zm_content() {
   local file=${1#git:}
+  if [[ $1 == pkg:* ]]; then cat -- "$ZANMARCHY_REPO_DIR/${1#pkg:}"; return; fi
   if [[ $1 != git:* ]]; then cat -- "$1"; return; fi
   # Run in the file's own folder, so a submodule's file is read from the submodule.
   git -C "$(dirname -- "$ZANMARCHY_REPO_DIR/$file")" cat-file blob "${ZM_BLOBS[$file]:-none}"
@@ -214,7 +255,13 @@ zm_without_line() { zm_mark "$2"; grep -avF -- "$ZM_MARK" "$1"; }
 # machine override, whose content is never shown. SKIPPED is 1 when the file could not be
 # put in place (a link, a missing value, something else there). PATH is the file apply
 # would read. ZM_LINE is the same record for the marked line. The files in ZM_FOLDER have
-# one record together, for the whole folder.
+# one record together, for the whole folder. ZM_RECORDS is ZM_PLAN and then the two lines.
+#
+# With ZM_ONLY, a manifest's name, only the files that manifest decides are looked at: no
+# folder, no lines and no never entries.
+ZM_ONLY=''
+# True if the entry ZM_ENTRIES[INDEX] is in the manifest NAME: zm_from_manifest INDEX NAME.
+zm_from_manifest() { [[ ${ZM_ENTRIES[$1]} == "config/apply.d/$2:"* ]]; }
 zm_plan() {
   local p=$1 line idx target rank best i class source dest mode method profiles where
   local -a f
@@ -236,6 +283,11 @@ zm_plan() {
       win[$target]=$idx winrank[$target]=$rank
     fi
   done
+  # What another manifest decides is dropped only now, so both kinds of run agree on a file.
+  if [[ -n $ZM_ONLY ]]; then
+    for target in "${!win[@]}"; do zm_from_manifest "${win[$target]}" "$ZM_ONLY" || unset 'win[$target]'; done
+  fi
+  zm_decide_package
 
   for target in "${!win[@]}"; do
     IFS='|' read -r where class source dest mode method profiles <<<"${ZM_ENTRIES[${win[$target]}]}"
@@ -250,14 +302,18 @@ zm_plan() {
   zm_decide_folder "${unit[@]}"
   for i in "${!ZM_ENTRIES[@]}"; do
     IFS='|' read -r where class source dest mode method profiles <<<"${ZM_ENTRIES[i]}"
-    [[ $class == never ]] || continue
+    [[ $class == never && -z $ZM_ONLY ]] || continue
     zm_entry_profiles "$profiles" | grep -qx "$p" || continue
     zm_record leave never "$dest" - - - 0 0 "never touched: Omarchy, a program or the user owns it" ''
     ZM_PLAN+=("$ZM_RECORD")
   done
   ((${#ZM_PLAN[@]})) && mapfile -t ZM_PLAN < <(printf '%s\n' "${ZM_PLAN[@]}" | LC_ALL=C sort -t "$ZM_SEP" -k3,3)
-  zm_decide_line
-  zm_decide_editor_line
+  ZM_LINE='' ZM_EDITOR_LINE='' ZM_FOLDER_STOP=''
+  if [[ -z $ZM_ONLY ]]; then
+    zm_decide_line
+    zm_decide_editor_line
+  fi
+  ZM_RECORDS=("${ZM_PLAN[@]}" ${ZM_LINE:+"$ZM_LINE"} ${ZM_EDITOR_LINE:+"$ZM_EDITOR_LINE"})
   zm_decide_links
 }
 
@@ -327,6 +383,7 @@ zm_decide() {
   local outcome reason skipped=0
   home=$(zm_home_path "$dest")
   src=git:$source
+  [[ $method != package ]] || src=pkg:$source
   # Rendered files, files apply journaled as private and, as a second guard (the manifest
   # check refuses them), anything in the private folder are never shown.
   [[ $method == render || ${ZM_JOURNAL_PRIVATE[$dest]:-} == private ]] && private=1
@@ -611,7 +668,7 @@ zm_decide_links() {
   local r link outcome class dest _
   local -A seen=()
   ZM_LINKS=()
-  for r in "${ZM_PLAN[@]}" "$ZM_LINE" "$ZM_EDITOR_LINE"; do
+  for r in "${ZM_RECORDS[@]}"; do
     IFS=$ZM_SEP read -r outcome class dest _ <<<"$r"
     [[ $outcome == leave || ($outcome == unchanged && $class == line) ]] && continue
     link=$(zm_link_in "$dest") || continue

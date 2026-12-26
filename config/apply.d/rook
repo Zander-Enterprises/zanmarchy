@@ -1,0 +1,10 @@
+# Rook as rook/package built it. With nothing packaged, or a damaged package, apply says
+# so and installs everything else. Docs: docs/apply.md
+#
+# The launcher entry and icons are named `rook`, the window's app id (the program's name).
+own | rook/app/target/rook-package/bin/rook | ~/.local/bin/rook | 0755 | package | laptop,desktop
+own | rook/app/target/rook-package/share/applications/rook.desktop | ~/.local/share/applications/rook.desktop | 0644 | package | laptop,desktop
+own | rook/app/target/rook-package/share/icons/hicolor/32x32/apps/rook.png | ~/.local/share/icons/hicolor/32x32/apps/rook.png | 0644 | package | laptop,desktop
+own | rook/app/target/rook-package/share/icons/hicolor/48x48/apps/rook.png | ~/.local/share/icons/hicolor/48x48/apps/rook.png | 0644 | package | laptop,desktop
+own | rook/app/target/rook-package/share/icons/hicolor/64x64/apps/rook.png | ~/.local/share/icons/hicolor/64x64/apps/rook.png | 0644 | package | laptop,desktop
+own | rook/app/target/rook-package/share/icons/hicolor/128x128/apps/rook.png | ~/.local/share/icons/hicolor/128x128/apps/rook.png | 0644 | package | laptop,desktop

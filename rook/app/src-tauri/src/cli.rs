@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::instance::{self, Claim, Instance, MAX_ASK_BYTES};
+use crate::version::VERSION;
 
 /// The hand-over worked, or Rook started and ran until it was closed.
 pub const EXIT_OK: u8 = 0;
@@ -16,9 +17,10 @@ pub const EXIT_NOT_ANSWERING: u8 = 3;
 /// The private channel could not be made or is not safe to use.
 pub const EXIT_NO_CHANNEL: u8 = 4;
 
-pub const USAGE: &str = "usage: rook [--ask TEXT]\n\
+pub const USAGE: &str = "usage: rook [--ask TEXT | --version]\n\
   rook         open Rook, or bring the open one forward\n\
   rook --ask   put TEXT in the open Rook's message box; it is not sent\n\
+  rook --version  print the version\n\
 exit codes: 0 done, 2 bad command line, 3 not confirmed in time, 4 no safe channel";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,6 +30,7 @@ pub enum Cli {
     /// As `Start`, and put this text in the message box.
     Ask(String),
     Help,
+    Version,
 }
 
 /// Reads the arguments after the program name. The word after `--ask` is the
@@ -39,6 +42,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Cli, String> {
     };
     let cli = match first.to_str() {
         Some("-h" | "--help") => Cli::Help,
+        Some("--version") => Cli::Version,
         Some("--ask") => {
             let text = args.next().ok_or("--ask needs the text to ask")?;
             let text = text
@@ -75,6 +79,10 @@ pub fn begin(
     let text = match parse(args) {
         Ok(Cli::Help) => {
             println!("{USAGE}");
+            return Err(EXIT_OK);
+        }
+        Ok(Cli::Version) => {
+            println!("rook {VERSION}");
             return Err(EXIT_OK);
         }
         Ok(Cli::Start) => String::new(),
@@ -140,6 +148,14 @@ mod tests {
         assert!(parse_strs(&["--ask=hello"]).is_err());
         assert!(parse_strs(&["--help", "x"]).is_err());
         assert_eq!(parse_strs(&["--help"]), Ok(Cli::Help));
+    }
+
+    #[test]
+    fn version_is_answered_without_starting_or_a_channel() {
+        assert_eq!(parse_strs(&["--version"]), Ok(Cli::Version));
+        assert!(parse_strs(&["--version", "x"]).is_err());
+        let code = begin([OsString::from("--version")], None).err();
+        assert_eq!(code, Some(EXIT_OK));
     }
 
     #[test]

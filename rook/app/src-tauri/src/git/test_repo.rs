@@ -106,7 +106,8 @@ impl TestRepo {
         fs::remove_file(self.repo.join("gone")).unwrap();
         fs::remove_file(self.repo.join("turned")).unwrap();
         symlink("other", self.repo.join("turned")).unwrap();
-        fs::remove_dir_all(self.repo.join("d")).unwrap();
+        fs::remove_file(self.repo.join("d/under")).unwrap();
+        fs::remove_dir(self.repo.join("d")).unwrap();
         symlink("e", self.repo.join("d")).unwrap();
         self.commit_all();
     }

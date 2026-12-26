@@ -21,7 +21,7 @@ spaces inside it are kept. Blank lines and lines starting with `#` are ignored.
 | source | Path from the repository root. Must be a real file tracked by git, not a link, so an ignored private file is never installed. This is checked on disk too: no part of the path in the checkout may be a link, and the file must match what git tracks (`git diff` shows nothing for it). A trailing `/` means every tracked file below it. A source that matches no file is an error |
 | destination | Starts with `~/`, without `..`, `.` or an empty part (`//`), so each path has one spelling and the never-manage and private-folder checks can compare it. For `own` and `seed` it ends in `/` exactly when the source does. For `never`, a trailing `/` covers everything below that folder; without it, that one file |
 | mode | Exactly four octal digits starting with `0`, such as `0644`; `644` is an error. For a folder it applies to every file in it; a file that differs gets its own entry as well |
-| method | `copy`, or `render`: replace each `@@name@@` with the value of `name` in `~/.config/zanmarchy/values` (`name=value` lines, never run as code). A missing value skips that file and says so; the rest continues |
+| method | `copy`; `render`: replace each `@@name@@` with the value of `name` in `~/.config/zanmarchy/values` (`name=value` lines, never run as code). A missing value skips that file and says so; the rest continues; or `package`: a file that was built on this PC ([below](#rook-the-built-program)) |
 | profiles | `all`, or a comma-separated list of `laptop`, `desktop`, `headless` |
 
 A `never` entry has `-` as source, mode and method.
@@ -60,6 +60,7 @@ the user and refuses to run as root, so it never uses sudo.
 | `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, and every manifest checked against the rules above. No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
+| `plan --only NAME`, `apply --only NAME` | The same for one built program's files and nothing else, such as `--only rook`. [Below](#only-one-program---only) |
 | `help` | This list. `--help` after any subcommand shows it too. With `--json`, `data` holds `commands` and the `usage` text. Any other subcommand prints the list on stderr and exits 2 |
 
 Exit codes: `0` ok, `1` something failed, `2` usage.
@@ -150,12 +151,39 @@ are `null`. Its diff has every file that differs, unless one of them is private.
 **The marked line** is reported on its own, as `create` or `remove` (with its diff),
 `unchanged` or `leave` with the reason, following the rules [below](#who-owns-a-file).
 
-`plan --json`'s `data`: `profile`; `profile_source`, `given` or `detected`; `files`, each with `destination`, `class`, `source`
+`plan --json`'s `data`: `profile`; `profile_source`, `given` or `detected`; `only`, the name
+`--only` got, or `null` (with it, `line` and `editor_line` are `null` too); `files`, each with `destination`, `class`, `source`
 (`null` for `never`), `mode`, `method`, `outcome`, `reason`, `private` and `diff` (a
 string, or `null`); `line` and `editor_line`, the same shape with class `line`, for
 `hyprland.lua` and `~/.bashrc`; `links`, the links `--replace-links` would replace; and
 `summary`, the counts `create`, `update`, `unchanged` and `leave` for `files`. The diff for
 `~/.bashrc` shows only the new line, because people keep tokens in that file.
+
+### Only one program: `--only`
+
+`plan --only rook` and `apply --only rook` look at and install the files of the
+manifest `config/apply.d/rook`, and nothing else of Zanmarchy. There is no second
+installer: the same code decides and writes, with the same checks, backups, journal
+and undo. All manifests are still read and checked, so an error in any of them stops
+the run.
+
+- **The name** is a manifest's, and only one whose entries are all `package` ones can
+  be installed alone: the Hyprland folder and the marked lines need all of
+  Zanmarchy's files. A name that is missing, unknown or has other than small letters,
+  digits and hyphens is refused, as is `--replace-links`.
+- **It fails**, with the reason and exit 1, when nothing usable is packaged, or the
+  profile gets nothing (`headless`).
+- **Not done:** no other file, no folder, no marked lines, no links, no `repo` pointer
+  for the installed command, no note about the security audit.
+- **Written outside the program's own files:** `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/`
+  (the `lock`, the `journal` and `backups/<run>/`), the folders above the files that
+  are missing, such as `~/.local/bin`, and for the moment of the run a temporary file
+  beside each file. A run that fails for want of a package still makes the state
+  folder and its lock.
+- **With a full apply**, in either order, a file of the program is one and the same:
+  the journal is shared, so nothing is installed twice or taken for edited.
+- **After a run that was cut short**, a full `apply` finishes either kind. `--only`
+  finishes only its own kind; otherwise it stops and says what will.
 
 ### `apply`
 
@@ -194,7 +222,8 @@ written, and the next `apply` finishes the work. After one, run `apply` from the
 `~/.local/state/zanmarchy/repo`. The installed command may then be
 [part old and part new](#limits).
 
-**What it installs today.** The manifests `apps` and `profiles` hold the commands and
+**What it installs today.** The manifest `rook` holds [the Rook program](#rook-the-built-program),
+for laptops and desktops. The manifests `apps` and `profiles` hold the commands and
 `lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
 `shell.toml` and the settings of Alacritty, Ghostty and Foot. A headless PC gets only
 `zanmarchy`, its library and `editor.bash`. No manifest has a file in
@@ -387,6 +416,63 @@ Some safeguards are in the code, but no test fails without them. The ones we kno
 A test of the second and third would have to write to a path that `tests/no-wide-kills`
 reserves. An exception to that is the owner's decision. A test of the last one needs a folder
 that another user owns and this one can write to, which a test without root can't make.
+
+## Rook, the built program
+
+Rook is compiled, so what apply installs is not a file git tracks. `rook/package`
+builds it ([how to use it](LOCAL-DEV.md#install-rook)) into
+`rook/app/target/rook-package/`, which git ignores, with a `VERSION` and a
+`SHA256SUMS` of every file. The manifest `config/apply.d/rook` installs from there:
+
+| File | Where |
+|---|---|
+| The program | `~/.local/bin/rook` |
+| The launcher entry, from `rook/rook.desktop` | `~/.local/share/applications/rook.desktop` |
+| The icon at 32, 48, 64 and 128 pixels | `~/.local/share/icons/hicolor/<size>/apps/rook.png` |
+
+They are real files with apply's usual backups and journal, never links into the
+checkout, so Rook runs when the checkout is gone. The entry says `Exec=rook`, which
+works because Omarchy puts `~/.local/bin` on the session's PATH. It is named `rook`
+so the taskbar finds its icon: with no GTK app id set, the window's app id is the
+program's name.
+
+**The rules for `package` entries** differ from the rest:
+
+- An entry is `own`, and its source is one file below `rook/app/target/rook-package/`.
+  Nothing else that git doesn't track can be installed, and nothing into the Hyprland
+  folder.
+- The package is used whole or not at all. With no `SHA256SUMS`, a file that differs
+  from it or is missing, a link, or a manifest source it doesn't list, a full apply
+  installs nothing of Rook, says why, installs everything else and exits 0; with
+  [`--only rook`](#only-one-program---only) it fails. `plan --json` and `apply --json`
+  have the reason in `package_note`; a full `apply --json` also lists it in
+  `next_steps`.
+- A file that changes between that check and the copy stops the run before anything
+  is changed.
+- The hashes notice damage on this PC. They don't show who built the package: anyone
+  who can write to the checkout can write both.
+
+**An update never writes into the running program.** The new file takes the old
+name by one rename, so an open Rook goes on with the old one until it is closed.
+Each update keeps the old program in the run's backup folder, and old backups are
+not deleted yet (#31).
+
+### Why each PC builds Rook
+
+| | Build on each PC (chosen) | A release on the owner's code server |
+|---|---|---|
+| Time | A full build takes minutes; later ones reuse the build folder | A download |
+| Disk | The toolchain and a build folder of a few gigabytes | The program |
+| Tools | Rust, Node, a C compiler, WebKitGTK | WebKitGTK |
+| Updates | `git pull`, `rook/package`, `apply` | Someone publishes, then each PC downloads |
+| A wrong or damaged file | The source is git's, the crates and npm packages are checked against the lockfiles, and `SHA256SUMS` catches damage afterwards | A hash from the same server catches damage only; noticing a wrong file needs a signing key |
+
+The release was rejected for now: it needs something that builds and publishes, a
+signing key to look after, and a download step, while the toolchain is already
+pinned and a PC that develops Rook has it. It is worth another look when a PC can't
+or shouldn't build.
+
+**Not tested:** the launcher entry and its icon in a real launcher and taskbar.
 
 ## Who owns a file
 

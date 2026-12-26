@@ -136,6 +136,9 @@ zm_collect_files() {
     elif [[ $dest == "$ZM_FOLDER" ]]; then
       new=$(zm_sha <<<"$ZM_FOLDER_NEW")
       [[ $outcome == create ]] || zm_can_swap "$dest" || return
+    elif [[ $method == package ]]; then
+      # The hash the package was checked against: a file that changed since is not installed.
+      new=${ZM_PACKAGE_SUMS[$source]}
     else
       new=$(zm_new_content "$path" "$method" | zm_sha) || { zm_problem "$source can't be read"; return; }
     fi
@@ -254,7 +257,7 @@ zm_backup() {
   ZM_VERSION=${version:-unknown}
   ZM_RUN=$ZM_STATE/backups/$id partial=$ZM_STATE/backups/$id.partial
 
-  text="$ZM_RUN_HEADER"$'\n'"# run $id omarchy $ZM_VERSION profile $ZM_PLAN_PROFILE"
+  text="$ZM_RUN_HEADER"$'\n'"# run $id omarchy $ZM_VERSION profile $ZM_PLAN_PROFILE${ZM_ONLY:+ only $ZM_ONLY}"
   mkdir -- "$partial" "$partial/files" || { zm_problem "can't make the backup folder"; return; }
   for r in "${ZM_ROWS[@]}"; do
     IFS=$ZM_SEP read -r kind old new mode flag dest rest <<<"$r"
@@ -442,9 +445,19 @@ zm_finish_interrupted() {
     if [[ $run == *.partial ]]; then
       rm -rf -- "${run:?}" || { zm_problem "$run can't be removed"; return; }
     elif [[ ! -e $run/done ]]; then
-      zm_reconcile "$run" || return
+      zm_may_finish "$run" && zm_reconcile "$run" || return
     fi
   done
+}
+
+# Finishing a run removes what it left beside its files. An --only run does that for no run
+# but one of its own kind: another one's files are not its to touch.
+zm_may_finish() {
+  local info
+  [[ -n $ZM_ONLY ]] || return 0
+  info=$(sed -n 2p -- "$1/actions" 2>/dev/null)
+  [[ $info == *" only $ZM_ONLY" ]] ||
+    zm_problem "the run ${1##*/} did not finish, and it was not a run of only $ZM_ONLY. Finish it with $(printf '%q' "$ZANMARCHY_REPO_DIR/bin/zanmarchy") apply, or undo it: bash $(printf '%q' "$1/restore.sh")"
 }
 
 # Undoes a run that put nothing in place, so only what is on the disk now is left.
@@ -523,6 +536,7 @@ zm_apply_command() {
   zm_check_home && zm_open_state && zm_finish_interrupted || { zm_apply_refuse "$json" "apply|$ZM_PROBLEM"; return; }
   zm_load_journal || { zm_apply_refuse "$json" "journal|$ZM_JOURNAL_ERROR"; return; }
   zm_plan "$ZM_PLAN_PROFILE"
+  ! zm_only_problem || { zm_apply_refuse "$json" "only|$ZM_PROBLEM"; return; }
   [[ -z $ZM_FOLDER_STOP ]] || { zm_apply_refuse "$json" "hypr|$ZM_FOLDER_STOP"; return; }
   zm_collect || { zm_apply_refuse "$json" "apply|$ZM_PROBLEM"; return; }
   # Before the first write: the diffs compare with what is there now.
@@ -534,7 +548,8 @@ zm_apply_command() {
     # The checkout's own command: the installed one may now have library files of two versions.
     ok=false partial=1 errors+=("apply|$message. $ZM_STEPS changes were made before that, each file whole. To finish, run $(printf '%q' "$ZANMARCHY_REPO_DIR/bin/zanmarchy") apply with the same options, or undo them")
   fi
-  if [[ $ok == true ]] && ! zm_save_repo; then ok=false errors+=("apply|$ZM_PROBLEM"); fi
+  # An --only run installs no zanmarchy command, so it records no checkout for one.
+  if [[ $ok == true && -z $ZM_ONLY ]] && ! zm_save_repo; then ok=false errors+=("apply|$ZM_PROBLEM"); fi
   next=("${ZM_NOTES[@]}")
   if [[ -d $ZM_RUN ]]; then
     undo="bash $(printf '%q' "$ZM_RUN/restore.sh")"
@@ -543,9 +558,10 @@ zm_apply_command() {
     [[ -n $ZM_LUA_NOTE && $ZM_FOLDER_OUTCOME == @(create|update) ]] && next+=("$ZM_LUA_NOTE")
     [[ ${ZM_ROWS[*]} == *"$ZM_SEP~/.config/hypr"* ]] &&
       next+=("Check the desktop: login-guard status, then hyprctl configerrors. Apply reloads nothing, but Hyprland reloads its config itself when it sees a change.")
-    zm_audit_outdated &&
+    [[ -z $ZM_ONLY ]] && zm_audit_outdated &&
       next+=("The installed security audit is missing or older than this checkout. Apply never uses sudo, so run this yourself: sudo $(printf '%q' "$ZANMARCHY_REPO_DIR/rook/security/bin/install-zempire")")
   fi
+  [[ -z $ZM_PACKAGE_NOTE ]] || next+=("$ZM_PACKAGE_NOTE")
   [[ $ZM_FOLDER_OUTCOME != leave ]] || next+=("$ZM_FOLDER was NOT updated: $ZM_FOLDER_REASON")
 
   if ((json)); then
@@ -568,12 +584,12 @@ zm_apply_command() {
 # it. PARTIAL is set when the run stopped before it had done all of that.
 zm_apply_text() {
   local undo=$1 partial=$2 r
-  echo "zanmarchy apply, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE)."
+  echo "zanmarchy apply${ZM_ONLY:+ --only $ZM_ONLY}, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE)."
   [[ -z $partial ]] || echo "Planned, but the run stopped partway, so not all of this was done:"
   for r in "${ZM_LINKS[@]}"; do
     printf 'replace    %s, a link, with a real copy. Edits in ~/dotfiles no longer reach it\n' "$r"
   done
-  for r in "${ZM_PLAN[@]}" "$ZM_LINE" "$ZM_EDITOR_LINE"; do
+  for r in "${ZM_RECORDS[@]}"; do
     # Why the folder is left alone is the last thing apply says.
     if [[ $r == "leave${ZM_SEP}own$ZM_SEP$ZM_FOLDER$ZM_SEP"* ]]; then echo "left alone; see below: $ZM_FOLDER  (the whole folder)"; continue; fi
     [[ $r == unchanged* || $r == "leave${ZM_SEP}never"* ]] || zm_plan_text "$r"
