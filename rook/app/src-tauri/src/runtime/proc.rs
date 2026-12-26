@@ -179,8 +179,11 @@ fn listeners(table: &str, addr: SocketAddr) -> Vec<PathBuf> {
     sockets
 }
 
-/// Runs a short command and returns its exit status and standard output, or
-/// `None` if it did not end within `limit` (it is then stopped).
+/// How much of a short command's output is kept.
+pub(crate) const MOST_OUTPUT: usize = 1 << 20;
+
+/// Runs a short command and returns its exit status and standard output, at most
+/// `MOST_OUTPUT` of it, or `None` if it did not end within `limit` (it is then stopped).
 pub(crate) fn run_with_limit(
     mut command: Command,
     limit: Duration,
@@ -197,7 +200,11 @@ pub(crate) fn run_with_limit(
     let (sender, output) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buffer = Vec::new();
-        let _ = (&mut stdout).take(1 << 20).read_to_end(&mut buffer);
+        let _ = (&mut stdout)
+            .take(MOST_OUTPUT as u64)
+            .read_to_end(&mut buffer);
+        // The rest is dropped, so a program that writes more can still end.
+        let _ = io::copy(&mut stdout, &mut io::sink());
         let _ = sender.send(buffer);
     });
     let mut proc = Proc::new(child);

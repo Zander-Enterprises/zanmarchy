@@ -26,6 +26,7 @@ mod test_program;
 mod test_wall;
 mod version;
 pub mod writer;
+mod zanmarchy;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -141,6 +142,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             editor::app::editor_open,
             editor::app::editor_save,
             editor::app::editor_unsaved,
+            zanmarchy::zanmarchy_models,
+            zanmarchy::zanmarchy_apps,
             //
         ])
 }

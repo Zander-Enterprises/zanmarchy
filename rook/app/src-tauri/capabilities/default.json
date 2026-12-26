@@ -92,6 +92,8 @@
     "allow-editor-list",
     "allow-editor-open",
     "allow-editor-save",
-    "allow-editor-unsaved"
+    "allow-editor-unsaved",
+    "allow-zanmarchy-models",
+    "allow-zanmarchy-apps"
   ]
 }

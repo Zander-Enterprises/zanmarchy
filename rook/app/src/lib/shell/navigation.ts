@@ -29,5 +29,7 @@ export const filesPage: Section = {
 //   { id: "doctor", label: "Doctor", view: () => import("../doctor/Doctor.svelte") },
 export const sections: Section[] = [
   { id: "git", label: "Git", icon: "git", fills: true, view: () => import("../git/frame/GitView.svelte") },
+  { id: "apps", label: "Apps", icon: "apps", view: () => import("../apps/Apps.svelte") },
+  { id: "models", label: "Models", icon: "models", view: () => import("../models/Models.svelte") },
   { id: "settings", label: "Settings", icon: "settings", view: () => import("../settings/Settings.svelte") },
 ];

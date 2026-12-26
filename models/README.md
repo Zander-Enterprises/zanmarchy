@@ -79,6 +79,9 @@ manifest to the registry's before changing the pin.
 
 ## JSON for #39
 
+Rook's Models page reads `status --json` and no other form of this command. It names
+the `install --all --dry-run` preview for missing models; change that with #38.
+
 Append `--json` for the [version 1 envelope](../docs/apply.md#the---json-envelope)
 with command `models`. Data contains action (install, status or verify),
 estimates (true), ram_gib and gpu_gib (numbers or null), total_download_gib
