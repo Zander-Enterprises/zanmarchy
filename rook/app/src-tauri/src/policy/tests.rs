@@ -13,6 +13,8 @@ use super::*;
 
 /// What no card may allow to be changed.
 mod changes;
+/// The look through everything an engine is shown.
+mod walk;
 mod write;
 
 const TOOLS: [Tool; 4] = [

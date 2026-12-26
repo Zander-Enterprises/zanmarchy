@@ -1,14 +1,13 @@
 //! The deny list: the places no engine may read or write, in any mode and
 //! whatever the owner approves. See docs/rook-engines.md.
 
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use serde_json::Value;
 
@@ -646,7 +645,7 @@ pub struct Secrets {
     /// The folders it walks only in part, with the folders in them it enters.
     partly: HashMap<PathBuf, &'static [&'static str]>,
     /// The files in those places, looked for at most once.
-    linked: OnceCell<Result<HashSet<Id>, Refusal>>,
+    linked: OnceLock<Result<HashSet<Id>, Refusal>>,
     /// What is left for the tool call this list is for.
     pub budget: Budget,
 }
@@ -710,7 +709,7 @@ impl Secrets {
             partly,
             ids,
             named_in: None,
-            linked: OnceCell::new(),
+            linked: OnceLock::new(),
             budget,
         })
     }
@@ -739,7 +738,7 @@ impl Secrets {
         if meta.is_dir() {
             self.refuse_profile_at(path, path)?;
         }
-        if meta.is_file() && meta.nlink() > 1 {
+        if has_other_names(meta) {
             self.refuse_linked(path, Id::of(meta))?;
         }
         Ok(())
@@ -761,7 +760,7 @@ impl Secrets {
         if meta.is_dir() && self.marker_in(path).is_some() {
             return Ok(true);
         }
-        if !meta.is_file() || meta.nlink() < 2 {
+        if !has_other_names(meta) {
             return Ok(false);
         }
         let linked = self.linked.get_or_init(|| self.find_linked(&|| false));
@@ -851,7 +850,7 @@ impl Secrets {
     /// Finds the other names of secret files ahead of `holds`, if `meta` needs
     /// them, so that a look nothing waits for stops there too.
     pub fn seek_linked(&self, meta: &Metadata, ended: &dyn Fn() -> bool) {
-        if meta.is_file() && meta.nlink() > 1 {
+        if has_other_names(meta) {
             self.linked.get_or_init(|| self.find_linked(ended));
         }
     }
@@ -885,6 +884,12 @@ impl Secrets {
         let parts = path.parent().and_then(|above| self.partly.get(above));
         parts.is_none_or(|parts| is_one_of(path, parts))
     }
+}
+
+/// Whether an entry is a file with more names than one, so that judging it
+/// takes the search for the other names of secret files.
+pub fn has_other_names(meta: &Metadata) -> bool {
+    meta.is_file() && meta.nlink() > 1
 }
 
 /// Whether the last name of `path` is one of `names`.

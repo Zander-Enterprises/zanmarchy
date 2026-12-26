@@ -1037,52 +1037,93 @@ fn how_long_a_large_home_takes() {
     }
 }
 
-/// Prints how long Rook looks at a home folder before a Home chat starts, on a
-/// made-up one shaped like a used PC's: programs' caches and data, photos, and
-/// projects with Git objects and installed packages. The files are in memory,
-/// so a disk that wasn't read yet takes longer.
+/// Makes `folders` folders in `folder` with `each` empty files in them.
+fn fill(s: &Scratch, folder: &Path, folders: usize, each: usize) {
+    for n in 0..folders {
+        for file in 0..each {
+            s.file(&folder.join(format!("{n}/{file}")), "");
+        }
+    }
+}
+
+/// How many entries lie below `folder`: what looking at each costs by itself.
+fn count_below(folder: &Path) -> usize {
+    let entries = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+    let below = entries.map(|entry| match entry.path().symlink_metadata() {
+        Ok(meta) if meta.is_dir() => 1 + count_below(&entry.path()),
+        _ => 1,
+    });
+    below.sum()
+}
+
+/// One project with Git objects, installed packages, build output and sources.
+fn made_up_project(s: &Scratch, n: usize) {
+    let top = s.home().join(format!("Documents/Projects/{n}"));
+    s.repository(&top, "");
+    fill(s, &top.join(".git/objects"), 256, 4);
+    fill(s, &top.join("node_modules"), 400, 12);
+    fill(s, &top.join("target/debug/deps"), 20, 200);
+    fill(s, &top.join("src/a/b/c/d/e/f/g/h"), 4, 10);
+}
+
+/// Prints how long Rook looks at a home folder before a Home chat starts, on
+/// made-up ones of three sizes, shaped like a used PC's, and what happens when
+/// a crowded folder holds something private. The files are in memory, so a disk
+/// that wasn't read yet takes longer.
 #[test]
 #[ignore = "only measures; see \"The sandbox\" in docs/rook-engines.md"]
 fn how_long_the_look_before_a_home_chat_takes() {
     test_wall::require();
     let s = Scratch::new("sandbox-home");
     let home = s.home();
-    s.file(&home.join(".ssh/id_ed25519"), SECRET);
-    s.file(&home.join(".netrc"), SECRET);
-    let mut files = 0;
-    let mut fill = |folder: &str, folders: usize, each: usize| {
-        for n in 0..folders {
-            for file in 0..each {
-                s.file(&home.join(format!("{folder}/{n}/{file}")), "");
-            }
+    for secret in [".ssh/id_ed25519", ".netrc", ".config/gh/hosts.yml"] {
+        s.file(&home.join(secret), SECRET);
+    }
+    s.file(&home.join(".config/app-with-a-sign-in/Cookies"), "");
+    // What a used home has many of, directly in these folders.
+    for folder in [".config", ".local/share", ".cache"] {
+        fill(&s, &home.join(folder), 120, 3);
+    }
+    fill(&s, &home.join(".cache/browser"), 64, 100);
+    fill(&s, &home.join("Pictures"), 20, 100);
+    let mut projects = 0;
+    for wanted in [50_000, 300_000, 1_500_000] {
+        while count_below(&home) < wanted {
+            made_up_project(&s, projects);
+            projects += 1;
         }
-        files += folders * each;
-    };
-    fill(".cache/browser", 256, 400);
-    fill(".local/share/programs", 200, 100);
-    fill(".config/programs", 300, 10);
-    fill("Pictures", 50, 200);
-    for project in 0..30 {
-        let top = format!("Documents/Projects/{project}");
-        s.repository(&home.join(&top), "");
-        fill(&format!("{top}/.git/objects"), 256, 4);
-        fill(&format!("{top}/node_modules"), 400, 12);
+        for round in 1..=2 {
+            let start = std::time::Instant::now();
+            let entries = count_below(&home);
+            let bare = start.elapsed();
+            let policy = s.policy();
+            let start = std::time::Instant::now();
+            policy.session_folder(&home).unwrap();
+            let judged = start.elapsed();
+            let start = std::time::Instant::now();
+            let view = policy.view(&home, false).unwrap();
+            view.survey(&home, false, &|| false).unwrap();
+            let surveyed = start.elapsed();
+            let start = std::time::Instant::now();
+            let ready = launch(&s, &home, &stand_in());
+            let (prepared, arguments) = (start.elapsed(), ready.args.len());
+            println!(
+                "round {round}, {entries} entries: bare walk {bare:?}, judged {judged:?}, \
+                 survey {surveyed:?}, prepared {prepared:?}, {arguments} arguments"
+            );
+        }
     }
-    // Twice for each: judging the folder, as a chat's start does first, and
-    // preparing the sandbox, as the engine's start does.
-    for round in 1..=2 {
-        let policy = s.policy();
-        let start = std::time::Instant::now();
-        policy.session_folder(&home).unwrap();
-        let judged = start.elapsed();
-        let start = std::time::Instant::now();
-        let ready = launch(&s, &home, &stand_in());
-        let (prepared, arguments) = (start.elapsed(), ready.args.len());
-        println!(
-            "round {round}, {files} files: judged in {judged:?}, prepared in {prepared:?}, \
-             {arguments} arguments"
-        );
+    // Loose files beside something private: each is mounted by itself.
+    let downloads = home.join("Downloads");
+    s.file(&downloads.join(".netrc"), SECRET);
+    for n in 0..2500 {
+        s.file(&downloads.join(n.to_string()), "");
     }
+    let answer = prepare(&s.policy(), &home, &environment(&s), &stand_in());
+    println!(
+        "2500 loose files beside a sign-in: {:?}",
+        answer.map(|_| ())
+    );
 }
 
 /// Whether preparing the project's sandbox is given up when nothing waits for

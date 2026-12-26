@@ -1,6 +1,7 @@
 //! Finds out which file a path from an engine really is. The path is hostile:
 //! whatever can't be told for sure is an error, and the caller refuses it.
 
+#[cfg(test)]
 use std::cell::Cell;
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -8,7 +9,12 @@ use std::io::{self, ErrorKind, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
 
 use super::Refusal;
 use crate::replacer::fd_path;
@@ -342,7 +348,8 @@ impl Budget {
 
 /// How many entries are left of a limit.
 pub struct Entries {
-    left: Cell<usize>,
+    /// Atomic only so that the threads of a walk can share what holds it.
+    left: AtomicUsize,
     limit: usize,
     /// What the owner can do about passing it. The look through the private
     /// places has nothing to offer, since no folder they choose makes those
@@ -353,16 +360,18 @@ pub struct Entries {
 impl Entries {
     pub fn new(limit: usize, way_out: Option<&'static str>) -> Entries {
         Entries {
-            left: Cell::new(limit),
+            left: AtomicUsize::new(limit),
             limit,
             way_out,
         }
     }
 
     fn spend(&self, folder: &Path) -> Result<(), Refusal> {
-        let left = self.left.get().checked_sub(1);
-        self.left.set(left.ok_or_else(|| self.passed(folder))?);
-        Ok(())
+        let one_less = |left: usize| left.checked_sub(1);
+        let spent = self
+            .left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, one_less);
+        spent.map(drop).map_err(|_| self.passed(folder))
     }
 
     /// The refusal of a walk that reached its limit in `folder`.
@@ -501,23 +510,171 @@ type Visit<'a> = dyn FnMut(&Path, &Metadata) -> Result<Option<PathBuf>, Refusal>
 pub fn walk(start: &Path, budget: &Entries, visit: &mut Visit<'_>) -> Result<(), Refusal> {
     let mut folders = vec![start.to_path_buf()];
     while let Some(folder) = folders.pop() {
-        let entries = match fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(unreadable(&folder, &e)),
-        };
-        for entry in entries {
+        for entry in listing(&folder)? {
             budget.spend(&folder)?;
-            let path = entry.map_err(|e| unreadable(&folder, &e))?.path();
-            let meta = match path.symlink_metadata() {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(unreadable(&path, &e)),
+            let Some((path, meta)) = entry? else {
+                continue;
             };
             folders.extend(visit(&path, &meta)?);
         }
     }
     Ok(())
+}
+
+/// The entries in `folder`, each with what it is, or None if it is gone by now.
+/// A folder that is gone has none.
+fn listing(
+    folder: &Path,
+) -> Result<impl Iterator<Item = Result<Option<(PathBuf, Metadata)>, Refusal>>, Refusal> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(unreadable(folder, &e)),
+    };
+    Ok(entries.into_iter().flatten().map(move |entry| {
+        let path = entry.map_err(|e| unreadable(folder, &e))?.path();
+        match path.symlink_metadata() {
+            Ok(meta) => Ok(Some((path, meta))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(unreadable(&path, &e)),
+        }
+    }))
+}
+
+/// The most threads of a `walk_judged`.
+const WALKERS: usize = 8;
+
+/// How many entries such a thread passes on at once.
+const BATCH: usize = 256;
+
+/// One entry of a listing, with what `judge` found.
+type Judged<T> = Result<Option<(PathBuf, Metadata, T)>, Refusal>;
+
+/// Some entries of one folder, and whether they are its last.
+struct Batch<T> {
+    folder: PathBuf,
+    entries: Vec<Judged<T>>,
+    last: bool,
+}
+
+/// The `Visit` of a `walk_judged`, which also gets what `judge` found.
+pub type JudgedVisit<'a, T> =
+    dyn FnMut(&Path, &Metadata, T) -> Result<Option<PathBuf>, Refusal> + 'a;
+
+/// `walk` for a large tree: several threads list the folders and `judge` their
+/// entries. `visit` still sees one entry at a time, a folder before what is in
+/// it, and only what it returns is listed.
+pub fn walk_judged<T: Send>(
+    start: &Path,
+    budget: &Entries,
+    judge: &(dyn Fn(&Path, &Metadata) -> T + Sync),
+    visit: &mut JudgedVisit<'_, T>,
+) -> Result<(), Refusal> {
+    let threads = thread::available_parallelism().map_or(1, |n| n.get().min(WALKERS));
+    let (queue, queued) = mpsc::channel();
+    let (done, batches) = mpsc::sync_channel(threads);
+    let queued = Mutex::new(queued);
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            let (queued, done) = (&queued, done.clone());
+            scope.spawn(move || list_queued(queued, &done, judge));
+        }
+        // Takes both ends, so that they close when it returns and the threads end.
+        visit_batches(start, budget, visit, queue, batches)
+    })
+}
+
+/// The main thread's half of `walk_judged`.
+fn visit_batches<T>(
+    start: &Path,
+    budget: &Entries,
+    visit: &mut JudgedVisit<'_, T>,
+    queue: Sender<PathBuf>,
+    batches: Receiver<Batch<T>>,
+) -> Result<(), Refusal> {
+    let ended = || Refusal::new("Rook's look through the folder broke off".into());
+    queue.send(start.to_path_buf()).map_err(|_| ended())?;
+    let mut waiting = 1;
+    while waiting > 0 {
+        let batch = batches.recv().map_err(|_| ended())?;
+        for entry in batch.entries {
+            budget.spend(&batch.folder)?;
+            let Some((path, meta, judged)) = entry? else {
+                continue;
+            };
+            if let Some(folder) = visit(&path, &meta, judged)? {
+                queue.send(folder).map_err(|_| ended())?;
+                waiting += 1;
+            }
+        }
+        waiting -= usize::from(batch.last);
+    }
+    Ok(())
+}
+
+/// One thread of `walk_judged`: lists folders until nobody waits for more.
+fn list_queued<T>(
+    queued: &Mutex<Receiver<PathBuf>>,
+    done: &SyncSender<Batch<T>>,
+    judge: &(dyn Fn(&Path, &Metadata) -> T + Sync),
+) {
+    loop {
+        let next = queued.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        let Ok(folder) = next else {
+            return;
+        };
+        // A panic here would leave the other side waiting for this folder.
+        let listed = catch_unwind(AssertUnwindSafe(|| list_judged(&folder, done, judge)));
+        let why = match listed {
+            Ok(Ok(true)) => continue,
+            // What is still queued is nobody's to list.
+            Ok(Ok(false)) => return,
+            Ok(Err(why)) => why,
+            Err(_) => Refusal::new(format!("Rook's look through {folder:?} failed")),
+        };
+        let entries = vec![Err(why)];
+        let failed = Batch {
+            folder,
+            entries,
+            last: true,
+        };
+        if done.send(failed).is_err() {
+            return;
+        }
+    }
+}
+
+/// Lists and judges one folder, and passes the entries on in batches. Says
+/// whether anybody still takes them.
+fn list_judged<T>(
+    folder: &Path,
+    done: &SyncSender<Batch<T>>,
+    judge: &(dyn Fn(&Path, &Metadata) -> T + Sync),
+) -> Result<bool, Refusal> {
+    let batch = |entries, last| Batch {
+        folder: folder.to_path_buf(),
+        entries,
+        last,
+    };
+    let mut entries = Vec::new();
+    for entry in listing(folder)? {
+        entries.push(entry.map(|found| {
+            found.map(|(path, meta)| {
+                let judged = judge(&path, &meta);
+                (path, meta, judged)
+            })
+        }));
+        if entries.len() < BATCH {
+            continue;
+        }
+        if done
+            .send(batch(std::mem::take(&mut entries), false))
+            .is_err()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(done.send(batch(entries, true)).is_ok())
 }
 
 /// The text of a settings file, or None if there is none. Never waits on a

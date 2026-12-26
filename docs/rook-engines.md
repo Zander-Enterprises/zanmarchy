@@ -766,20 +766,39 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - **Large folders.** Rook looks at up to 2,000,000 entries at a start, and refuses
   one with more, or one that needs more than 8,900 arguments. A Home chat may
   read files, so every start of its engine looks through the whole home folder,
-  and a real one may be too large. While it waits, the window says that a start
-  looks through the chat's folder first. A refusal says which limit was passed,
-  and in a Home chat to start a project chat instead. The test
-  `how_long_the_look_before_a_home_chat_takes` measures the look on a made-up
-  home of about 310,000 files: preparing the sandbox took 1.9 seconds and 315
-  arguments, in an optimized build with the files in memory, so a disk that
-  wasn't read yet takes longer. The rules for desktop apps' sign-ins cost about
-  0.4 seconds and 127 arguments of that. A made-up home with 200 projects and
-  200,000 files took 0.9 seconds, and 2.0 with `writes` (an optimized build,
-  files in memory). With `writes` it needed 2,481 arguments, 11 for each project
-  with a `.git` and a `.claude`, so by that count about 800 such projects are too
-  many. When a nested repository names a password file that isn't on the list by
-  that exact name, Rook walks a second time: 1.7 seconds, and 2.8 with `writes`.
-  The test `how_long_a_large_home_takes` measures both.
+  also the start after a stopped answer, an error or a switch of chats, and a real
+  one may be too large. While it waits, the window says that a start looks through
+  the chat's folder first. A refusal says which limit was passed, and in a Home
+  chat to start a project chat instead.
+
+  Up to 8 threads list the folders and judge the entries (`walk_judged` in
+  `policy/paths.rs`). Nothing is kept from one start to the next: a second name
+  given to an old file (a hard link into a private folder) changes nothing in the
+  folder that holds the first one, so no cheap check could tell that a kept answer
+  still holds.
+
+  The test `how_long_the_look_before_a_home_chat_takes` prepares the sandbox for
+  made-up homes (an optimized build, 12 processor threads, files in memory):
+
+  | Entries | With one thread | With threads | Arguments |
+  |---|---|---|---|
+  | 52,000 | 0.3 s | 0.09 s | 1,749 |
+  | 306,000 | 1.7 s | 0.4 s | 1,749 |
+  | 1,510,000 | 9 to 10 s | 2 s | 1,749 |
+
+  A disk that wasn't read yet takes longer, and that isn't measured: emptying the
+  kernel's cache needs root. The arguments don't grow with the entries but with
+  what lies in a folder that holds something private, the home folder first of
+  all: about four for each such entry, so about 2,000 entries are too many. 2,500
+  loose files in `~/Downloads` beside one `.netrc` refuse the start, and the
+  message names that folder.
+
+  `how_long_a_large_home_takes` does the same with 200 projects: 200,000 files
+  took 0.2 seconds, and 1.4 with `writes`. With `writes` it needed 2,482
+  arguments, 11 for each project with a `.git` and a `.claude`, so by that count
+  about 800 such projects are too many. When a nested repository names a password
+  file that isn't on the list by that exact name, Rook walks a second time: 0.4
+  seconds, and 1.6 with `writes`.
 - **A nested repository whose Git settings Rook can't read** is left out as a whole,
   without a word.
 - **A sign-in renewed by replacing the file** fails inside, and one renewed outside

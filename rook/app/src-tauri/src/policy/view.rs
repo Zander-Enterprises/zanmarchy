@@ -10,9 +10,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::git_side::{self, GitSide};
-use super::paths::{self, Budget, Lost, Node, PROJECT_CHAT, SMALLER_FOLDER};
-use super::secrets::{EngineSettings, Places, Secrets, SignIn, settings_link};
+use super::paths::{self, Budget, JudgedVisit, Lost, Node, PROJECT_CHAT, SMALLER_FOLDER};
+use super::secrets::{EngineSettings, Places, Secrets, SignIn, has_other_names, settings_link};
 use super::{Policy, Refusal};
+
+/// What a thread of the walk found an entry to be, or None if it left that open.
+type Judged = Option<Result<Look, Refusal>>;
 
 /// The most entries Rook looks at for one start of an engine. More than for a
 /// tool call, since this happens once and covers all the engine may see.
@@ -241,9 +244,9 @@ impl View {
             found.guarded.insert(root.to_path_buf());
         }
         let mut seen = 0;
-        paths::walk(root, &self.secrets.budget.searched, &mut |path, meta| {
+        self.walk(root, &mut |path, meta, judged| {
             still_wanted(&mut seen, ended)?;
-            let (hidden, enter) = self.entry(&mut found, path, meta, ended)?;
+            let (hidden, enter) = self.entry(&mut found, path, meta, judged, ended)?;
             if hidden {
                 return Ok(None);
             }
@@ -338,12 +341,22 @@ impl View {
         ended: &dyn Fn() -> bool,
     ) -> Result<(), Refusal> {
         let mut seen = 0;
-        paths::walk(root, &self.secrets.budget.searched, &mut |path, meta| {
+        self.walk(root, &mut |path, meta, judged| {
             still_wanted(&mut seen, ended)?;
-            Ok(self.entry(found, path, meta, ended)?.1)
+            Ok(self.entry(found, path, meta, judged, ended)?.1)
         })?;
         found.tidy();
         Ok(())
+    }
+
+    /// Walks everything below `root`, and has most entries looked at on several
+    /// threads on the way, since a home folder holds very many.
+    fn walk(&self, root: &Path, visit: &mut JudgedVisit<'_, Judged>) -> Result<(), Refusal> {
+        // A file with several names is left to the visit: the search for its
+        // other names must stop once nothing waits for it.
+        let judge =
+            |path: &Path, meta: &Metadata| (!has_other_names(meta)).then(|| self.look(path, meta));
+        paths::walk_judged(root, &self.secrets.budget.searched, &judge, visit)
     }
 
     /// One entry of a walk: notes it if it must not be seen, and says whether
@@ -353,10 +366,16 @@ impl View {
         found: &mut Survey,
         path: &Path,
         meta: &Metadata,
+        judged: Judged,
         ended: &dyn Fn() -> bool,
     ) -> Result<(bool, Option<PathBuf>), Refusal> {
-        self.secrets.seek_linked(meta, ended);
-        let look = self.look(path, meta)?;
+        let look = match judged {
+            Some(look) => look?,
+            None => {
+                self.secrets.seek_linked(meta, ended);
+                self.look(path, meta)?
+            }
+        };
         match look {
             Look::LeftOut => found.left_out.insert(path.to_path_buf()),
             Look::Covered => found.covered.insert(path.to_path_buf()),
