@@ -224,17 +224,7 @@ impl Inner {
             Folder::Home(old) => return self.check_home(old, real),
             Folder::Project(path) => path,
         };
-        let (_, projects) = self.projects_folder()?;
-        let expected = projects.join(path.file_name().unwrap_or_default());
-        if real == expected {
-            return Ok(());
-        }
-        let message = format!(
-            "this project's folder leads to {} and not to {}, so it is not used",
-            real.display(),
-            expected.display()
-        );
-        Err(ChatError::new(ErrorKind::Refused, message))
+        check_project(self.home()?.path(), path, real)
     }
 
     /// Refuses a Home session from when the home folder was another one.
@@ -251,28 +241,9 @@ impl Inner {
         Err(ChatError::new(ErrorKind::Refused, message))
     }
 
-    /// `~/Documents/Projects` as named, and its real path. It may be a link, but
-    /// not to the home folder or above: then a project could hold all of Home.
+    /// See `projects_folder` below, for today's home folder.
     fn projects_folder(&self) -> Result<(PathBuf, PathBuf), ChatError> {
-        let home = self.home()?.path().to_path_buf();
-        let named = home.join(PROJECTS);
-        let opened = |path: &Path| {
-            let real = path.canonicalize();
-            real.map_err(|error| {
-                let message = format!("{} can't be opened: {error}", path.display());
-                ChatError::new(ErrorKind::FolderMissing, message)
-            })
-        };
-        let (real, home) = (opened(&named)?, opened(&home)?);
-        if home.starts_with(&real) {
-            let message = format!(
-                "{} leads to your home folder or one above it, so its folders are not used as \
-                 projects",
-                named.display()
-            );
-            return Err(ChatError::new(ErrorKind::Refused, message));
-        }
-        Ok((named, real))
+        projects_folder(self.home()?.path())
     }
 
     /// The project folder of this name, if a session can work there.
@@ -291,6 +262,45 @@ impl Inner {
         self.usable(&folder)?;
         Ok(folder)
     }
+}
+
+/// Refuses the project folder `path` unless `real`, its real path, is the project
+/// of that very name in the projects folder of `home`. The editor asks this too.
+pub(crate) fn check_project(home: &Path, path: &Path, real: &Path) -> Result<(), ChatError> {
+    let (_, projects) = projects_folder(home)?;
+    let expected = projects.join(path.file_name().unwrap_or_default());
+    if real == expected {
+        return Ok(());
+    }
+    let message = format!(
+        "this project's folder leads to {} and not to {}, so it is not used",
+        real.display(),
+        expected.display()
+    );
+    Err(ChatError::new(ErrorKind::Refused, message))
+}
+
+/// `~/Documents/Projects` as named, and its real path. It may be a link, but
+/// not to the home folder or above: then a project could hold all of Home.
+fn projects_folder(home: &Path) -> Result<(PathBuf, PathBuf), ChatError> {
+    let named = home.join(PROJECTS);
+    let opened = |path: &Path| {
+        let real = path.canonicalize();
+        real.map_err(|error| {
+            let message = format!("{} can't be opened: {error}", path.display());
+            ChatError::new(ErrorKind::FolderMissing, message)
+        })
+    };
+    let (real, home) = (opened(&named)?, opened(home)?);
+    if home.starts_with(&real) {
+        let message = format!(
+            "{} leads to your home folder or one above it, so its folders are not used as \
+             projects",
+            named.display()
+        );
+        return Err(ChatError::new(ErrorKind::Refused, message));
+    }
+    Ok((named, real))
 }
 
 /// Refuses anything but the plain, visible name of one folder.

@@ -88,6 +88,8 @@
     "allow-hub-apps",
     "allow-hub-app-add",
     "allow-hub-app-edit",
-    "allow-hub-app-remove"
+    "allow-hub-app-remove",
+    "allow-editor-list",
+    "allow-editor-open"
   ]
 }

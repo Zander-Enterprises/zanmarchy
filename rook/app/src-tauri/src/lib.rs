@@ -8,6 +8,7 @@ pub mod chat;
 pub mod cli;
 pub mod confirm;
 mod drive;
+pub mod editor;
 pub mod engines;
 pub mod git;
 mod group_signal;
@@ -49,6 +50,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(git::clone::commands::plugin())
         .plugin(git::forge::commands::plugin())
         .plugin(hub::commands::plugin())
+        .plugin(editor::app::plugin())
         // Each command also needs allow-<name> in capabilities/default.json.
         .invoke_handler(tauri::generate_handler![
             version::app_version,
@@ -135,6 +137,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             hub::commands::hub_app_add,
             hub::commands::hub_app_edit,
             hub::commands::hub_app_remove,
+            editor::app::editor_list,
+            editor::app::editor_open,
             //
         ])
 }
