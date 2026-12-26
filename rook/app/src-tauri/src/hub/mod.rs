@@ -2,6 +2,7 @@
 //! See docs/rook-hub.md.
 
 pub mod address;
+pub mod api;
 pub mod apps;
 pub mod commands;
 pub mod config;

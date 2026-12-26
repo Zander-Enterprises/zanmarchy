@@ -23,7 +23,9 @@ after Rook has asked cancels the question.
 **Change connection** opens the form with the saved address filled in and the
 token empty. Saving with the token empty removes the saved one, on purpose: a
 token must never follow to another server. An `http://` address is accepted,
-and the screen notes that the connection isn't encrypted.
+and the screen notes that the connection isn't encrypted. The apps open over it,
+but the Drives and Server screens need `https://`
+([Reading the server](#reading-the-server-hb6)).
 
 ### The files
 
@@ -167,5 +169,48 @@ available to, any app's address.
 
 Rook's Drives and Server screens will read facts from a small service on your
 server, and "Back up now" will be the one thing they can start there.
-[The server API](hub-api.md) says what the two exchange. Neither the service (#160)
-nor Rook's side (#161) is built yet, so Rook doesn't send the API token anywhere.
+[The server API](hub-api.md) says what the two exchange. The service is #160;
+Rook's side is below.
+
+## Reading the server (HB6)
+
+`rook/app/src-tauri/src/hub/api.rs` is Rook's one way to read the three `GET`
+endpoints, for the Drives and Server screens (#163, #164). It cannot write:
+**Back up now** is #165. No screen or command uses it yet, so Rook still sends
+the token nowhere.
+
+Each read takes a new `Api::new`, which reads the saved connection. While
+Connect a server is off, without a saved token, or with an `http://` address, it
+says so and starts nothing. **The token is sent to an `https://` address only.**
+The connection is read again right before curl starts, and once it has ended. A
+disconnect or a change in between doesn't stop a request on its way, but its
+answer is refused.
+
+### How the request is made
+
+Rook has no TLS of its own, so it runs `/usr/bin/curl`. It is that full path, so
+that no other program named `curl` is handed the token.
+
+- The address and token go in on curl's input, as a config (`--config -`). They
+  are in no argument, environment variable or file.
+- curl gets an empty environment, so no proxy setting reaches it. `-q` keeps it
+  from reading a `curlrc`, and `--noproxy '*'` turns proxies off.
+- `--proto =https` allows nothing else, certificates are checked, and no redirect
+  is followed.
+- curl may write no core dump, which would hold the token.
+- It has 5 seconds for the whole request. Rook counts them too, and stops an
+  answer over 256 KiB itself, as curl's own limit misses one with no length.
+
+### What is refused
+
+An answer is taken whole or not at all. Rook refuses a field that is missing or
+unknown, a value of another type or out of range, a status that doesn't go with
+the body, and drives that contradict themselves: a `state` other than the first
+that applies, a run whose reason or time doesn't fit its result, a
+`backup_blocked` that the other fields rule out
+([the blocks](hub-api.md#back-up-now)), and an id used twice. Another `schema_version` gives "Rook needs an update for this
+server", whatever else the answer holds.
+
+No error holds the server's words, its address or the token. Each answer carries
+when it came (`Reading::age`, by a clock that counts sleep and can't be set
+back), for the screens to clear it after 2 minutes.
