@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
+mod kept;
+
 use super::*;
 use crate::engines::chosen;
 use crate::runtime::Config;
@@ -33,6 +35,8 @@ fn bench_with(catalog: BTreeMap<String, Value>, loaded: &[&str]) -> (Arc<Runtime
     config.ollama = Endpoint::parse(&stand.fake.addr.to_string(), ollama::DEFAULT_PORT);
     config.comfyui.addr = Loopback::port(1);
     config.meminfo = testing::meminfo(64 * GIB);
+    // Nothing is kept between these tests' runtimes; see `kept`.
+    config.data = None;
     (Arc::new(Runtime::new(config)), stand)
 }
 
@@ -157,6 +161,7 @@ fn opening_rook_takes_the_card_from_no_other_program() {
     let mut config = Config::from_env();
     config.ollama = Endpoint::parse(&stand.fake.addr.to_string(), ollama::DEFAULT_PORT);
     config.comfyui.addr = comfyui.addr;
+    config.data = None;
     assert_eq!(Runtime::new(config).warm_up(&[], None, LEAST), Ok(()));
     assert!(stand.loaded.lock().unwrap().is_empty());
 }

@@ -95,6 +95,7 @@ impl Bench {
         config.ollama = Endpoint::parse(&ollama.fake.addr.to_string(), ollama::DEFAULT_PORT);
         config.comfyui.addr = Loopback::port(1);
         config.meminfo = testing::meminfo(64 << 30);
+        config.machine = testing::machine();
         live_in(&mut config, fake_home(&home));
         config.opencode_system_config = data.join("no-system-config");
         config.opencode.command = std::env::current_exe().unwrap().into();

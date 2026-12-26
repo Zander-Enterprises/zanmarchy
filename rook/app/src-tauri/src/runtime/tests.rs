@@ -57,6 +57,8 @@ fn config_at(ollama: &str, comfyui: Loopback) -> Config {
     config.comfyui.addr = comfyui;
     config.opencode.addr = closed_port();
     config.omarchy = vec!["/nonexistent/omarchy".into()];
+    config.data = None;
+    config.machine = testing::machine();
     config
 }
 

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::children::Program;
+use super::context::Machine;
 use super::locality::Loopback;
 
 const TICK: Duration = Duration::from_millis(20);
@@ -126,6 +127,8 @@ pub struct Card {
     /// What `/api/ps` says instead under one of its names. Null leaves the
     /// name out, as an old Ollama does with the context.
     pub ps_says: Option<(&'static str, Value)>,
+    /// What `/api/version` says instead of the usual.
+    pub version: Option<&'static str>,
     /// A load succeeds, and the model is not loaded afterwards.
     pub forgets: bool,
     /// Called while a load is being answered.
@@ -145,6 +148,7 @@ impl Default for Card {
             stops_after: None,
             makes_remote: false,
             ps_says: None,
+            version: None,
             forgets: false,
             on_load: None,
         }
@@ -235,7 +239,10 @@ impl Stand {
         }
         let name = body["model"].as_str().unwrap_or_default();
         match (method, path) {
-            ("GET", "/api/version") => (200, json!({"version": "0.40.19"})),
+            ("GET", "/api/version") => {
+                let version = self.card.lock().unwrap().version.unwrap_or("0.40.19");
+                (200, json!({"version": version}))
+            }
             ("GET", "/api/tags") => (200, self.tags()),
             ("GET", "/api/ps") => (200, self.ps()),
             ("POST", "/api/show") => self.show(name),
@@ -251,7 +258,9 @@ impl Stand {
         let models: Vec<Value> = catalog
             .iter()
             .map(|(name, extra)| {
-                let mut entry = json!({"name": name, "model": name, "size": MODEL_BYTES});
+                let digest = format!("sha256:{name}");
+                let mut entry =
+                    json!({"name": name, "model": name, "size": MODEL_BYTES, "digest": digest});
                 if let Some(remote) = extra.get("catalog") {
                     entry
                         .as_object_mut()
@@ -464,6 +473,11 @@ pub fn set_free_memory(meminfo: &Path, free: u64) {
     std::fs::write(meminfo, text).unwrap();
 }
 
+/// A stand-in PC: an empty root and no `nvidia-smi`.
+pub(crate) fn machine() -> Machine {
+    Machine::new(temp_file("root"), Vec::new(), |_| None)
+}
+
 /// Waits for a PID to be written to `path`.
 pub fn read_pid(path: &PathBuf) -> u32 {
     let start = Instant::now();
@@ -556,7 +570,14 @@ fn fake_server() {
         unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
     }
     let listener = TcpListener::bind(addr).unwrap();
-    for connection in listener.incoming() {
-        drop(connection);
+    // With this set it is an Ollama with no model, else it only listens.
+    let ollama =
+        std::env::var_os("ROOK_FAKE_OLLAMA").map(|_| Stand::new(BTreeMap::new(), &[], false));
+    let seen = Mutex::default();
+    for connection in listener.incoming().flatten() {
+        if let Some(stand) = &ollama {
+            let handler = |method: &str, path: &str, body: &Value| stand.answer(method, path, body);
+            answer(connection, &handler, &seen);
+        }
     }
 }

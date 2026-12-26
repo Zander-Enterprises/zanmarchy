@@ -3,6 +3,8 @@
 //! a request, so Rook keeps an Ollama entry of its own for the model, with
 //! `num_ctx` set. See "Context" in docs/rook-runtime.md.
 
+mod kept;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,6 +12,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+
+pub(crate) use kept::Machine;
 
 use super::children::lock;
 use super::locality::Locality;
@@ -129,13 +133,26 @@ enum Need {
 }
 
 impl Runtime {
-    /// The context Rook last found for `model`. None before its first search
-    /// and after a refusal.
+    /// The context Rook last found for `model`, also in an earlier run. None
+    /// before its first search and after a refusal.
     pub(crate) fn context_of(&self, model: &str) -> Option<u32> {
-        let contexts = lock(&self.contexts);
-        contexts
-            .get(&ollama::full_name(model))
-            .map(|found| found.context)
+        let found = self.remembered(&ollama::full_name(model));
+        found.map(|found| found.context)
+    }
+
+    /// The size from this run, or else the one kept from before.
+    fn remembered(&self, source: &str) -> Option<Found> {
+        let now = lock(&self.contexts).get(source).copied();
+        if now.is_some() {
+            return now;
+        }
+        let (found, measured) = self.recall(source)?;
+        // With what it took then, the memory check is as strict as before.
+        lock(&self.measured)
+            .entry(source.to_string())
+            .or_insert(measured);
+        let mut contexts = lock(&self.contexts);
+        Some(*contexts.entry(source.to_string()).or_insert(found))
     }
 
     /// Loads the model a chat without a pin would use, so that the first answer
@@ -191,7 +208,7 @@ impl Runtime {
             refused_for_memory: Cell::new(false),
         };
         model.refuse_a_foreign_entry()?;
-        let remembered = lock(&self.contexts).get(&model.source).copied();
+        let remembered = self.remembered(&model.source);
         let known = held
             .map(Found::held)
             .or(remembered.filter(|found| found.context >= least));
@@ -201,11 +218,13 @@ impl Runtime {
             // kept from being loaded wasn't tried.
             if matches!(error, RuntimeError::Refused(_)) && !model.refused_for_memory.get() {
                 lock(&self.contexts).remove(&model.source);
+                self.keep(&model.source, None);
             }
         })?;
         // A held size that still fits wholly on the card says nothing new.
         if held != Some(found.context) || found.slow {
             lock(&self.contexts).insert(model.source.clone(), found);
+            self.keep(&model.source, Some(found));
         }
         Ok(Fitted {
             entry: model.entry,

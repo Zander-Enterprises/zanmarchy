@@ -12,6 +12,7 @@ pub mod ollama;
 pub mod omarchy_models;
 pub mod opencode;
 pub(crate) mod proc;
+mod service;
 #[cfg(test)]
 pub(crate) mod testing;
 
@@ -116,6 +117,8 @@ pub struct Config {
     pub omarchy: Vec<OsString>,
     /// Where the free memory is read, before a model is loaded.
     pub meminfo: PathBuf,
+    /// The graphics card and settings, which a kept size is tied to.
+    pub(crate) machine: context::Machine,
 }
 
 impl Config {
@@ -144,6 +147,7 @@ impl Config {
                 .map(|dir| dir.join(file::DIR_NAME)),
             omarchy: vec!["omarchy".into()],
             meminfo: memory::MEMINFO.into(),
+            machine: context::Machine::from_env(),
         }
     }
 
@@ -326,7 +330,7 @@ pub struct Runtime {
     opencode: Mutex<Option<opencode::Launched>>,
     /// How many requests for OpenCode there have been, which orders them.
     opencode_requests: AtomicU64,
-    /// The context found for each model, until Rook ends.
+    /// The context found for each model, also kept in Rook's data folder.
     contexts: Mutex<HashMap<String, context::Found>>,
     /// What fits of each model took, for the memory check.
     measured: Mutex<HashMap<String, context::Measured>>,
@@ -614,7 +618,8 @@ impl Runtime {
     /// It waits for an Ollama that is still starting.
     pub fn choose_model(&self, families: &[&str]) -> Result<String, RuntimeError> {
         self.ready_to_look()?;
-        self.ollama.choose(families)
+        let chosen = self.ollama.choose(families);
+        chosen.map_err(|error| self.explain_no_model(error))
     }
 
     /// The chat models that can be used now, in the order `choose_model` takes

@@ -148,6 +148,13 @@ impl Ollama {
         )))
     }
 
+    /// Whether the list is empty but for Rook's own entries.
+    pub(super) fn has_no_model(&self) -> Result<bool, RuntimeError> {
+        let models = self.models("/api/tags")?;
+        let mut names = models.iter().map(|(name, _)| name);
+        Ok(names.all(|name| super::context::is_entry_name(name)))
+    }
+
     /// Whether `model` is local, answers in words and takes tools, which every
     /// chat offers it. Only `locality::check` says whether it is local.
     pub(super) fn serves_chat(&self, model: &str) -> Result<bool, RuntimeError> {
@@ -187,6 +194,13 @@ impl Ollama {
     pub(super) fn size(&self, model: &str) -> Result<Option<u64>, RuntimeError> {
         let (_, entry) = self.in_catalog(model)?;
         Ok(entry["size"].as_u64().filter(|size| *size > 0))
+    }
+
+    /// The digest of `model`, which changes with its files, if Ollama says.
+    pub(super) fn digest(&self, model: &str) -> Result<Option<String>, RuntimeError> {
+        let (_, entry) = self.in_catalog(model)?;
+        let digest = entry["digest"].as_str().filter(|digest| !digest.is_empty());
+        Ok(digest.map(str::to_string))
     }
 
     /// The licences of `model`, or `None` when there is no such entry.

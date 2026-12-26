@@ -65,6 +65,23 @@ Rook makes itself. With none left, the chat says so. Rook downloads no model.
 The list of the picker (`Runtime::models`) leaves out the same, in the same
 order, so without a choice its first entry is the model that answers.
 
+**Models in a system Ollama's store.** Rook starts `ollama serve` as the owner,
+and it gets Rook's environment, so an `OLLAMA_MODELS` the owner set reaches it.
+Models that a system `ollama.service` pulled are in the service's own store,
+which Rook's Ollama doesn't see. So where Rook started that Ollama and its list
+has no model, Rook looks, without rights (`runtime/service.rs`):
+
+- an `ollama.service` in `/etc`, `/usr/local/lib` or `/usr/lib` (not a masked
+  one): the message says to close Rook, run
+  `sudo systemctl start ollama.service` and open Rook again, or to pull a model
+  as yourself;
+- else the folder `/var/lib/ollama` or `/usr/share/ollama`: it says to pull a
+  model as yourself;
+- else only the usual message.
+
+Rook starts no service, changes no store and reads no model file, so it can't
+tell whether the service's store has any model.
+
 Choosing loads the model at once (`Runtime::load_chat_model`), and nothing can
 be sent until it has loaded. A model that can't be loaded isn't saved. No model
 is changed while an answer is written in any chat.
@@ -216,14 +233,30 @@ it chats slowly at that size and says so (#252, "Slow" below).
 - **After a miss** nothing that didn't fit stays loaded, except a slow model
   ("Slow" below): the next try unloads it first, and a search that fails or is
   stopped unloads Rook's entry, leaving other models alone.
-- **Remembered** until Rook closes. The next chat costs one load, or none while
-  the model is still loaded. If the size no longer fits the card, or memory no
-  longer takes it, Rook searches again, from 16,384 up to below it. A follow-up
-  message whose model now gets less starts a new OpenCode, with the earlier
-  messages.
+- **Remembered**, also after Rook closes (below). The next chat costs one load,
+  or none while the model is still loaded. If the size no longer fits the card, or
+  memory no longer takes it, Rook searches again, from 16,384 up to below it. A
+  follow-up message whose model now gets less starts a new OpenCode, with the
+  earlier messages.
+- **Kept between starts** in `context.json` in Rook's data folder, private to the
+  owner (`runtime/context/kept.rs`), so that the message limit and the first load
+  of the next start go by it. Kept are the model's name, the size, what the loads
+  took (the "measured" figures under "Memory" below) and one hash. No text of any chat is in it. The hash covers the model's
+  digest and Ollama's version (both as Ollama says them), each graphics card's PCI
+  numbers and total memory, the `OLLAMA_…` and GPU variables that change what
+  fits (`SETTINGS` in `kept.rs`), and whether Rook started that Ollama. If any
+  differs, Rook measures anew, as it does without the file, with a damaged one or
+  with one of an older shape. The first load of a kept size is checked like any
+  other. A slow size is not kept, and a refusal that makes Rook forget a size
+  removes it from the file. **Limits:** the card's total memory is read from
+  `/sys/class/drm` where the driver says it, and from `nvidia-smi` for an NVIDIA
+  card; else only the PCI numbers tell cards apart. The settings of an Ollama
+  that Rook didn't start can't be seen.
 - **Looking for more.** A size the card or memory set is looked at again when it is more
   than an hour old and the model isn't loaded, so closing a program that used the
-  card pays off without a restart. Rook tries 4,096 tokens more. If that doesn't
+  card pays off without a restart. A size read from `context.json` counts as
+  looked at when Rook reads it, so the first load after a start is the only one,
+  however old the file is. Rook tries 4,096 tokens more. If that doesn't
   fit, it loads the known size again: two loads, and no further look for an hour.
   If it fits, Rook climbs from there. A size set by the model's maximum, or by
   Ollama, is kept. **Only the start of a server looks.** A follow-up or a yes on a
@@ -250,7 +283,8 @@ it chats slowly at that size and says so (#252, "Slow" below).
   and the message can be sent again.
   - **What was measured counts.** A load wholly on the card shows what the model
     takes beyond its files (`size` in `/api/ps` counts the context). From then on,
-    until Rook closes, a load needs the files, that part and 4 GiB. At 16,384 the
+    for as long as the size is remembered, a load needs the files, that part and
+    4 GiB. At 16,384 the
     part is the one from the load with the fewest tokens, since a larger load's
     would ask for far more than the model takes there. A figure from more tokens
     is never shrunk, as part of it doesn't shrink with them. So **a model can be
@@ -283,9 +317,9 @@ it chats slowly at that size and says so (#252, "Slow" below).
     repeated history is longer in bytes than the smaller room. Apart from these
     two, a follow-up is refused as any load is where not even 16,384 fits in
     memory.
-  - **The owner's decision:** a model not loaded since Rook started is refused
-    this way, also one that may fit wholly on the card, since Rook can't know
-    that before it loads it. The rejected way was to try it as before, which can
+  - **The owner's decision:** a model not loaded before is refused this way, also
+    one that may fit wholly on the card, since Rook can't know that before it
+    loads it. The rejected way was to try it as before, which can
     stall the desktop.
   - **Following from the same reason:** a reload of a model that fitted before is
     checked the same way, since another program may have filled the card since.
@@ -295,8 +329,9 @@ it chats slowly at that size and says so (#252, "Slow" below).
     Rook neither sees nor checks. A very short `OLLAMA_KEEP_ALIVE` makes such
     reloads likely, and a model with a second left of its 5 minutes can expire
     just after Rook's check. Until a model has been loaded wholly on the card
-    since Rook started, what it takes beyond its files is left to the 4 GiB, so
-    always on a PC whose card never holds it. And where Ollama is updated or
+    (in this run, or in an earlier one whose size still counts), what it takes
+    beyond its files is left to the 4 GiB, so always on a PC whose card never
+    holds it. And where Ollama is updated or
     restarted with other settings, or the tag is pulled again with files of the
     same size or larger, while Rook stays open, several loads can still be
     checked against the old measurement, until a new measurement replaces it or
