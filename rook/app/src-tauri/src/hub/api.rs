@@ -2,7 +2,7 @@
 //! trusts nothing in an answer. See docs/rook-hub.md.
 
 pub mod answers;
-mod curl;
+pub(crate) mod curl;
 pub mod values;
 
 use std::fmt;

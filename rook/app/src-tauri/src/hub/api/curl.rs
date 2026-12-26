@@ -50,7 +50,7 @@ pub(super) const SHIPPED: Curl = Curl {
 };
 
 /// Stops and reaps the child, however the request ends.
-struct Reaped(Child);
+pub(crate) struct Reaped(pub(crate) Child);
 
 impl Drop for Reaped {
     fn drop(&mut self) {
@@ -142,7 +142,7 @@ impl Curl {
 }
 
 /// Keeps the child from writing a core dump, which would hold the token.
-fn leave_no_core_dump(command: &mut Command) {
+pub(crate) fn leave_no_core_dump(command: &mut Command) {
     // SAFETY: setrlimit is a bare system call, and nothing is allocated unless
     // it fails.
     unsafe {
@@ -160,7 +160,7 @@ fn leave_no_core_dump(command: &mut Command) {
 }
 
 /// `text` as a quoted value in a curl config, in which `\` escapes.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 

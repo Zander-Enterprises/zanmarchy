@@ -1,0 +1,125 @@
+# Rook and the cloud model
+
+The plan (issue 253) is to let Rook use one cloud model, DeepSeek, through the
+Vercel AI Gateway. **Nothing in Rook uses it yet:** no command, screen or engine
+calls the code in `rook/app/src-tauri/src/cloud/`. There is no permission per
+project yet, and it comes before this is turned on.
+
+**Spending:** the owner decided that the limit is the one set at Vercel for the
+gateway. Rook keeps no limit, ledger or cost count of its own. When Vercel
+answers that the limit is reached or that the credit is used up, Rook says so.
+
+## One request
+
+`cloud/client.rs` sends one `POST /v1/chat/completions` to
+`ai-gateway.vercel.sh` with the system's curl. The key and the body go in on
+curl's input, never in its arguments or a file. curl gets no environment, so no
+proxy, and follows no redirect.
+
+- The model's name is dated, so the model can't change unnoticed.
+- The body holds only the model (`deepseek/deepseek-v4.1-flash-1214`, no other
+  one to fall back to), the caller's messages, function tools and output limit, the
+  stream switch, and `providerOptions.gateway.zeroDataRetention`, which asks the
+  gateway for a provider that keeps no data. With `stream`, it also holds
+  `stream_options.include_usage`. A message or tool with any other field is
+  refused, not trimmed. The one extra field is `reasoning`, the gateway's name
+  for the model's thinking, as text in an assistant message that holds tool
+  calls, as the model may ask for it back.
+- There is never a second try. A refusal is reported in Rook's own words.
+- Limits: 2 MiB of request, 256 KiB for a line and 32 MiB for an answer, two
+  minutes of silence in a stream and ten minutes in all. Stopping ends curl.
+- Usage that the gateway doesn't report is reported as missing, not as zero.
+
+Its tests use stand-ins on loopback. No request has been made to the real
+gateway, so how it really answers is known only from its documentation.
+
+## The relay
+
+OpenCode runs in a sandbox and must never see the key. So `cloud/relay.rs` is a
+small server that OpenCode talks to instead: it listens on 127.0.0.1, on a port
+the system picks, for one launch of OpenCode, and sends each request through the
+client above. **Nothing starts it yet**, and OpenCode's config and sandbox still
+know only Ollama.
+
+**Who may ask.** Only `POST /v1/chat/completions` with the relay's own Host, its
+own token (256 random bits, new for each relay) as the bearer, a JSON content
+type and one `Content-Length`. A request with an `Origin` header, which is what a
+web page sends, is refused, and so is anything whose end is not certain
+(`Transfer-Encoding`, a header twice, more bytes than announced). All of these
+get the same refusal before any of the body is looked at. At most 8 connections
+are open at once, the request line and headers may hold 16 KiB, the body the
+client's 2 MiB, and a request has 30 seconds to arrive.
+
+**What goes out.** The request must name the client's model. Messages, function
+tools, the output limit (8,192 tokens if none is named, never more than 32,768)
+and the stream switch are passed on. These fields are dropped: `stream_options`,
+`temperature`, `top_p`, `frequency_penalty`, `presence_penalty`, `seed`, `stop`,
+`store`, `reasoning_effort`, `prompt_cache_key` and `parallel_tool_calls`.
+`tool_choice` may be `auto`, or `none`, with which no tools are sent. Any other
+field is refused, in a message and a tool call too, and so are pictures and
+files.
+
+**Thinking.** OpenCode 2.6.6 reads an answer's `reasoning_content` first and
+`reasoning` otherwise, and sends thinking back under the name it read it under
+(read in the installed program). The relay gives it `reasoning_content`, takes
+either name back, and sends the gateway `reasoning`. It passes thinking on only
+beside tool calls, and takes `reasoning_details` and `reasoning_opaque` out of
+answers, so that OpenCode does not send them back.
+
+**Permission and the key.** Before each request the relay asks a function it was
+given, `may_send`, and sends nothing when it says no. Who may say yes is not
+decided, and nothing is stored. The key is then read from the keyring for that
+request alone.
+
+**Ending.** When OpenCode closes the connection, or `stop_answers` or the end of
+the relay stops the turn, curl is ended. The relay never tries again, and tells
+OpenCode not to: every response says `x-should-retry: false`, and an error inside
+a stream has the code 400, after which OpenCode 2.6.6 does not retry. An answer
+too large or a request too large is never reported as 413, after which OpenCode
+would summarize the conversation by another paid request.
+
+The relay is not a local model: it is its own type, and it answers nothing that
+could describe one, so the locality check never counts it as local.
+
+## What a first real request has to prove
+
+The gateway was only ever a stand-in. The installed OpenCode was run against
+the relay and that stand-in: it ran a tool call, sent the thought back beside
+it, and did not ask again after a 429, a 500 or an error inside a stream. Run
+that again after an update of OpenCode:
+
+```
+tests/walled cargo test --manifest-path rook/app/Cargo.toml -p rook --lib cloud::relay_opencode -- --ignored
+```
+
+That OpenCode was set up by the test, not by Rook. It made a request of its own
+for a title, so one message with one tool call was three paid requests. Before
+the cloud model is relied on:
+
+- the gateway takes the body as the client writes it, and has a provider for the
+  model that keeps no data;
+- the model's thinking comes as `reasoning`, in a stream as `delta.reasoning`,
+  and the gateway takes it back under that name beside tool calls, so that a
+  second step after a tool call is answered;
+- the errors and their types are those the client expects;
+- OpenCode as Rook sets it up sends only fields that the relay knows, and how
+  many requests it makes for one message, titles and summaries included;
+- a stopped answer is also stopped, and no longer charged, at the gateway.
+
+## The key
+
+You store the key in the desktop keyring yourself, once, in a terminal. Rook
+never asks for it and never writes it anywhere.
+
+```
+secret-tool store --label='Rook: AI Gateway key' application rook purpose ai-gateway
+```
+
+Type the key at the prompt. `cloud/key.rs` reads it back with
+`secret-tool lookup` for one request at a time. Set the spending limit at
+Vercel.
+
+- `secret-tool` says nothing both when there is no key and when you dismiss the
+  keyring's unlock prompt, so Rook can't always tell the two apart.
+- Any program that runs as you can read an unlocked keyring.
+- Rook does not wipe the key from its memory after use.

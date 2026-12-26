@@ -6,6 +6,7 @@ mod ask;
 pub mod change;
 pub mod chat;
 pub mod cli;
+pub mod cloud;
 pub mod confirm;
 mod doctor;
 mod drive;
