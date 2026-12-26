@@ -18,6 +18,7 @@ mod prompt;
 pub mod search;
 #[cfg(test)]
 mod tests;
+mod turns;
 pub mod undo;
 pub mod view;
 
@@ -452,6 +453,8 @@ impl Inner {
         let mut now = inner.lock();
         // Another request, a relink, a delete or the end of Rook may have been quicker.
         now.may_ask_again(&inner.desk, id, &session)?;
+        // Under the lock that opens cards and begins answers.
+        now.may_ask_beside(id)?;
         let store = now.store(&inner.desk)?;
         let mut said = store.messages(id)?;
         let is_retry = text.is_none();
@@ -583,6 +586,7 @@ impl Inner {
     /// included, drops the conversation, which ends the request at the engine
     /// and means "no" for a tool call that waits.
     fn talk(&self, id: SessionId, mut job: Job) -> Result<(), EngineError> {
+        self.wait_for_other_chats(id, job.answer)?;
         let mut conversation = self.ask_engine(id, &mut job)?;
         let answer = job.answer;
         // The model is loaded by now, and has written nothing yet.

@@ -342,12 +342,6 @@ fn a_change_card_that_goes_away_is_a_no() {
 #[test]
 fn a_reloaded_page_is_a_no_for_the_open_card_and_ends_no_other_answer() {
     let at = Waiting::on_a_read("reload");
-    let other = at.room.session();
-    let steps = [Does::Say("still here"), Does::Wait, Does::Done(None)];
-    at.room.stage.plays(steps);
-    let running = at.chats.send(other, "go".into()).unwrap();
-    at.room.hears(running, "still here");
-
     at.chats.page_lost();
     let (state, _, problem) = at.room.end_of(at.answer);
     assert_eq!(state, State::Stopped);
@@ -357,6 +351,12 @@ fn a_reloaded_page_is_a_no_for_the_open_card_and_ends_no_other_answer() {
     at.room.engine_did(|log| log.ended == 1);
     assert!(at.room.stage.log().answers.is_empty());
 
+    // An answer that waits for no one goes on.
+    let steps = [Does::Say("still here"), Does::Wait, Does::Done(None)];
+    at.room.stage.plays(steps);
+    let running = at.chats.send(at.room.session(), "go".into()).unwrap();
+    at.room.hears(running, "still here");
+    at.chats.page_lost();
     at.room.stage.go();
     assert_eq!(at.room.end_of(running).0, State::Complete);
 }

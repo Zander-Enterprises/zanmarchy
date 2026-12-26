@@ -1111,6 +1111,54 @@ fn deleting_a_chat_says_when_the_folder_of_its_opencode_stays() {
     assert!(chats.sessions().unwrap().is_empty());
 }
 
+/// Another session of `chat_of`'s chats, in the same project.
+fn second_chat(desk: &Desk) -> i64 {
+    let db = desk.scratch.data().join(store::file::FILE_NAME);
+    let folder = Folder::Project(desk.scratch.project());
+    let made = Store::open(&db).unwrap().create_session(&folder, "");
+    made.unwrap().0
+}
+
+/// The number of the card the chat waits at.
+fn card_of(chats: &Chats, id: i64) -> u64 {
+    let began = Instant::now();
+    loop {
+        if let Some(card) = chats.open(Some(id)).unwrap().card {
+            return card.number;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "no card came");
+        thread::sleep(TICK);
+    }
+}
+
+// Rook runs one OpenCode, so another chat's message would replace the one that
+// waits with its card.
+#[test]
+fn a_message_in_another_chat_leaves_a_card_and_its_opencode_alone() {
+    let desk = Desk::new("other-card", "");
+    let (chats, first) = chat_of(&desk, None);
+    let second = second_chat(&desk);
+    let script = json!({ "calls": [read("note.txt")] }).to_string();
+    let answer = chats.send(first, script).unwrap();
+    let card = card_of(&chats, first);
+
+    let nothing = json!({ "calls": [] }).to_string();
+    let refused = chats.send(second, nothing.clone()).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::OtherChat);
+    assert_eq!(desk.bench.launches().len(), 1);
+
+    assert!(chats.decide(first, answer, card, Decision::Approve));
+    assert_eq!(ended_answer(&chats, first).state, State::Complete);
+
+    // A stop at a card frees OpenCode for the other chat at once.
+    let script = json!({ "calls": [read("note.txt")] }).to_string();
+    let answer = chats.send(first, script).unwrap();
+    card_of(&chats, first);
+    assert!(chats.stop(first, answer));
+    chats.send(second, nothing).unwrap();
+    assert_eq!(ended_answer(&chats, second).state, State::Complete);
+}
+
 // Each chat has its own OpenCode, so deleting one ends its own and no other.
 #[test]
 fn deleting_a_chat_removes_the_folder_of_its_opencode_and_no_other() {

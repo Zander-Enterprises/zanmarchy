@@ -246,7 +246,7 @@
     <ApprovalCard {conversation} {place} {toTextBox} />
   {/snippet}
   {#snippet composerNotice()}
-    <SendNotice {conversation} sessions={all} onrelink={relinked} {toTextBox} />
+    <SendNotice {conversation} sessions={all} onrelink={relinked} onopen={openSession} {toTextBox} />
   {/snippet}
   {#snippet composerTools()}
     <ModelPicker {conversation} />

@@ -133,8 +133,9 @@ type ReadFile = Card["files"][number] & { action: Card["action"] };
 
 interface ChatError {
   kind: "busy" | "empty" | "too_long" | "no_session" | "folder_missing" | "refused"
-    | "nothing_to_retry" | "no_model" | "store" | "closing" | "internal";
+    | "nothing_to_retry" | "other_chat" | "no_model" | "store" | "closing" | "internal";
   message: string;          // for the owner
+  chat?: number;            // only with "other_chat": the session that stands in the way
 }
 ```
 
@@ -174,9 +175,21 @@ go on showing them keeps the events.
   answer has begun but waits until the old one is over.
 - **Tool calls.** A call that needs the owner is passed on as `ask`, and waits for
   its [answer](#answering-a-card). While a card is open the turn is free for
-  others. Rook looks once a second whether the engine behind it still runs. If it
-  crashed, or another chat began a new conversation, which gets an engine server of
-  its own, the answer ends and says so.
+  others, such as ComfyUI. Rook looks once a second whether the engine behind it
+  still runs. If it crashed, the answer ends and says so.
+- **One chat's answer never ends another's.** Rook runs one engine server, and a
+  new conversation replaces it, so only one chat at a time asks the engine. A
+  chat that is idle may lose its server; one with an answer under way never does.
+  - While a chat waits at a card, a send or retry in another chat is refused as
+    `other_chat`. Nothing is saved or sent, the text stays in the box, and the
+    window names that chat and offers to go there.
+  - While a chat is writing, a message in another chat is accepted and waits: the
+    engine hears nothing of it until the first answer has ended. If the first
+    answer opens a card meanwhile, the waiting one ends as `failed` and says why.
+    Answer or stop the card, then press Retry.
+  - Only one chat waits this way. A third one is refused as `other_chat`.
+  - Stop, deleting a chat (which is refused until it is stopped) and closing Rook
+    leave nothing in the way.
 - **The folder.** It is looked at when the owner asks, after the engine has
   started, and once more right before the engine gets the question, when nothing
   waits any more. If it is missing, leads somewhere else than when the owner

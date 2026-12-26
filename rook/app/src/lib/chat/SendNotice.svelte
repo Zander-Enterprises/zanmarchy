@@ -3,7 +3,7 @@
   import Button from "../components/Button.svelte";
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Relink from "../sidebar/Relink.svelte";
-  import type { Sessions } from "../sidebar/sessions.svelte";
+  import { type Sessions, titleOf } from "../sidebar/sessions.svelte";
   import type { Conversation } from "./conversation.svelte";
   import { visible } from "./text";
 
@@ -12,11 +12,13 @@
     sessions: Sessions;
     /** After a session was bound to another folder. */
     onrelink: (session: number) => void;
+    /** Shows another session. */
+    onopen: (session: number) => Promise<void>;
     /** Moves focus to the text box, when the control that has it goes away. */
     toTextBox: () => void;
   }
 
-  let { conversation, sessions, onrelink, toTextBox }: Props = $props();
+  let { conversation, sessions, onrelink, onopen, toTextBox }: Props = $props();
 
   let isRelinking = $state(false);
   let folderNotice = $state<HTMLElement>();
@@ -42,6 +44,17 @@
 
   function dismiss() {
     conversation.problem = null;
+    toTextBox();
+  }
+
+  /** The chat that stood in the way, unless it is on the screen. */
+  const other = $derived.by(() => {
+    const session = conversation.problem?.other;
+    return session === conversation.session ? undefined : sessions.find(session ?? null);
+  });
+
+  async function goTo(session: number) {
+    await onopen(session);
     toTextBox();
   }
 
@@ -97,7 +110,15 @@
     {/if}
     {#if conversation.problem}
       <ErrorPanel title={conversation.problemTitle ?? ""} reason={visible(conversation.problem.why)}>
-        <Button onclick={dismiss}>Close</Button>
+        {#if other}
+          <p>That chat is “{titleOf(other)}”.</p>
+        {/if}
+        <div class="row">
+          {#if other}
+            <Button onclick={() => void goTo(other.session)}>Go to that chat</Button>
+          {/if}
+          <Button onclick={dismiss}>Close</Button>
+        </div>
       </ErrorPanel>
     {/if}
   </div>

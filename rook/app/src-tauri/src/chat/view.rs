@@ -491,6 +491,8 @@ pub enum ErrorKind {
     Refused,
     /// The last answer is complete, or there is none.
     NothingToRetry,
+    /// Another chat's answer stands in the way; `ChatError::chat` names it.
+    OtherChat,
     /// No model can be asked.
     NoModel,
     /// The conversations can't be read or saved.
@@ -508,6 +510,9 @@ pub struct ChatError {
     pub kind: ErrorKind,
     /// For the owner.
     pub message: String,
+    /// The session that stands in the way, for `OtherChat`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<i64>,
 }
 
 impl ChatError {
@@ -515,6 +520,7 @@ impl ChatError {
         ChatError {
             kind,
             message: message.into(),
+            chat: None,
         }
     }
 

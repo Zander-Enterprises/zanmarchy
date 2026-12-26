@@ -216,6 +216,12 @@ export function reasonOf(error: unknown): string {
   return typeof message === "string" ? message : String(error);
 }
 
+/** The chat that an `other_chat` error is about; undefined for any other error. */
+export function otherChatOf(error: unknown): number | undefined {
+  const chat = (error as { chat?: unknown } | null | undefined)?.chat;
+  return typeof chat === "number" ? chat : undefined;
+}
+
 /** The kind of a `ChatError`; undefined for anything else. */
 export function kindOf(error: unknown): unknown {
   return (error as { kind?: unknown } | null | undefined)?.kind;

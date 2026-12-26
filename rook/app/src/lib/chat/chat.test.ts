@@ -7,7 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import App from "../../App.svelte";
 import { viewOf as sectionView } from "../shell/fixtures/view";
 import { sections } from "../shell/navigation";
-import { answer, Backend, cardOf, endOf, later, question, SESSION, viewOf } from "./fixtures/backend";
+import { answer, Backend, cardOf, endOf, entryOf, later, question, SESSION, viewOf } from "./fixtures/backend";
 import type { ChatView, Message } from "./protocol";
 
 let app: ReturnType<typeof mount> | undefined;
@@ -158,6 +158,28 @@ test("an error leaves the typed message in place and says why", async () => {
   expect(box().value).toBe("keep me");
   click("Close");
   expect($("[role=alert]")).toBeNull();
+  expect(document.activeElement).toBe(box());
+});
+
+test("a message another chat stands in the way of stays, names that chat and goes there", async () => {
+  const backend = await show();
+  backend.replies.session_list = () => [entryOf(SESSION), entryOf(9, { title: "Fix\u202e it" })];
+  const why = "another chat waits for your answer, so nothing was sent";
+  backend.replies.chat_send = () => Promise.reject({ kind: "other_chat", message: why, chat: 9 });
+  type("keep me");
+  press("Enter");
+  await vi.waitFor(() => expect($("[role=alert]")?.textContent).toContain(why));
+  // The list is read again on the other chat's events.
+  await backend.send({ session: 9, seq: 1, type: "answered", answer: 1, number: 1 });
+  await vi.waitFor(() => expect($("[role=alert]")?.textContent).toContain("That chat is “Fix\\u{202e} it”."));
+  expect(box().value).toBe("keep me");
+  expect(articles()).toHaveLength(0);
+
+  backend.replies.chat_open = () => viewOf({ session: 9 });
+  click("Go to that chat");
+  await vi.waitFor(() => expect(backend.calls).toContainEqual({ command: "chat_open", args: { session: 9 } }));
+  await vi.waitFor(() => expect($("[role=alert]")).toBeNull());
+  expect(box().value).toBe("");
   expect(document.activeElement).toBe(box());
 });
 

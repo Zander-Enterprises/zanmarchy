@@ -331,11 +331,13 @@ fn of_two_chats_that_replace_one_file_at_once_one_writes() {
     let other = first.room.session();
     let steps = [Does::Make(FILE), Does::Done(None)];
     first.room.stage.plays(steps);
-    let second = first.chats.send(other, "go".into()).unwrap();
+    // One Rook lets only one chat wait at a card, so the other is a second one.
+    let rival = first.room.chats();
+    let second = rival.send(other, "go".into()).unwrap();
     first.room.events(|events| cards(events).len() == 2);
 
-    first.yes_and_at(Point::LastLook, |first| {
-        say_yes(&first.chats, other, second);
+    first.yes_and_at(Point::LastLook, move |first| {
+        say_yes(&rival, other, second);
         assert_eq!(first.room.end_of(second).0, State::Complete);
     });
     assert_eq!(first.room.end_of(first.answer).0, State::Complete);

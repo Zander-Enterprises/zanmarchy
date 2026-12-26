@@ -431,9 +431,11 @@ caller accepts; the model gets as much as fits (see "Context").
   Then Rook takes the turn again and replaces the server.
 - **One server, new for each conversation.** The owner chose one at a time, and
   (#59) a new one for each new conversation, so that what its sandbox shows is
-  fresh. A new conversation may so end an answer that another chat has at a card,
-  and that one says so. While an answer is being written it holds the turn, so the
-  new conversation waits. Requests are numbered in the order they are made, and
+  fresh. A new server would end an answer that another chat has at a card, so the
+  chat asks for none while another chat's answer is under way (rook-chat.md, "How
+  it behaves"). The runtime itself doesn't know of chats: while an answer is being
+  written it holds the turn, so a new start waits. Requests are numbered in the
+  order they are made, and
   one that was made earlier never replaces the server of a later one; it is told
   to send again. That goes for one that was slow to prepare and for one that only
   waited for the GPU, also if the later chat is idle by then. A follow-up goes on

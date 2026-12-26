@@ -7,6 +7,7 @@ pub mod engine;
 mod folders;
 mod models;
 mod modes;
+mod others;
 mod rename;
 mod search;
 mod writes;
@@ -635,7 +636,7 @@ fn of_two_sends_at_once_one_is_refused() {
 }
 
 #[test]
-fn two_sessions_answer_side_by_side() {
+fn two_sessions_answer_one_after_the_other_and_count_apart() {
     let room = Room::new("twosessions");
     let chats = room.chats();
     let (a, b) = (room.session(), room.session());
@@ -645,9 +646,9 @@ fn two_sessions_answer_side_by_side() {
     room.hears(first, "a");
     room.stage.plays(complete("b"));
     let second = chats.send(b, "y".into()).unwrap();
-    assert_eq!(room.end_of(second).0, State::Complete);
     room.stage.go();
     assert_eq!(room.end_of(first).0, State::Complete);
+    assert_eq!(room.end_of(second).0, State::Complete);
     // Each counts its own events.
     let events = room.events(|_| true);
     for id in [a, b] {
@@ -1333,6 +1334,7 @@ fn states_and_error_kinds_are_named_as_documented() {
         (ErrorKind::FolderMissing, "folder_missing"),
         (ErrorKind::Refused, "refused"),
         (ErrorKind::NothingToRetry, "nothing_to_retry"),
+        (ErrorKind::OtherChat, "other_chat"),
         (ErrorKind::Store, "store"),
         (ErrorKind::Closing, "closing"),
         (ErrorKind::Internal, "internal"),
@@ -1555,6 +1557,10 @@ fn the_json_is_as_documented() {
     assert_eq!(serde_json::to_value(view).unwrap(), expected);
     let error = ChatError::new(ErrorKind::FolderMissing, "gone");
     let expected = json!({ "kind": "folder_missing", "message": "gone" });
+    assert_eq!(serde_json::to_value(error).unwrap(), expected);
+    let mut error = ChatError::new(ErrorKind::OtherChat, "busy there");
+    error.chat = Some(3);
+    let expected = json!({ "kind": "other_chat", "message": "busy there", "chat": 3 });
     assert_eq!(serde_json::to_value(error).unwrap(), expected);
 }
 

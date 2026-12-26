@@ -15,6 +15,7 @@ import {
   kindOf,
   type Message,
   type Mode,
+  otherChatOf,
   type ReadFile,
   reasonOf,
   type Refused,
@@ -32,6 +33,8 @@ export interface Problem {
   /** What to say while another one is. */
   elsewhere: string;
   why: string;
+  /** The chat that stood in the way, if one did. */
+  other?: number;
 }
 
 /** How long the end of a stopped answer may take to come, in milliseconds. */
@@ -377,7 +380,9 @@ export class Conversation {
         this.#onmissing();
       }
       // That notice stays until the folder is back or the session is relinked.
-      if (!isHere() || !this.folder?.missing) this.problem = { session, here, elsewhere, why: reasonOf(error) };
+      if (!isHere() || !this.folder?.missing) {
+        this.problem = { session, here, elsewhere, why: reasonOf(error), other: otherChatOf(error) };
+      }
       return false;
     }
     // Another session is on the screen: a view of this one will have the answer.

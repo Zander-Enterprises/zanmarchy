@@ -463,11 +463,13 @@ fn of_two_yeses_for_one_new_file_one_writes() {
         .room
         .stage
         .plays([Does::Make("new.txt"), Does::Done(None)]);
-    let second = first.chats.send(other, "go".into()).unwrap();
+    // One Rook lets only one chat wait at a card, so the other is a second one.
+    let rival = first.room.chats();
+    let second = rival.send(other, "go".into()).unwrap();
     first.room.events(|events| cards(events).len() == 2);
 
     assert_eq!(first.yes_to_the_end(), State::Complete);
-    say_yes(&first.chats, other, second);
+    say_yes(&rival, other, second);
     assert_eq!(first.room.end_of(second).0, State::Complete);
 
     assert_eq!(fs::read_to_string(first.file()).unwrap(), MADE);
