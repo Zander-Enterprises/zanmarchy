@@ -6,11 +6,15 @@
 -->
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
+  import { visible } from "../chat/text";
   import Button, { type ButtonForm } from "../components/Button.svelte";
   import Spinner from "../components/Spinner.svelte";
+  import { followChats, warningFor } from "./atWork.svelte";
 
   interface Props {
     title: string;
+    /** The repository a yes changes. The question then warns while a model works there. */
+    repository?: string;
     /** What a yes does, on its button. Null while there is nothing to say yes to. */
     yes: string | null;
     /** The safe choice. */
@@ -34,6 +38,7 @@
 
   let {
     title,
+    repository,
     yes,
     no = "Cancel",
     form,
@@ -51,6 +56,14 @@
   let dialog: HTMLDialogElement;
   let safePlace: HTMLElement;
   let isBusy = $state(false);
+  let warning = $state("");
+  /** A yes is waiting for another look at the chats. */
+  let isLooking = false;
+
+  async function lookAtChats(): Promise<string> {
+    warning = repository ? await warningFor(repository) : "";
+    return warning;
+  }
 
   onMount(() => {
     dialog.showModal();
@@ -58,7 +71,23 @@
     safePlace.querySelector("button")?.focus({ preventScroll: true });
     // A long question is read from its top, not from the buttons under it.
     dialog.scrollTop = 0;
+    if (!repository) return;
+    void lookAtChats();
+    return followChats(() => void lookAtChats());
   });
+
+  /**
+   * Looks again at the moment of the yes. False if the owner has not seen the
+   * warning that holds now, or has cancelled meanwhile: the yes doesn't count.
+   */
+  async function stillHolds(): Promise<boolean> {
+    isLooking = true;
+    const wasWarned = warning !== "";
+    const holdsNow = await lookAtChats();
+    isLooking = false;
+    // Gone from the page, or closed, is a no.
+    return !!dialog?.open && (wasWarned || holdsNow === "");
+  }
 
   /** Closed first, which gives the focus back to what opened it. */
   function answer(isConfirmed: boolean) {
@@ -78,7 +107,8 @@
   }
 
   async function confirm() {
-    if (isBusy) return;
+    if (isBusy || isLooking) return;
+    if (repository && !(await stillHolds())) return;
     if (!prepare) return answer(true);
     isBusy = true;
     const isReady = await prepare();
@@ -115,6 +145,12 @@
     <h2 id="{id}-title">{title}</h2>
     <div class="parts" id="{id}-facts">
       {@render children()}
+      {#if repository}
+        <!-- There before its words, so that a screen reader is told when they come and go. -->
+        <p class="warning" role="status">
+          {#if warning}<span aria-hidden="true">{"! "}</span>{visible(warning)}{/if}
+        </p>
+      {/if}
       {#if !byEnter && yes}<p>Enter does not confirm this: press Space on the button, or click it.</p>{/if}
     </div>
     {#if isBusy}<Spinner>{waiting}</Spinner>{/if}
@@ -145,6 +181,13 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--c);
+  }
+  .warning {
+    font-weight: var(--strong-weight);
+  }
+  /* Takes no room while there is nothing to warn of. */
+  .warning:empty {
+    position: absolute;
   }
   .row {
     display: flex;

@@ -109,6 +109,7 @@
 
 <Question
   title="Merge a branch"
+  {repository}
   yes={canMerge && look ? `Merge into ${nameOf(look.into)}` : null}
   form="primary"
   onanswer={(isConfirmed) => onanswer(isConfirmed ? look : null, chosen)}

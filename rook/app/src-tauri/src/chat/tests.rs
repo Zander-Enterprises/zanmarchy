@@ -5,6 +5,7 @@ mod cards;
 mod delete;
 pub mod engine;
 mod folders;
+mod git;
 mod models;
 mod modes;
 mod others;

@@ -15,6 +15,7 @@
 -->
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
+  import { visible } from "../chat/text";
   import Button from "../components/Button.svelte";
   import Icon from "../components/Icon.svelte";
   import { OPEN_SETTINGS } from "../hub/protocol";
@@ -58,6 +59,10 @@
     onfiles?: () => void;
     /** Some of those files have text that is not saved. */
     filesUnsaved?: boolean;
+    /** Opens the Git page from the chat; the header has a button for it then. */
+    ongit?: () => void;
+    /** Why that did nothing. */
+    gitProblem?: string;
     /** What the files page is given. */
     filesGiven?: Record<string, unknown>;
   }
@@ -85,6 +90,8 @@
     onfiles,
     filesUnsaved = false,
     filesGiven,
+    ongit,
+    gitProblem = "",
   }: Props = $props();
 
   let sidebar = $state<ReturnType<typeof Sidebar>>();
@@ -93,6 +100,11 @@
   /** Where focus goes when a control of the chat that had it goes away. */
   export function focusComposer() {
     composer?.focus();
+  }
+
+  /** Where it goes when a button of the header has opened a section. */
+  export function focusSection() {
+    sidebar?.focusCurrent();
   }
 
   // A section that is no longer in the list falls back to the session.
@@ -188,12 +200,18 @@
     {#if !section?.fills}
       <header>
         <Breadcrumb {trail} />
-        {#if !section && onfiles}
+        {#if !section && (onfiles || ongit)}
           <div class="files">
-            <Button onclick={onfiles}
-              ><Icon name="folder" />Files{#if filesUnsaved}<span class="unsaved">· unsaved</span>{/if}</Button
-            >
+            {#if ongit}<Button onclick={ongit}>Git</Button>{/if}
+            {#if onfiles}
+              <Button onclick={onfiles}
+                ><Icon name="folder" />Files{#if filesUnsaved}<span class="unsaved">· unsaved</span>{/if}</Button
+              >
+            {/if}
           </div>
+        {/if}
+        {#if !section && gitProblem}
+          <p class="git-problem" role="alert"><span aria-hidden="true">{"! "}</span>{visible(gitProblem)}</p>
         {/if}
       </header>
     {/if}
@@ -293,12 +311,20 @@
   }
   header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     min-height: var(--bar-height);
     padding: var(--b) var(--bar-inset);
     border-bottom: var(--line);
   }
+  .git-problem {
+    flex: 0 0 100%;
+    font-size: var(--sm);
+    overflow-wrap: anywhere;
+  }
   .files {
+    display: flex;
+    gap: var(--b);
     flex: none;
     margin-left: auto;
     padding-left: var(--c);

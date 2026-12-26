@@ -44,6 +44,8 @@ press or the focus anywhere else closes it too.
 | Search box over the chats | Typing searches after a moment. Down goes to the first result, Up and Down move between the results and the box, Enter or Space opens one, and the search stays. Escape, the box's own × and "Show all chats" bring the whole list back, with the focus in the box |
 | The question about deleting a chat | Tab moves between Cancel and Delete chat. Enter never says yes, also on Delete chat: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Git page | Host: radio buttons, one stop for Tab, and the arrow keys choose. Repository: Enter or Space opens the list, typing in its search narrows it, Tab goes to the repositories, Enter or Space chooses one. The edge of the left pane is a button: Left and Right make the pane narrower or wider, Home gives it its own width back. The ⓘ buttons show a note and Escape closes it |
+| Git from and to a chat | The chat's header has a Git button, before Files. "Chat about this repository" is on the Git page under its bar. Both are buttons |
+| Question while a model works | It comes before a Git action that asks nothing else. It starts on Cancel, Escape means the same, and Enter never says yes: Space or a click does. The warning in it, and in the other Git questions, goes and comes by itself |
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |
 | Clone dialog | It opens from the repository list or the page with no repository. Host: radio buttons, as on the Git page. Typing in the search narrows the list, Tab goes to the repositories, Enter or Space chooses one. Enter held down and the second click of a double click do nothing |
 | Fetch, pull and push | Buttons. In this control and the branch menu, Enter held down and the second click of a double click do nothing |
@@ -116,6 +118,8 @@ press or the focus anywhere else closes it too.
   focus moves to the conversation.
 - **Repository on the Git page:** to the search. Choosing one and Escape lead back to
   the button.
+- **Git in a chat's header:** to the Git item of the sidebar. If nothing opens, it stays.
+- **Chat about this repository:** to the text box.
 - **Try again on the Git page:** stays, or moves to the host switcher if the button
   goes away.
 - **The questions about Git:** to the safe choice, and back to what had the focus. A discard question and a stash-deletion question do the same.
@@ -195,7 +199,8 @@ out with the chat's title, its folder and what goes. An editor tab says that Del
 closes it. An answer's text isn't read out while it is
 written; it is in the conversation to be read.
 
-On the Git page: the chosen repository and host after each change, how many
+On the Git page: that a model works in the folder, in a question, and that it no longer
+does; why no chat was opened; the chosen repository and host after each change, how many
 repositories or branches a search leaves, what is wrong with a host, the next step, what
 runs and what came of it, but not each percent. In the clone dialog: how many repositories
 a search leaves, that a chosen one is being checked, with a chosen one's name what each

@@ -128,6 +128,8 @@ struct Live {
 /// The answer that is being written.
 struct Writing {
     answer: MessageId,
+    /// The real folder the engine works in.
+    folder: PathBuf,
     engine: &'static str,
     /// The model that writes it, once the engine has said so.
     model: Option<String>,
@@ -486,6 +488,7 @@ impl Inner {
         let live = now.live.entry(id).or_default();
         live.writing = Some(Writing {
             answer: answer_id,
+            folder: job.real_folder.clone(),
             engine,
             model: None,
             text: String::new(),

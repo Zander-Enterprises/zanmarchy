@@ -12,13 +12,15 @@
     yes: string;
     form?: ButtonForm;
     byEnter?: boolean;
+    /** See `Question`. */
+    repository?: string;
     onanswer: (isConfirmed: boolean) => void;
   }
 
-  let { title, question, yes, form = "danger", byEnter, onanswer }: Props = $props();
+  let { title, question, yes, form = "danger", byEnter, repository, onanswer }: Props = $props();
 </script>
 
-<Question {title} {yes} {form} {byEnter} {onanswer}>
+<Question {title} {yes} {form} {byEnter} {repository} {onanswer}>
   {#if question.isAgain}
     <p><span aria-hidden="true">{"! "}</span>Something has changed since you were asked, so nothing was done. This is so now:</p>
   {/if}

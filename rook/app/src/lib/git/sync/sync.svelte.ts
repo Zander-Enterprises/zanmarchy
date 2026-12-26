@@ -8,6 +8,7 @@ import { kindOf, reasonOf } from "../../chat/protocol";
 import { CHANGES_EVENT, type Name } from "../changes/protocol";
 import { nameOf } from "../changes/words";
 import type { Host } from "../frame/protocol";
+import { gate } from "../atWork.svelte";
 import { oneAtATime } from "../oneAtATime";
 import {
   type Doing,
@@ -209,7 +210,9 @@ export class Sync {
   }
 
   async pull(): Promise<void> {
-    if (!this.moving) await this.#pull(this.#shown());
+    if (this.moving) return;
+    const shown = this.#shown();
+    if (await gate.pass(this.repository, "Pull")) await this.#pull(shown);
   }
 
   /** The backend wants a yes, with its `token`, when Forgejo gives it no answer. */

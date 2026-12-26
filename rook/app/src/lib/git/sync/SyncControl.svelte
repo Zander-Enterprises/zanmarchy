@@ -217,6 +217,7 @@
         question={sync.question}
         yes={isPull ? "Pull anyway" : "Replace the branch"}
         form={isPull ? "secondary" : "danger"}
+        repository={isPull ? id : undefined}
         onanswer={(isConfirmed) => sync.answer(isConfirmed)}
       />
     {/key}

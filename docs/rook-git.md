@@ -1603,6 +1603,60 @@ itself, but for drafts, which may live outside if they are kept by repository ID
 whether a Rook started from the desktop finds `forgejo-api`; a very long list of
 repositories.
 
+## The Git page and the chats (#116)
+
+A model changes files in a chat's folder, and the owner commits them here. One click
+leads each way, so this is easy to do, and Rook says when a model is still at work, so
+that a discard or a switch doesn't happen under its feet by surprise.
+
+The code is in `src-tauri/src/git/chats.rs`, `lib/git/frame/chats.ts`,
+`lib/git/atWork.svelte.ts` and `lib/git/WorkQuestion.svelte`.
+
+| Command | Does |
+|---|---|
+| `git_chat_repository` (`session`) | the ID of the repository that is the folder of this project chat, or why there is none |
+| `git_repository_chat` (`repository`) | `{ session, project }`: the chat used last in its folder, or null, and the folder's name to start one |
+| `git_model_works` (`repository`) | whether an answer is being written or waits at a card in its folder, above it or below it |
+
+None of them changes anything.
+
+- **From a project chat**, the Git button in the header opens the page on its repository,
+  on the other host if the current one doesn't list it. If the folder is missing, leads
+  elsewhere now, or is no repository Rook lists, the chat says so and stays. The chat's
+  folder and mode are not touched.
+- **From a Home chat**, the page opens on no repository. The one used last is offered
+  as a button and is not chosen.
+- **From the page**, "Chat about this repository" opens the chat used last in its folder,
+  or starts one there, by the same ways as the sidebar. A repository that is not directly
+  in the projects folder has no chat. A model can change files but not commit them.
+
+**The warning.** A model counts as at work if an answer is being written or waits at a
+card in the same folder, a folder above it or one below it. A Home chat is above every
+repository. Rook compares real paths: each answer's folder is the one its engine got.
+The actions are commit, amend, undo, discard, putting changes aside, restoring a stash,
+switching, making and deleting a branch, pull, and the steps of a merge that keep a
+version, abort or finish it. Where an action already asks, the question has the warning.
+Where it asks nothing, a question comes only while a model works; it starts on Cancel and
+Enter never confirms it. The warning goes and comes by itself. At the yes Rook looks
+again, and a warning that was not there before keeps the question open. It is no lock: a
+model can still begin between that look and the action. If Rook can't tell, it says so
+and asks.
+
+Not warned: fetch, push and force-push, merging or opening a pull request, deleting a
+stash, staging, and marking a file as settled when Git has no doubt, as none of these
+changes files or a branch here.
+
+**Engines.** No Git action is a tool of any engine: the real one has `read` and `write`
+only. The page's tokens and a chat's cards are apart, so a yes to one is never a yes to
+the other. That an engine can't write a repository's Git directory is tested by
+`engines/gate.rs` (`the_gate_holds_for_an_engine_that_keeps_to_rooks_answers` and
+`the_gate_fails_when_rook_allows_what_it_must_not`) and `sandbox/tests/guards.rs`
+(`a_git_directory_takes_one_mount_and_nothing_in_it_can_be_written`).
+
+**Not tested:** the page in a real window or with a screen reader, and the real engine.
+An answer that was just stopped no longer counts, although its engine may take a moment
+to end.
+
 ## The Changes view (G13)
 
 The view lists the changed files, shows both sides of the chosen one, stages and

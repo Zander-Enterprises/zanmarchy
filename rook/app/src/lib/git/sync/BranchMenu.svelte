@@ -207,6 +207,7 @@
           : `Delete ${nameOf(menu.question.branch)}?`}
         question={menu.question}
         yes="Delete the branch"
+        repository={sync.repository}
         onanswer={answerDelete}
       />
     {/key}

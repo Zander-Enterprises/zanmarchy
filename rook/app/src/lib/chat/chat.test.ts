@@ -433,8 +433,8 @@ test("a command that waits for permission is shown, and can only be refused or s
   expect(articles()[1]?.textContent).toContain("Waiting for your permission.");
   expect(articles()[1]?.textContent).toContain("a secret file");
   const labels = [...document.querySelectorAll("main button")].map((b) => b.textContent);
-  // The answer's Copy, then the card's and the composer's.
-  expect(labels).toEqual(["Copy", "Refuse", "No model installed", "Stop", "Send"]);
+  // The header's Git, the answer's Copy, then the card's and the composer's.
+  expect(labels).toEqual(["Git", "Copy","Refuse", "No model installed", "Stop", "Send"]);
 });
 
 test("a missing folder leaves the history readable and turns sending off", async () => {
@@ -616,6 +616,7 @@ test("every control of the chat is a button, a text box or the conversation itse
   await show({ messages: half({ state: "stopped" }) });
   const reachable = [...document.querySelectorAll<HTMLElement>("main button, main textarea, main [tabindex]")];
   expect(reachable.map((control) => control.getAttribute("aria-label") ?? (control.textContent || control.tagName))).toEqual([
+    "Git",
     "Messages",
     "Copy the answer",
     "Ask again",

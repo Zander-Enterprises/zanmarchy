@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { kindOf, reasonOf } from "../../chat/protocol";
+import { gate } from "../atWork.svelte";
 import { oneAtATime } from "../oneAtATime";
 import { Watched } from "../watched.svelte";
 import { boxOf, type CommitBox } from "./commit.svelte";
@@ -242,7 +243,9 @@ export class Changes extends Watched {
    * actions are not held back meanwhile: the backend refuses them in words.
    */
   async commit(): Promise<void> {
-    if (this.look) await this.#thenLook(this.box.commit(this.look.number));
+    if (!this.look) return;
+    const { number } = this.look;
+    if (await gate.pass(this.repository, "Commit")) await this.#thenLook(this.box.commit(number));
   }
 
   /** `look` is the one the question was about, which may be old by now. */

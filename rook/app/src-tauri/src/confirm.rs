@@ -354,6 +354,19 @@ mod tests {
         assert_eq!(c.lock().len(), 1, "expired questions stayed");
     }
 
+    /// The Git page and the chats hold their own, so a yes given to one is
+    /// none to the other.
+    #[test]
+    fn a_yes_given_elsewhere_is_no_yes_here() {
+        let (git, chats) = (Confirmations::new(), Confirmations::new());
+        let token = ask(&chats, "/r");
+        assert_eq!(
+            git.check(Some(&token), Path::new("/r"), &delete("topic"), &at("abc"))
+                .unwrap_err(),
+            Refused::Unknown
+        );
+    }
+
     #[test]
     fn tokens_differ() {
         let c = Confirmations::new();

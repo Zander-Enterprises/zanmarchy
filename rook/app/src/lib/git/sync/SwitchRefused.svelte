@@ -9,6 +9,7 @@
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
   import Spinner from "../../components/Spinner.svelte";
+  import { gate } from "../atWork.svelte";
   import { atEnter, hasNoFocus } from "../focus";
   import type { PutResult } from "../stash/protocol";
   import { putAsideWords } from "../stash/words";
@@ -52,7 +53,7 @@
   }
 
   async function putAside(): Promise<void> {
-    if (busy !== "" || repository === "") return;
+    if (busy !== "" || repository === "" || !(await gate.pass(repository, "Put changes aside"))) return;
     busy = "Putting the changes aside…";
     problem = "";
     try {

@@ -111,7 +111,11 @@
 {#if changes.discard}
   <!-- Its own for each question, so that it starts on Cancel. -->
   {#key changes.discard.question.token}
-    <DiscardQuestion asked={changes.discard} onanswer={(isConfirmed) => changes.answerDiscard(isConfirmed)} />
+    <DiscardQuestion
+      asked={changes.discard}
+      repository={id}
+      onanswer={(isConfirmed) => changes.answerDiscard(isConfirmed)}
+    />
   {/key}
 {/if}
 

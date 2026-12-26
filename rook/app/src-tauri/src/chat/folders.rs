@@ -188,6 +188,42 @@ impl Chats {
         Ok(())
     }
 
+    /// Whether an answer is being written, or waits at a card, in this folder,
+    /// in one above it or in one below it. `folder` is a real path, as each
+    /// answer's own is, so links don't hide one.
+    pub fn works_in(&self, folder: &Path) -> bool {
+        let now = self.inner.lock();
+        let mut working = now.live.values().filter_map(|live| live.writing.as_ref());
+        working.any(|writing| {
+            folder.starts_with(&writing.folder) || writing.folder.starts_with(folder)
+        })
+    }
+
+    /// The real folder of a project chat, if it can be used.
+    pub fn project_folder(&self, id: i64) -> Result<PathBuf, ChatError> {
+        let (inner, id) = (&self.inner, SessionId(id));
+        let session = inner.lock().store(&inner.desk)?.session(id)?;
+        let session = session.ok_or(ChatError::no_session(id))?;
+        if let Folder::Home(_) = session.folder {
+            let message = "a Home chat has no repository of its own";
+            return Err(ChatError::new(ErrorKind::Refused, message));
+        }
+        inner.usable(&session.folder)
+    }
+
+    /// The project chat used last whose folder is really `folder`.
+    pub fn newest_in(&self, folder: &Path) -> Result<Option<i64>, ChatError> {
+        let is_there = |chat: &SessionView| {
+            chat.folder.kind == "project"
+                && !chat.folder.missing
+                && Path::new(&chat.folder.path)
+                    .canonicalize()
+                    .is_ok_and(|real| real == folder)
+        };
+        let newest = self.sessions()?.into_iter().find(is_there);
+        Ok(newest.map(|chat| chat.session))
+    }
+
     /// Binds a project session whose folder can't be used any more to the project
     /// `name`. `from` is the old path as the owner saw it. The history stays.
     pub fn relink(&self, id: i64, from: &str, name: &str) -> Result<(), ChatError> {

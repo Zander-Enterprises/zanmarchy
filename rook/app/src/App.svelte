@@ -11,10 +11,11 @@
   import ModelPicker from "./lib/chat/ModelPicker.svelte";
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
-  import type { SessionView } from "./lib/chat/protocol";
+  import { reasonOf, type SessionView } from "./lib/chat/protocol";
   import { ASKED, hintFor, opened } from "./lib/chat/words";
   import { filesOf, forgetFiles, setFolder, unsavedOf } from "./lib/editor/files.svelte";
   import { chatHolding, OPEN_FROM_GIT, type OpenFromGit } from "./lib/editor/fromGit";
+  import { chatOfRepository, GIT_CHAT, openOn, repositoryOfChat, type ChatOfRepository } from "./lib/git/frame/chats";
   import ClosingQuestion from "./lib/git/sync/ClosingQuestion.svelte";
   import { folderName, type Location } from "./lib/shell/location";
   import Shell from "./lib/shell/Shell.svelte";
@@ -82,6 +83,39 @@
     void filesOf(session, filesPlace.folder).open(path);
     openFiles();
   }
+
+  /** Why the chat's repository could not be shown, and for which chat. */
+  let gitProblem = $state.raw<{ session: number; why: string } | null>(null);
+
+  /** The Git page on the chat's repository, or for a Home chat on none. */
+  async function openGit() {
+    const { session, folder } = conversation;
+    if (session === null || !folder) return;
+    gitProblem = null;
+    let repository: string | null = null;
+    try {
+      if (folder.kind === "project") repository = await repositoryOfChat(session);
+    } catch (error) {
+      gitProblem = { session, why: reasonOf(error) };
+      return;
+    }
+    // Not if the owner has gone elsewhere meanwhile.
+    if (conversation.session !== session || location.kind !== "session") return;
+    openOn(repository);
+    location = { kind: "section", id: "git" };
+    await tick();
+    shell?.focusSection();
+  }
+
+  // By the same ways as the sidebar, so unsent text stays with its chat.
+  setContext<ChatOfRepository>(GIT_CHAT, async (repository) => {
+    const from = location;
+    const { session, isNew } = await chatOfRepository(repository, (folder) => all.start(folder));
+    if (location !== from) return;
+    await (isNew ? startSession(session) : openSession(session));
+    await tick();
+    toTextBox();
+  });
 
   async function backToChat() {
     location = { kind: "session" };
@@ -248,6 +282,8 @@
   onsend={pressEnter}
   onfiles={filesPlace === null ? undefined : openFiles}
   filesUnsaved={filesPlace !== null && unsavedOf(filesPlace.session)}
+  ongit={conversation.folder && !conversation.opening ? openGit : undefined}
+  gitProblem={gitProblem?.session === conversation.session ? gitProblem.why : ""}
   filesGiven={location.kind === "files"
     ? {
         session: location.session,

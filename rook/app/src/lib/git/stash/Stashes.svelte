@@ -10,6 +10,7 @@
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
   import Spinner from "../../components/Spinner.svelte";
+  import { gate } from "../atWork.svelte";
   import type { Changes } from "../changes/changes.svelte";
   import type { CommittedDiff } from "../changes/protocol";
   import { nameOf } from "../changes/words";
@@ -83,7 +84,7 @@
   }
 
   async function putAside(): Promise<void> {
-    if (isBusy !== "") return;
+    if (isBusy !== "" || !(await gate.pass(changes.repository, "Put changes aside"))) return;
     isBusy = "Putting the changes aside…";
     clearMessages();
     try {
@@ -147,8 +148,8 @@
   }
 
   async function restore(stash: Stash): Promise<void> {
-    if (isBusy !== "") return;
     const from = document.activeElement;
+    if (isBusy !== "" || !(await gate.pass(changes.repository, "Restore stash"))) return;
     isBusy = "Restoring the stash…";
     clearMessages();
     try {

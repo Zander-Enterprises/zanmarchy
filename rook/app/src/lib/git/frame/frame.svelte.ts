@@ -3,7 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { kindOf, reasonOf } from "../../chat/protocol";
 import { oneAtATime } from "../oneAtATime";
-import type { Host, Repository, ScreenView } from "./protocol";
+import type { Wanted } from "./chats";
+import type{ Host, Repository, ScreenView } from "./protocol";
 
 export class Frame {
   /** Null until the first look has come. */
@@ -29,9 +30,19 @@ export class Frame {
     this.#chosen && !this.repository ? { name: this.#chosen.name, isGone: !this.find(this.#chosen.id) } : null,
   );
 
+  /** The repository used last, to suggest while the page was opened on none. */
+  #lastUsed = $state("");
+  suggestion = $derived(this.#chosen ? undefined : this.listed.find((one) => one.id === this.#lastUsed));
+
+  #wanted: Wanted | null;
   #isClosed = false;
   /** Choices are saved one after the other, so the last one stays. */
   #saving: Promise<void> = Promise.resolve();
+
+  /** `wanted`: a chat asked for this repository, or for none. */
+  constructor(wanted: Wanted | null = null) {
+    this.#wanted = wanted;
+  }
 
   /** The repository with this ID as the last look saw it, on whichever host. */
   find(id: string): Repository | undefined {
@@ -61,10 +72,31 @@ export class Frame {
       }
       this.view = view;
       this.problem = null;
+      if (isFirst) this.#openOnWanted(view.last.repository);
       if (isFirst) void this.askForgejo();
     } catch (error) {
       this.problem = { isGit: kindOf(error) === "no_git", why: reasonOf(error) };
     }
+  }
+
+  /** A chat's repository is shown on the other host if this one doesn't list it. */
+  #openOnWanted(lastUsed: string | null): void {
+    const wanted = this.#wanted;
+    if (!wanted) return;
+    if (wanted.repository === null) {
+      this.#chosen = null;
+      this.#lastUsed = lastUsed ?? "";
+      return;
+    }
+    const found = this.find(wanted.repository);
+    // Gone since: never another repository in its place.
+    if (!found) {
+      this.#chosen = null;
+      return;
+    }
+    if (!found[this.host].listed) this.host = this.host === "forgejo" ? "github" : "forgejo";
+    this.#chosen = found;
+    this.#save();
   }
 
   /** Asks Forgejo for its repositories. A second call meanwhile does nothing. */

@@ -81,6 +81,7 @@
       yes={merge.asking.yes}
       form={merge.asking.form}
       byEnter={false}
+      repository={merge.sync.repository}
       onanswer={(isConfirmed) => merge.answer(isConfirmed)}
     />
   {/key}

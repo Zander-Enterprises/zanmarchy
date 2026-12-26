@@ -3,7 +3,8 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import App from "./App.svelte";
-import { Backend } from "./lib/chat/fixtures/backend";
+import { Backend, project } from "./lib/chat/fixtures/backend";
+import { MOONSEED, screenOf } from "./lib/git/frame/fixtures/backend";
 
 let app: ReturnType<typeof mount>;
 
@@ -56,6 +57,75 @@ test("asks before it closes during a push, also outside the Git page", async () 
     await emit("rook://git-closing");
     expect(document.querySelector("dialog h2")?.textContent).toBe("Close Rook during a push?");
   });
+});
+
+/** A chat in the project Moonseed, and a Git page whose views go on waiting. */
+function withGit(folder = project("Moonseed")) {
+  const backend = new Backend({ folder });
+  const never = () => new Promise(() => {});
+  backend.replies.git_look = () => screenOf([MOONSEED], "forgejo", MOONSEED);
+  backend.replies.git_ask_forgejo = () => null;
+  backend.replies.git_remember = () => null;
+  backend.replies.git_chat_repository = () => MOONSEED.id;
+  for (const command of ["git_changes_look", "git_sync_look", "git_merge_state"]) backend.replies[command] = never;
+  return backend;
+}
+
+const find = (label: string) =>
+  [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === label);
+/** The header's button, not the sidebar's item of the same name. */
+const gitButton = () => [...document.querySelectorAll<HTMLButtonElement>("main header button")].find((b) => b.textContent === "Git");
+const textBox = () => document.querySelector("textarea") as HTMLTextAreaElement;
+
+async function type(text: string) {
+  textBox().value = text;
+  textBox().dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+test("says why a chat's repository can't be shown, and stays", async () => {
+  const backend = withGit();
+  backend.replies.git_chat_repository = () =>
+    Promise.reject({ kind: "no_repository", message: "It is not a Git repository." });
+  app = mount(App, { target: document.body });
+  await vi.waitFor(() => expect(gitButton()).toBeDefined());
+  gitButton()?.click();
+  await vi.waitFor(() =>
+    expect(document.querySelector("main header [role=alert]")?.textContent).toContain("It is not a Git repository."),
+  );
+  expect(document.querySelector("textarea")).not.toBeNull();
+  expect(document.querySelector(".git")).toBeNull();
+});
+
+test.each([
+  ["the chat it has", 7],
+  ["a new one where it has none", null],
+])("goes to the Git page and back to %s, with the unsent text", async (_, session) => {
+  const backend = withGit();
+  backend.replies.git_repository_chat = () => ({ session, project: "Moonseed" });
+  backend.replies.session_new = () => 7;
+  app = mount(App, { target: document.body });
+  await vi.waitFor(() => expect(gitButton()).toBeDefined());
+  await type("half a question");
+  gitButton()?.click();
+  await vi.waitFor(() => expect(find("Chat about this repository")).toBeDefined());
+  find("Chat about this repository")?.click();
+  await vi.waitFor(() => expect(document.querySelector(".git")).toBeNull());
+  expect(textBox().value).toBe("half a question");
+  // A new one is started as the sidebar starts it, and told which chats have text.
+  expect(backend.changes).toEqual(
+    session === null
+      ? [{ command: "session_new", args: { folder: { kind: "project", name: "Moonseed" }, drafts: [7] } }]
+      : [],
+  );
+});
+
+test("opens the Git page from a Home chat on no repository", async () => {
+  const backend = withGit({ kind: "home", path: "/home/user", missing: false });
+  app = mount(App, { target: document.body });
+  await vi.waitFor(() => expect(gitButton()).toBeDefined());
+  gitButton()?.click();
+  await vi.waitFor(() => expect(find("Choose Moonseed, used last")).toBeDefined());
+  expect(find("Chat about this repository")).toBeUndefined();
 });
 
 test("puts text from rook --ask in the message box and sends nothing", async () => {

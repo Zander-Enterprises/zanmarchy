@@ -162,6 +162,7 @@
       title={asked.what === "amend" ? "Amend the last commit?" : "Undo the last commit?"}
       yes={asked.what === "amend" ? "Yes, amend" : "Yes, undo"}
       form="primary"
+      repository={changes.repository}
       question={{ ...asked.question, isAgain: false }}
       onanswer={answer}
     />

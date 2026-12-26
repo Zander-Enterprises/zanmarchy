@@ -4,7 +4,8 @@
   pull requests (places.ts).
 -->
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { getContext, onMount, tick } from "svelte";
+  import { reasonOf } from "../../chat/protocol";
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
   import EmptyState from "../../components/EmptyState.svelte";
@@ -16,6 +17,8 @@
   import "../git.css";
   import Info from "../Info.svelte";
   import SyncControl from "../sync/SyncControl.svelte";
+  import WorkQuestion from "../WorkQuestion.svelte";
+  import { type ChatOfRepository, GIT_CHAT, takeWanted } from "./chats";
   import { Frame } from "./frame.svelte";
   import Grip, { sideWidth } from "./Grip.svelte";
   import HostProblem from "./HostProblem.svelte";
@@ -26,8 +29,12 @@
   import { accessOf, HOSTS, KIND_NOTES, KINDS } from "./words";
 
   let { places = allPlaces }: { places?: readonly Place[] } = $props();
+  const aboutChat = $props.id();
 
-  const frame = new Frame();
+  const frame = new Frame(takeWanted());
+  const toChat = getContext<ChatOfRepository | undefined>(GIT_CHAT);
+  /** Why no chat was opened, and for which repository. */
+  let chatProblem = $state.raw<{ id: string; why: string } | null>(null);
   let placeId = $state("changes");
   let hostSwitcher = $state<ReturnType<typeof HostSwitcher>>();
   let repositorySwitcher = $state<ReturnType<typeof RepositorySwitcher>>();
@@ -52,6 +59,15 @@
     await tick();
     // The button that opened it can be gone, as on the empty page.
     if (hasNoFocus()) repositorySwitcher?.focus();
+  }
+
+  async function openChat(id: string) {
+    chatProblem = null;
+    try {
+      await toChat?.(id);
+    } catch (error) {
+      chatProblem = { id, why: reasonOf(error) };
+    }
   }
 
   /** `retry`, and then the focus back on the page if its button has gone. */
@@ -119,6 +135,15 @@
     </div>
 
     <div class="notices">
+      {#if repository && toChat}
+        <div class="to-chat">
+          <Button describedBy="{aboutChat}-chat" onclick={() => openChat(repository.id)}>Chat about this repository</Button>
+          <span id="{aboutChat}-chat">A model can change files, but not commit them. You commit here.</span>
+          {#if chatProblem?.id === repository.id}
+            <p role="alert"><span aria-hidden="true">{"! "}</span>No chat was opened: {visible(chatProblem.why)}</p>
+          {/if}
+        </div>
+      {/if}
       {#if !forgejo?.reached}
         <p>Rook refuses every push until it has reached Forgejo and got its list of repositories.</p>
       {/if}
@@ -185,12 +210,18 @@
               {visible(frame.missing.name)} is not on {HOSTS[frame.host]}.
             {/if}
             Open the repository switcher to choose one on {HOSTS[frame.host]}.
+            {#if frame.suggestion}
+              {const last = $derived(frame.suggestion)}
+              <Button onclick={() => frame.chooseRepository(last.id)}>Choose {visible(last.name)}, used last</Button>
+            {/if}
           </EmptyState>
         {/if}
       </div>
     {/if}
   </div>
 {/if}
+
+<WorkQuestion />
 
 <!-- Outside the page above, so that a clone goes on whatever that shows. -->
 {#if isCloning}
@@ -265,6 +296,12 @@
   .notices > :global(*) {
     padding: var(--a) var(--c);
     border-bottom: var(--line);
+  }
+  .to-chat {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--b);
   }
   .work {
     position: relative;

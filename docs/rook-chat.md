@@ -765,6 +765,12 @@ type FolderPick = { kind: "home" } | { kind: "project"; name: string };
 Not covered: a folder in Projects onto which another one is mounted looks like a real
 folder.
 
+A chat's header has a Git button that opens the Git page on its project's repository (for
+a Home chat on none), and that page leads back to the repository's chat. The Git page
+also warns before an action while a chat works in the same folder, above it or below it:
+see [the Git page and the chats](rook-git.md#the-git-page-and-the-chats-116). Neither
+changes a chat's folder, mode or unsent text.
+
 ### Searching the chats
 
 The box above the chats searches every chat's title, folder name ("Home" or the

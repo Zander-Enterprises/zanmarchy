@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { reasonOf } from "../../chat/protocol";
 import type { Name } from "../changes/protocol";
 import { nameOf } from "../changes/words";
+import { gate } from "../atWork.svelte";
 import { oneAtATime } from "../oneAtATime";
 import type { Branch, Branches, Created, Deleted, Question, Switched } from "./protocol";
 import { type Asked, problemOf, type Sync } from "./sync.svelte";
@@ -61,7 +62,8 @@ export class BranchList {
     return isDone;
   }
 
-  switchTo({ name }: Branch): Promise<boolean> {
+  async switchTo({ name }: Branch): Promise<boolean> {
+    if (this.busy || !(await gate.pass(this.sync.repository, "Switch branch"))) return false;
     return this.#run(`Switching to ${nameOf(name)}…`, async () =>
       switchedWords(name, await this.#invoke<Switched>("git_branch_switch", { branch: name.id })),
     );
@@ -71,7 +73,8 @@ export class BranchList {
    * Makes a branch at the remote branch `start`, or at the current commit, and
    * switches to it. True if it exists, even if the switch was refused.
    */
-  create(name: string, start: Name | null): Promise<boolean> {
+  async create(name: string, start: Name | null): Promise<boolean> {
+    if (this.busy || !(await gate.pass(this.sync.repository, "Create the branch and switch"))) return false;
     return this.#run("Creating the branch…", async () => {
       this.isOfForm = true;
       const created = await this.#invoke<Created>("git_branch_create", { name, start: start?.id ?? null });

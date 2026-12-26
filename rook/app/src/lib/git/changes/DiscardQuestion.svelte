@@ -9,10 +9,16 @@
   import type { AskingDiscard } from "./changes.svelte";
   import { nameOf } from "./words";
 
-  let { asked, onanswer }: { asked: AskingDiscard; onanswer: (isConfirmed: boolean) => void } = $props();
+  interface Props {
+    asked: AskingDiscard;
+    repository: string;
+    onanswer: (isConfirmed: boolean) => void;
+  }
+
+  let { asked, repository, onanswer }: Props = $props();
 </script>
 
-<Question title="Discard changes?" yes="Discard changes" form="danger" byEnter={false} {onanswer}>
+<Question title="Discard changes?" yes="Discard changes" form="danger" byEnter={false} {repository} {onanswer}>
   {#if asked.isAgain}
     <p>
       <span aria-hidden="true">{"! "}</span>Something has changed since you were asked, or the answer came too late, so

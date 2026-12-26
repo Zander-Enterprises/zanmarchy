@@ -6,6 +6,7 @@ import { kindOf, reasonOf } from "../../chat/protocol";
 import type { ButtonForm } from "../../components/Button.svelte";
 import type { Committed, Name } from "../changes/protocol";
 import { committedWords, nameOf } from "../changes/words";
+import { gate } from "../atWork.svelte";
 import { oneAtATime } from "../oneAtATime";
 import type { Question } from "../sync/protocol";
 import { type Asked, problemOf, type Sync } from "../sync/sync.svelte";
@@ -259,7 +260,10 @@ export class Merge {
     });
     if (asked === undefined) return;
     if (asked === null) {
-      if (!isAgain) return this.#abort(sides, null);
+      if (!isAgain) {
+        if (await gate.pass(this.sync.repository, "Abort the merge")) await this.#abort(sides, null);
+        return;
+      }
       this.sync.outcome = { isProblem: true, text: "Something changed, so nothing was done. Press Abort again." };
       return;
     }
@@ -306,7 +310,10 @@ export class Merge {
     });
     if (asked === undefined) return;
     if (asked === null) {
-      if (!isAgain) return this.#finish(press, finish, null);
+      if (!isAgain) {
+        if (await gate.pass(this.sync.repository, "Finish the merge")) await this.#finish(press, finish, null);
+        return;
+      }
       this.sync.outcome = { isProblem: true, text: "Something changed, so nothing was done. Press Finish the merge again." };
       return;
     }

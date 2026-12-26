@@ -360,7 +360,7 @@ fn list(home: &Path) -> Result<Vec<PathBuf>, Problem> {
     })
 }
 
-pub(super) fn id_of(repo: &Path) -> String {
+pub(crate) fn id_of(repo: &Path) -> String {
     hex(repo.as_os_str().as_bytes())
 }
 
