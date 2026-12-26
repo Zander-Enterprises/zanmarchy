@@ -17,11 +17,11 @@ use crate::store::{Folder, SessionId};
 
 /// Where the projects are, in the home folder.
 const PROJECTS: &str = "Documents/Projects";
-/// The longest title, in characters.
+/// The longest title, and the longest name the owner can give, in characters.
 const MAX_TITLE: usize = 80;
 /// How much of the first question is read for a title. More than the title, as
 /// line breaks and rows of spaces are taken out.
-const TITLE_SOURCE: u32 = 400;
+pub(super) const TITLE_SOURCE: u32 = 400;
 
 /// What the owner picked for a new session. Home has to be said, so that a
 /// request with a mistake in it can't get broad access.
@@ -50,10 +50,13 @@ pub enum Doing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SessionView {
     pub session: i64,
-    /// The start of the first question, on one line; empty before there is one.
+    /// The owner's name for it, or else the start of the first question, on one
+    /// line; empty before there is either.
     pub title: Private<String>,
     pub folder: FolderView,
     pub doing: Doing,
+    /// When it was last used, in milliseconds since 1970.
+    pub used_ms: i64,
 }
 
 /// The folders a session can be bound to, besides Home.
@@ -102,6 +105,7 @@ impl Chats {
                 title: Private(title(&session.title, question.as_deref())),
                 folder: folder.clone(),
                 doing,
+                used_ms: session.updated_ms,
             });
         }
         Ok(views)
@@ -163,6 +167,25 @@ impl Chats {
         // One that is taken again is a new chat too.
         now.forget_mode(id);
         Ok(id.0)
+    }
+
+    /// Gives a chat the owner's name for it, on one line. With none it is named
+    /// after its first question again.
+    pub fn rename(&self, id: i64, name: &str) -> Result<(), ChatError> {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.chars().count() > MAX_TITLE {
+            let message = format!("a chat's name has at most {MAX_TITLE} characters");
+            return Err(ChatError::new(ErrorKind::TooLong, message));
+        }
+        let mut now = self.inner.lock();
+        if now.closing {
+            return Err(ChatError::new(ErrorKind::Closing, "Rook is closing"));
+        }
+        let store = now.store(&self.inner.desk)?;
+        if !store.rename(SessionId(id), &name)? {
+            return Err(ChatError::no_session(SessionId(id)));
+        }
+        Ok(())
     }
 
     /// Binds a project session whose folder can't be used any more to the project
@@ -320,7 +343,7 @@ fn is_real_folder(path: &Path) -> bool {
 
 /// A session's title: its own, or else its first question, on one line and cut
 /// short. It can hold anything the owner pasted, so the window shows it as text.
-fn title(own: &str, question: Option<&str>) -> String {
+pub(super) fn title(own: &str, question: Option<&str>) -> String {
     let source = if own.is_empty() {
         question.unwrap_or_default()
     } else {

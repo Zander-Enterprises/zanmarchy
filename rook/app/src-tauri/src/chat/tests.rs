@@ -7,6 +7,8 @@ pub mod engine;
 mod folders;
 mod models;
 mod modes;
+mod rename;
+mod search;
 mod writes;
 
 use std::fs;

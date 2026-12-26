@@ -22,6 +22,8 @@
     "allow-session-new",
     "allow-session-relink",
     "allow-session-delete",
+    "allow-session-search",
+    "allow-session-rename",
     "allow-session-kept-files",
     "allow-chat-undo-ask",
     "allow-chat-undo",

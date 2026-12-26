@@ -1,8 +1,8 @@
 <!--
   The sessions under their folders: Home first, then the project used last, and in
   each the session used last first. The list is one stop for Tab, however long it
-  is: the arrow keys, Home and End move within it, and Right leads from a session
-  to its Delete button.
+  is: the arrow keys, Home and End move within it, Right leads from a session to
+  its Delete button, and F2 renames it.
 -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
@@ -14,7 +14,9 @@
   import Icon from "../components/Icon.svelte";
   import { hasNoFocus } from "../git/focus";
   import DeleteChat from "./DeleteChat.svelte";
+  import RenameChat from "./RenameChat.svelte";
   import { type Group, groupsOf, noteOf, type Sessions, titleOf } from "./sessions.svelte";
+  import { whenOf } from "./when";
 
   interface Props {
     sessions: Sessions;
@@ -52,6 +54,8 @@
    * it had unsent text when asked: what comes later is not lost.
    */
   let asked = $state.raw<{ entry: SessionView; at: number; hadDraft: boolean } | null>(null);
+  /** The chat whose name is being typed. */
+  let renaming = $state<number | null>(null);
 
   const shown = $derived(sessions.list.slice(0, limit));
   const rest = $derived(sessions.list.length - shown.length);
@@ -77,13 +81,28 @@
   const stop = $derived([visited, rowKey(open)].find((key) => keys.includes(key)) ?? keys[0]);
   const tabindexOf = (key: string) => (key === stop ? 0 : -1);
 
+  const rowOf = (session: number) => list?.querySelector<HTMLElement>(`[data-session="${session}"]`);
+
+  /** Ends a rename, and with `back` leaves the focus on the chat. */
+  async function renamed(session: number, back: boolean) {
+    renaming = null;
+    await tick();
+    if (back) rowOf(session)?.focus();
+  }
+
   function pressed(event: KeyboardEvent) {
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-    // Up and Down pass the Delete buttons, which count as their session's row.
-    const all = [...(list?.querySelectorAll<HTMLElement>("button:not([data-delete])") ?? [])];
+    // Up and Down pass a row's other buttons, which count as their session's row.
+    const all = [...(list?.querySelectorAll<HTMLElement>("button:not([data-rename], [data-delete])") ?? [])];
     const row = document.activeElement?.closest("li");
     const main = row ? row.querySelector("button") : document.activeElement;
     const at = all.findIndex((button) => button === main);
+    const session = row?.querySelector<HTMLElement>("[data-session]")?.dataset.session;
+    if (event.key === "F2" && session !== undefined) {
+      event.preventDefault();
+      renaming = Number(session);
+      return;
+    }
     const targets: Record<string, HTMLElement | null | undefined> = {
       ArrowDown: all[at + 1],
       ArrowUp: all[at - 1],
@@ -169,7 +188,7 @@
     const group = groups.find((group) => group.entries.includes(first));
     if (group) closed.delete(group.key);
     await tick();
-    list?.querySelector<HTMLElement>(`[data-session="${first.session}"]`)?.focus();
+    rowOf(first.session)?.focus();
   }
 </script>
 
@@ -229,32 +248,54 @@
         {#if isOpen}
           <ul aria-label={group.name}>
             {#each group.entries as entry (entry.session)}
-              {const note = $derived(noteOf(entry, hasDraft(entry.session)))}
+              {const more = $derived(noteOf(entry, hasDraft(entry.session)))}
+              {const note = $derived([whenOf(entry.used_ms), more].filter(Boolean).join(" · "))}
               <li>
-                <button
-                  type="button"
-                  class="session"
-                  data-session={entry.session}
-                  tabindex={tabindexOf(rowKey(entry.session))}
-                  aria-current={entry.session === open ? "true" : undefined}
-                  onfocus={() => (visited = rowKey(entry.session))}
-                  onclick={() => onopen(entry.session)}
-                >
-                  <span class="name">{titleOf(entry)}</span>
-                  {#if note}<span class="note">{note}</span>{/if}
-                </button>
-                <button
-                  type="button"
-                  class="delete"
-                  data-delete
-                  tabindex={tabindexOf(deleteKey(entry.session))}
-                  aria-label="Delete chat: {titleOf(entry)}"
-                  title="Delete chat"
-                  onfocus={() => (visited = deleteKey(entry.session))}
-                  onclick={() => askToDelete(entry)}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
+                {#if renaming === entry.session}
+                  <RenameChat
+                    title={entry.title}
+                    onsave={(name) => sessions.rename(entry.session, name)}
+                    onclose={(back) => renamed(entry.session, back)}
+                  />
+                {:else}
+                  <button
+                    type="button"
+                    class="session"
+                    data-session={entry.session}
+                    tabindex={tabindexOf(rowKey(entry.session))}
+                    aria-current={entry.session === open ? "true" : undefined}
+                    aria-keyshortcuts="F2"
+                    onfocus={() => (visited = rowKey(entry.session))}
+                    onclick={() => onopen(entry.session)}
+                  >
+                    <span class="name">{titleOf(entry)}</span>
+                    <span class="note">{note}</span>
+                  </button>
+                  <!-- For the mouse: the keys have F2. -->
+                  <button
+                    type="button"
+                    class="rename"
+                    data-rename
+                    tabindex="-1"
+                    aria-label="Rename chat: {titleOf(entry)}"
+                    title="Rename chat (F2)"
+                    onclick={() => (renaming = entry.session)}
+                  >
+                    <span aria-hidden="true">✎</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="delete"
+                    data-delete
+                    tabindex={tabindexOf(deleteKey(entry.session))}
+                    aria-label="Delete chat: {titleOf(entry)}"
+                    title="Delete chat"
+                    onfocus={() => (visited = deleteKey(entry.session))}
+                    onclick={() => askToDelete(entry)}
+                  >
+                    <span aria-hidden="true">×</span>
+                  </button>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -313,6 +354,7 @@
     font-size: var(--sm);
   }
   .new,
+  .rename,
   .delete {
     display: grid;
     flex: none;
@@ -325,8 +367,19 @@
     opacity: 0;
   }
   li:hover .delete,
-  li:focus-within .delete,
-  .session[aria-current] + .delete {
+  li:focus-within .delete {
+    opacity: 1;
+  }
+  /* Takes room only where it can be used, so the titles keep theirs. */
+  .rename {
+    display: none;
+  }
+  li:hover .rename,
+  li:focus-within .rename,
+  .session[aria-current] + .rename {
+    display: grid;
+  }
+  .session[aria-current] + .rename + .delete {
     opacity: 1;
   }
   /* A × this large matches the drawn "+" above it. */

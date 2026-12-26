@@ -8,6 +8,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use super::folders::{FolderPick, Projects, SessionView};
+use super::search::SearchView;
 use super::undo::UndoQuestion;
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
@@ -226,6 +227,25 @@ pub async fn session_relink(
     off_main(chats, move |chats| chats.relink(session, &from, &name)).await
 }
 
+/// `Chats::search`.
+#[tauri::command]
+pub async fn session_search(
+    chats: State<'_, Arc<Chats>>,
+    text: String,
+) -> Result<SearchView, ChatError> {
+    off_main(chats, move |chats| chats.search(&text)).await
+}
+
+/// `Chats::rename`.
+#[tauri::command]
+pub async fn session_rename(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    name: String,
+) -> Result<(), ChatError> {
+    off_main(chats, move |chats| chats.rename(session, &name)).await
+}
+
 /// `Chats::kept_files`.
 #[tauri::command]
 pub async fn session_kept_files(
@@ -426,6 +446,8 @@ mod tests {
                 crate::chat::app::session_new,
                 crate::chat::app::session_relink,
                 crate::chat::app::session_delete,
+                crate::chat::app::session_search,
+                crate::chat::app::session_rename,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -446,12 +468,32 @@ mod tests {
                 "folder": { "kind": kind, "path": path, "missing": false },
             })
         };
+        // The list without the times, which are the clock's.
+        let listed = || {
+            let mut list = call(&window, "session_list", json!({})).unwrap();
+            for one in list.as_array_mut().unwrap() {
+                let used = one.as_object_mut().unwrap().remove("used_ms");
+                assert!(used.is_some_and(|ms| ms.as_i64() > Some(0)));
+            }
+            list
+        };
         assert_eq!(
-            call(&window, "session_list", json!({})),
-            Ok(json!([
+            listed(),
+            json!([
                 view(&new, "home", room.home()),
                 view(&json!(moved), "project", projects.join("app")),
-            ]))
+            ])
+        );
+        let rename = json!({ "session": moved, "name": "Forest" });
+        assert_eq!(call(&window, "session_rename", rename), Ok(Value::Null));
+        let search = json!({ "text": "forest" });
+        let folder = view(&json!(moved), "project", projects.join("app"))["folder"].clone();
+        assert_eq!(
+            call(&window, "session_search", search),
+            Ok(json!({ "more": false, "found": [{
+                "session": moved, "title": "Forest", "folder": folder,
+                "before": "", "found": "Forest", "after": "",
+            }] }))
         );
         // Without a folder there is no session, least of all in Home.
         let error = call(&window, "session_new", json!({ "drafts": [] })).unwrap_err();
@@ -461,10 +503,7 @@ mod tests {
             let delete = json!({ "session": moved });
             assert_eq!(call(&window, "session_delete", delete), Ok(Value::Null));
         }
-        assert_eq!(
-            call(&window, "session_list", json!({})),
-            Ok(json!([view(&new, "home", room.home())]))
-        );
+        assert_eq!(listed(), json!([view(&new, "home", room.home())]));
     }
 
     /// Runs an app until its window closes in the middle of an answer.

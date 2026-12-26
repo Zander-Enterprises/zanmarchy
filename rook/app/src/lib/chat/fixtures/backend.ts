@@ -32,6 +32,7 @@ export const entryOf = (session: number, more: Partial<SessionView> = {}): Sessi
   title: "",
   folder: { kind: "home", path: "/home/user", missing: false },
   doing: "nothing",
+  used_ms: 0,
   ...more,
 });
 

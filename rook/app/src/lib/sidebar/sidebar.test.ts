@@ -21,6 +21,7 @@ import {
 } from "../chat/fixtures/backend";
 import type { ChatView, SessionView } from "../chat/protocol";
 import { Sessions } from "./sessions.svelte";
+import { whenOf } from "./when";
 
 const OTHER = SESSION + 1;
 
@@ -123,11 +124,12 @@ test("the list shows each session under its folder, with what it does", async ()
     entryOf(4, { title: "d", folder: project("link", { missing: true, problem: "it is a link" }) }),
   ]);
   const texts = rows().map((entry) => [...entry.querySelectorAll("span")].map((span) => span.textContent));
+  const then = whenOf(0);
   expect(texts).toEqual([
-    ["a\\u{202e}b <b>x</b>"],
-    ["New session", "Answering"],
-    ["c", "Folder missing · Waits for permission"],
-    ["d", "Folder can't be used"],
+    ["a\\u{202e}b <b>x</b>", then],
+    ["New session", `${then} · Answering`],
+    ["c", `${then} · Folder missing · Waits for permission`],
+    ["d", `${then} · Folder can't be used`],
   ]);
   expect(heads().map((head) => head.querySelector(".name")?.textContent)).toEqual(["Home", "app", "gone", "link"]);
   expect(heads()[0]?.textContent).toContain("Broad access");
@@ -160,7 +162,7 @@ test("Home comes first, then the projects, and their sessions, by last use", asy
   heads()[1]?.click();
   flushSync();
   expect(heads()[1]?.getAttribute("aria-expanded")).toBe("false");
-  expect(rows().map((entry) => entry.textContent?.trim())).toEqual(["h1", "h2", "a1"]);
+  expect(rows().map((entry) => entry.querySelector(".name")?.textContent)).toEqual(["h1", "h2", "a1"]);
   // The open session is hidden, and Tab still finds the list.
   expect(document.querySelectorAll("[aria-label=Sessions] [role=group] [tabindex='0']").length).toBe(1);
 });

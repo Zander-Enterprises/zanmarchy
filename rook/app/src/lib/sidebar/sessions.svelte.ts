@@ -9,6 +9,7 @@ import {
   type FolderPick,
   type Projects,
   reasonOf,
+  type SearchResult,
   type SessionView,
 } from "../chat/protocol";
 import { visible } from "../chat/text";
@@ -63,6 +64,17 @@ export class Sessions {
     return this.list.find((entry) => entry.session === session);
   }
 
+  /** The chats whose title, folder name or messages hold `text`. */
+  search(text: string): Promise<SearchResult> {
+    return invoke<SearchResult>("session_search", { text });
+  }
+
+  /** Gives a chat a name; with "" it is named after its first question again. */
+  async rename(session: number, name: string): Promise<void> {
+    await invoke<void>("session_rename", { session, name });
+    await this.refresh();
+  }
+
   /** The folders a session can be bound to, besides Home. */
   projects(): Promise<Projects> {
     return invoke<Projects>("project_list");
@@ -97,7 +109,8 @@ export class Sessions {
 }
 
 /** A session's name. It is what the owner typed or pasted, so only ever text. */
-export const titleOf = (entry: SessionView): string => (entry.title === "" ? "New session" : visible(entry.title));
+export const titleOf = (entry: { title: string }): string =>
+  entry.title === "" ? "New session" : visible(entry.title);
 
 /** The sessions of one folder. */
 export interface Group {

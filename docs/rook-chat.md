@@ -15,7 +15,7 @@ what to do.
 
 ## For the window
 
-Nine commands, and five more about [sessions and folders](#sessions-and-folders).
+Nine commands, and more about [sessions and folders](#sessions-and-folders).
 Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
@@ -680,13 +680,16 @@ and `rook/app/src/lib/sidebar/`.
 | `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
 | `chat_undo` | `session: number, change: number, token: string` | nothing; a `changed` event says how the record is now |
 | `session_delete` | `session: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
+| `session_rename` | `session: number, name: string` | nothing. With an empty `name` the title is automatic again |
+| `session_search` | `text: string` | a `SearchResult`: see [Searching the chats](#searching-the-chats) |
 
 ```ts
 interface SessionView {
   session: number;
-  title: string;            // the start of the first question; empty before there is one
+  title: string;            // the owner's name for it, or the start of the first question; empty before there is either
   folder: ChatView["folder"];
   doing: "nothing" | "answering" | "asking"; // asking: it waits for a permission
+  used_ms: number;          // when it was last used, in milliseconds since 1970
 }
 interface Projects {
   path: string;             // ~/Documents/Projects, written out
@@ -734,10 +737,40 @@ type FolderPick = { kind: "home" } | { kind: "project"; name: string };
 - **What the engine remembers after a relink:** nothing. Its conversation is dropped,
   and the next question starts a new one in the new folder, with the earlier messages
   from Rook's store. Those can still name files by their old paths.
-- **A title** is the start of the first question. No model makes it.
+- **A title** is the start of the first question, until the owner renames the chat:
+  F2 on it in the list, or its ✎ button. Enter keeps the name, Escape or going to
+  another control leaves the old one, and an empty name brings the automatic title
+  back. A name has at most 80 characters, on one line. It is kept in the store and
+  doesn't count as use. No model makes a title.
 
 Not covered: a folder in Projects onto which another one is mounted looks like a real
-folder. Sessions can't be searched yet.
+folder.
+
+### Searching the chats
+
+The box above the chats searches every chat's title, folder name ("Home" or the
+project's) and messages, questions and answers alike. The code is in
+`chat/search.rs`, `store/search.rs` and `lib/sidebar/ChatSearch.svelte`.
+
+```ts
+interface SearchResult {
+  found: { session: number; title: string; folder: ChatView["folder"];
+           before: string; found: string; after: string }[]; // the one used last first
+  more: boolean;            // more chats match than the 50 that are listed
+}
+```
+
+- **Upper and lower case are alike**, also outside English, one character for one:
+  "ß" doesn't find "SS", and a letter with an accent is found only as it was
+  written. A blank and a line break are alike. Every other character is an ordinary
+  one.
+- **The piece** is around the first message that matches, or else around the title
+  or the folder name. At most 200 characters can be searched for.
+- **It is a plain scan**, so there is no second copy of the chats that deleting one
+  would have to reach. A test searches a thousand chats of eight messages of about
+  800 characters, and fails past 5 seconds. The scan holds the chats' lock, so an
+  answer that is being written waits for it.
+- **Nothing of it is kept or logged**, neither what was typed nor what was found.
 
 ### Deleting a chat
 
@@ -1115,10 +1148,13 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
   and the list says "Unsent text". A window that reloads loses it: it is kept nowhere
   else.
 - **The list** has the sessions under their folders. Home is first, then the project
-  used last, and in each the session used last. Each folder that can be used has a
+  used last, and in each the session used last. Under each title stands when the
+  chat was last used: "Today 14:05", "Yesterday" or a date, by this PC's calendar,
+  as of when the list was last read. Each folder that can be used has a
   button that starts a session in it at once; "New session" offers all of them. A
   closed folder opens when one of its sessions comes on the screen. Which ones are
-  closed is forgotten with the window. Each session has a button to delete it (see
+  closed is forgotten with the window. Each session has a button to rename it and
+  one to delete it (see
   [Deleting a chat](#deleting-a-chat)).
 - **Going to another session** stops nothing. The list shows where an answer is
   written or waits, and Stop is for the session on the screen. A message that fails

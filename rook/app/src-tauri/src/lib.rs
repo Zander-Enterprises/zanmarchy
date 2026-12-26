@@ -77,6 +77,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::session_new,
             chat::app::session_relink,
             chat::app::session_delete,
+            chat::app::session_search,
+            chat::app::session_rename,
             chat::app::session_kept_files,
             chat::app::chat_undo_ask,
             chat::app::chat_undo,

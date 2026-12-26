@@ -15,6 +15,7 @@ mod ledger;
 mod mode;
 mod models;
 mod prompt;
+pub mod search;
 #[cfg(test)]
 mod tests;
 pub mod undo;

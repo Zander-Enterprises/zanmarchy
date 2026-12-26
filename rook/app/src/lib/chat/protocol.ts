@@ -151,10 +151,29 @@ export interface ModelEntry {
 /** One session in the list. */
 export interface SessionView {
   session: number;
-  /** The start of its first question; empty before there is one. Any text. */
+  /** The owner's name for it, or the start of its first question; empty before there is either. Any text. */
   title: string;
   folder: Folder;
   doing: "nothing" | "answering" | "asking";
+  /** When it was last used, in milliseconds since 1970. */
+  used_ms: number;
+}
+
+/** A chat that a search found, with the piece of it that matched. All of it is any text. */
+export interface FoundChat {
+  session: number;
+  title: string;
+  folder: Folder;
+  before: string;
+  found: string;
+  after: string;
+}
+
+export interface SearchResult {
+  /** The one used last first. */
+  found: FoundChat[];
+  /** Whether more chats match than are listed. */
+  more: boolean;
 }
 
 /** The folders a session can be bound to, besides Home. */

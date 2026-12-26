@@ -251,7 +251,11 @@ const views = {
   "?long": { ...view, messages: Array.from({ length: 240 }, (_, at) => ({ ...view.messages[at % 2], id: at + 1 })) },
 };
 const projects = "/home/user/Documents/Projects";
-const listed = (session, title, folder, doing = "nothing") => ({ session, title, folder, doing });
+// Each was last used a day before the one listed above it.
+const listed = (session, title, folder, doing = "nothing") => {
+  const used_ms = Date.now() - (session - 1) * 24 * 60 * 60 * 1000;
+  return { session, title, folder, doing, used_ms };
+};
 const sessions = [
   listed(1, "How do I list files?", view.folder),
   listed(2, "Why does the build of the settings window fail?", { ...view.folder, kind: "project", path: `${projects}/app` }, "answering"),
@@ -909,6 +913,12 @@ window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(c
   if (command === "session_list" && views[location.search]) {
     return ${JSON.stringify(sessions)}.map((entry) => entry.session === 1 ? { ...entry, folder: views[location.search].folder } : entry);
   }
+  if (command === "session_search") {
+    return { more: false, found: ${JSON.stringify([
+      { ...sessions[1], before: "…the settings window ", found: "build", after: " fails after the update, and the log says nothing about it…" },
+      { ...sessions[3], before: "Rename it, then ", found: "build", after: " again." },
+    ])} };
+  }
   if (command === "project_list") return ${JSON.stringify({ path: projects, real: projects, names: ["app", "site"], left_out: 1 })};
   if (command === "chat_open" && views[location.search]) return views[location.search];
   if (command === "model_list") return ${JSON.stringify(installed)};
@@ -1064,6 +1074,12 @@ async function shot(name, path, width, height, options = {}) {
     await call("Input.insertText", { text: search });
     await pause(200);
   }
+  // Typed into the box over the chats.
+  if (options.find) {
+    await evaluate(`document.querySelector("[aria-label='Search messages or projects']").focus()`);
+    await call("Input.insertText", { text: options.find });
+    await pause(500);
+  }
   if (commit) {
     await evaluate(`document.querySelector("[aria-label=Commit] input").focus()`);
     await call("Input.insertText", { text: commit });
@@ -1208,19 +1224,21 @@ try {
     await shot(`app-${width}`, "/", width, height);
     await shot(`design-${width}`, "/design/Rook.html#v1", width, height);
   }
-  await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 2 });
+  await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 3 });
   await shot("answer-1440", "/?answer", 1440, 900, { top: 0 });
   await shot("answer-1440-end", "/?answer", 1440, 900);
   await shot("answer-tray", "/?answer", 1440, 900, { click: "Git", press: [".strip .toggle button"] });
   await shot("answer-600", "/?answer", 600, 900, { top: 0 });
   await shot("answer-600-end", "/?answer", 600, 900);
   await shot("answer-waiting", "/?waiting", 1000, 700);
-  // Past New session, the list, Chat, Git, Settings, the conversation and Ask again.
-  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 8 });
+  // Past New session, the search box, the list, Chat, Git, Settings, the conversation and Ask again.
+  await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 9 });
   // A chat's Delete button, reached by key, and the question it asks.
   for (const width of [1280, 600]) {
-    await shot(`app-${width}-delete-button`, "/", width, 700, { tabs: 2, keys: ["ArrowRight"] });
+    await shot(`app-${width}-delete-button`, "/", width, 700, { tabs: 3, keys: ["ArrowRight"] });
     await shot(`app-${width}-delete-question`, "/", width, 700, { press: ["[aria-label='Delete chat: Rename the module']"] });
+    await shot(`app-${width}-search`, "/", width, 700, { find: "build" });
+    await shot(`app-${width}-rename`, "/", width, 700, { press: ["[aria-label='Rename chat: Rename the module']"] });
   }
   await shot("app-1000-new-session", "/", 1000, 700, { click: "New session" });
   await shot("app-1000-relink", "/?missing", 1000, 700, { click: "Relink…" });

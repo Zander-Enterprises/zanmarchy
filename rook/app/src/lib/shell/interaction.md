@@ -7,8 +7,10 @@ screens; it gives each component one line of keys in `rook/design/Rook.html`
 
 ## Focus order
 
-Tab goes through the sidebar (New session, the list of sessions as one stop, Show
-more sessions if there are more, then Chat and each section), the content, Approvals if there are any, the composer's text box, the
+Tab goes through the sidebar (New session, the search box, the list of sessions as
+one stop, Show more sessions if there are more, then Chat and each section; while
+something is searched for, each result and Show all chats in place of the list and
+Show more), the content, Approvals if there are any, the composer's text box, the
 composer's tools and the status line. On a section's page the content is that
 page, then the open tray (Full page, Close, the conversation, Approvals, the text
 box and tools), then the chat button in the strip at the window's right edge.
@@ -35,7 +37,9 @@ press or the focus anywhere else closes it too.
 | Sidebar item, button | Enter or Space activates |
 | Chat tray | Ctrl+J opens and closes it from every section's page, and opening puts the focus in the text box. On the chat page Ctrl+J only goes to the text box. Ctrl+J held down toggles once, and in an open dialog does nothing. The chat button in the strip opens and closes it too. Escape in the tray closes it and gives the focus back to what had it, or else to the chat button; an Escape the relink form has used stays with the form. At a card, Escape closes the tray and answers nothing. |
 | Composer | Enter sends, Shift+Enter makes a new line. Enter that ends an input method's word doesn't send, and Enter held down sends once. While nothing can be sent, Enter does nothing and the text stays; the hint under the box, read out with it, says why. After text from `rook --ask` came, Enter doesn't send until you press Send or empty the box, and Send does nothing for the first second. Both do nothing for a second after another session came on the screen, if the box holds text or you were typing; if you type on, until you pause for a second. |
-| List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions. Right goes from a session to its "Delete chat: …" button and Left back; Up and Down pass those buttons by. Enter or Space on one asks. The button (×) is seen on the open chat, and on a row under the pointer or with the focus, so that choosing a chat doesn't hit it |
+| List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions. Right goes from a session to its "Delete chat: …" button and Left back; Up and Down pass those buttons by. Enter or Space on one asks. The button (×) is seen on the open chat, and on a row under the pointer or with the focus, so that choosing a chat doesn't hit it. F2 renames the chat; its ✎ button, seen where × is, does the same for the mouse |
+| Name of a chat | It opens with the old name selected. Enter keeps it, Escape leaves the old one, and both put the focus on the chat. Going to another control leaves the old name too. An empty name brings the automatic title back |
+| Search box over the chats | Typing searches after a moment. Down goes to the first result, Up and Down move between the results and the box, Enter or Space opens one, and the search stays. Escape, the box's own × and "Show all chats" bring the whole list back, with the focus in the box |
 | The question about deleting a chat | Tab moves between Cancel and Delete chat. Enter never says yes, also on Delete chat: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Git page | Host: radio buttons, one stop for Tab, and the arrow keys choose. Repository: Enter or Space opens the list, typing in its search narrows it, Tab goes to the repositories, Enter or Space chooses one. The edge of the left pane is a button: Left and Right make the pane narrower or wider, Home gives it its own width back. The ⓘ buttons show a note and Escape closes it |
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |

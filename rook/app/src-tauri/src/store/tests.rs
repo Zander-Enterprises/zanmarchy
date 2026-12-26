@@ -926,6 +926,179 @@ fn the_files_rook_may_have_left_are_those_it_told_of_and_those_it_never_settled(
     }
 }
 
+/// What `search` finds, with the folder's path as the only heading besides the
+/// session's own title.
+fn search(store: &Store, text: &str, limit: usize) -> (Vec<search::Match>, bool) {
+    let Some(needle) = search::Needle::new(text) else {
+        return (Vec::new(), false);
+    };
+    let heading = |session: &Session, _: Option<&str>| {
+        let folder = session.folder.path().file_name().unwrap();
+        [session.title.clone(), folder.to_string_lossy().into_owned()]
+    };
+    store.search(&needle, limit, 100, heading).unwrap()
+}
+
+fn ids(store: &Store, text: &str) -> Vec<SessionId> {
+    let found = search(store, text, 100).0;
+    found.iter().map(|one| one.session.id).collect()
+}
+
+fn piece_of(store: &Store, text: &str) -> [String; 3] {
+    let piece = search(store, text, 1).0.remove(0).piece;
+    [piece.before, piece.found, piece.after]
+}
+
+#[test]
+fn a_search_reads_questions_answers_titles_and_folders() {
+    let scratch = Scratch::new("search");
+    let mut store = scratch.open();
+    let first = store.create_session(&project("moonseed"), "").unwrap();
+    let second = store.create_session(&project("orchard"), "Tides").unwrap();
+    store
+        .add_message(first, Role::User, "Why is the\nforest dark?", None)
+        .unwrap();
+    store
+        .add_message(second, Role::User, "hello", None)
+        .unwrap();
+    store
+        .add_message(
+            second,
+            Role::Assistant,
+            "The FOREST sleeps. Äpfel, ΟΔΟΣ.",
+            None,
+        )
+        .unwrap();
+
+    // Questions and answers, the one used last first.
+    assert_eq!(ids(&store, "forest"), [second, first]);
+    // Upper and lower case are alike, also outside English.
+    for text in ["fOrEsT sleeps", "äPFEL", "οδος", "οδοσ"] {
+        assert_eq!(ids(&store, text), [second], "{text}");
+    }
+    // A line break is a blank like any other, and outer blanks don't count.
+    assert_eq!(ids(&store, "  is the forest dark "), [first]);
+    assert_eq!(ids(&store, "tides"), [second]);
+    assert_eq!(ids(&store, "MOONSEED"), [first]);
+    assert_eq!(ids(&store, "nowhere"), []);
+    assert_eq!(ids(&store, "   "), []);
+}
+
+#[test]
+fn every_character_searched_for_is_an_ordinary_one() {
+    let scratch = Scratch::new("search-plain");
+    let mut store = scratch.open();
+    let home = Folder::Home(PathBuf::from("/home/user"));
+    let mut chat = |text: &str| {
+        let id = store.create_session(&home, "").unwrap();
+        store.add_message(id, Role::User, text, None).unwrap();
+        id
+    };
+    let percent = chat("100% sure");
+    let under = chat("snake_case");
+    let quotes = chat(r#"say "it's" \ done"#);
+    chat("100 sure snakeXcase");
+
+    assert_eq!(ids(&store, "0% s"), [percent]);
+    assert_eq!(ids(&store, "e_c"), [under]);
+    assert_eq!(ids(&store, r#""it's" \"#), [quotes]);
+    assert_eq!(ids(&store, "'; DROP TABLE messages; --"), []);
+    assert_eq!(store.sessions().unwrap().len(), 4);
+}
+
+#[test]
+fn the_piece_is_the_first_match_with_a_little_around_it() {
+    let scratch = Scratch::new("search-piece");
+    let mut store = scratch.open();
+    let id = store.create_session(&project("app"), "Named Moon").unwrap();
+    let long = format!(
+        "{}İ\n\n the  Moon\trises {}",
+        "a".repeat(100),
+        "z".repeat(100)
+    );
+    store.add_message(id, Role::User, &long, None).unwrap();
+    store
+        .add_message(id, Role::Assistant, "another moon", None)
+        .unwrap();
+
+    let [before, found, after] = piece_of(&store, "moon");
+    assert_eq!(before, format!("…{}İ the ", "a".repeat(24)));
+    assert_eq!(found, "Moon");
+    assert_eq!(after, format!(" rises {}…", "z".repeat(53)));
+    // Only the title matches.
+    assert_eq!(piece_of(&store, "named"), ["", "Named", " Moon"]);
+    // Short text has no "…".
+    assert_eq!(piece_of(&store, "other"), ["an", "other", " moon"]);
+}
+
+#[test]
+fn a_search_lists_so_many_and_says_when_there_are_more() {
+    let scratch = Scratch::new("search-limit");
+    let mut store = scratch.open();
+    let made: Vec<_> = (0..3)
+        .map(|_| store.create_session(&project("app"), "same").unwrap())
+        .collect();
+
+    let (found, more) = search(&store, "same", 2);
+    let shown: Vec<_> = found.iter().map(|one| one.session.id).collect();
+    assert_eq!(shown, [made[2], made[1]]);
+    assert!(more);
+    assert!(!search(&store, "same", 3).1);
+}
+
+/// A thousand chats of eight messages of some 800 characters each, about 6 MB.
+/// A needle that is nowhere reads all of it, which is the slowest search.
+#[test]
+fn a_search_through_a_thousand_chats_is_quick() {
+    let scratch = Scratch::new("search-speed");
+    let mut store = scratch.open();
+    let text = "The quick brown fox jumps over the lazy dog, über alles. ".repeat(14);
+    // In one transaction, as a sync for each message would take minutes.
+    let tx = store.conn.transaction().unwrap();
+    for _ in 0..1000 {
+        tx.execute(
+            "INSERT INTO sessions (title, folder_kind, folder_path, created_ms, updated_ms)
+             VALUES ('', 'home', x'2f68', 0, 0)",
+            [],
+        )
+        .unwrap();
+        let session = tx.last_insert_rowid();
+        for _ in 0..8 {
+            tx.execute(
+                "INSERT INTO messages (session_id, role, content, created_ms)
+                 VALUES (?1, 'user', ?2, 0)",
+                params![session, text],
+            )
+            .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+
+    let started = std::time::Instant::now();
+    assert_eq!(ids(&store, "nowhere at all"), []);
+    let took = started.elapsed();
+    println!("a search through a thousand chats took {took:?}");
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+#[test]
+fn a_name_is_kept_and_naming_is_not_use() {
+    let scratch = Scratch::new("rename");
+    // A chat from a store as the first Rook made it takes a name too.
+    let id = store_at_version_1(&scratch);
+    let mut store = scratch.open();
+    let before = store.session(id).unwrap().unwrap().updated_ms;
+
+    assert!(store.rename(id, "Forest").unwrap());
+    assert!(!store.rename(SessionId(99), "Forest").unwrap());
+    drop(store);
+
+    let store = scratch.open();
+    let session = store.session(id).unwrap().unwrap();
+    assert_eq!(session.title, "Forest");
+    assert_eq!(session.updated_ms, before);
+}
+
 #[test]
 fn an_old_hash_of_the_wrong_length_makes_its_change_unreadable() {
     let scratch = Scratch::new("old-hash");

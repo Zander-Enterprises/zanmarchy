@@ -17,6 +17,7 @@
   import ClosingQuestion from "./lib/git/sync/ClosingQuestion.svelte";
   import { folderName, type Location } from "./lib/shell/location";
   import Shell from "./lib/shell/Shell.svelte";
+  import ChatSearch from "./lib/sidebar/ChatSearch.svelte";
   import NewSession from "./lib/sidebar/NewSession.svelte";
   import SessionList from "./lib/sidebar/SessionList.svelte";
   import { Sessions, titleOf } from "./lib/sidebar/sessions.svelte";
@@ -226,15 +227,17 @@
 >
   {#snippet sessions()}
     <NewSession sessions={all} onstart={startSession} />
-    <SessionList
-      sessions={all}
-      open={conversation.session}
-      hasDraft={(id) => drafts.has(id)}
-      onopen={openSession}
-      onstart={startSession}
-      onasking={(session) => drafts.asking(session)}
-      ondeleted={deleted}
-    />
+    <ChatSearch sessions={all} open={conversation.session} onopen={openSession}>
+      <SessionList
+        sessions={all}
+        open={conversation.session}
+        hasDraft={(id) => drafts.has(id)}
+        onopen={openSession}
+        onstart={startSession}
+        onasking={(session) => drafts.asking(session)}
+        ondeleted={deleted}
+      />
+    </ChatSearch>
   {/snippet}
   {#snippet chat(place)}
     <ChatView {conversation} {place} {toTextBox} />

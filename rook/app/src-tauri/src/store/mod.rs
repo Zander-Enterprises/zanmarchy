@@ -18,6 +18,7 @@ pub mod changes;
 mod error;
 pub mod file;
 pub mod schema;
+pub mod search;
 #[cfg(test)]
 mod tests;
 
@@ -432,6 +433,16 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE sessions SET pinned_model = ?2 WHERE id = ?1",
             params![id.0, model],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Gives a session a name of its own, or with "" takes it away again. It
+    /// doesn't count as use. Returns false if there was no such session.
+    pub fn rename(&mut self, id: SessionId, title: &str) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE sessions SET title = ?2 WHERE id = ?1",
+            params![id.0, title],
         )?;
         Ok(changed > 0)
     }
