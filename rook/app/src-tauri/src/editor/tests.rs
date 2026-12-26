@@ -16,7 +16,7 @@ use crate::policy::testing::Scratch;
 use crate::store::{Folder, Store, file};
 
 pub(super) struct Room {
-    scratch: Scratch,
+    pub(super) scratch: Scratch,
     db: PathBuf,
 }
 

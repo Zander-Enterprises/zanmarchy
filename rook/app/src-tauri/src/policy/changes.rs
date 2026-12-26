@@ -131,7 +131,7 @@ impl<'a> Changes<'a> {
 
 /// Whether the file at `below`, or a folder on the way to it, has a name of
 /// Rook's own.
-fn is_named_as_rooks(below: &Path) -> bool {
+pub(super) fn is_named_as_rooks(below: &Path) -> bool {
     below
         .components()
         .any(|part| part.as_os_str().as_bytes().starts_with(ROOKS_OWN))

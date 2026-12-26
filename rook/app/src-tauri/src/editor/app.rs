@@ -1,11 +1,12 @@
-//! The editor in the app: its two commands for the window. The commands only
-//! pass on, off the main thread.
+//! The editor in the app: its commands for the window. The commands only pass
+//! on, off the main thread.
 
 use std::sync::Arc;
 
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, State};
 
+use super::save::SaveAnswer;
 use super::{Desk, Editor, Listing, OpenAnswer};
 use crate::store::Store;
 
@@ -64,8 +65,26 @@ pub async fn editor_open(
     .await
 }
 
+/// `Editor::save`.
+#[tauri::command]
+pub async fn editor_save(
+    editor: State<'_, Arc<Editor>>,
+    session: i64,
+    path: String,
+    text: String,
+    stamp: String,
+    confirmed: Option<String>,
+) -> Result<SaveAnswer, String> {
+    off_main(editor, move |editor| {
+        editor.save(session, &path, &text, &stamp, confirmed.as_deref())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use serde_json::json;
     use tauri::test::{mock_builder, mock_context, noop_assets};
 
@@ -85,6 +104,7 @@ mod tests {
             .invoke_handler(tauri::generate_handler![
                 crate::editor::app::editor_list,
                 crate::editor::app::editor_open,
+                crate::editor::app::editor_save,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -121,6 +141,26 @@ mod tests {
         .unwrap();
         assert_eq!(asked["kind"], "ask");
         assert!(asked["file"].is_string());
+
+        let saved = call(
+            &window,
+            "editor_save",
+            json!({
+                "session": session,
+                "path": "hello.txt",
+                "text": "hello again\r\n",
+                "stamp": opened["stamp"].clone(),
+                "confirmed": null,
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["kind"], "saved");
+        assert!(saved["stamp"].is_string());
+        assert_eq!(saved["file"], json!(null));
+        assert_eq!(
+            fs::read_to_string(room.project().join("hello.txt")).unwrap(),
+            "hello again\r\n"
+        );
 
         let refused = call(
             &window,

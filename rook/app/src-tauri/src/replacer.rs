@@ -449,6 +449,17 @@ impl New {
         }
     }
 
+    /// Whether `meta` is of the file Rook made.
+    pub(crate) fn is_file(&self, meta: &Metadata) -> bool {
+        identity(meta) == self.id
+    }
+
+    /// Whether something of another program stands at its waiting name, which
+    /// the way back of a swap can bring there. For after `remove`.
+    pub(crate) fn left_something(&self, folder: &Folder) -> bool {
+        folder.path(&self.name).symlink_metadata().is_ok()
+    }
+
     /// Whether `name` is the file Rook made and holds what Rook wrote. Once
     /// `settled`, it has its own permissions, and where they keep Rook from
     /// reading it the rest has to do. Before, it may still be waiting.

@@ -3,6 +3,7 @@
 //! docs/rook-editor.md.
 
 pub mod app;
+pub mod save;
 #[cfg(test)]
 mod tests;
 
@@ -135,7 +136,7 @@ impl Editor {
         let Some(file) = target.open().map_err(owner)? else {
             return Err(format!("{path:?} does not exist"));
         };
-        let (text, stamp) = read_file(file, path)?;
+        let (text, stamp) = read_file(&file, path)?;
         Ok(OpenAnswer::Text { text, stamp })
     }
 
@@ -234,7 +235,7 @@ fn list_folder(listing: &EditorFolder, folder: &str) -> Result<Listing, String> 
     Ok(Listing { entries, cut })
 }
 
-fn read_file(file: File, path: &str) -> Result<(String, String), String> {
+fn read_file(file: &File, path: &str) -> Result<(String, String), String> {
     let before = file
         .metadata()
         .map_err(|error| format!("{path:?} can't be read: {error}"))?;
@@ -245,7 +246,7 @@ fn read_file(file: File, path: &str) -> Result<(String, String), String> {
         return Err(too_large(path));
     }
     let mut bytes = Vec::new();
-    let mut limited = (&file).take(MAX_BYTES);
+    let mut limited = file.take(MAX_BYTES);
     limited
         .read_to_end(&mut bytes)
         .map_err(|error| format!("{path:?} can't be read: {error}"))?;

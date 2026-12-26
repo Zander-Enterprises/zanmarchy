@@ -1,11 +1,10 @@
-# Rook's editor backend (ED2)
+# Rook's editor backend (ED3)
 
-The editor's two commands are in `rook/app/src-tauri/src/editor/`. Both run off
+The editor's three commands are in `rook/app/src-tauri/src/editor/`. All run off
 the main thread. The page names a session and a path relative to the session's
 project; it never supplies the project's folder. The policy entry point is
 `rook/app/src-tauri/src/policy/editor.rs`, which uses the engines' `resolve`,
-`Secrets::refuse`, and sign-in ask list. Save and the editor page are later
-steps.
+`Secrets::refuse`, and sign-in ask list. The editor page is a later step.
 
 ## `editor_list(session, folder)`
 
@@ -49,6 +48,47 @@ steps.
   or blocking on a pipe. Files of exactly 2 MiB open; text is returned byte for
   byte, including Windows line endings.
 
+## `editor_save(session, path, text, stamp, confirmed)`
+
+- `session`, `path` and `confirmed` are as in `editor_open`. `text` is the
+  whole new text; `stamp` is the string `editor_open` or the last save gave.
+  The bytes written are exactly the bytes of `text`: no line ending is changed
+  and none is added.
+- The answer is `{ kind: "saved", stamp, file }`, `{ kind: "changed" }`,
+  `{ kind: "ask", file }`, or an error with a plain reason. Only `"saved"` means
+  that the new text is on the disk. `stamp` names the new version. A save makes a
+  new file, so after a yes `file` is what to send as `confirmed` from then on;
+  otherwise every save would ask again. It is null when nothing was asked.
+- The project folder is found as `editor_open` finds it, then the path is judged
+  by `Policy::judge_editor`, a folder is refused, the file is read through the
+  judged handle and its whole stamp is compared with `stamp`. A different file,
+  a changed file, or a deleted file gives `"changed"`. A file that may hold a
+  sign-in asks first, by the same rule as `editor_open`; the yes is only for
+  that `file`.
+- Refusals, with nothing changed: a file with more than one hard link; anything in
+  a `.git` folder; text over the 2 MiB limit; text holding a NUL byte; a file named
+  like Rook's own or Git's leftovers (`.rook-*`, by the rule in
+  `policy/changes.rs`); a file a login uses, which could stop signing in to the PC
+  (`policy/login.rs`); a file with a
+  group, access list or other attribute that the new one can't be given. Where a swap isn't safe is decided by the chat's own rule
+  (`change/place.rs`): another drive than Home's, a network folder, a read-only
+  file or folder, another user's file, a special permission such as setuid. The
+  engine-only rules (links through the project, agent instruction files,
+  `starts_programs`, Home chats) are left out, since here the owner types.
+- The write is the swap in `replacer.rs`, with the new file beside the old one.
+  The old version is looked at again just before it is taken out and, if it
+  isn't the version that was read, the swap is put back. The saved file keeps
+  its permissions, group, owner (the same user) and extra attributes, as the
+  replacer does.
+- When the swap was made but Rook can't tell that the new text is in its place,
+  the error says so, says to keep the text in the editor, and names where the old
+  version is if it was kept. The page must not drop its text then.
+- **Known limit:** if Rook or the PC stops in the middle of a save, the file holds
+  the old or the new text, never half of one, but a hidden file beside it,
+  `.rook-write-…`, can stay with the other text or
+  a part of the new one. Nothing tells the owner of it, and the
+  editor keeps no record, unlike the chat's changes.
+
 ## What is not tested
 
 - A file changed between the policy judgment and the open is refused if its
@@ -64,5 +104,8 @@ steps.
   tested. Swaps of single entries during a listing are not.
 - That the commands run off the main thread is not timed; they use
   `spawn_blocking`.
-- Saving files, the editor page, and everything from ED3 onward are not part
-  of this step.
+- Saving does not test a swap that can't be taken back, a failed write of the new
+  file, a full disk, another drive, a file of another user, or an
+  error of the system while Rook looks at the file again. The replacer's and the
+  chat's own tests cover most of these. The editor page and everything from ED4
+  onward are not part of this step.

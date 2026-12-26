@@ -90,6 +90,7 @@
     "allow-hub-app-edit",
     "allow-hub-app-remove",
     "allow-editor-list",
-    "allow-editor-open"
+    "allow-editor-open",
+    "allow-editor-save"
   ]
 }

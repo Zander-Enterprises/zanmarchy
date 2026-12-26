@@ -3,11 +3,13 @@
 //! sign-in.
 
 use std::ffi::OsStr;
-use std::fs::{self, File, ReadDir};
+use std::fs::{self, File, Metadata, ReadDir};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 
+use super::changes::is_named_as_rooks;
+use super::login::LoginFiles;
 use super::paths::{self, ASK_AGAIN, Budget, Found, Id};
 use super::secrets::Secrets;
 use super::{Policy, Refusal, Target, may_leak};
@@ -34,12 +36,17 @@ impl EditorTarget {
         self.target.is_folder()
     }
 
+    /// The real path that was judged.
+    pub(crate) fn path(&self) -> &Path {
+        &self.target.path
+    }
+
     /// Names this very file, whatever its path leads to later.
     pub(crate) fn identity(&self) -> String {
         self.target
             .node
             .as_ref()
-            .map_or_else(String::new, |node| format!("{:?}", node.id))
+            .map_or_else(String::new, |node| named_by(node.id))
     }
 
     /// Opens the judged file to read, without following a link or waiting on a
@@ -146,6 +153,36 @@ impl Policy {
             real: found.real,
             secrets,
         })
+    }
+
+    /// Refuses a save to `relative` or its real path `target`: names of Rook's
+    /// own, anything in `.git`, and files that protect signing in.
+    pub(crate) fn refuse_editor_save(
+        &self,
+        folder: &Path,
+        relative: &Path,
+        target: &EditorTarget,
+    ) -> Result<(), Refusal> {
+        let real = target.path();
+        let below = real.strip_prefix(folder).unwrap_or(real);
+        if in_git_folder(relative) || in_git_folder(below) {
+            return Err(Refusal::new(format!(
+                "{relative:?} is inside a .git folder, which the editor won't save"
+            )));
+        }
+        if is_named_as_rooks(relative) || is_named_as_rooks(below) {
+            return Err(Refusal::new(format!(
+                "{relative:?} is named like the files Rook keeps for itself, so the editor won't save it"
+            )));
+        }
+        let login = LoginFiles::now(&self.places)?;
+        if login.holds(folder, real)? {
+            return Err(Refusal::new(format!(
+                "{relative:?} is where a mistake could stop the desktop from logging in, or is in a \
+                 repository that a login file or folder links into, so the editor won't save it"
+            )));
+        }
+        Ok(())
     }
 
     fn editor_target(
@@ -257,6 +294,22 @@ fn outside(relative: &Path) -> Refusal {
     Refusal::new(format!(
         "{relative:?} leads outside this project's folder, so the editor refuses it"
     ))
+}
+
+/// `EditorTarget::identity` of the file that `meta` is of.
+pub(crate) fn identity_of(meta: &Metadata) -> String {
+    named_by(Id::of(meta))
+}
+
+fn named_by(id: Id) -> String {
+    format!("{id:?}")
+}
+
+/// Whether any part of `below` is a `.git` folder.
+fn in_git_folder(below: &Path) -> bool {
+    below
+        .components()
+        .any(|part| part.as_os_str() == OsStr::new(".git"))
 }
 
 #[cfg(test)]

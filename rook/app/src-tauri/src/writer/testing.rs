@@ -67,7 +67,7 @@ pub(crate) fn that_loses_something(folder: &Path) {
 }
 
 /// `lost`, or a loss if a test asked for one in `folder`.
-pub(super) fn lost_unless_asked(folder: &Path, lost: Option<String>) -> Option<String> {
+pub(crate) fn lost_unless_asked(folder: &Path, lost: Option<String>) -> Option<String> {
     let mut losing = LOSING.lock().unwrap_or_else(PoisonError::into_inner);
     match losing.iter().position(|wanted| wanted == folder) {
         Some(index) => {
