@@ -1,0 +1,34 @@
+# Run by hub-api-request.path as root: checks one request and starts one backup.
+[Unit]
+Description=Check a hub Back up now request
+
+[Service]
+# oneshot, so the service sees it as "activating" while a request is being handled.
+Type=oneshot
+ExecStart=/usr/bin/python3 -B -E -s /usr/local/lib/hub-api/check_request.py /etc/hub-api/config.toml
+TimeoutStartSec=60
+
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hub-api
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+# Only root's right to use the service's own folder.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077

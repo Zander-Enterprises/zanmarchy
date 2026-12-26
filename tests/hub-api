@@ -1,0 +1,14 @@
+#!/bin/bash
+# The hub server API service (server/hub-api): run walled, against made-up files, a
+# stand-in for systemd's tool and the wall's own loopback.
+set -uo pipefail
+repo=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+# A broken or missing pidns.sh must never mean running unwalled.
+# shellcheck source=pidns.sh
+if ! source "$repo/tests/pidns.sh" || ! declare -F pidns_enter >/dev/null; then
+  echo "FAIL  tests/hub-api: tests/pidns.sh did not load; nothing was started" >&2
+  exit 1
+fi
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+/usr/bin/python3 -I -B "$repo/tests/hub-api.py" "$@"
+exit

@@ -53,6 +53,7 @@ The paths are on the address saved by **Connect a server** (`docs/rook-hub.md`).
 - `checked_at` is the server's time when it answered. Every age is counted from it,
   never from the clock of the PC Rook runs on, which may differ.
 - `null` means that a value couldn't be read or doesn't apply. It never means zero.
+- Whole numbers are sent without a decimal point: `10`, never `10.0`.
 - Names and ids come from the service's own settings, never from a drive or a tool,
   because those can hold serial numbers and folders. `model` is the one exception.
 - Text is shown as plain text, never as HTML.
@@ -63,7 +64,7 @@ The paths are on the address saved by **Connect a server** (`docs/rook-hub.md`).
 
 `disk` is the main drive's space. `gpu` is `null` if there is none or it can't be
 read. An app is `healthy`, `restarting`, `stopped`, or `unknown` if its state
-couldn't be read.
+couldn't be read. No two apps share an `id`, and no two drives do.
 
 ### Drives
 
@@ -123,6 +124,10 @@ could never fit), `drive_unavailable` (it went away during the run), or `other`.
 The order puts what needs attention first, so a failing drive stays `failing` while a
 copy runs on it; `copy` still says so.
 
+`state` and `backup_blocked` follow from the facts in the same answer: `state` is exactly
+the first that applies, and `backup_blocked` is never `null` while the answer shows a copy
+running on any drive, or that drive failing, not connected or not set up.
+
 ## Back up now
 
 Two requests, so that a copy never starts from one stray call:
@@ -141,7 +146,7 @@ of these that applies:
 | `failing` | the drive's health is `failing`. Copy to another drive and replace it |
 | `copy_running` | a copy runs on any drive, or a request for one is waiting |
 | `read_check_running` | a full read check runs on any drive. If the server can't tell it from a copy, it says `copy_running` |
-| `no_space` | less than 1% of the drive is free |
+| `no_space` | less than 1% of the drive is free, worked out from the `space` in the same answer, never from a newer figure |
 | `too_soon` | a request for this drive was handed over less than 5 minutes ago |
 
 **A confirmation** is random, works once, for one drive, for 60 seconds by the server's
@@ -149,8 +154,8 @@ clock. It is used up when it is presented, even if the backup is then refused. A
 again for the same drive cancels the one before. All are forgotten when the service
 restarts. A used, expired, cancelled or wrong one gets `confirmation_invalid`.
 
-**The service** uses up the confirmation, checks the blocks and hands over the request as
-one step that no other request can interrupt. From then on the request is waiting and
+**The service** uses up the confirmation first. Then it checks the blocks and hands over
+the request as one step that no other request can interrupt. From then on the request is waiting and
 every drive is `copy_running`, until the copy itself shows as running, the backup ends
 without ever showing, or the request is refused or thrown away. So two requests can never
 start two copies.

@@ -1,0 +1,9 @@
+# Starts the checker when the service leaves a Back up now request.
+[Unit]
+Description=Watch for a hub Back up now request
+
+[Path]
+PathExists=/var/lib/hub-api/spool/request.json
+
+[Install]
+WantedBy=multi-user.target

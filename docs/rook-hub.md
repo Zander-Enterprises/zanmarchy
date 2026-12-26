@@ -169,7 +169,8 @@ available to, any app's address.
 
 Rook's Drives and Server screens will read facts from a small service on your
 server, and "Back up now" will be the one thing they can start there.
-[The server API](hub-api.md) says what the two exchange. The service is #160;
+[The server API](hub-api.md) says what the two exchange. The service (#160) is in
+`server/hub-api/`, and [installing it](hub-server.md) is a step you take on your server.
 Rook's side is below.
 
 ## Reading the server (HB6)

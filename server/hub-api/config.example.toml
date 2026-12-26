@@ -1,0 +1,69 @@
+# Settings of the hub server API. Copy to /etc/hub-api/config.toml and replace every
+# value: all of them here are made up. docs/hub-server.md says how to check them.
+# The service and the root-run checker both read it, so only root may change it.
+
+# Loopback, for a TLS proxy on this machine. A private address works too; a wildcard
+# or a public one is refused.
+listen_address = "127.0.0.1"
+port = 8470
+token_file = "/etc/hub-api/token"            # the service's user only, mode 0400
+service_user = "hub-api"
+spool_folder = "/var/lib/hub-api/spool"      # the service writes requests here
+checker_folder = "/var/lib/hub-api/checker"  # root only: when each backup was last started
+request_unit = "hub-api-request.service"     # the unit that runs check_request.py
+watch_unit = "hub-api-request.path"          # starts it; Back up now is refused while it is down
+
+# Where the backup and health tools write.
+status_file = "/srv/example/backup-state/status.json"
+records_folder = "/srv/example/backup-state"  # holds last-<source_id>.json and scrub-<source_id>.json
+
+# The server's own drive. source_id is the id the tools use; it is never sent.
+[main_drive]
+name = "Main SSD"
+source_id = "example_main"
+
+# One table for each backup drive, at most 16. `id` and `name` are what Rook sees.
+[[backup_drives]]
+id = "backup-a"
+name = "Backup A"
+source_id = "example_a"
+unit = "example-backup@example_a.service"  # the unit that backs this drive up
+timer = "example-backup@example_a.timer"   # its daily timer
+mount = "/mnt/example-backup-a"
+marker = ".example-marker"                 # a file on the drive; its first word is this source_id
+
+[[backup_drives]]
+id = "backup-b"
+name = "Backup B"
+source_id = "example_b"
+unit = "example-backup@example_b.service"
+timer = "example-backup@example_b.timer"
+mount = "/mnt/example-backup-b"
+marker = ".example-marker"
+
+# Words in a backup tool's failure message that stand for each reason, in any case.
+# The message itself is never sent. A message that matches none is "other".
+[reasons]
+drive_too_small = ["too small"]
+no_space = ["no space left", "disk full"]
+drive_unavailable = ["not mounted", "no such device"]
+some_files_unreadable = ["permission denied", "could not read"]
+
+# Optional: without it, the graphics card is sent as unread. source = "amd" reads a
+# sysfs folder (`device`); source = "nvidia" runs a command (`command`) and needs the
+# drop-in in docs/hub-server.md.
+# [gpu]
+# name = "Example GPU"
+# source = "amd"
+# device = "/sys/class/drm/card0/device"
+
+# Each app, at most 64, with a unit or a health address on this machine that answers 2xx.
+[[apps]]
+id = "notes"
+name = "Notes"
+address = "http://127.0.0.1:8080/health"
+
+[[apps]]
+id = "git"
+name = "Git"
+unit = "example-git.service"

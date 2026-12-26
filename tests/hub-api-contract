@@ -207,6 +207,9 @@ def fixture_errors(fixture):
     found += request_errors(fixture)
     if fixture["answer"] == "drives_answer":
         found += drives_errors(fixture["body"])
+    apps = fixture["body"].get("apps", [])
+    if len({app["id"] for app in apps}) != len(apps):
+        found.append("two apps have the same id")
     return found
 
 
@@ -275,6 +278,7 @@ def wrong_samples(fixtures):
         "an unknown state": (healthy, (drive + "state", "fine")),
         "too many drives": (healthy, ("body.backups", many)),
         "one id twice": (healthy, ("body.backups.1.id", "backup-a")),
+        "one app id twice": (fixtures["apps"], ("body.apps.1.id", "notes")),
         "failed after a good run": (healthy, (drive + "state", "failed")),
         "healthy after 36 hours and a second": (healthy, (drive + "last_good_at", "2026-05-29T04:29:59Z"), never_ran),
         "healthy with a copy from the future": (healthy, (drive + "last_good_at", "2026-05-30T16:30:01Z"), never_ran),
@@ -319,13 +323,19 @@ def checker_errors(fixtures):
     return found
 
 
-fixtures = {path.stem: json.loads(path.read_text()) for path in sorted((API / "fixtures").glob("*.json"))}
-for name, fixture in fixtures.items():
-    problems += [f"{name}: {error}" for error in fixture_errors(fixture)]
-problems += frame_errors(fixtures) + coverage_errors(fixtures) + checker_errors(fixtures)
+def main():
+    fixtures = {path.stem: json.loads(path.read_text()) for path in sorted((API / "fixtures").glob("*.json"))}
+    for name, fixture in fixtures.items():
+        problems.extend(f"{name}: {error}" for error in fixture_errors(fixture))
+    problems.extend(frame_errors(fixtures) + coverage_errors(fixtures) + checker_errors(fixtures))
 
-for problem in problems:
-    print(f"FAIL  {problem}")
-if not problems:
-    print(f"ok    {len(fixtures)} samples fit the hub server API's schema and rules")
-sys.exit(bool(problems))
+    for problem in problems:
+        print(f"FAIL  {problem}")
+    if not problems:
+        print(f"ok    {len(fixtures)} samples fit the hub server API's schema and rules")
+    return bool(problems)
+
+
+# tests/hub-api.py loads the checks above to judge the service's own answers.
+if __name__ == "__main__":
+    sys.exit(main())
