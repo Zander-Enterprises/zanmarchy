@@ -1,20 +1,29 @@
 <!--
-  Send and Stop, in the composer in every location. Stop stands beside Send and
+  Send and Stop, in the composer, on the chat page and in the tray. Stop stands beside Send and
   never takes its place, so a double click on Send can't stop the answer.
 -->
 <script lang="ts">
   import Button from "../components/Button.svelte";
+  import type { ChatPlace } from "../shell/location";
+  import { unheard } from "../shell/unheard.svelte";
   import type { Conversation } from "./conversation.svelte";
 
   interface Props {
     conversation: Conversation;
+    /** Where the chat is. Out of sight, the strip says the news in its place. */
+    place?: ChatPlace;
     draft: string;
     send: () => void;
     /** Moves focus to the text box, when the control that has it goes away. */
     toTextBox: () => void;
   }
 
-  let { conversation, draft, send, toTextBox }: Props = $props();
+  let { conversation, place = "page", draft, send, toTextBox }: Props = $props();
+
+  const news = unheard(
+    () => conversation.news,
+    () => place !== "hidden",
+  );
 
   let stop = $state<HTMLElement>();
   const canSend = $derived(conversation.isReady && draft.trim() !== "");
@@ -36,7 +45,7 @@
 </script>
 
 <!-- Said by a screen reader: that an answer begins, waits or ends, not its text. -->
-<p role="status">{conversation.news}</p>
+<p role="status">{news()}</p>
 {#if conversation.running}
   <span bind:this={stop}><Button onclick={pressStop}>Stop</Button></span>
 {/if}

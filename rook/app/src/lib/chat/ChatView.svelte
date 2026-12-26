@@ -8,16 +8,19 @@
   import EmptyState from "../components/EmptyState.svelte";
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Spinner from "../components/Spinner.svelte";
+  import type { ChatPlace } from "../shell/location";
   import type { Conversation } from "./conversation.svelte";
   import MessageView from "./MessageView.svelte";
 
   interface Props {
     conversation: Conversation;
+    /** Where the chat is. Out of sight it has no size, so nothing is read from it then. */
+    place?: ChatPlace;
     /** Moves focus to the text box, when the control that has it goes away. */
     toTextBox: () => void;
   }
 
-  let { conversation, toTextBox }: Props = $props();
+  let { conversation, place = "page", toTextBox }: Props = $props();
 
   /** How many messages are shown at first, and added by "Show earlier". */
   const PAGE = 100;
@@ -30,6 +33,9 @@
   let from = $state(0);
   let isFollowing = $state(true);
   let lastTop = 0;
+  /** The top message in view and how far from the top it stands, while not following. Pixels
+   * alone would lead elsewhere once the text wraps anew. */
+  let anchor: { item: Element; offset: number } | undefined;
   let seenAsks = untrack(() => conversation.asks);
   let seenSession = untrack(() => conversation.session);
 
@@ -51,6 +57,7 @@
   }
 
   function toEnd() {
+    if (place === "hidden") return;
     const area = scroller();
     area.scrollTop = area.scrollHeight;
     lastTop = area.scrollTop;
@@ -58,11 +65,30 @@
 
   /** Notes where the reader is. Only moving up ends the following. */
   function look() {
+    if (place === "hidden") return;
     const area = scroller();
     const top = area.scrollTop;
     if (area.scrollHeight - area.clientHeight - top <= ROUNDING) follow(true);
     else if (top < lastTop) follow(false);
     lastTop = top;
+    anchor = isFollowing ? undefined : topMessage(area);
+  }
+
+  /** How far below the top of the area an element begins. */
+  const offsetIn = (area: Element, item: Element) => item.getBoundingClientRect().top - area.getBoundingClientRect().top;
+
+  function topMessage(area: Element) {
+    const top = area.getBoundingClientRect().top;
+    const item = [...region.querySelectorAll(":scope > ol > li")].find((li) => li.getBoundingClientRect().bottom > top);
+    return item && { item, offset: offsetIn(area, item) };
+  }
+
+  /** Puts the reader back where they were, after the area changed its width. */
+  function goBack() {
+    const area = scroller();
+    if (anchor?.item.isConnected) area.scrollTop += offsetIn(area, anchor.item) - anchor.offset;
+    else area.scrollTop = lastTop;
+    lastTop = area.scrollTop;
   }
 
   /** After the content or the area changed its size. */
@@ -87,6 +113,17 @@
       seenAsks = asks;
       seenSession = session;
       jumpToEnd();
+    });
+  });
+
+  // Moved between the page and the tray, or back into sight: the same place in the conversation
+  // as before, before the scroll event of the new size can be taken for the reader's.
+  $effect(() => {
+    void place;
+    untrack(() => {
+      if (place === "hidden") return;
+      if (isFollowing) return toEnd();
+      goBack();
     });
   });
 

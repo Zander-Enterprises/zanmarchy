@@ -14,13 +14,14 @@
   import { HOSTS } from "../frame/words";
   import { Merge } from "../merge/merge.svelte";
   import MergeControl from "../merge/MergeControl.svelte";
+  import Reason from "../Reason.svelte";
   import BranchMenu from "./BranchMenu.svelte";
   import ConfirmQuestion from "./ConfirmQuestion.svelte";
   import Diverged from "./Diverged.svelte";
   import OutcomeText from "./OutcomeText.svelte";
   import PromoteNote from "./PromoteNote.svelte";
   import { Sync } from "./sync.svelte";
-  import { commits, doingWords, fetchLabel, lastFetchWords, nextOf, PARTS, pushLabel } from "./words";
+  import { commits, doingWords, fetchedAgo, fetchLabel, lastFetchWords, nextOf, PARTS, pushLabel } from "./words";
 
   let { frame, id, host }: PlaceProps = $props();
 
@@ -45,6 +46,17 @@
   const isPull = $derived(Boolean(sync.question?.shown));
   /** A fetch beside the next step, to look again at any time. */
   const canFetch = $derived(step && step.kind !== "fetch" && step.kind !== "no_server");
+  /** How many commits the next step sends or gets, with its direction. */
+  const waiting = $derived.by(() => {
+    if (step?.kind === "pull") return `${step.commits} ↓`;
+    return step?.kind === "push" && step.commits !== null ? `${step.commits} ↑` : "";
+  });
+  /** Where Rook does nothing until the owner does, what is so stays on the page. */
+  const mustAct = $derived(
+    step?.kind === "unfinished" || step?.kind === "no_branch" || step?.kind === "both_sides",
+  );
+  /** Why this host is not pushed to at all: that stays on the page too. */
+  const isRefused = $derived(step?.kind === "no_server" || step?.kind === "not_allowed");
   /** What the GitHub-only question is about. Kept until the answer, as a yes changes the frame's. */
   let asked = $state.raw<Repository>();
 
@@ -91,69 +103,102 @@
   onkeydowncapture={dropRepeat}
 >
   {#if sync.problem}
-    <p class="lines" role="alert"><span aria-hidden="true">{"! "}</span>The branch can't be read: {visible(sync.problem)}</p>
-    <Button onclick={() => sync.refresh()}>Look again</Button>
+    <div class="under">
+      <p class="lines" role="alert"><span aria-hidden="true">{"! "}</span>The branch can't be read: {visible(sync.problem)}</p>
+      <Button onclick={() => sync.refresh()}>Look again</Button>
+    </div>
   {/if}
   {#if look && step && next}
-    <BranchMenu {sync} current={look.branch}>
-      <p id={aboutId} class="about lines" role="status">{next.about}</p>
-    </BranchMenu>
-    {#if step.kind === "both_sides"}
-      <Diverged {host} theirs={look.theirs} onmerge={(theirs) => merge.choose(theirs)} />
-      {#if step.no_push}<p class="lines">Even after a merge, Rook does not push this to {on}. {visible(step.no_push)}</p>{/if}
-    {/if}
-
-    {#if sync.moving}
-      <Spinner>
-        {#if sync.isStopping}Stopping…
-        {:else if !sync.moving.can_stop}Git is replacing your files with the new ones, which can't be stopped halfway…
-        {:else}{doingWords(sync.moving.doing, sync.moving.host)}{/if}
-      </Spinner>
-      {#if progress}
-        <!-- Not in the status, which would read out every step. -->
-        <label>
-          {PARTS[progress.part]}{progress.percent === null ? "" : `: ${progress.percent}%`}
-          <progress max="100" value={progress.percent ?? undefined}></progress>
-        </label>
+    <BranchMenu {sync} current={look.branch} />
+    <div class="action" title={next.about}>
+      {#if sync.moving}
+        <div class="moving">
+          <Spinner>
+            {#if sync.isStopping}Stopping…
+            {:else if !sync.moving.can_stop}Git is replacing your files with the new ones, which can't be stopped halfway…
+            {:else}{doingWords(sync.moving.doing, sync.moving.host)}{/if}
+          </Spinner>
+          {#if progress}
+            <!-- Not in the status, which would read out every step. -->
+            <label>
+              {PARTS[progress.part]}{progress.percent === null ? "" : `: ${progress.percent}%`}
+              <progress max="100" value={progress.percent ?? undefined}></progress>
+            </label>
+          {/if}
+        </div>
+        <!-- Never turned off: that would take the focus from it. -->
+        {#if sync.moving.can_stop}<div class="stop"><Button onclick={() => sync.stop()}>Stop</Button></div>{/if}
+      {:else}
+        {#if button}
+          <div class="step">
+            <Button describedBy={aboutId} onclick={() => sync.start(button.doing)}>{button.label}</Button>
+            <small aria-hidden="true">{fetchedAgo(look.last_fetch)}</small>
+            {#if waiting}<span class="count" aria-hidden="true">{waiting}</span>{/if}
+          </div>
+        {/if}
+        {#if tryPush}
+          <div class="step">
+            <Button describedBy="{aboutId}-try" onclick={() => sync.push()}>{pushLabel(tryPush.here, host)}</Button>
+            <small aria-hidden="true">{fetchedAgo(look.last_fetch)}</small>
+          </div>
+        {/if}
+        {#if canFetch}
+          <div class={["step", { slim: button || tryPush }]} title={fetchLabel(look, host)}>
+            <Button onclick={() => sync.fetch()}
+              >{#if button || tryPush}<svg viewBox="0 0 16 16" aria-hidden="true"
+                  ><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3" /></svg
+                ><span class="sr-only">{fetchLabel(look, host)}</span>{:else}{fetchLabel(look, host)}{/if}</Button
+            >
+            {#if !button && !tryPush}<small aria-hidden="true">{fetchedAgo(look.last_fetch)}</small>{/if}
+          </div>
+        {/if}
+        <!-- Only where there is no server, so Rook can't know whether anything waits. -->
+        {#if !button && !tryPush && !canFetch}<p class="idle">No server here</p>{/if}
       {/if}
-      <!-- Never turned off: that would take the focus from it. -->
-      {#if sync.moving.can_stop}<Button onclick={() => sync.stop()}>Stop</Button>{/if}
-    {:else}
-      {#if tryPush}
+      {#if step.kind !== "no_server"}<p class="sr-only">{lastFetchWords(host, look.last_fetch)}</p>{/if}
+    </div>
+    <!-- What is said under the bar, in a box of its own, so that a long hook's output can't push the views away. -->
+    <div class="under">
+      {#if isRefused}
+        <div class="banner">
+          <Reason id={aboutId} role="status" text={next.about} label="More about why" />
+        </div>
+      {:else}
+        <p id={aboutId} class={mustAct ? "banner lines" : "sr-only"} role="status">{next.about}</p>
+      {/if}
+      {#if step.kind === "both_sides"}
+        <Diverged {host} theirs={look.theirs} onmerge={(theirs) => merge.choose(theirs)} />
+        {#if step.no_push}<p class="lines">Even after a merge, Rook does not push this to {on}. {visible(step.no_push)}</p>{/if}
+      {/if}
+
+      {#if tryPush && !sync.moving}
         <p id="{aboutId}-try">
-          You can also push without merging, for example after you changed a commit that was pushed before. {on} will most
-          likely refuse it.
+          You can also push without merging, for example after you changed a commit that was pushed before. {on} will
+          most likely refuse it.
           {#if !force}
             Only if it does, Rook offers to replace the branch on {on} with yours, and asks first; never for the default
             branch.
           {/if}
         </p>
       {/if}
-      <div class="row">
-        {#if button}
-          <Button form="primary" describedBy={aboutId} onclick={() => sync.start(button.doing)}>{button.label}</Button>
-        {/if}
-        {#if tryPush}
-          <Button describedBy="{aboutId}-try" onclick={() => sync.push()}>{pushLabel(tryPush.here, host)}</Button>
-        {/if}
-        {#if canFetch}
-          <Button onclick={() => sync.fetch()}>{fetchLabel(look, host)}</Button>
-        {/if}
-        {#if step.kind !== "no_server"}<p>{lastFetchWords(host, look.last_fetch)}</p>{/if}
-      </div>
-    {/if}
-    <OutcomeText outcome={sync.outcome} />
+      <OutcomeText outcome={sync.outcome} />
 
-    {#if force?.never}
-      <p class="lines">{on} refused your push, and Rook can't replace the branch there. {visible(force.never)}</p>
-    {:else if force && step.kind === "both_sides" && !sync.moving}
-      <p id="{aboutId}-force">
-        {on} refused your push because of what it has. Rook can also replace the branch on {on} with yours, which is called
-        a force-push. That removes {commits(step.there)} from the branch on {on}. Rook shows you the facts and asks first.
-      </p>
-      <Button form="danger" describedBy="{aboutId}-force" onclick={() => sync.askForce()}>Replace the branch on {on}…</Button>
-    {/if}
-    {#if look.promote}<PromoteNote promote={look.promote} {host} />{/if}
+      {#if force?.never}
+        <p class="lines">{on} refused your push, and Rook can't replace the branch there. {visible(force.never)}</p>
+      {:else if force && step.kind === "both_sides" && !sync.moving}
+        <div>
+          <p id="{aboutId}-force">
+            {on} refused your push because of what it has. Rook can also replace the branch on {on} with yours, which is
+            called a force-push. That removes {commits(step.there)} from the branch on {on}. Rook shows you the facts and
+            asks first.
+          </p>
+          <Button form="danger" describedBy="{aboutId}-force" onclick={() => sync.askForce()}
+            >Replace the branch on {on}…</Button
+          >
+        </div>
+      {/if}
+      {#if look.promote}<PromoteNote promote={look.promote} {host} />{/if}
+    </div>
   {:else if !sync.problem}
     <Spinner>Reading the branch…</Spinner>
   {/if}
@@ -179,26 +224,149 @@
 </section>
 
 <style>
+  /* The first row is the top bar, and everything else is a line under it. */
   section {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--b);
-    padding: var(--c);
-    border: var(--outline);
-    border-radius: var(--r);
-    font-size: var(--sm);
-  }
-  .row {
     display: flex;
     flex-wrap: wrap;
+    min-width: 0;
+    font-size: var(--sm);
+  }
+  /* Where the frame puts the repository and the host. */
+  section::before {
+    content: "";
+    flex: 0 0 calc(var(--git-repository) + var(--git-host));
+    height: var(--git-bar);
+    border-bottom: var(--line);
+  }
+  section::after {
+    content: "";
+    order: 2;
+    flex: 1 1 0;
+    border-bottom: var(--line);
+  }
+  section > :global(*:not(dialog)) {
+    order: 3;
+    flex: 0 0 100%;
+    min-width: 0;
+  }
+  section > :global(*:not(dialog):not(.action):not(.segment):not(.merge-open):not(.sr-only):not(.menu):not(.under):not(:empty)),
+  section :global(.under > *:not(dialog):not(.sr-only):not(:empty)) {
+    padding: var(--a) var(--c);
+    border-bottom: var(--line);
+  }
+  section :global(.under) {
+    order: 3;
+    flex: 0 0 100%;
+    min-width: 0;
+    max-height: var(--git-notes);
+    overflow-y: auto;
+  }
+  section > .action {
+    display: flex;
+    order: 2;
+    /* It takes what is left first, and never gets too narrow to name the host. */
+    flex: 999 1 max(var(--git-segment), var(--git-push-least));
+    min-width: min(100%, var(--git-push-least));
+    max-width: var(--git-action);
+    height: var(--git-bar);
+    border-bottom: var(--line);
+  }
+  .step {
+    position: relative;
+    display: grid;
+    flex: 1;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-content: center;
+    min-width: 0;
+    padding: 0 var(--c);
+    border-right: var(--line);
+  }
+  /* The whole segment is the button. */
+  .step > :global(button) {
+    grid-column: 1;
+    justify-content: flex-start;
+    width: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    font-weight: var(--primary-weight);
+    line-height: var(--git-leading);
+    text-align: left;
+  }
+  .step > :global(button:hover),
+  .step > :global(button:active) {
+    background: none;
+    box-shadow: none;
+  }
+  .step > :global(button::after) {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .step:hover {
+    background: var(--hover);
+  }
+  .step > small {
+    display: var(--git-ago);
+    grid-column: 1;
+    overflow: hidden;
+    color: var(--secondary);
+    font-size: var(--xs);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .count {
+    display: var(--git-count);
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+    margin-left: var(--b);
+    padding: 0 var(--b);
+    border-radius: var(--pill);
+    background: var(--hover);
+    font-size: var(--xs);
+    white-space: nowrap;
+  }
+  /* Beside the next step, a fetch is only its sign; its words are the button's name. */
+  .step.slim {
+    flex: 0 0 var(--git-slim);
+    padding: 0;
+  }
+  .slim > :global(button) {
+    justify-content: center;
+  }
+  .slim svg {
+    width: var(--d);
+    height: var(--d);
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+  }
+  .moving {
+    display: grid;
+    flex: 1;
+    align-content: center;
+    min-width: 0;
+    padding: 0 var(--c);
+    overflow: hidden;
+    font-size: var(--xs);
+    white-space: nowrap;
+  }
+  .stop {
+    display: flex;
     align-items: center;
-    gap: var(--b);
+    padding: 0 var(--b);
+  }
+  .idle {
+    align-self: center;
+    padding: 0 var(--c);
+    color: var(--secondary);
   }
   p {
     overflow-wrap: anywhere;
   }
-  .about {
-    flex: 1 1 50%;
+  .banner {
+    font-weight: var(--primary-weight);
   }
   /* The backend's own text can have lines. */
   .lines {

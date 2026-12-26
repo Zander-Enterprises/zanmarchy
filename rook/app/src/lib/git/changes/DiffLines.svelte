@@ -137,7 +137,14 @@
 
 <!-- The keys come from the lines inside. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div bind:this={region} role="group" aria-label={label} aria-describedby={describedBy} onkeydown={pressed}>
+<div
+  bind:this={region}
+  class="diff-lines"
+  role="group"
+  aria-label={label}
+  aria-describedby={describedBy}
+  onkeydown={pressed}
+>
   {#each blocks as block (block.hunk)}
     {@render head?.(block)}
     <div class={["block", { split: isSplit }]}>

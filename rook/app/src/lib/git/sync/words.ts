@@ -106,7 +106,7 @@ export function nextOf(look: SyncLook, host: Host, hasSeveral = false): Next {
         button: null,
       };
     case "not_allowed":
-      return { about: `Rook does not push this to ${on}. ${visible(step.reason)}`, button: null };
+      return { about: `Rook does not push this to ${on}: ${visible(step.reason)}`, button: null };
   }
 }
 
@@ -134,7 +134,24 @@ export const lastFetchWords = (host: Host, seconds: number | null) =>
     ? `No fetch from ${HOSTS[host]} is known.`
     : `Last successful fetch from ${HOSTS[host]}: ${timeOf(seconds)}.`;
 
-const leftBy = (files: Switched): Partial<Outcome> => ({ differ: files.differ, note: files.note });
+const AGO: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["day", 86_400],
+  ["hour", 3_600],
+  ["minute", 60],
+];
+
+/** The line under the bar's action: how long ago the last fetch was. */
+export function fetchedAgo(seconds: number | null, now = Date.now() / 1000): string {
+  if (seconds === null) return "Never fetched";
+  const past = Math.max(0, now - seconds);
+  const found = AGO.find(([, size]) => past >= size);
+  if (!found) return "Last fetched just now";
+  const [unit, size] = found;
+  const format = new Intl.RelativeTimeFormat("en", { numeric: "always" });
+  return `Last fetched ${format.format(-Math.floor(past / size), unit)}`;
+}
+
+const leftBy =(files: Switched): Partial<Outcome> => ({ differ: files.differ, note: files.note });
 
 export function pulledWords(pulled: Pulled, host: Host): Outcome {
   if (pulled === "nothing_new") return { isProblem: false, text: `${HOSTS[host]} has nothing new for this branch.` };

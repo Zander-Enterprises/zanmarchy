@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { receiveAsks } from "./ask";
   import ApprovalCard from "./lib/approvals/ApprovalCard.svelte";
   import ChatView from "./lib/chat/ChatView.svelte";
@@ -27,6 +27,8 @@
   );
   let location = $state<Location>({ kind: "session" });
   let shell = $state<ReturnType<typeof Shell>>();
+  // Kept while Rook runs, whichever page is shown.
+  let isTrayOpen = $state(false);
 
   const entry = $derived(all.find(conversation.session));
   const title = $derived.by(() => {
@@ -37,8 +39,14 @@
   const toTextBox = () => shell?.focusComposer();
 
   onMount(() =>
-    receiveAsks((texts) => {
+    receiveAsks(async (texts) => {
       drafts.add(texts);
+      // On another page the box is in the tray. It opens without taking the focus, and is
+      // there before the news, so that a screen reader is told.
+      if (location.kind !== "session") {
+        isTrayOpen = true;
+        await tick();
+      }
       conversation.news = ASKED;
     }),
   );
@@ -70,7 +78,6 @@
     if (session === null || text.trim() === "" || !conversation.isReady) return;
     if (drafts.isHeld()) return;
     drafts.see();
-    location = { kind: "session" };
     if (await conversation.send(text)) drafts.sent(session, text);
   }
 
@@ -123,6 +130,10 @@
   bind:this={shell}
   bind:draft={() => drafts.text, (text) => (drafts.text = text)}
   bind:location
+  bind:trayOpen={isTrayOpen}
+  answering={conversation.running !== undefined}
+  waiting={conversation.card !== null}
+  news={conversation.news}
   folder={conversation.folder}
   sessionTitle={title}
   composerHint={hintFor(conversation, drafts.hasAsked, drafts.held)}
@@ -141,11 +152,11 @@
       ondeleted={deleted}
     />
   {/snippet}
-  {#snippet chat()}
-    <ChatView {conversation} {toTextBox} />
+  {#snippet chat(place)}
+    <ChatView {conversation} {place} {toTextBox} />
   {/snippet}
-  {#snippet approvals()}
-    <ApprovalCard {conversation} {toTextBox} />
+  {#snippet approvals(place)}
+    <ApprovalCard {conversation} {place} {toTextBox} />
   {/snippet}
   {#snippet composerNotice()}
     <SendNotice {conversation} sessions={all} onrelink={relinked} {toTextBox} />
@@ -153,8 +164,8 @@
   {#snippet composerTools()}
     <ModeControl {conversation} {toTextBox} />
   {/snippet}
-  {#snippet composerActions()}
-    <SendControls {conversation} draft={drafts.text} {send} {toTextBox} />
+  {#snippet composerActions(place)}
+    <SendControls {conversation} {place} draft={drafts.text} {send} {toTextBox} />
   {/snippet}
   {#snippet status()}
     {#await version then number}

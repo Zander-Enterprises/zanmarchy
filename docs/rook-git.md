@@ -1465,12 +1465,17 @@ they are stored, whatever `refs/replace` says. More than one means a merge, whic
 
 ## The Git screen's frame (G12)
 
-The frame is the page behind "Git" in the sidebar: a host switcher, a repository
-switcher, what the chosen repository may do on the chosen host, and places for the
-changes (G13, below), the history (G15, below) and the pull requests (G11, below). The
-page is in `rook/app/src/lib/git/frame/`, its
-commands in `src-tauri/src/git/screen.rs`. It has no design of its own; #117 applies
-that.
+The frame is the page behind "Git" in the sidebar, laid out like GitHub Desktop: one
+bar across the top (current repository, host, current branch, and the next step with
+the server), a left pane with the tabs Changes, History and Pull requests, and the
+chosen file or commit on the right. It fills the window and scrolls inside its
+panes; messages under the bar scroll in their own boxes, and where they leave the
+panes too little in a low window, the whole page scrolls. What a repository may do on
+a host is behind the ⓘ button beside its name. What the owner must know before acting
+is a line on the page: why there is no push, that pushes are refused, whose name a
+commit goes under, and the like; a long reason keeps its rest behind an ⓘ. The changes are G13, the
+history G15 and the pull requests G11, below. The page is in
+`rook/app/src/lib/git/frame/`, its commands in `src-tauri/src/git/screen.rs`.
 
 ### Commands
 
@@ -1552,10 +1557,11 @@ The view lists the changed files, shows both sides of the chosen one, stages and
 unstages by file, part (hunk) or line, commits, and amends or undoes the last commit
 (G16, at the end). The page is in
 `rook/app/src/lib/git/changes/`, its commands in `src-tauri/src/git/changes.rs`. Its
-keys are in `rook/app/src/lib/shell/interaction.md`. #117 gives it its design. In a
+keys are in `rook/app/src/lib/shell/interaction.md`. In a
 narrow window "Side by side" stays one column and says so. What an action did, or why
-it was refused, stays in view at the bottom of the page. An open file stands between the
-list and the commit box and scrolls by itself, so the box is near however long it is.
+it was refused, stands under the diff. The list and the commit box are on the left, so
+the box stays in view however long the open file is. A file's box is ticked when all of
+it is staged, shows a dash when part of it is, and is empty when none is.
 
 ### Commands
 

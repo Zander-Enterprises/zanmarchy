@@ -33,7 +33,7 @@ test("opens a conversation and says how to send", async () => {
   new Backend();
   app = mount(App, { target: document.body });
   await vi.waitFor(() =>
-    expect(document.querySelector("main > section")?.textContent).toContain("What would you like to do?"),
+    expect(document.querySelector("main section.content")?.textContent).toContain("What would you like to do?"),
   );
   expect(document.querySelector("section[aria-label=Composer]")?.textContent).toContain("Enter sends.");
 });

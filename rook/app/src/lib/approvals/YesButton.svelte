@@ -2,17 +2,20 @@
   press until all of it has been in view for a second, and Enter never presses it. -->
 <script lang="ts">
   import Button from "../components/Button.svelte";
+  import type { ChatPlace } from "../shell/location";
   import { HOLD } from "./change";
 
   interface Props {
     /** Whether the yes makes a new file. */
     isNewFile: boolean;
+    /** Where the chat is. The second starts again when that changes, as the button has moved. */
+    place?: ChatPlace;
     /** The IDs of what to read before pressing it. */
     describedBy: string;
     onallow: () => void;
   }
 
-  let { isNewFile, describedBy, onallow }: Props = $props();
+  let { isNewFile, place, describedBy, onallow }: Props = $props();
   const id = $props.id();
 
   // How much of the button counts as all of it: a window may miss 1 by a fraction of a pixel.
@@ -31,8 +34,10 @@
   // its way, as a new one would, so each of these starts the second again. None runs while the window
   // is hidden. A window that can't tell what is in view leaves the button off.
   $effect(() => {
+    void place;
     const button = holder?.querySelector("button");
     if (!button || typeof IntersectionObserver === "undefined") return;
+    hold(button);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let isWhole = false;
     const startOver = () => {

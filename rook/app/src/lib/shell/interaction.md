@@ -9,7 +9,10 @@ screens; it gives each component one line of keys in `rook/design/Rook.html`
 
 Tab goes through the sidebar (New session, the list of sessions as one stop, Show
 more sessions if there are more, then Chat and each section), the content, Approvals if there are any, the composer's text box, the
-composer's tools and the status line. Shift+Tab goes back. This is document
+composer's tools and the status line. On a section's page the content is that
+page, then the open tray (Full page, Close, the conversation, Approvals, the text
+box and tools), then the chat button in the strip at the window's right edge.
+Shift+Tab goes back. This is document
 order. The logo and the breadcrumb are not controls. The conversation sets
 `tabindex` to 0, so that the arrow keys, Page Up and Page Down can scroll it. In
 it, each list of what an answer read without asking is a stop as well, since a
@@ -25,19 +28,20 @@ answer is written, and Send.
 | Surface | Keys |
 |---|---|
 | Sidebar item, button | Enter or Space activates |
+| Chat tray | Ctrl+J opens and closes it from every section's page, and opening puts the focus in the text box. On the chat page Ctrl+J only goes to the text box. Ctrl+J held down toggles once, and in an open dialog does nothing. The chat button in the strip opens and closes it too. Escape in the tray closes it and gives the focus back to what had it, or else to the chat button; an Escape the relink form has used stays with the form. At a card, Escape closes the tray and answers nothing. |
 | Composer | Enter sends, Shift+Enter makes a new line. Enter that ends an input method's word doesn't send, and Enter held down sends once. While nothing can be sent, Enter does nothing and the text stays; the hint under the box, read out with it, says why. After text from `rook --ask` came, Enter doesn't send until you press Send or empty the box, and Send does nothing for the first second. Both do nothing for a second after another session came on the screen, if the box holds text or you were typing; if you type on, until you pause for a second. |
 | List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions. Right goes from a session to its "Delete chat: …" button and Left back; Up and Down pass those buttons by. Enter or Space on one asks. The button (×) is seen on the open chat, and on a row under the pointer or with the focus, so that choosing a chat doesn't hit it |
 | The question about deleting a chat | Tab moves between Cancel and Delete chat. Enter never says yes, also on Delete chat: Space or a click does. Enter held down and the second click of a double click do nothing |
-| Git page | Host: the keys of a native select. Repository: Enter or Space opens the list, typing in its search narrows it, Tab goes to the repositories, Enter or Space chooses one |
+| Git page | Host: radio buttons, one stop for Tab, and the arrow keys choose. Repository: Enter or Space opens the list, typing in its search narrows it, Tab goes to the repositories, Enter or Space chooses one. The edge of the left pane is a button: Left and Right make the pane narrower or wider, Home gives it its own width back. The ⓘ buttons show a note and Escape closes it |
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |
-| Clone dialog | It opens from the repository list or the page with no repository. Host: the keys of a native select. Typing in the search narrows the list, Tab goes to the repositories, Enter or Space chooses one. Enter held down and the second click of a double click do nothing |
+| Clone dialog | It opens from the repository list or the page with no repository. Host: radio buttons, as on the Git page. Typing in the search narrows the list, Tab goes to the repositories, Enter or Space chooses one. Enter held down and the second click of a double click do nothing |
 | Fetch, pull and push | Buttons. In this control and the branch menu, Enter held down and the second click of a double click do nothing |
 | Questions about Git: before a force-push, a deletion, a pull that Forgejo can't be asked about, the first push to GitHub, amending or undoing the last commit, and closing Rook during a push | Tab moves between the safe choice and the action. Enter on a new question means the safe choice: Cancel, or Keep Rook open |
 | Merge view | Buttons, and a native select for the branch in the merge dialog. Stepping through that select with the arrow keys or letters looks at no branch: Enter does, or leaving the select. Ctrl+Enter in the title or description of the merge commit finishes the merge, if the button is on. In the merge view's questions Enter never says yes, also on the yes button: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Connect a server, in Settings | Enter in a field of the form does what its button does, once however long it is held. Buttons: Enter held down and the second click of a double click do nothing |
 | Question before a disconnect | As the questions about Git: Enter on a new one means Cancel, and Escape does too |
 | Apps, in Settings | Buttons: Enter held down and the second click of a double click do nothing. In the form, Enter in a field or on an icon does what its button does, once however long it is held. The icons are radio buttons: one stop for Tab, and the arrow keys choose. Escape in the form is Cancel, unless a save is running. The question before a removal is as the one before a disconnect |
-| Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Right to the file's Stage or Unstage button and Left back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
+| Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Left to the file's box, which stages or unstages it, and Right back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
 | Commit box | Ctrl+Enter in the title or description commits, if the button is on. Enter alone doesn't |
@@ -45,11 +49,17 @@ answer is written, and Send.
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
 | Card for a change | Its buttons are Review changes and Refuse. A change with no lines to review, because nothing would change or Rook can't show it, has only Refuse. Review changes is off for the first second. The yes, Create the file or Change the file, is only in the review, below the last line. To say yes with the keyboard: press Review changes, which puts the focus on the lines, scroll to their end, wait a second, then Tab to the button and press Space. Enter never says yes. The button is off until all of it has been in view for a second, and goes off again when it leaves the view or the window takes the focus back, changes size, or is hidden or shown; if it had the focus then, the lines take it. In the review, Shift+Tab from the text box leads to Refuse, then to the yes (or to Show more lines, while not all lines are shown), then to the lines, then to Back, then to the summary. The lines are one stop, which the arrow keys, Page Up and Page Down scroll. Enter on them does nothing |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
-| Escape | In the folder choice of a new session or a relink, the Git page's repository list, branch menu, the questions about Git, the one about deleting a chat, the one before a disconnect and the one before removing an app: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. In the form that adds or changes a hub app it is Cancel, unless a save is running. Elsewhere it does nothing |
+| Escape | In the chat tray: closes it (above). In the folder choice of a new session or a relink, the Git page's repository list, branch menu, the questions about Git, the one about deleting a chat, the one before a disconnect and the one before removing an app: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. In the form that adds or changes a hub app it is Cancel, unless a save is running. Elsewhere it does nothing |
 
 ## Where focus goes
 
 - **Opening a section or Chat:** focus stays on the sidebar item.
+- **Opening the chat tray:** to the text box, never to a card's button. Allow this once,
+  Review changes and the yes to a change wait their second again, as they do whenever the
+  chat moves between the page and the tray. A card opens no tray by itself.
+- **Text from `rook --ask` on a section's page:** opens the tray; focus stays where it was.
+- **Full page, in the tray:** to the text box on the chat page. Sending from the tray stays
+  on the section's page.
 - **Try again on a section that did not load:** the button goes away, so focus
   moves to the current section in the sidebar. This is the handoff's rule for an
   opener that disappears.
@@ -136,7 +146,11 @@ answer is written, and Send.
 ## What a screen reader is told
 
 That an answer begins, waits for a permission or has ended, and how, and that
-`rook --ask` added text. The sentence that says which reads ask first, when it
+`rook --ask` added text. While the tray is closed, the chat button is described, and
+it is said, that Rook is answering or waits for a permission; the button shows a dot
+for the first and a "!" for the second. The rest of the above, such as how an answer
+ended or that a chat was deleted, is said there too while the tray is closed, and not
+again when it opens. The sentence that says which reads ask first, when it
 changes; the mode's button is read with it. An approval card is a group named by what it asks, in the
 region "Approvals"; Refuse is read with that name, and Allow this once with what a
 yes does. Review changes is read with how many lines would be added and removed, what they
@@ -188,6 +202,9 @@ it does and that the saved one can't be used are read with the address field.
   motion.
 - The loading ring turns once a second and stands still under reduced motion.
   The text beside it says what is loading.
+
+- The chat tray slides in a short way over `--ease`, so not under reduced motion. At 1200px
+  and wider it stands beside the page; narrower, it lies over it.
 
 ## Not specified yet
 

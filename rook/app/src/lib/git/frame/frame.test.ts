@@ -37,7 +37,7 @@ afterEach(async () => {
 
 const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector);
 const page = () => document.body.textContent?.replace(/\s+/g, " ") ?? "";
-const host = () => $<HTMLSelectElement>("select") as HTMLSelectElement;
+const host = () => $<HTMLInputElement>("input[type=radio]:checked") as HTMLInputElement;
 const where = () => $("[role=status]")?.textContent;
 const about = () => $("[aria-label='About this repository']")?.textContent?.replace(/\s+/g, " ");
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>("li button")];
@@ -70,8 +70,7 @@ function click(label: string) {
 }
 
 function chooseHost(to: Host) {
-  host().value = to;
-  host().dispatchEvent(new Event("change", { bubbles: true }));
+  $<HTMLInputElement>(`input[type=radio][value=${to}]`)?.click();
   flushSync();
 }
 
@@ -170,9 +169,9 @@ test("the search narrows the list and says how many are left", async () => {
 
 test("both switchers work by keyboard and say their value", async () => {
   await open(screenOf(ALL, "forgejo", MOONSEED));
-  // Native controls: the select says its own value, the button has it in its name.
-  expect(host().labels?.[0]?.textContent).toContain("Host");
-  expect(host().selectedOptions[0]?.textContent).toBe("Forgejo");
+  // Native controls: the radios say which is chosen, the button has it in its name.
+  expect(host().closest("fieldset")?.querySelector("legend")?.textContent).toBe("Host");
+  expect(host().labels?.[0]?.textContent?.trim()).toBe("Forgejo");
   expect(button("Repository:").textContent).toBe("Repository: Moonseed");
   expect(button("Repository:").getAttribute("aria-expanded")).toBe("false");
   await openList();

@@ -33,7 +33,10 @@ function show(props: Record<string, unknown> = {}) {
 const text = (html: string) => createRawSnippet(() => ({ render: () => `<p>${html}</p>` }));
 const $ = (selector: string) => document.querySelector(selector);
 const crumbs = () => [...document.querySelectorAll("nav[aria-label=Breadcrumb] li")].map((li) => li.textContent);
-const content = () => $("main > section.content");
+// The page's content: a section's view, or else the conversation.
+const content = () => $("main section.content");
+const tray = () => $("[role=region][aria-label='Chat tray']");
+const toggle = () => $("button[aria-label='Chat tray']") as HTMLButtonElement;
 const navButton = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("nav[aria-label=Sections] button")].find(
     (button) => button.textContent === label,
@@ -94,7 +97,11 @@ test("the folder notice stays in every location", async () => {
   expect(crumbs()).toEqual(["Home", "Fix sleep"]);
   choose("Test section");
   await vi.waitFor(() => expect(content()?.textContent).toContain("Test section view"));
-  expect(notice()).toBe("~/ · Home · Broad access");
+  // Not under the page, but in the tray, where a card is answered.
+  expect($("main > .pane > .dock footer")).toBeNull();
+  toggle().click();
+  flushSync();
+  expect(tray()?.querySelector(".tray-head [data-folder-notice]")?.textContent).toBe("~/ · Home · Broad access");
 });
 
 test("shows a project session's folder", () => {
@@ -119,11 +126,14 @@ test("puts each later view in its place", async () => {
   expect($("section[aria-label=Composer]")?.textContent).toContain("Model picker");
   expect($("footer[aria-label=Status]")?.textContent).toContain("Local only");
 
-  // Approval cards stay in view outside the chat.
+  // Outside the chat, approval cards are in the tray.
   choose("Test section");
   await vi.waitFor(() => expect(content()?.textContent).toContain("Test section view"));
-  expect($("section[aria-label=Approvals]")?.textContent).toContain("Approval card");
   expect(content()?.textContent).not.toContain("Approval card");
+  toggle().click();
+  flushSync();
+  expect(tray()?.querySelector("section[aria-label=Approvals]")?.textContent).toContain("Approval card");
+  expect(tray()?.querySelector("section[aria-label=Composer]")?.textContent).toContain("Model picker");
 });
 
 test("leaves out the regions of views that are not there yet", () => {
@@ -131,6 +141,9 @@ test("leaves out the regions of views that are not there yet", () => {
   expect($("section[aria-label=Sessions]")).toBeNull();
   expect($("section[aria-label=Approvals]")).toBeNull();
   expect(content()?.children.length).toBe(0);
+  // The chat page has no tray and no button for one.
+  expect(tray()).toBeNull();
+  expect(toggle()).toBeNull();
 });
 
 test("the composer takes text and has no send button", () => {
@@ -175,8 +188,10 @@ test("a section that does not load says so and leaves the rest of the shell", as
   choose("Broken");
   await vi.waitFor(() => expect(content()?.querySelector("[role=alert]")?.textContent).toContain("gone"));
   expect(crumbs()).toEqual(["Broken"]);
-  expect($("[data-folder-notice=home]")).not.toBeNull();
-  expect($("section[aria-label=Composer] textarea")).not.toBeNull();
+  toggle().click();
+  flushSync();
+  expect(tray()?.querySelector("[data-folder-notice=home]")).not.toBeNull();
+  expect(tray()?.querySelector("section[aria-label=Composer] textarea")).not.toBeNull();
 });
 
 test("a section that failed to load is tried again when opened again", async () => {
@@ -240,7 +255,7 @@ test("a section that does not load has the page's heading", async () => {
   await vi.waitFor(() => expect(content()?.querySelector("h1")?.textContent).toContain("Broken did not load"));
 });
 
-test("the composer's hint describes the text box in every location", async () => {
+test("the composer's hint describes the text box in both of its places", async () => {
   show({ sections: [testSection], composerHint: "Nothing is sent." });
   const described = () => {
     const id = $("section[aria-label=Composer] textarea")?.getAttribute("aria-describedby");

@@ -23,7 +23,7 @@ afterEach(async () => {
 
 const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector);
 const box = () => $<HTMLTextAreaElement>("textarea") as HTMLTextAreaElement;
-const area = () => $("main > section.content") as HTMLElement;
+const area = () => $("main section.content") as HTMLElement;
 const articles = () => [...document.querySelectorAll("article")];
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(label));

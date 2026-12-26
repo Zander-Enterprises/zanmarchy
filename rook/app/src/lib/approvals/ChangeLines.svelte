@@ -8,10 +8,13 @@
   import DiffLines from "../git/changes/DiffLines.svelte";
   import type { CardLines } from "../chat/protocol";
   import { type Block, blocksOf, isMixed, LINES_AT_ONCE, linesOf } from "../git/changes/rows";
+  import type { ChatPlace } from "../shell/location";
   import YesButton from "./YesButton.svelte";
 
   interface Props {
     change: CardLines;
+    /** Where the chat is, for the yes. */
+    place?: ChatPlace;
     name: string;
     /** The IDs of what to read before saying yes. */
     describedBy: string;
@@ -19,7 +22,7 @@
     onallow?: () => void;
   }
 
-  let { change, name, describedBy, onallow }: Props = $props();
+  let { change, place, name, describedBy, onallow }: Props = $props();
 
   const hunks = $derived(change.hunks);
   // Also when only lines that aren't shown end otherwise.
@@ -61,7 +64,7 @@
     {:else if onallow}
       <!-- Only below the very last line. The sentence above the button keeps it clear of where
         "Show more lines" stood. -->
-      <YesButton isNewFile={change.before === null} {describedBy} {onallow} />
+      <YesButton isNewFile={change.before === null} {describedBy} {place} {onallow} />
     {/if}
   </div>
 </div>

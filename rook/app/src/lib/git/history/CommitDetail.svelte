@@ -34,10 +34,15 @@
 </script>
 
 {#if !history.chosen}
-  <p>Choose a commit to see what it changed.</p>
+  <div class="git-empty">
+    <p>Choose a commit to see what it changed.</p>
+  </div>
 {:else}
   <section aria-label="The chosen commit">
-    <h2>{titleOf(history.chosen)}</h2>
+    <div class="head git-head">
+      <h2>{titleOf(history.chosen)}</h2>
+      <Button form="ghost" onclick={onback}>Back to the commits</Button>
+    </div>
     {#if history.commitProblem}
       <ErrorPanel title="This commit can't be shown" reason={visible(history.commitProblem)}>
         <Button onclick={() => history.chosen && history.choose(history.chosen)}>Try again</Button>
@@ -46,12 +51,14 @@
       <Spinner>Reading the commit…</Spinner>
     {:else}
       {const commit = $derived(history.commit)}
-      <p>Written by {personAndTime(commit.entry.author, commit.entry.time)}</p>
-      {#if committerOf(commit)}<p>{committerOf(commit)}</p>{/if}
-      {#if history.isNotPushed}<p>This commit is {missingFrom(server)} yet.</p>{/if}
-      <div class="row">
-        <p>Identifier: <code bind:this={identifier}>{commit.entry.id}</code></p>
-        <Button onclick={() => copy(commit.entry.id)}>Copy identifier</Button>
+      <div class="facts">
+        <p>Written by {personAndTime(commit.entry.author, commit.entry.time)}</p>
+        {#if committerOf(commit)}<p>{committerOf(commit)}</p>{/if}
+        {#if history.isNotPushed}<p>This commit is {missingFrom(server)} yet.</p>{/if}
+        <div class="row">
+          <p>Identifier: <code bind:this={identifier}>{commit.entry.id}</code></p>
+          <Button form="ghost" onclick={() => copy(commit.entry.id)}>Copy identifier</Button>
+        </div>
       </div>
       {#if bodyOf(commit)}
         <!-- Focusable, so that the keyboard can scroll it. -->
@@ -64,22 +71,29 @@
         <CommitFiles {history} {commit} />
       {/key}
     {/if}
-    <div><Button onclick={onback}>Back to the commits</Button></div>
   </section>
 {/if}
 
 <style>
   section {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--b);
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .head {
+    justify-content: space-between;
+  }
+  .facts {
+    padding: var(--a) var(--c);
+    border-bottom: var(--line);
+    color: var(--secondary);
   }
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--b);
+    gap: var(--c);
   }
   h2,
   p,
@@ -87,16 +101,24 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
+  h2 {
+    font-size: var(--sm);
+    font-weight: var(--primary-weight);
+    letter-spacing: normal;
+  }
   p,
   .message {
-    font-size: var(--sm);
+    font-size: var(--xs);
+  }
+  section > p {
+    padding: var(--a) var(--c);
   }
   .message {
-    max-height: var(--field-limit);
-    padding: var(--b);
+    flex: none;
+    max-height: calc(var(--window) * 0.16);
+    padding: var(--a) var(--c);
     overflow-y: auto;
-    border: var(--line);
-    border-radius: var(--r);
+    border-bottom: var(--line);
     white-space: pre-wrap;
   }
 </style>

@@ -3,7 +3,7 @@
   delete or start from, and a field to make a new one.
 -->
 <script lang="ts">
-  import { type Snippet, tick, untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
   import Spinner from "../../components/Spinner.svelte";
@@ -17,8 +17,7 @@
   import type { Sync } from "./sync.svelte";
   import { branchFacts, commits } from "./words";
 
-  /** `children` stands beside the button. */
-  let { sync, current, children }: { sync: Sync; current: Name | null; children: Snippet } = $props();
+  let { sync, current }: { sync: Sync; current: Name | null } = $props();
 
   // The control makes one `Sync` for its whole life.
   const menu = untrack(() => new BranchList(sync));
@@ -105,20 +104,12 @@
 <!-- Escape comes here from the controls inside. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="menu" onkeydown={pressed}>
-  <div class="row">
-    <div bind:this={opener}>
-      <Button expanded={isOpen} onclick={toggle}>Branch: {current ? nameOf(current) : "none"}</Button>
-    </div>
-    {@render children()}
-  </div>
-  <!-- Above the list, where it is seen however long the list is. -->
-  {#if menu.busy}
-    <Spinner>{menu.busy}</Spinner>
-    {#if menu.isAsking}<Button onclick={() => menu.stopAsking()}>Stop asking</Button>{/if}
-  {/if}
-  <OutcomeText outcome={isOpen && menu.isOfForm ? null : menu.outcome} />
+  <div class="segment" bind:this={opener}>
+    <button type="button" class="git-segment" aria-expanded={isOpen} onclick={toggle}
+      ><span class="sr-only">{"Branch: "}</span><span class="value">{current ? nameOf(current) : "none"}</span></button
+    >
   {#if isOpen}
-    <div class="choice" role="group" aria-label="Choose a branch">
+    <div class="git-popover" role="group" aria-label="Choose a branch">
       <label>
         <span>Search branches</span>
         <input type="search" autocomplete="off" spellcheck="false" bind:this={search} bind:value={wanted} />
@@ -197,6 +188,17 @@
       </form>
     </div>
   {/if}
+  </div>
+  <!-- Under the bar, where it is seen with the list open or closed. -->
+  <div class="under">
+    {#if menu.busy}
+      <div class="busy">
+        <Spinner>{menu.busy}</Spinner>
+        {#if menu.isAsking}<Button onclick={() => menu.stopAsking()}>Stop asking</Button>{/if}
+      </div>
+    {/if}
+    <OutcomeText outcome={isOpen && menu.isOfForm ? null : menu.outcome} />
+  </div>
   {#if menu.question}
     {#key menu.question.token}
       <ConfirmQuestion
@@ -212,25 +214,45 @@
 </div>
 
 <style>
-  .menu,
-  .choice,
+  /* Its parts are laid out by the control around it: the segment in the bar, the rest below. */
+  .menu {
+    display: contents;
+  }
+  .segment {
+    order: 1;
+    flex: 0 1 var(--git-segment);
+    min-width: 0;
+    height: var(--git-bar);
+    border-right: var(--line);
+    border-bottom: var(--line);
+  }
+  /* Placed against the whole bar, not the segment: under it where there is room,
+     and else as far left as it takes to show it all. */
+  .segment > .git-popover {
+    top: var(--git-bar);
+    left: max(0%, min(var(--git-repository) + var(--git-host), 100% - var(--git-popover)));
+    width: min(100%, var(--git-popover));
+  }
+  button.git-segment::before {
+    content: var(--git-label-branch);
+    content: var(--git-label-branch) / "";
+  }
   form,
   label {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--b);
   }
-  .choice {
-    padding: var(--c);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--surface);
-  }
   p {
     color: var(--secondary);
+    font-size: var(--xs);
     overflow-wrap: anywhere;
   }
-  input,
+  .busy {
+    display: flex;
+    align-items: center;
+    gap: var(--b);
+  }
   form button[type="submit"] {
     min-height: var(--hit);
     padding: var(--a) var(--b);
@@ -262,7 +284,7 @@
   /* The facts are nearer to their own branch than to the next. */
   li {
     row-gap: 0;
-    padding-bottom: var(--c);
+    padding-bottom: var(--b);
   }
   li p {
     width: 100%;

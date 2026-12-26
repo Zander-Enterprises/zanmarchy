@@ -9,7 +9,8 @@
   import DiffSide from "./DiffSide.svelte";
   import { nameOf } from "./words";
 
-  let { changes }: { changes: Changes } = $props();
+  /** `total`: how many files have changes. */
+  let { changes, total }: { changes: Changes; total: number } = $props();
 
   const name = $derived(changes.chosen ? nameOf(changes.chosen) : "");
   const sides = $derived([changes.file?.unstaged, changes.file?.staged].filter((side) => !!side));
@@ -17,7 +18,14 @@
 </script>
 
 {#if !changes.chosen}
-  <p>Choose a file to see what changed in it.</p>
+  <div class="git-empty">
+    {#if total === 0}
+      <strong>No local changes</strong>
+      <p>Nothing has changed.</p>
+    {:else}
+      <p>Choose a file to see what changed in it.</p>
+    {/if}
+  </div>
 {:else}
   <DiffFrame title={name} {hasLines}>
     {#snippet children(isSplit)}
@@ -28,8 +36,7 @@
       {:else if !changes.file}
         <Spinner>Reading the file…</Spinner>
       {:else}
-        <!-- It scrolls by itself, so the commit box below is never far. Focusable,
-             so that the keyboard can scroll it. -->
+        <!-- It scrolls by itself. Focusable, so that the keyboard can scroll it. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="sides" role="group" aria-label="What changed in {name}" tabindex="0">
           {#each sides as diff (`${diff.path.id} ${diff.area}`)}
@@ -45,13 +52,11 @@
 
 <style>
   .sides {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--d);
-    max-height: calc(var(--window) * 0.6);
-    padding: var(--b);
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    border: var(--line);
-    border-radius: var(--r);
+  }
+  .sides:focus-visible {
+    outline-offset: var(--ring-inset);
   }
 </style>

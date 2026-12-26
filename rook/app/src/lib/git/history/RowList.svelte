@@ -130,6 +130,19 @@
     border-radius: var(--r);
     list-style: none;
   }
+  /* In a pane, the list takes the room that is there and scrolls by itself. */
+  :global(.git-rows) > ul {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  :global(.git-rows) button {
+    border-bottom: var(--line);
+    border-radius: 0;
+  }
   /* What is out of sight isn't laid out, so thousands of rows still scroll well. */
   li {
     content-visibility: auto;

@@ -104,9 +104,7 @@ function type(selector: string, words: string) {
 }
 
 async function chooseHost(host: Host) {
-  const list = $<HTMLSelectElement>("select") as HTMLSelectElement;
-  list.value = host;
-  list.dispatchEvent(new Event("change", { bubbles: true }));
+  $<HTMLInputElement>(`input[type=radio][value=${host}]`)?.click();
   await settle();
 }
 

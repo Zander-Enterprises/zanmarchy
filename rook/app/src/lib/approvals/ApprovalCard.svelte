@@ -12,16 +12,19 @@
   import type { Card, CardFile, Decision } from "../chat/protocol";
   import { visible, visibleLine } from "../chat/text";
   import { dropRepeat } from "../git/focus";
+  import type { ChatPlace } from "../shell/location";
   import { countOf, HOLD, isUnchanged, keptNotes, nameNotes, notesOn } from "./change";
   import ChangeLines from "./ChangeLines.svelte";
 
   interface Props {
     conversation: Conversation;
+    /** Where the chat is. A card that moves or comes into sight waits again, as a new one does. */
+    place?: ChatPlace;
     /** Moves focus to the text box, when the control that has it goes away. */
     toTextBox: () => void;
   }
 
-  let { conversation, toTextBox }: Props = $props();
+  let { conversation, place = "page", toTextBox }: Props = $props();
 
   const WHAT: Record<CardFile["kind"], string> = {
     file: "A file.",
@@ -79,6 +82,7 @@
   });
 
   $effect.pre(() => {
+    void place;
     if (number === undefined) return;
     isNew = true;
     const timer = setTimeout(() => (isNew = false), HOLD);
@@ -196,6 +200,7 @@
           change={shown}
           name={nameOf(card.files[0]?.path ?? "")}
           describedBy={described}
+          {place}
           onallow={card.can_allow ? () => answer("approve") : undefined}
         />
       {/if}

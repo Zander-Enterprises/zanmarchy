@@ -6,6 +6,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import Button from "../../components/Button.svelte";
+  import Info from "../Info.svelte";
   import type { Changes } from "./changes.svelte";
   import DiffLines from "./DiffLines.svelte";
   import type { Diff, LineAt } from "./protocol";
@@ -40,7 +41,7 @@
 
 {#snippet head(block: Block)}
   {#if block.place}
-    <div class="row">
+    <div class="row hunk">
       <p>Part {block.hunk + 1}, {block.place}</p>
       {#if canPick && block.isWhole}
         <Button form="ghost" onclick={() => changes.stage(diff.area, { kind: "hunk", hunk: block.hunk })}
@@ -54,22 +55,27 @@
 {/snippet}
 
 <section bind:this={side} data-side={diff.area} tabindex="-1" aria-label="{words.title}: {nameOf(diff.path)}">
-  <div class="row">
+  <div class="row title">
     <h3>{words.title}</h3>
     {#if diff.no_file === null}
-      <Button onclick={() => changes.stage(diff.area, { kind: "file" })}>{words.verb} file</Button>
+      <Button form="ghost" onclick={() => changes.stage(diff.area, { kind: "file" })}>{words.verb} file</Button>
+    {/if}
+    {#if all.length > 0 && diff.no_lines === null}
+      <div class="keys">
+        <Info label="How to choose lines">
+          <p id={hintId}>
+            A click or Space marks a line, Shift with Up or Down marks more. S {words.verb.toLowerCase()}s the marked lines,
+            or the current line if none is marked. Escape clears the marks.
+          </p>
+        </Info>
+      </div>
     {/if}
   </div>
   {#if diff.no_file !== null}<p>{diff.no_file}</p>{/if}
   {#each noticesOf(diff) as notice (notice)}<p>{notice}</p>{/each}
 
   {#if all.length > 0}
-    {#if diff.no_lines === null}
-      <p id={hintId}>
-        A click or Space marks a line, Shift with Up or Down marks more. S {words.verb.toLowerCase()}s the marked lines,
-        or the current line if none is marked. Escape clears the marks.
-      </p>
-    {:else if diff.no_lines !== diff.no_file}
+    {#if diff.no_lines !== null && diff.no_lines !== diff.no_file}
       <p>{diff.no_lines}</p>
     {/if}
     <DiffLines
@@ -83,8 +89,9 @@
       describedBy={canPick ? hintId : undefined}
     />
     {#if marked.size > 0}
-      <div class="row">
-        <Button onclick={() => take([...marked].map(placeOf))}>{words.verb} {lines(marked.size)}</Button>
+      <!-- Stays in view while the lines scroll. -->
+      <div class="row picked">
+        <Button form="primary" onclick={() => take([...marked].map(placeOf))}>{words.verb} {lines(marked.size)}</Button>
       </div>
     {/if}
     {#if rest > 0}
@@ -97,7 +104,7 @@
   section {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--b);
+    align-content: start;
   }
   .row {
     display: flex;
@@ -105,15 +112,44 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--b);
+    padding: 0 var(--c);
+  }
+  .title {
+    justify-content: flex-start;
+    border-bottom: var(--line);
+  }
+  .keys {
+    margin-left: auto;
+  }
+  .hunk {
+    min-height: var(--git-row);
+    border-bottom: var(--line);
+    background: var(--soft);
+  }
+  .picked {
+    position: sticky;
+    bottom: 0;
+    justify-content: flex-end;
+    padding-block: var(--b);
+    border-top: var(--line);
+    background: var(--surface);
   }
   h3 {
     margin: 0;
-    font-size: var(--base);
+    color: var(--secondary);
+    font-size: var(--xs);
     font-weight: var(--strong-weight);
+  }
+  section > p {
+    padding: var(--a) var(--c);
   }
   p {
     color: var(--secondary);
-    font-size: var(--sm);
+    font-size: var(--xs);
     overflow-wrap: anywhere;
+  }
+  .hunk p {
+    color: var(--info);
+    font-family: var(--mono);
   }
 </style>

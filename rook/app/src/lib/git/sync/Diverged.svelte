@@ -17,15 +17,23 @@
   const id = $props.id();
 </script>
 
-<p {id}>
-  Your commits and those on {HOSTS[host]} have to be merged: put together into one branch that has both. Until then
-  nothing is lost: Rook leaves both sides as they are.
-</p>
-{#if theirs}
-  <Button describedBy={id} onclick={() => onmerge(theirs)}>Merge {nameOf(theirs)} into your branch…</Button>
-{/if}
+<div>
+  <p {id}>
+    Your commits and those on {HOSTS[host]} have to be merged: put together into one branch that has both. Until then
+    nothing is lost: Rook leaves both sides as they are.
+  </p>
+  {#if theirs}
+    <Button describedBy={id} onclick={() => onmerge(theirs)}>Merge {nameOf(theirs)} into your branch…</Button>
+  {/if}
+</div>
 
 <style>
+  div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--a) var(--c);
+  }
   p {
     overflow-wrap: anywhere;
   }

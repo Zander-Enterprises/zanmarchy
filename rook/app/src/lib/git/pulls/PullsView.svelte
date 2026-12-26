@@ -207,12 +207,22 @@
 </div>
 
 <style>
+  /* One column that scrolls, under the tabs, so that the form, the list and the
+     chosen request keep their order. */
   .view {
-    /* Keeps what is only heard inside the page that scrolls. */
     position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--d);
+    grid-template-columns: minmax(0, var(--git-read));
+    align-content: start;
+    /* Or the list, which can scroll, is squeezed to nothing by what follows it. */
+    grid-auto-rows: max-content;
+    gap: var(--c);
+    /* The scrolling area starts below the tabs, so nothing passes behind them. */
+    height: calc(100% - var(--git-tabs));
+    min-height: 0;
+    margin-top: var(--git-tabs);
+    padding: var(--c) var(--d) var(--d);
+    overflow-y: auto;
   }
   p {
     font-size: var(--sm);

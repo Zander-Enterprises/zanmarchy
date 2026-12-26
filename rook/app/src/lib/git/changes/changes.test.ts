@@ -136,7 +136,8 @@ test("a file is staged from the list by keyboard, by what was shown of it", asyn
   row("a.ts").querySelector("button")?.focus();
   press("ArrowDown");
   expect(document.activeElement).toBe(row("b.ts").querySelector("button"));
-  press("ArrowRight");
+  // The row's box is drawn left of its name.
+  press("ArrowLeft");
   expect(document.activeElement?.getAttribute("aria-label")).toBe("Stage: b.ts");
   // The list is one stop for Tab.
   expect(all("li [tabindex='0']")).toEqual([document.activeElement]);
@@ -825,7 +826,7 @@ test("a search can still be cleared once the list is short", async () => {
   type(search(), "docs");
   backend.replies.git_changes_look = () => ({ ...lookOf(MANY.status.changes.slice(0, 10)), number: 2 });
   await backend.tell(repository);
-  await vi.waitFor(() => expect(page()).toContain("10 files changed"));
+  await vi.waitFor(() => expect(page()).toContain("10 changed files"));
   expect(rows().length).toBe(5);
   type(search(), "");
   expect(rows().length).toBe(10);

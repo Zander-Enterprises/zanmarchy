@@ -8,6 +8,7 @@
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
   import { atCtrlEnter } from "../focus";
+  import Reason from "../Reason.svelte";
   import ConfirmQuestion from "../sync/ConfirmQuestion.svelte";
   import type { Question } from "../sync/protocol";
   import type { Changes } from "./changes.svelte";
@@ -51,8 +52,9 @@
   async function leave() {
     box.stopAmending();
     await tick();
-    const first = section?.querySelector("button");
-    (first?.disabled ? section : first)?.focus();
+    // The first of the two.
+    const amend = section?.querySelector<HTMLButtonElement>("button.ghost");
+    (amend?.disabled ? section : amend)?.focus();
   }
 
   async function ask(what: "amend" | "undo") {
@@ -87,11 +89,31 @@
 
 {#if last}
   <section aria-label="Last commit" tabindex="-1" bind:this={section}>
-    <p>Last commit: {visible(last.title)} <code>{shortId(last.commit)}</code></p>
-    {#if why}
-      <p id="{id}-why">{visible(why)}</p>
-    {:else if whyNoAmend}
-      <p id="{id}-why">Amend is off: {visible(whyNoAmend)}</p>
+    <div class="row one">
+      <p class="named" title="{visible(last.title)} ({shortId(last.commit)})">
+        <span class="sr-only">{"Last commit: "}</span>{visible(last.title)} <code>{shortId(last.commit)}</code>
+      </p>
+      {#if !box.amending}
+        <Button
+          form="ghost"
+          disabled={whyNoAmend !== "" || box.isRunning}
+          describedBy={whyNoAmend ? `${id}-why` : `${id}-what`}
+          onclick={begin}>Amend</Button
+        >
+        <Button
+          form="ghost"
+          disabled={why !== "" || box.isRunning}
+          describedBy={why ? `${id}-why` : `${id}-what`}
+          onclick={() => ask("undo")}>Undo</Button
+        >
+      {/if}
+    </div>
+    {#if why || whyNoAmend}
+      <Reason
+        id="{id}-why"
+        text={why ? visible(why) : `Amend is off: ${visible(whyNoAmend)}`}
+        label={why ? "Why Amend and Undo are off" : "Why Amend is off"}
+      />
     {/if}
 
     {#if box.amending}
@@ -104,6 +126,8 @@
       <MessageFields
         titleLabel="New title"
         descriptionLabel="New description (optional)"
+        titleHint="New summary (required)"
+        descriptionHint="New description"
         bind:title={box.amending.title}
         bind:description={box.amending.description}
         bind:field={titleField}
@@ -123,22 +147,10 @@
         <Button disabled={box.isRunning} onclick={leave}>Keep the commit</Button>
       </div>
       <Failure failure={box.isAmendFailure ? box.failure : ""} />
-    {:else}
-      {#if !why}
-        <p id="{id}-what">
-          Amend replaces it with a corrected commit. Undo removes it, keeps your files, and leaves its changes staged.
-        </p>
-      {/if}
-      <div class="row">
-        <Button
-          disabled={whyNoAmend !== "" || box.isRunning}
-          describedBy={whyNoAmend ? `${id}-why` : `${id}-what`}
-          onclick={begin}>Amend</Button
-        >
-        <Button disabled={why !== "" || box.isRunning} describedBy={why ? `${id}-why` : `${id}-what`} onclick={() => ask("undo")}
-          >Undo</Button
-        >
-      </div>
+    {:else if !why}
+      <p id="{id}-what" class="sr-only">
+        Amend replaces it with a corrected commit. Undo removes it, keeps your files, and leaves its changes staged.
+      </p>
     {/if}
   </section>
 {/if}
@@ -161,12 +173,27 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--b);
-    font-size: var(--sm);
+    padding: var(--a) var(--b) var(--a) var(--c);
+    border-top: var(--line);
+    font-size: var(--xs);
   }
   .row {
     display: flex;
     flex-wrap: wrap;
     gap: var(--b);
+  }
+  .one {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--a);
+  }
+  .named {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--secondary);
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   p {
     overflow-wrap: anywhere;

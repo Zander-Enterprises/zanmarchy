@@ -152,6 +152,11 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--b);
   }
+  /* It stands above the panes, so it leaves them room. */
+  section {
+    max-height: calc(var(--window) * 0.45);
+    overflow-y: auto;
+  }
   ul {
     padding: 0;
     list-style: none;

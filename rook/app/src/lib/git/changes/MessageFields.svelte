@@ -5,6 +5,9 @@
     description: string;
     titleLabel: string;
     descriptionLabel: string;
+    /** What the empty fields show in place of the labels, which are only read out. */
+    titleHint: string;
+    descriptionHint: string;
     readonly: boolean;
     /** The ID of why the button below them is off. */
     describedBy: string | undefined;
@@ -18,6 +21,8 @@
     description = $bindable(),
     titleLabel,
     descriptionLabel,
+    titleHint,
+    descriptionHint,
     readonly,
     describedBy,
     onkeydown,
@@ -26,10 +31,11 @@
 </script>
 
 <label>
-  <span>{titleLabel}</span>
+  <span class="sr-only">{titleLabel}</span>
   <input
     type="text"
     autocomplete="off"
+    placeholder={titleHint}
     bind:this={field}
     bind:value={title}
     {readonly}
@@ -38,16 +44,23 @@
   />
 </label>
 <label>
-  <span>{descriptionLabel}</span>
-  <textarea bind:value={description} {readonly} aria-describedby={describedBy} {onkeydown}></textarea>
+  <span class="sr-only">{descriptionLabel}</span>
+  <textarea
+    placeholder={descriptionHint}
+    bind:value={description}
+    {readonly}
+    aria-describedby={describedBy}
+    {onkeydown}></textarea>
 </label>
 
 <style>
   label {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--b);
     font-size: var(--sm);
+  }
+  ::placeholder {
+    color: var(--secondary);
   }
   input,
   textarea {

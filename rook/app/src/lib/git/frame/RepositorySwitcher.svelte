@@ -70,13 +70,15 @@
 <!-- Escape comes here from the controls inside. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="switcher" onkeydown={pressed}>
-  <div bind:this={opener}>
-    <Button expanded={isOpen} onclick={toggle}
-      >Repository: {frame.repository ? visible(frame.repository.name) : "none chosen"}</Button
+  <div class="opener" bind:this={opener}>
+    <button type="button" class="git-segment" aria-expanded={isOpen} onclick={toggle}
+      ><span class="sr-only">{"Repository: "}</span><span class="value"
+        >{frame.repository ? visible(frame.repository.name) : "none chosen"}</span
+      ></button
     >
   </div>
   {#if isOpen}
-    <div class="choice" role="group" aria-label="Choose a repository">
+    <div class="git-popover" role="group" aria-label="Choose a repository">
       <label>
         <span>Search by name</span>
         <input type="search" autocomplete="off" spellcheck="false" bind:this={search} bind:value={wanted} />
@@ -104,34 +106,24 @@
 </div>
 
 <style>
-  .switcher,
-  .choice,
+  .switcher {
+    position: relative;
+    min-width: 0;
+  }
+  .opener {
+    height: 100%;
+  }
+  button.git-segment::before {
+    content: var(--git-label-repository);
+    content: var(--git-label-repository) / "";
+  }
   label {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--b);
   }
-  .choice {
-    padding: var(--c);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--surface);
-  }
-  label,
-  p {
-    font-size: var(--sm);
-  }
   p {
     color: var(--secondary);
-  }
-  input {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
   }
   ul {
     padding: 0;

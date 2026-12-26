@@ -11,6 +11,7 @@
   import ErrorPanel from "../../components/ErrorPanel.svelte";
   import Spinner from "../../components/Spinner.svelte";
   import { dropRepeat, hasNoFocus } from "../focus";
+  import Info from "../Info.svelte";
   import type { PlaceProps } from "../frame/places";
   import CommitDetail from "./CommitDetail.svelte";
   import { History, historyKey } from "./history.svelte";
@@ -76,11 +77,13 @@
 <svelte:window onfocus={() => history.refresh()} />
 
 {#if !history.look && history.problem}
-  <ErrorPanel level={1} title="The history can't be read" reason={visible(history.problem)}>
-    <Button onclick={retry}>Try again</Button>
-  </ErrorPanel>
+  <div class="git-waiting">
+    <ErrorPanel level={1} title="The history can't be read" reason={visible(history.problem)}>
+      <Button onclick={retry}>Try again</Button>
+    </ErrorPanel>
+  </div>
 {:else if !history.look}
-  <Spinner>Reading the history…</Spinner>
+  <div class="git-waiting"><Spinner>Reading the history…</Spinner></div>
 {:else}
   <div
     class="view"
@@ -91,19 +94,22 @@
     onclickcapture={dropRepeat}
     onkeydowncapture={dropRepeat}
   >
-    {#if history.problem}
-      <ErrorPanel title="What you see may be out of date" reason={visible(history.problem)}>
-        <Button onclick={retry}>Try again</Button>
-      </ErrorPanel>
-    {/if}
+    <div class="problem">
+      {#if history.problem}
+        <ErrorPanel title="What you see may be out of date" reason={visible(history.problem)}>
+          <Button onclick={retry}>Try again</Button>
+        </ErrorPanel>
+      {/if}
+    </div>
     {#if history.commits.length === 0}
-      <EmptyState title="No commits yet">
-        A commit is one saved step of the work. Make the first one under Changes, and it will be listed here.
-      </EmptyState>
+      <div class="whole git-empty">
+        <EmptyState title="No commits yet">
+          A commit is one saved step of the work. Make the first one under Changes, and it will be listed here.
+        </EmptyState>
+      </div>
     {:else}
-      <h1>History</h1>
-      <p>{whichHistory(history.look, server)}</p>
-      <p>{pushedWords(history.look, server)}</p>
+      <h1 class="sr-only">History</h1>
+      <div class="commits git-rows">
       <RowList
         bind:this={list}
         label="Commits; the arrow keys move between them"
@@ -127,7 +133,13 @@
           </span>
         {/snippet}
       </RowList>
-      <p role="status">{loadedWords(history.commits.length, history.hasMore)}</p>
+      <div class="about">
+        <p role="status">{loadedWords(history.commits.length, history.hasMore)}</p>
+        <Info label="What this list holds">
+          <p>{whichHistory(history.look, server)}</p>
+          <p>{pushedWords(history.look, server)}</p>
+        </Info>
+      </div>
       {#if history.moreProblem}
         <ErrorPanel title="Older commits can't be read" reason={visible(history.moreProblem)}>
           <Button onclick={showMore}>Try again</Button>
@@ -137,55 +149,95 @@
       {:else if history.hasMore}
         <Button form="ghost" onclick={showMore}>Show older commits</Button>
       {/if}
-      <CommitDetail {history} {server} onback={() => list?.focusChosen()} />
+      </div>
+      <div class="chosen">
+        <CommitDetail {history} {server} onback={() => list?.focusChosen()} />
+      </div>
     {/if}
-    <p role="status" class="heard">{history.opened}</p>
-    <!-- Stays in view at the bottom, since what it is about can be out of sight. -->
+    <p role="status" class="sr-only">{history.opened}</p>
+    <!-- Under the commit, where what a button did is seen. -->
     <p role="status" class={["said", { filled: history.news }]}>{history.news}</p>
   </div>
 {/if}
 
 <style>
+  /* The commits on the left, under the tabs; the chosen one on the right. */
   .view {
-    /* Keeps what is only heard inside the page that scrolls. */
     position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--d);
+    grid-template-columns: var(--git-side) minmax(0, 1fr);
+    grid-template-rows: var(--git-tabs) auto minmax(0, 1fr) auto;
+    height: 100%;
+    min-height: 0;
+    overflow: clip;
+  }
+  .problem,
+  .commits {
+    grid-column: 1;
+    min-width: 0;
+    border-right: var(--line);
+  }
+  .problem {
+    grid-row: 2;
+  }
+  .commits {
+    grid-row: 3 / 5;
+  }
+  .chosen {
+    display: flex;
+    flex-direction: column;
+    grid-column: 2;
+    grid-row: 1 / 4;
+    min-width: 0;
+    min-height: 0;
+    overflow: clip;
+  }
+  .whole {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  .about {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--b);
+    padding: var(--a) var(--c);
+    border-top: var(--line);
+    color: var(--secondary);
+    font-size: var(--xs);
   }
   p {
-    font-size: var(--sm);
     overflow-wrap: anywhere;
   }
   svg {
     flex: none;
+    order: 2;
     width: var(--d);
     height: var(--d);
+    color: var(--info);
   }
   .words {
     display: grid;
     flex: 1;
     min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .words > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .note {
     color: var(--secondary);
     font-size: var(--xs);
   }
-  .heard {
-    position: absolute;
-    width: var(--hidden);
-    height: var(--hidden);
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
   .said {
-    position: sticky;
-    bottom: 0;
-    background: var(--canvas);
+    grid-column: 2;
+    grid-row: 4;
+    font-size: var(--xs);
   }
   .filled {
-    padding: var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
+    padding: var(--a) var(--c);
+    border-top: var(--line);
   }
 </style>

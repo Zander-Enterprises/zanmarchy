@@ -5,9 +5,12 @@
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import type { ChatPlace } from "./location";
 
   interface Props {
     draft?: string;
+    /** Where the chat is, so that the box is sized again when it comes back into sight. */
+    place?: ChatPlace;
     /** What to know before typing; read out with the text box. */
     hint?: string;
     /** Grows the text box to show all of its text, up to a limit. */
@@ -18,10 +21,10 @@
     notice?: Snippet;
     tools?: Snippet;
     /** The buttons at the end of the row. */
-    actions?: Snippet;
+    actions?: Snippet<[ChatPlace]>;
   }
 
-  let { draft = $bindable(""), hint, showsAll = false, onsend, notice, tools, actions }: Props = $props();
+  let { draft = $bindable(""), place = "page", hint, showsAll = false, onsend, notice, tools, actions }: Props = $props();
 
   const hintId = $props.id();
   let box: HTMLTextAreaElement;
@@ -33,7 +36,7 @@
   // Runs after the text is in the box. While it shows all, the box only grows:
   // even a moment of less height moves the chat above and ends its following.
   $effect(() => {
-    void draft;
+    void [draft, place];
     box.style.height = showsAll ? `${box.scrollHeight}px` : "";
   });
 
@@ -67,7 +70,7 @@
     <div class="row">
       {@render tools?.()}
       {#if actions}
-        <div class="actions">{@render actions()}</div>
+        <div class="actions">{@render actions(place)}</div>
       {/if}
     </div>
   {/if}

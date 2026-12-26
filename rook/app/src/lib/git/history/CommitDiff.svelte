@@ -43,17 +43,24 @@
 <style>
   .diff {
     display: grid;
+    flex: 1;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--b);
-    max-height: calc(var(--window) * 0.6);
-    padding: var(--b);
+    align-content: start;
+    min-height: 0;
     overflow-y: auto;
-    border: var(--line);
-    border-radius: var(--r);
+  }
+  .diff:focus-visible {
+    outline-offset: var(--ring-inset);
   }
   p {
+    padding: var(--a) var(--c);
     color: var(--secondary);
-    font-size: var(--sm);
+    font-size: var(--xs);
     overflow-wrap: anywhere;
+  }
+  .diff :global([role="group"] > p) {
+    background: var(--soft);
+    color: var(--info);
+    font-family: var(--mono);
   }
 </style>

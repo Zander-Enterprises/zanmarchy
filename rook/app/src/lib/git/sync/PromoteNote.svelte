@@ -25,7 +25,12 @@
   }
 </script>
 
-<div role="group" aria-label="From Forgejo to GitHub">
+<!-- With nothing to do, it is only read out. -->
+<div
+  class={{ "sr-only": promote.is_fetched && !isWaiting && onlyGitHub === 0 }}
+  role="group"
+  aria-label="From Forgejo to GitHub"
+>
   {#if onlyGitHub > 0}
     <p>
       <span aria-hidden="true">{"! "}</span>GitHub has {commits(onlyGitHub)} that Forgejo doesn't have. “promote” then stops
@@ -61,6 +66,20 @@
   }
   details > p {
     margin-top: var(--a);
+  }
+  /* Opened, the command and its button share a line where there is room. */
+  details[open] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--c);
+  }
+  details[open] > summary {
+    flex-basis: 100%;
+  }
+  details > p:last-child {
+    color: var(--secondary);
+    font-size: var(--xs);
   }
   p:empty {
     display: none;

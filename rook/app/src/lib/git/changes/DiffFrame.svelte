@@ -24,7 +24,7 @@
   const isSplit = $derived(display.isSplit && width >= WIDE_ENOUGH);
 </script>
 
-<div class="head" bind:clientWidth={width}>
+<div class="head git-head" bind:clientWidth={width}>
   <svelte:element this={`h${level}`} class="title">{title}</svelte:element>
   {#if hasLines}
     <label><input type="checkbox" bind:checked={display.isSplit} /> Side by side</label>
@@ -37,26 +37,28 @@
 
 <style>
   .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
     justify-content: space-between;
-    gap: var(--b);
   }
   /* The same look at either level. */
   .title {
     min-width: 0;
     margin: 0;
-    font-size: var(--lead);
-    font-weight: var(--lead-weight);
-    letter-spacing: var(--lead-tracking);
+    padding-block: var(--a);
+    font-size: var(--sm);
+    font-weight: var(--primary-weight);
+    letter-spacing: normal;
     overflow-wrap: anywhere;
   }
   label {
     display: flex;
+    flex: none;
     align-items: center;
-    gap: var(--b);
-    min-height: var(--hit);
-    font-size: var(--sm);
+    gap: var(--a);
+    color: var(--secondary);
+    font-size: var(--xs);
+  }
+  p {
+    padding: var(--a) var(--c);
+    font-size: var(--xs);
   }
 </style>

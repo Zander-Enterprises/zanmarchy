@@ -40,6 +40,16 @@ textarea {
   background: transparent;
   border: 0;
 }
+/* Read out, but not seen: words that the look of a control already says. */
+.sr-only {
+  position: absolute;
+  width: var(--hidden);
+  height: var(--hidden);
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 :focus-visible {
   outline: var(--focus);
   outline-offset: var(--ring-gap);

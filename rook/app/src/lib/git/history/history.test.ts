@@ -712,9 +712,7 @@ test("another repository or host never gets the history of the one before", asyn
   await click(button("Show older commits"));
 
   // The host changes while a page is loading.
-  const host = $<HTMLSelectElement>("select") as HTMLSelectElement;
-  host.value = "github";
-  host.dispatchEvent(new Event("change", { bubbles: true }));
+  $<HTMLInputElement>("input[type=radio][value=github]")?.click();
   await settle();
   expect(page()).not.toContain("moon 0");
   // And the repository while a look is.

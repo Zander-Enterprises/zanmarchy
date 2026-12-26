@@ -2,7 +2,7 @@
 // sides of the chosen one. Every action goes by the number of what was shown, so
 // the backend can refuse it when something has changed since.
 import { invoke } from "@tauri-apps/api/core";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { reasonOf } from "../../chat/protocol";
 import { oneAtATime } from "../oneAtATime";
 import { Watched } from "../watched.svelte";
@@ -12,6 +12,9 @@ import { allStagedWords, AREAS, busyWords, canStage, CLEAR_SEARCH, doneWords, na
 
 /** How diffs are shown, for every file and repository. */
 export const display = $state({ isSplit: false });
+
+/** How many files the last look of each repository found, for the tab. */
+export const changeCounts = new SvelteMap<string, number>();
 
 export class Changes extends Watched {
   /** Stays when this view goes. */
@@ -226,6 +229,7 @@ export class Changes extends Watched {
     try {
       const look = await invoke<Look>("git_changes_look", { repository: this.repository });
       if (this.look?.number !== look.number) this.look = look;
+      changeCounts.set(this.repository, look.status.total);
       found(look.to_commit);
       this.problem = "";
     } catch (error) {

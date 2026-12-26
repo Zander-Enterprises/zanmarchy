@@ -2,6 +2,7 @@
 // Pictures of the built Rook frontend and of the handoff's first frame, at the
 // design's window sizes, to compare them. Run it only as
 //   tests/walled node rook/shots.mjs
+// or with a word after it, such as git, for only the pictures whose name has it
 // (npm ci in rook/app first). It opens no window: Chromium runs headless inside
 // the wall, with no network or display, and the pictures land in
 // rook/app/node_modules/.rook-shots, one of the wall's writable folders.
@@ -15,6 +16,9 @@ if (process.env.ZANMARCHY_WALLED !== "1" || existsSync("/dev/dri") || existsSync
   console.error("rook/shots.mjs: run it as tests/walled node rook/shots.mjs; nothing was started");
   process.exit(2);
 }
+
+// With a word, only the pictures whose name holds it are taken.
+const only = process.argv[2] ?? "";
 
 const rook = dirname(fileURLToPath(import.meta.url));
 const app = join(rook, "app");
@@ -377,7 +381,18 @@ const looks = {
   "?git": [changesLook],
   "?git-conflict": [conflictLook],
   "?git-elsewhere": [changesLook, { ...changesLook, number: 2, to_commit: { ...changesLook.to_commit, staged: "2" } }],
+  // Nothing has changed.
+  "?git-clean": [
+    {
+      ...changesLook,
+      status: { ...changesLook.status, total: 0, changes: [] },
+      to_commit: { ...changesLook.to_commit, files: 0 },
+      last: undefined,
+    },
+  ],
 };
+git["?git-clean"] = git["?git"];
+views["?git-clean"] = view;
 
 // The last commit under the commit box, with the words of `git/commit/last.rs`.
 const lastCommit = {
@@ -884,6 +899,7 @@ const KEY_CODES = { Tab: 9, ArrowRight: 39 };
  * during a push, if `closes` is true, waits `wait` ms more and saves a picture.
  */
 async function shot(name, path, width, height, options = {}) {
+  if (!name.includes(only)) return;
   const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false, wait = 0 } =
     options;
   const { scheme = "", held = 0, first = "", end = "", into = "", keys = [], back = 0 } = options;
@@ -948,7 +964,7 @@ async function shot(name, path, width, height, options = {}) {
     await pause(200);
   }
   if (top !== undefined) {
-    await evaluate(`document.querySelector("main > section").scrollTop = ${top}`);
+    await evaluate(`document.querySelector("main section.content").scrollTop = ${top}`);
     await pause(200);
   }
   if (into) {
@@ -1110,8 +1126,38 @@ try {
   await shot("app-1000-missing-long-ask", "/?missing-ask", 1000, 500);
   await shot("app-1000-long-top", "/?long", 1000, 700, { top: 0 });
   await shot("app-1000-long-middle", "/?long", 1000, 700, { top: 900 });
+  // The Git page at the sizes it is judged at.
+  // At 916 the page is 690 wide, as it is at 1440 with the chat tray open beside it.
+  for (const [width, height] of [[1440, 900], [1000, 700], [916, 900]]) {
+    const git = (name, state, more) => shot(`git-${width}-${name}`, `/?${state}`, width, height, more);
+    const chosen = { click: "Git", press: ['[aria-label="Changed files"] li:nth-child(3) button', "[data-line]"] };
+    await git("changes", "git", chosen);
+    await git("history", "git", {
+      click: ["Git", "History"],
+      press: ["[aria-label^=Commits] li button", "[aria-label^='Files of'] li button"],
+    });
+    await git("repositories", "git", { ...chosen, click: ["Git", "Repository: moonseed"] });
+    await git("clean", "git-clean", { click: "Git" });
+  }
+  // A low window with what takes the most room: a merge panel, or a long note, under a banner.
+  await shot("git-low-merge", "/?git-unfinished", 1000, 600, { click: "Git" });
+  await shot("git-low-merge-foot", "/?git-unfinished", 1000, 600, { click: "Git", end: ".git" });
+  await shot("git-low-pull-refused", "/?git-behind", 1000, 600, { click: ["Git", "Pull 3 commits from Forgejo"] });
+  await shot("git-low-origin", "/?git-origin", 1000, 600, { click: "Git" });
+  // With the chat tray open beside the page.
+  const tray = [".strip .toggle button"];
+  await shot("git-tray", "/?git", 1440, 900, { click: "Git", press: tray });
+  await shot("git-tray-diverged", "/?git-diverged", 1440, 900, { click: "Git", press: tray });
+  // The popovers that open near an edge.
+  const about = "[aria-label='About this repository'] button";
+  await shot("git-info-repository", "/?git", 1000, 700, { click: "Git", press: [about] });
+  await shot("git-info-amend", "/?git-last-old", 1000, 700, { click: "Git", press: ["[aria-label='Why Amend is off']"] });
+  await shot("git-info-history", "/?git", 1000, 700, { click: ["Git", "History"], press: ["[aria-label='What this list holds']"] });
+  await shot("git-branches-690", "/?git", 690, 700, { click: ["Git", "Branch: main"] });
+  await shot("git-branches-855", "/?git", 855, 700, { click: ["Git", "Branch: main"] });
   await shot("app-1000-git", "/?git", 1000, 700, { click: "Git" });
-  await shot("app-1000-git-github", "/?git", 1000, 700, { click: "Git", choose: "github" });
+  const onGitHub = ["input[type=radio][value=github]"];
+  await shot("app-1000-git-github", "/?git", 1000, 700, { click: "Git", press: onGitHub });
   await shot("app-1000-git-list", "/?git", 1000, 700, { click: ["Git", "Repository: moonseed"], tabs: 1 });
   await shot("app-600-git-list", "/?git", 600, 700, { click: ["Git", "Repository: moonseed"] });
   await shot("app-1000-git-unreached", "/?git-unreached", 1000, 700, { click: "Git" });
@@ -1206,7 +1252,11 @@ try {
       top: 400,
     });
     const top = width === 600 ? 420 : 200;
-    await shot(`app-${width}-git-pulls-read-only`, "/?git-pulls", width, 900, { ...inPulls, choose: "github", top });
+    await shot(`app-${width}-git-pulls-read-only`, "/?git-pulls", width, 900, {
+      click: inPulls.click,
+      press: onGitHub,
+      top,
+    });
     await shot(`app-${width}-git-pulls-unreached`, "/?git-pulls-unreached", width, 900, { ...inPulls, top: 300 });
   }
   await shot("app-600-git-pulls", "/?git-pulls", 600, 900, { ...inPulls, top: 300 });

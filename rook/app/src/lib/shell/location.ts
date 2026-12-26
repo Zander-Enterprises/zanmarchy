@@ -13,6 +13,9 @@ export type Location = { kind: "session" } | { kind: "section"; id: string };
  */
 export type SessionFolder = { kind: "home" } | { kind: "project"; path: string };
 
+/** Where the chat is: the whole page, the tray beside another page, or nowhere in sight. */
+export type ChatPlace = "page" | "tray" | "hidden";
+
 /** The section a location names, if it is in the list. */
 export function findSection(location: Location, list: readonly Section[]): Section | undefined {
   if (location.kind !== "section") return undefined;

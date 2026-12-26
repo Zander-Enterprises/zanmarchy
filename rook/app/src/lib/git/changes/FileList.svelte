@@ -6,11 +6,14 @@
 <script lang="ts">
   import { tick } from "svelte";
   import Button from "../../components/Button.svelte";
+  import PathName from "../PathName.svelte";
   import type { Changes } from "./changes.svelte";
+  import Checkbox from "./Checkbox.svelte";
   import type { Change, Look } from "./protocol";
   import {
     canStage,
     CLEAR_SEARCH,
+    count,
     files,
     nameOf,
     rowAction,
@@ -37,11 +40,24 @@
   const rest = $derived(found.length - shown.length);
   /** How many files "Stage all" takes, shown or not. */
   const stageable = $derived(all.filter(canStage).length);
+  /** What the box over the list shows: all, some or none of the files are in the commit. */
+  const inCommit = $derived.by((): Stagedness => {
+    if (all.some((one) => stagednessOf(one) === "fully")) return stageable === 0 ? "fully" : "partly";
+    return all.some((one) => stagednessOf(one) === "partly") ? "partly" : "none";
+  });
 
   // The search stays once the list was long, or one that was typed can't be cleared.
   $effect.pre(() => {
     if (all.length > PAGE) hasSearch = true;
   });
+
+  /** Which mark stands at the right of a file's row. */
+  function statusOf(change: Change): string {
+    if (change.conflict) return "conflicted";
+    const kind = change.staged ?? change.unstaged;
+    if (kind === "added" || kind === "untracked") return "new";
+    return kind === "deleted" || kind === "renamed" ? kind : "changed";
+  }
 
   // What each button is known by.
   const nameKey = (change: Change) => `name ${change.path.id}`;
@@ -64,8 +80,9 @@
     const targets: Record<string, [number, number]> = {
       ArrowDown: [at + 1, column],
       ArrowUp: [at - 1, column],
-      ArrowRight: [at, 1],
-      ArrowLeft: [at, 0],
+      // The box is drawn left of the name.
+      ArrowLeft: [at, 1],
+      ArrowRight: [at, 0],
       Home: [0, column],
       End: [rows.length - 1, column],
     };
@@ -85,30 +102,24 @@
   }
 </script>
 
-<!-- An empty, a half and a full circle. Drawn, since fonts differ in the half one. -->
-{#snippet mark(howMuch: Stagedness)}
-  <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
-    {#if howMuch === "conflict"}
-      <path d="M8 3v6M8 11.5V13" />
-    {:else}
-      <circle cx="8" cy="8" r="5" />
-      {#if howMuch === "partly"}<path d="M8 3a5 5 0 0 0 0 10z" fill="currentColor" />{/if}
-      {#if howMuch === "fully"}<circle cx="8" cy="8" r="5" fill="currentColor" />{/if}
-    {/if}
-  </svg>
-{/snippet}
-
 <section aria-label="Changed files">
-  <div class="head">
-    <p>{look.status.total === 0 ? "Nothing has changed." : `${files(look.status.total)} changed`}</p>
-    {#if stageable > 0 && changes.isNarrowed}
-      <p>{CLEAR_SEARCH}</p>
-    {:else if stageable > 0}
-      <Button onclick={() => changes.stageAll()}>{rest > 0 ? `Stage all ${files(stageable)}` : "Stage all"}</Button>
+  <div class="head git-head">
+    {#if stageable > 0 && !changes.isNarrowed}
+      {const label = $derived(rest > 0 ? `Stage all ${files(stageable)}` : "Stage all")}
+      <button type="button" class="all" title={label} onclick={() => changes.stageAll()}
+        ><Checkbox state={inCommit} /><span class="sr-only">{label}</span></button
+      >
+    {:else}
+      <!-- Nothing left to add: a file is taken out by its own box. -->
+      <span class="all"><Checkbox state={inCommit} /></span>
     {/if}
+    <p>{count(look.status.total, "changed file")}</p>
   </div>
+  {#if stageable > 0 && changes.isNarrowed}
+    <p class="note-line">{CLEAR_SEARCH}</p>
+  {/if}
   {#if look.status.total > all.length}
-    <p>
+    <p class="note-line">
       <span aria-hidden="true">{"! "}</span>Only {all.length.toLocaleString("en")} of them are listed, and “Stage all” takes only those.
     </p>
   {/if}
@@ -117,7 +128,7 @@
       <span>Search by name</span>
       <input type="search" autocomplete="off" spellcheck="false" bind:value={changes.search} />
     </label>
-    <p role="status">{changes.isNarrowed ? `${files(found.length)} found` : ""}</p>
+    <p class="note-line" role="status">{changes.isNarrowed ? `${files(found.length)} found` : ""}</p>
   {/if}
   {#if shown.length > 0}
     <!-- The keys come from the buttons inside. -->
@@ -127,30 +138,34 @@
         {const name = $derived(nameOf(change.path))}
         {const howMuch = $derived(stagednessOf(change))}
         {const action = $derived(rowAction(change))}
-        <li class={howMuch}>
+        <li>
           <button
             type="button"
             class="file"
             tabindex={tabindexOf(nameKey(change))}
             aria-current={change.path.id === changes.chosen?.id ? "true" : undefined}
+            title="{name}&#10;{STAGEDNESS[howMuch]}: {whatHappened(change)}"
             onfocus={() => (visited = nameKey(change))}
             onclick={() => changes.choose(change.path)}
           >
-            {@render mark(howMuch)}
-            <span class="words">
-              <span>{name}</span>
-              <span class="note">{STAGEDNESS[howMuch]}: {whatHappened(change)}</span>
-            </span>
+            <PathName path={name} />
+            <span class="note sr-only">{STAGEDNESS[howMuch]}: {whatHappened(change)}</span>
+            <span class="status" data-status={statusOf(change)} aria-hidden="true"></span>
           </button>
+          <!-- Drawn before the name, but after it here: the arrow keys start at the name. -->
           {#if action}
             <button
               type="button"
               class="act"
               tabindex={tabindexOf(actKey(change))}
               aria-label="{action.label}: {name}"
+              title="{action.label}: {name}"
               onfocus={() => (visited = actKey(change))}
-              onclick={() => changes.stageFile(change.path, action.area)}>{action.label}</button
+              onclick={() => changes.stageFile(change.path, action.area)}
+              ><Checkbox state={howMuch} /><span class="sr-only">{action.label}</span></button
             >
+          {:else}
+            <span class="act"><Checkbox state={howMuch} /></span>
           {/if}
         </li>
       {/each}
@@ -162,19 +177,25 @@
 </section>
 
 <style>
-  section,
-  label {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--b);
+  section {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
     font-size: var(--sm);
   }
   .head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
     gap: var(--b);
+    padding-inline: var(--c);
+  }
+  .note-line {
+    padding: var(--a) var(--c);
+    color: var(--secondary);
+    font-size: var(--xs);
+  }
+  label {
+    display: grid;
+    padding: var(--a) var(--b);
   }
   input {
     min-height: var(--hit);
@@ -186,62 +207,95 @@
     font: inherit;
   }
   ul {
-    max-height: var(--field-limit);
-    padding: var(--a);
+    flex: 1;
+    min-height: 0;
+    padding: 0;
     overflow-y: auto;
-    border: var(--line);
-    border-radius: var(--r);
     list-style: none;
   }
   li {
+    position: relative;
     display: flex;
-    align-items: start;
-    gap: var(--b);
+    align-items: stretch;
+    padding-left: var(--c);
+    border-bottom: var(--line);
   }
-  li button {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border-radius: var(--r);
-    cursor: pointer;
+  li:hover {
+    background: var(--soft);
   }
-  li button:hover,
-  li button[aria-current] {
+  li:has(.file[aria-current]) {
     background: var(--hover);
   }
-  li button[aria-current] {
-    box-shadow: var(--chosen);
+  button {
+    cursor: pointer;
   }
-  li button:focus-visible {
+  button:focus-visible {
     outline-offset: var(--ring-inset);
   }
   .file {
     display: flex;
     flex: 1;
+    align-items: center;
     gap: var(--b);
     min-width: 0;
+    min-height: var(--git-row);
+    padding: 0 var(--c) 0 var(--b);
     text-align: left;
-    overflow-wrap: anywhere;
+  }
+  .file > :global(.path) {
+    flex: 1;
   }
   .act {
+    display: grid;
     flex: none;
-    border: var(--outline);
+    order: -1;
+    place-items: center;
+    width: var(--d);
+    padding: 0;
   }
-  /* What is only partly staged asks for a second look. */
-  .partly .act {
-    border-style: dashed;
-  }
-  svg {
+  .all {
+    display: grid;
     flex: none;
+    place-items: center;
+    width: var(--d);
+    padding: 0;
+  }
+  .status {
+    display: grid;
+    flex: none;
+    place-items: center;
     width: var(--d);
     height: var(--d);
-  }
-  .words {
-    display: grid;
-    flex: 1;
-    min-width: 0;
-  }
-  .note {
-    color: var(--secondary);
+    border: var(--line);
+    border-color: currentcolor;
+    border-radius: var(--a);
+    font-family: var(--mono);
     font-size: var(--xs);
+    font-weight: var(--primary-weight);
+  }
+  /* A dot, drawn so that it stands in the middle in every font. */
+  .status::after {
+    content: "";
+    width: var(--a);
+    height: var(--a);
+    border-radius: var(--pill);
+    background: currentcolor;
+  }
+  .status[data-status]:not([data-status="changed"])::after {
+    width: auto;
+    height: auto;
+    background: none;
+  }
+  .status[data-status="new"]::after {
+    content: "+";
+  }
+  .status[data-status="deleted"]::after {
+    content: "−";
+  }
+  .status[data-status="renamed"]::after {
+    content: "→";
+  }
+  .status[data-status="conflicted"]::after {
+    content: "!";
   }
 </style>

@@ -71,9 +71,7 @@ async function open(backend = new CloneBackend()) {
 }
 
 async function chooseHost(host: string) {
-  const list = $<HTMLSelectElement>("dialog select") as HTMLSelectElement;
-  list.value = host;
-  list.dispatchEvent(new Event("change", { bubbles: true }));
+  $<HTMLInputElement>(`dialog input[type=radio][value=${host}]`)?.click();
   await settle();
 }
 
@@ -355,7 +353,7 @@ test("the name of a chosen repository is described by what each host offers", as
 
 test("the dialog starts on the host that the Git page has", async () => {
   const backend = await open(new CloneBackend(screenOf([MOONSEED], "github", MOONSEED)));
-  expect($<HTMLSelectElement>("dialog select")?.value).toBe("github");
+  expect($<HTMLInputElement>("dialog input[type=radio]:checked")?.value).toBe("github");
   expect(rows()).toEqual(["o/comet private About o/comet"]);
   expect(backend.args("git_clone_list")).toEqual([{ host: "github" }]);
 });

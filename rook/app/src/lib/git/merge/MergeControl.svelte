@@ -55,7 +55,10 @@
     <Unfinished {merge} merging={merge.merging} />
   {/key}
 {:else if now === "nothing"}
-  <Button onclick={() => merge.choose(null)}>Merge a branch…</Button>
+  <!-- A sign in the top bar; its words are the button's name. -->
+  <div class="merge-open" title="Merge a branch…">
+    <Button onclick={() => merge.choose(null)}>Merge a branch…</Button>
+  </div>
 {:else if other && !isSaid}
   <p>{unfinishedWords(other, "Rook doesn't merge now")}</p>
 {/if}
@@ -86,6 +89,26 @@
 <style>
   p {
     overflow-wrap: anywhere;
+  }
+  .merge-open {
+    display: flex;
+    order: 2;
+    flex: 0 0 var(--git-slim);
+    height: var(--git-bar);
+    border-right: var(--line);
+    border-bottom: var(--line);
+  }
+  .merge-open > :global(button) {
+    width: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    font-size: 0;
+  }
+  .merge-open > :global(button)::before {
+    content: "⑂" / "";
+    font-size: var(--lead);
   }
   .lines {
     white-space: pre-wrap;

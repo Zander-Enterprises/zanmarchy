@@ -206,6 +206,8 @@ export function toCommitWords({ status, to_commit }: Look): string {
   return `Only what is staged goes into the commit: ${files(staged.length)}${inPart}.`;
 }
 
+export const NO_TITLE = "Write a title first.";
+
 /** Why Commit is off; empty when it is on. */
 export function whyNoCommit(look: Look, title: string): string {
   if (!look.to_commit) return look.refused ?? "Rook can't tell what is staged.";
@@ -217,7 +219,7 @@ export function whyNoCommit(look: Look, title: string): string {
   if (hidden > 0) {
     return `The list is cut off and leaves out ${files(hidden)} that count as staged. Rook commits only what it shows: commit in a terminal, or unstage some there.`;
   }
-  return title.trim() === "" ? "Write a title first." : "";
+  return title.trim() === "" ? NO_TITLE : "";
 }
 
 /** How a commit is named where there is no room for its whole ID. */

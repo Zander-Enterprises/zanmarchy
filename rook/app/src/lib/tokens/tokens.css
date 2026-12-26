@@ -104,6 +104,81 @@
      them and Refuse below are all in sight at 500 px. */
   --review-limit: min(25dvh, 50dvh - 150px);
   --status-height: 38px;
+  /* The strip with the chat button, and the chat tray beside it. The tray is a column of its own
+     beside a page; see below for narrower windows. */
+  --strip: 50px;
+  --tray: min(400px, 100vw - var(--strip));
+  --tray-position: static;
+  --tray-shadow: none;
+}
+
+/* Too narrow to hold a page and the tray side by side, so the tray lies over the page. */
+@media (max-width: 1199px) {
+  :root {
+    --tray-position: fixed;
+    --tray-shadow: var(--shadow);
+  }
+}
+
+/* The Git page: its colours (rook/design/git.css) and the sizes of its bar and panes. */
+:root {
+  --positive: #8ce6ae;
+  --negative: #ffa5a5;
+  --attention: #ffd185;
+  --info: #9aceff;
+  --added-bg: #0c2419;
+  --removed-bg: #2a1418;
+  --selected-bg: #102b44;
+
+  --git-label-repository: "Current repository";
+  --git-label-branch: "Current branch";
+  --git-tab-inset: var(--a);
+  --git-tab-text: var(--sm);
+  --git-count: block;
+  --git-segment: 280px;
+  --git-action: 300px;
+  --git-slim: 40px;
+  --git-bar: 52px;
+  --git-tabs: 38px;
+  --git-row: 30px;
+  --git-files: clamp(170px, 24%, 300px);
+  --git-popover: 360px;
+  --git-grip: 7px;
+  --git-read: 880px;
+  /* What a box of messages takes at most, what the views below them always get, and
+     the narrowest push button that still shows the host's name. */
+  --git-notes: 30dvh;
+  --git-work: 420px;
+  --git-push-least: 200px;
+  --git-leading: 1.2;
+  /* "Last fetched" under the button, hidden where its own words need the lines. */
+  --git-ago: block;
+}
+
+/* The Git page goes by its own width, not the window's: a tray can stand beside it.
+   Its root is the container "git", and these are for what is in it. --git-wish is
+   the width of the left pane that the owner has dragged to. */
+.git > * {
+  --git-side: min(var(--git-wish, clamp(260px, 26cqi, 320px)), 45cqi);
+  --git-host: clamp(150px, 16cqi, 200px);
+  /* The repository segment stands over the left pane while there is room. */
+  --git-repository: var(--git-side);
+}
+@container git (max-width: 900px) {
+  .git > * {
+    --git-side: min(var(--git-wish, 220px), 40cqi);
+    --git-repository: 150px;
+    --git-host: 120px;
+    --git-segment: 130px;
+    /* The next step's words say the number too. */
+    --git-count: none;
+    --git-ago: none;
+    --git-tab-inset: 0px;
+    --git-tab-text: var(--xs);
+    --git-files: 140px;
+    --git-label-repository: "Repository";
+    --git-label-branch: "Branch";
+  }
 }
 
 /* The handoff's narrow layout (its 960 px frames). */

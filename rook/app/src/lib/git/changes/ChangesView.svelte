@@ -59,11 +59,13 @@
 <svelte:window onfocus={() => changes.refresh()} />
 
 {#if !changes.look && changes.problem}
-  <ErrorPanel level={1} title="The changes can't be read" reason={visible(changes.problem)}>
-    <Button onclick={retry}>Try again</Button>
-  </ErrorPanel>
+  <div class="git-waiting">
+    <ErrorPanel level={1} title="The changes can't be read" reason={visible(changes.problem)}>
+      <Button onclick={retry}>Try again</Button>
+    </ErrorPanel>
+  </div>
 {:else if !changes.look}
-  <Spinner>Reading the changes…</Spinner>
+  <div class="git-waiting"><Spinner>Reading the changes…</Spinner></div>
 {:else}
   <div
     class="view"
@@ -74,19 +76,20 @@
     onclickcapture={dropRepeat}
     onkeydowncapture={dropRepeat}
   >
-    <h1>Changes</h1>
-    {#if changes.problem}
-      <ErrorPanel title="What you see may be out of date" reason={visible(changes.problem)}>
-        <Button onclick={retry}>Try again</Button>
-      </ErrorPanel>
-    {/if}
-    <FileList {changes} look={changes.look} />
-    <FileDiff {changes} />
-    <CommitForm {changes} box={changes.box} look={changes.look} />
-    <LastCommit {changes} box={changes.box} look={changes.look} />
-    <p role="status" class="heard">{changes.opened}</p>
-    <!-- Stays in view at the bottom, since the button it answers can be anywhere
-         in a long page. Last, so that it is drawn over the lines. -->
+    <h1 class="sr-only">Changes</h1>
+    <div class="problem">
+      {#if changes.problem}
+        <ErrorPanel title="What you see may be out of date" reason={visible(changes.problem)}>
+          <Button onclick={retry}>Try again</Button>
+        </ErrorPanel>
+      {/if}
+    </div>
+    <div class="files"><FileList {changes} look={changes.look} /></div>
+    <div class="diff"><FileDiff {changes} total={changes.look.status.total} /></div>
+    <div class="commit"><CommitForm {changes} box={changes.box} look={changes.look} /></div>
+    <div class="last"><LastCommit {changes} box={changes.box} look={changes.look} /></div>
+    <p role="status" class="sr-only">{changes.opened}</p>
+    <!-- Under the diff, where what a box or button did is seen. -->
     <div class={["said", { filled: news || changes.refusals.length > 0 }]}>
       <p role="status">{news}</p>
       {#if changes.refusals.length > 0}
@@ -97,29 +100,63 @@
 {/if}
 
 <style>
+  /* The list and the commit box on the left, under the tabs; the diff on the right. */
   .view {
-    /* Keeps what is only heard inside the page that scrolls. */
     position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--d);
+    grid-template-columns: var(--git-side) minmax(0, 1fr);
+    grid-template-rows: var(--git-tabs) auto minmax(0, 1fr) auto auto;
+    height: 100%;
+    min-height: 0;
+    overflow: clip;
   }
-  .heard {
-    position: absolute;
-    width: var(--hidden);
-    height: var(--hidden);
-    overflow: hidden;
-    clip-path: inset(50%);
+  .view > :global(:is(.problem, .files, .commit, .last)) {
+    grid-column: 1;
+    min-width: 0;
+    border-right: var(--line);
+  }
+  .problem {
+    grid-row: 2;
+  }
+  .files {
+    grid-row: 3;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: clip;
+  }
+  .commit {
+    grid-row: 4;
+  }
+  .last {
+    grid-row: 5;
+  }
+  /* A long failure or the amend form scrolls in its own place. */
+  .commit,
+  .last {
+    max-height: calc(var(--window) * 0.45);
+    overflow-y: auto;
+  }
+  .diff {
+    display: flex;
+    flex-direction: column;
+    grid-column: 2;
+    grid-row: 1 / 5;
+    min-width: 0;
+    min-height: 0;
+    overflow: clip;
   }
   .said {
-    position: sticky;
-    bottom: 0;
-    background: var(--canvas);
+    grid-column: 2;
+    grid-row: 5;
+    align-self: end;
+    max-height: var(--field-limit);
+    overflow-y: auto;
+    font-size: var(--xs);
   }
   .filled {
-    padding: var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
+    padding: var(--a) var(--c);
+    border-top: var(--line);
   }
   p {
     overflow-wrap: anywhere;

@@ -1,0 +1,180 @@
+/* What several parts of the Git page share: the segments of the top bar, what opens
+   under one, the controls in the panes and the colours of a diff. */
+
+/* A segment of the top bar: a small label over a bold value, with a caret. */
+.git-segment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: var(--b);
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--c);
+  font-size: var(--sm);
+  line-height: var(--leading);
+  text-align: left;
+  cursor: pointer;
+}
+.git-segment:hover,
+.git-segment[aria-expanded="true"] {
+  background: var(--hover);
+}
+.git-segment:focus-visible {
+  outline-offset: var(--ring-inset);
+}
+.git-segment::before {
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: var(--xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.git-segment > .value {
+  grid-row: 2;
+  overflow: hidden;
+  font-weight: var(--primary-weight);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.git-segment::after {
+  content: "▾" / "";
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--secondary);
+}
+
+/* What opens under a segment. */
+.git-popover {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: var(--popover);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--b);
+  align-content: start;
+  width: max(100%, var(--git-popover));
+  max-height: calc(var(--window) - 2 * var(--git-bar));
+  overflow-y: auto;
+  padding: var(--c);
+  border: var(--outline);
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: var(--sm);
+}
+.git-popover[hidden] {
+  display: none;
+}
+.git-popover :is(input[type="search"], input[type="text"]) {
+  width: 100%;
+  min-height: var(--hit);
+  padding: var(--a) var(--b);
+  border: var(--outline);
+  border-radius: var(--r);
+  background: var(--canvas);
+  color: inherit;
+  font: inherit;
+}
+
+/* What a view says in place of its panes starts under the tabs, which lie over its top. */
+.git-waiting {
+  padding-top: var(--git-tabs);
+}
+
+/* A bar over a pane, and a pane that scrolls. */
+.git-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--b);
+  min-height: var(--git-tabs);
+  padding: 0 var(--c);
+  border-bottom: var(--line);
+  background: var(--surface);
+  font-size: var(--sm);
+}
+/* A pane's column that holds a list; see history/RowList.svelte. */
+.git-rows {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+.git-empty {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: var(--b);
+  min-height: 0;
+  padding: var(--f);
+  color: var(--secondary);
+  font-size: var(--sm);
+  text-align: center;
+}
+.git-empty > strong {
+  color: var(--primary);
+  font-size: var(--lead);
+  font-weight: var(--lead-weight);
+}
+
+/* Colour is added to words and signs, never in their place. */
+.git [data-status] {
+  color: var(--attention);
+}
+.git [data-status="new"] {
+  color: var(--positive);
+}
+.git [data-status="deleted"] {
+  color: var(--negative);
+}
+.git [data-status="renamed"] {
+  color: var(--info);
+}
+
+/* A diff, edge to edge. */
+.git .diff-lines .block {
+  border: 0;
+  border-radius: 0;
+}
+.git .diff-lines .line {
+  gap: 0;
+  padding: 0;
+}
+.git .diff-lines .number {
+  min-width: calc(var(--g) + var(--c));
+  padding-right: var(--b);
+  border-right: var(--line);
+}
+.git .diff-lines .mark {
+  width: var(--d);
+  text-align: center;
+}
+.git .diff-lines code {
+  padding-left: var(--a);
+}
+.git .diff-lines .added {
+  background: var(--added-bg);
+}
+.git .diff-lines .removed {
+  background: var(--removed-bg);
+}
+.git .diff-lines .removed code {
+  color: var(--primary);
+}
+.git .diff-lines button.line:hover {
+  box-shadow: var(--chosen);
+}
+.git .diff-lines .line[aria-pressed="true"] {
+  background: var(--selected-bg);
+  box-shadow: none;
+}
+.git .diff-lines .line[aria-pressed="true"] :is(.number, .mark) {
+  background: var(--selected-bg);
+  color: var(--info);
+  font-weight: var(--primary-weight);
+}

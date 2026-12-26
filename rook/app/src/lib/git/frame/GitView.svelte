@@ -10,10 +10,14 @@
   import EmptyState from "../../components/EmptyState.svelte";
   import ErrorPanel from "../../components/ErrorPanel.svelte";
   import Spinner from "../../components/Spinner.svelte";
+  import { changeCounts } from "../changes/changes.svelte";
   import CloneDialog from "../clone/CloneDialog.svelte";
   import { hasNoFocus } from "../focus";
+  import "../git.css";
+  import Info from "../Info.svelte";
   import SyncControl from "../sync/SyncControl.svelte";
   import { Frame } from "./frame.svelte";
+  import Grip, { sideWidth } from "./Grip.svelte";
   import HostProblem from "./HostProblem.svelte";
   import HostSwitcher from "./HostSwitcher.svelte";
   import { type Place, places as allPlaces } from "./places";
@@ -66,88 +70,124 @@
 <svelte:window onfocus={() => frame.look()} />
 
 {#if frame.problem}
-  <ErrorPanel
-    level={1}
-    title={frame.problem.isGit ? "Rook can't use Git" : "The repositories can't be shown"}
-    reason={visible(frame.problem.why)}
-  >
-    <Button onclick={() => andKeepFocus(() => frame.look())}>Try again</Button>
-  </ErrorPanel>
+  <div class="alone">
+    <ErrorPanel
+      level={1}
+      title={frame.problem.isGit ? "Rook can't use Git" : "The repositories can't be shown"}
+      reason={visible(frame.problem.why)}
+    >
+      <Button onclick={() => andKeepFocus(() => frame.look())}>Try again</Button>
+    </ErrorPanel>
+  </div>
 {:else if !frame.view}
-  <Spinner>Looking for repositories…</Spinner>
+  <div class="alone"><Spinner>Looking for repositories…</Spinner></div>
 {:else}
-  <div class="page">
-    <div class="switchers">
-      <HostSwitcher bind:this={hostSwitcher} value={frame.host} onchange={(host) => frame.chooseHost(host)} />
-      <RepositorySwitcher bind:this={repositorySwitcher} {frame} onclone={() => (isCloning = true)} />
+  <div class="git" style:--git-wish={sideWidth()}>
+    <p role="status" class="sr-only">{where}</p>
+    <div class="top">
+      <!-- Over the bar's left end, so that the sync control's messages can take the whole width. -->
+      <div class="lead">
+        <div class="repository">
+          <RepositorySwitcher bind:this={repositorySwitcher} {frame} onclone={() => (isCloning = true)} />
+          {#if repository}
+            <section aria-label="About this repository">
+              <Info label="About this repository">
+                <p>Kind: {KINDS[repository.kind]} ({KIND_NOTES[repository.kind]})</p>
+                <p>{visible(accessOf(repository, frame.host))}</p>
+                {#if repository.origin_warning}
+                  <p>
+                    <span aria-hidden="true">{"! "}</span>In this clone, “origin” leads to GitHub. {visible(
+                      repository.origin_warning,
+                    )}
+                  </p>
+                {/if}
+              </Info>
+            </section>
+          {/if}
+        </div>
+        <div class="host">
+          <HostSwitcher bind:this={hostSwitcher} value={frame.host} onchange={(host) => frame.chooseHost(host)} />
+        </div>
+      </div>
+      {#if repository}
+        {#key `${frame.host} ${repository.id}`}
+          <PlaceView View={SyncControl} {frame} id={repository.id} name={repository.name} host={frame.host} />
+        {/key}
+      {:else}
+        <div class="bare"></div>
+      {/if}
     </div>
-    <p role="status">{where}</p>
 
-    {#if !forgejo?.reached}
-      <p>Rook refuses every push until it has reached Forgejo and got its list of repositories.</p>
-    {/if}
-    {#if forgejo?.problem && forgejo.problem.kind !== "not_asked" && forgejo.problem.kind !== "not_saved"}
-      <HostProblem
-        host="forgejo"
-        trouble={forgejo.problem.kind}
-        reason={forgejo.problem.why}
-        isTrying={frame.asking}
-        onretry={() => andKeepFocus(() => frame.askForgejo())}
-      />
-    {:else if frame.asking}
-      <Spinner>Asking Forgejo for its repositories…</Spinner>
-    {/if}
-    {#if frame.askProblem}
-      <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(frame.askProblem)}</p>
-    {/if}
-    {#if frame.unsaved}
-      <p role="alert">
-        <span aria-hidden="true">{"! "}</span>This choice may not come back after a restart: {visible(frame.unsaved)}
-      </p>
-    {/if}
+    <div class="notices">
+      {#if !forgejo?.reached}
+        <p>Rook refuses every push until it has reached Forgejo and got its list of repositories.</p>
+      {/if}
+      {#if repository?.origin_warning}
+        <p>
+          <span aria-hidden="true">{"! "}</span>In this clone, “origin” leads to GitHub. {visible(
+            repository.origin_warning,
+          )}
+        </p>
+      {/if}
+      {#if forgejo?.problem && forgejo.problem.kind !== "not_asked" && forgejo.problem.kind !== "not_saved"}
+        <HostProblem
+          host="forgejo"
+          trouble={forgejo.problem.kind}
+          reason={forgejo.problem.why}
+          isTrying={frame.asking}
+          onretry={() => andKeepFocus(() => frame.askForgejo())}
+        />
+      {:else if frame.asking}
+        <Spinner>Asking Forgejo for its repositories…</Spinner>
+      {/if}
+      {#if frame.askProblem}
+        <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(frame.askProblem)}</p>
+      {/if}
+      {#if frame.unsaved}
+        <p role="alert">
+          <span aria-hidden="true">{"! "}</span>This choice may not come back after a restart: {visible(frame.unsaved)}
+        </p>
+      {/if}
+    </div>
 
     {#if repository}
-      <section aria-label="About this repository">
-        <p>Kind: {KINDS[repository.kind]} ({KIND_NOTES[repository.kind]})</p>
-        <p>{visible(accessOf(repository, frame.host))}</p>
-        {#if repository.origin_warning}
-          <p>
-            <span aria-hidden="true">{"! "}</span>In this clone, “origin” leads to GitHub. {visible(
-              repository.origin_warning,
-            )}
-          </p>
+      <div class="work">
+        <nav aria-label="Git views">
+          {#each places as one (one.id)}
+            <button
+              type="button"
+              aria-current={one === place ? "page" : undefined}
+              data-count={one.id === "changes" ? changeCounts.get(repository.id) : undefined}
+              onclick={() => (placeId = one.id)}>{one.label}</button
+            >
+          {/each}
+        </nav>
+        {#if View}
+          <!-- A new view for each, so nothing of one is ever shown under another. -->
+          {#key `${frame.host} ${repository.id}`}
+            <PlaceView {View} {frame} id={repository.id} name={repository.name} host={frame.host} />
+          {/key}
         {/if}
-      </section>
-      {#key `${frame.host} ${repository.id}`}
-        <PlaceView View={SyncControl} {frame} id={repository.id} name={repository.name} host={frame.host} />
-      {/key}
-      <nav aria-label="Git views">
-        {#each places as one (one.id)}
-          <button type="button" aria-current={one === place ? "page" : undefined} onclick={() => (placeId = one.id)}
-            >{one.label}</button
-          >
-        {/each}
-      </nav>
-      {#if View}
-        <!-- A new view for each, so nothing of one is ever shown under another. -->
-        {#key `${frame.host} ${repository.id}`}
-          <PlaceView {View} {frame} id={repository.id} name={repository.name} host={frame.host} />
-        {/key}
-      {/if}
-    {:else if frame.view.repositories.length === 0}
-      <EmptyState title="No repositories">
-        Rook lists the Git repositories directly in ~/Documents/Projects, and there are none.
-        <Button onclick={() => (isCloning = true)}>Clone a repository…</Button>
-      </EmptyState>
+        <Grip />
+      </div>
     {:else}
-      <EmptyState title="Choose a repository">
-        {#if frame.missing?.isGone}
-          {visible(frame.missing.name)} is gone from ~/Documents/Projects.
-        {:else if frame.missing}
-          {visible(frame.missing.name)} is not on {HOSTS[frame.host]}.
+      <div class="alone">
+        {#if frame.view.repositories.length === 0}
+          <EmptyState title="No repositories">
+            Rook lists the Git repositories directly in ~/Documents/Projects, and there are none.
+            <Button onclick={() => (isCloning = true)}>Clone a repository…</Button>
+          </EmptyState>
+        {:else}
+          <EmptyState title="Choose a repository">
+            {#if frame.missing?.isGone}
+              {visible(frame.missing.name)} is gone from ~/Documents/Projects.
+            {:else if frame.missing}
+              {visible(frame.missing.name)} is not on {HOSTS[frame.host]}.
+            {/if}
+            Open the repository switcher to choose one on {HOSTS[frame.host]}.
+          </EmptyState>
         {/if}
-        Open the repository switcher to choose one on {HOSTS[frame.host]}.
-      </EmptyState>
+      </div>
     {/if}
   </div>
 {/if}
@@ -158,38 +198,127 @@
 {/if}
 
 <style>
-  .page {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--d);
+  .alone {
+    height: 100%;
+    overflow: auto;
+    padding: var(--f);
   }
-  .switchers,
-  nav {
+  .git {
+    container: git / inline-size;
     display: flex;
-    flex-wrap: wrap;
-    align-items: start;
-    gap: var(--b);
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    /* Where messages leave the views too little, the whole page scrolls. */
+    overflow: clip auto;
   }
-  section {
-    display: grid;
-    gap: var(--a);
-    font-size: var(--sm);
+  /* Its lists and notes open over the tabs below. */
+  .top {
+    position: relative;
+    z-index: calc(var(--overlay) + var(--overlay));
+    flex: none;
+  }
+  .lead {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: var(--overlay);
+    display: flex;
+    height: var(--git-bar);
+  }
+  .repository {
+    display: flex;
+    width: var(--git-repository);
+    border-right: var(--line);
+    border-bottom: var(--line);
+  }
+  .repository > :global(.switcher) {
+    flex: 1;
+  }
+  .repository section {
+    display: flex;
+    padding-right: var(--a);
+  }
+  .host {
+    display: flex;
+    width: var(--git-host);
+    border-right: var(--line);
+    border-bottom: var(--line);
+  }
+  .host > :global(fieldset) {
+    flex: 1;
+  }
+  .bare {
+    height: var(--git-bar);
+    border-bottom: var(--line);
   }
   p {
     overflow-wrap: anywhere;
   }
-  nav button {
-    min-height: var(--hit);
-    padding: var(--a) var(--button-inset);
-    border-radius: var(--r);
+  /* What the owner must act on, under the bar. */
+  .notices {
+    flex: none;
+    max-height: var(--field-limit);
+    overflow-y: auto;
     font-size: var(--sm);
+  }
+  .notices > :global(*) {
+    padding: var(--a) var(--c);
+    border-bottom: var(--line);
+  }
+  .work {
+    position: relative;
+    display: flex;
+    flex: 1 0 var(--git-work);
+    flex-direction: column;
+    min-height: 0;
+    overflow: clip;
+  }
+  .work > :global(:not(nav):not(button)) {
+    flex: 1;
+    min-height: 0;
+  }
+  /* Over the top of the left pane, which every view leaves free. */
+  nav {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: var(--overlay);
+    display: flex;
+    width: var(--git-side);
+    height: var(--git-tabs);
+    border-right: var(--line);
+    border-bottom: var(--line);
+    background: var(--canvas);
+  }
+  nav button {
+    flex: 1;
+    min-width: 0;
+    padding: 0 var(--git-tab-inset);
+    border-bottom: var(--focus);
+    border-color: transparent;
+    color: var(--secondary);
+    font-size: var(--git-tab-text);
+    white-space: nowrap;
     cursor: pointer;
   }
-  nav button:hover,
-  nav button[aria-current] {
+  nav button:focus-visible {
+    outline-offset: var(--ring-inset);
+  }
+  nav button:hover {
     background: var(--hover);
   }
   nav button[aria-current] {
-    box-shadow: var(--chosen);
+    border-color: var(--info);
+    color: var(--primary);
+    font-weight: var(--primary-weight);
+  }
+  nav button[data-count]::after {
+    content: attr(data-count);
+    margin-left: var(--a);
+    padding: 0 var(--b);
+    border-radius: var(--pill);
+    background: var(--hover);
+    font-size: var(--xs);
   }
 </style>
