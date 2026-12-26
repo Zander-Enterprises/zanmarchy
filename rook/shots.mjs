@@ -790,6 +790,15 @@ const asks = view.messages[0];
 views["?answer"] = { ...view, messages: [asks, { ...answer, id: 2, text: rich }] };
 views["?waiting"] = { ...view, messages: [asks, { ...answer, id: 2, state: "running", model: null, text: "" }] };
 
+// The server API's made-up samples, as the Drives and Server screens get them.
+const sample = (name) => {
+  const fixture = readFileSync(new URL(`../server/hub-api/fixtures/${name}.json`, import.meta.url), "utf8");
+  return JSON.parse(fixture).body;
+};
+const figures = {
+  hub_drives: { data: sample("drives-failed"), age_ms: 0 },
+  hub_server: { data: { server: sample("server"), apps: sample("apps") }, age_ms: 0 },
+};
 // The editor: "/?editor", a project's chat, with the files of its folder.
 const editorFolder = { kind: "project", path: `${projects}/moonseed`, missing: false };
 views["?editor"] = { ...view, folder: editorFolder };
@@ -849,6 +858,10 @@ const callbacks = [];
 window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(callback) - 1, invoke: async (command, args) => {
   if (command === "plugin:event|listen" && args.event === "rook://git-closing") window.askToClose = callbacks[args.handler];
   if (command === "git_is_pushing") return true;
+  // "?hub-off" has no server connected.
+  const figures = ${JSON.stringify(figures)};
+  if (location.search === "?hub" && figures[command]) return figures[command];
+  if (location.search === "?hub-off" && figures[command]) return null;
   if (command === "editor_list") return { entries: editorLists[args.folder] ?? [], cut: args.folder === "src/harbour" };
   if (command === "editor_open") {
     if (args.path === ".env" && args.confirmed === null) return { kind: "ask", file: "1" };
@@ -1412,6 +1425,10 @@ try {
   await shot("app-1000-git-changes-elsewhere", "/?git-elsewhere", 1000, 900, { click: "Git", press: stage, top: 1100 });
   await shot("app-1000-git-commit-failed", "/?git", 1000, 900, { click: "Git", commit: "Counts the tide", top: 700 });
   // The first commit is a merge. No page after the first can be read.
+  await shot("app-1000-hub-drives", "/?hub", 1000, 900, { click: "Drives" });
+  await shot("app-600-hub-drives", "/?hub", 600, 900, { click: "Drives" });
+  await shot("app-1000-hub-server", "/?hub", 1000, 700, { click: "Server" });
+  await shot("app-600-hub-off", "/?hub-off", 600, 700, { click: "Drives" });
   const inHistory = { click: ["Git", "History"] };
   const merge = "[aria-label^=Commits] li button";
   const diff = [merge, "[aria-label^='Files of'] li button"];

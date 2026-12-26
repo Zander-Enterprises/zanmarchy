@@ -84,11 +84,18 @@ impl<'a> Api<'a> {
         self.get("/api/v1/apps")
     }
 
+    /// Both server answers, from the same saved connection.
+    pub fn server_and_apps(self) -> Result<(Reading<ServerFacts>, Reading<Apps>), ApiError> {
+        let server = self.get("/api/v1/server")?;
+        let apps = self.get("/api/v1/apps")?;
+        Ok((server, apps))
+    }
+
     pub fn drives(self) -> Result<Reading<Drives>, ApiError> {
         self.get("/api/v1/drives")
     }
 
-    fn get<T: Answer>(self, path: &str) -> Result<Reading<T>, ApiError> {
+    fn get<T: Answer>(&self, path: &str) -> Result<Reading<T>, ApiError> {
         let url = self.server.join(path).map_err(|_| ApiError::Unexpected)?;
         // A connection that is gone gets no token.
         self.still_saved()?;

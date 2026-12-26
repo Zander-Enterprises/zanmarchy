@@ -177,8 +177,11 @@ Rook's side is below.
 
 `rook/app/src-tauri/src/hub/api.rs` is Rook's one way to read the three `GET`
 endpoints, for the Drives and Server screens (#163, #164). It cannot write:
-**Back up now** is #165. No screen or command uses it yet, so Rook still sends
-the token nowhere.
+**Back up now** is #165. The screens reach it through `hub_server` and
+`hub_drives` in `hub/commands.rs`. Each command copies the files under the hub's
+lock, lets the lock go, and only then reads off the main thread, so a read never
+holds up a connect or a disconnect. Each answer carries `age_ms`; a `null`
+answer means no server is connected.
 
 Each read takes a new `Api::new`, which reads the saved connection. While
 Connect a server is off, without a saved token, or with an `http://` address, it
@@ -215,3 +218,27 @@ server", whatever else the answer holds.
 No error holds the server's words, its address or the token. Each answer carries
 when it came (`Reading::age`, by a clock that counts sleep and can't be set
 back), for the screens to clear it after 2 minutes.
+
+## Drives and Server screens (#163, #164)
+
+`rook/app/src/lib/hub/drives/DrivesView.svelte` and
+`rook/app/src/lib/hub/server/ServerView.svelte` are read-only screens at the end
+of `shell/navigation.ts`. Nothing on them changes the server: **Back up now**
+(#165) and **Browse old files** are not built.
+
+Both read once when the page opens and quietly every 30 seconds only while the
+page is open and the window is visible. A figure older than 2 minutes is cleared
+and the page says why. A failed read clears the figures and shows "Can't reach
+the server" with Reload. While no server is connected they show "No server
+connected" with a button that opens Settings, where **Connect a server** is.
+Figures vanish when the server is disconnected, and a late answer from before a
+disconnect is thrown away.
+
+Drives shows a summary line first, then one card for each drive. The summary
+names the worst drive, in this order: failing, read errors, failed copy, overdue,
+not connected, not set up, incomplete, unknown, copying. It is not the order the
+server uses for one drive's state, so that a copy running on one drive never
+hides another's failed one. Every state the API has is written in words with an
+icon, never colour alone; unknown is never shown as healthy. Not set up names the
+command to run on the server. Server shows up time, CPU, memory, disk, GPU and
+the apps' health. On both, a missing figure says so, never 0.

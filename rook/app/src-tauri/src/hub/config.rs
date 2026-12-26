@@ -44,6 +44,7 @@ struct Stored {
 }
 
 /// Where the hub's files are for one owner. Nothing is opened until asked.
+#[derive(Clone)]
 pub struct Files {
     parent: PathBuf,
     folder: PathBuf,

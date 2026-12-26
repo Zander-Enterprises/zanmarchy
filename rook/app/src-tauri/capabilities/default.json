@@ -106,6 +106,8 @@
     "allow-hub-app-add",
     "allow-hub-app-edit",
     "allow-hub-app-remove",
+    "allow-hub-server",
+    "allow-hub-drives",
     "allow-editor-list",
     "allow-editor-open",
     "allow-editor-save",

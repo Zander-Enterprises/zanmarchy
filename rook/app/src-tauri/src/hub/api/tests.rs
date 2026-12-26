@@ -1183,6 +1183,49 @@ fn nothing_is_sent_once_the_connection_has_changed() {
     assert_eq!(stand.requests(), Vec::<String>::new());
 }
 
+/// A server answer with every figure unread.
+const NO_FIGURES: &str = concat!(
+    r#"{"schema_version":1,"checked_at":"2026-05-30T16:30:00Z","#,
+    r#""uptime_seconds":null,"cpu_percent":null,"memory":null,"disk":null,"gpu":null}"#
+);
+
+#[test]
+fn the_server_and_apps_come_from_one_connection() {
+    let apps = r#"{"schema_version":1,"checked_at":"2026-05-30T16:30:00Z","apps":[]}"#;
+    let stand = stand(|head| {
+        if head.starts_with("GET /api/v1/server") {
+            answer(200, NO_FIGURES)
+        } else {
+            answer(200, apps)
+        }
+    });
+    let (_home, files) = connected(&stand.address, Some(TOKEN));
+    let (facts, list) = Api::over(&files, plain())
+        .unwrap()
+        .server_and_apps()
+        .unwrap();
+    assert_eq!(facts.data.checked_at.seconds(), 1_780_158_600);
+    assert!(list.data.apps.is_empty());
+    assert_eq!(stand.requests().len(), 2);
+}
+
+#[test]
+fn a_disconnect_between_the_two_server_reads_throws_both_away() {
+    let home = Home::new();
+    let files = Files::find(home.0.var(&[])).unwrap();
+    let theirs = Files::find(home.0.var(&[])).unwrap();
+    let stand = serve(move |head, mut stream| {
+        if head.starts_with("GET /api/v1/server") {
+            theirs.disconnect().unwrap();
+            let _ = stream.write_all(&answer(200, NO_FIGURES));
+        }
+    });
+    files.connect(&stand.address, Some(TOKEN.into())).unwrap();
+    let error = Api::over(&files, plain()).unwrap().server_and_apps().err();
+    assert_eq!(error, Some(ApiError::Hub(HubError::NotConnected)));
+    assert_eq!(stand.requests().len(), 1);
+}
+
 #[test]
 fn a_server_that_is_not_there_and_a_missing_curl_are_told_apart() {
     // A port that was just given up, so nothing listens on it.

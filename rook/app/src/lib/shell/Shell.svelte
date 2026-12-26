@@ -14,9 +14,10 @@
     status           more items for the status line
 -->
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import { onMount, tick, type Snippet } from "svelte";
   import Button from "../components/Button.svelte";
   import Icon from "../components/Icon.svelte";
+  import { OPEN_SETTINGS } from "../hub/protocol";
   import Breadcrumb from "./Breadcrumb.svelte";
   import Composer from "./Composer.svelte";
   import { breadcrumb, type ChatPlace, findSection, type Location, type SessionFolder } from "./location";
@@ -110,6 +111,18 @@
     () => place === "hidden",
   );
   const id = $props.id();
+
+  // A read-only screen has no way of its own to the connect settings. Its button
+  // goes with its page, so the focus moves to Settings in the sidebar.
+  onMount(() => {
+    const openSettings = async () => {
+      location = { kind: "section", id: "settings" };
+      await tick();
+      sidebar?.focusCurrent();
+    };
+    window.addEventListener(OPEN_SETTINGS, openSettings);
+    return () => window.removeEventListener(OPEN_SETTINGS, openSettings);
+  });
 
   let pane = $state<HTMLElement>();
   let toggle = $state<HTMLElement>();

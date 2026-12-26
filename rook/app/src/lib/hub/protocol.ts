@@ -53,3 +53,153 @@ export interface App {
 /** How `hub_app_add` and `hub_app_edit` begin a message about one field. */
 export const REFUSED_APP_ADDRESS = "That address isn't valid";
 export const REFUSED_NAME = "An app needs a name";
+
+/** Raised on the window by a screen that sends the owner to Connect a server. */
+export const OPEN_SETTINGS = "rook://open-settings";
+
+/** One answer, with how old it was when the backend sent it. */
+export interface Reading<T> {
+  data: T;
+  age_ms: number;
+}
+
+export interface Space {
+  used_bytes: number;
+  total_bytes: number;
+}
+
+export interface Gpu {
+  name: string;
+  used_percent: number | null;
+  memory: Space | null;
+}
+
+/** `GET /api/v1/server`. */
+export interface ServerFacts {
+  checked_at: string;
+  uptime_seconds: number | null;
+  cpu_percent: number | null;
+  memory: Space | null;
+  disk: Space | null;
+  gpu: Gpu | null;
+}
+
+export type AppState = "healthy" | "restarting" | "stopped" | "unknown";
+
+export interface AppHealth {
+  id: string;
+  name: string;
+  state: AppState;
+}
+
+/** `GET /api/v1/apps`. */
+export interface Apps {
+  checked_at: string;
+  apps: AppHealth[];
+}
+
+/** What `hub_server` answers with. */
+export interface ServerFigures {
+  server: ServerFacts;
+  apps: Apps;
+}
+
+export type ServerReading = Reading<ServerFigures>;
+
+export type Health = "passed" | "failing" | "unknown";
+
+export interface Hardware {
+  model: string | null;
+  health: Health;
+  temperature_c: number | null;
+  hours_on: number | null;
+  wear_percent: number | null;
+}
+
+export interface MainDrive {
+  name: string;
+  hardware: Hardware;
+  space: Space | null;
+}
+
+export type DriveState =
+  | "not_set_up"
+  | "not_connected"
+  | "failing"
+  | "read_errors"
+  | "copying"
+  | "failed"
+  | "overdue"
+  | "incomplete"
+  | "unknown"
+  | "healthy";
+
+export type DriveConnection = "connected" | "not_connected" | "not_set_up";
+
+export type RunResult = "completed" | "completed_with_warnings" | "failed" | "unknown";
+
+export type Reason =
+  | "some_files_unreadable"
+  | "no_space"
+  | "drive_too_small"
+  | "drive_unavailable"
+  | "other";
+
+export interface Run {
+  result: RunResult;
+  reason: Reason | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface Copying {
+  started_at: string | null;
+  progress_percent: number | null;
+}
+
+export interface KeptCopies {
+  count: number;
+  oldest_at: string | null;
+  newest_at: string | null;
+}
+
+export type CheckResult = "passed" | "errors_found" | "unknown";
+
+export interface ReadCheck {
+  result: CheckResult;
+  finished_at: string | null;
+}
+
+export type Blocked =
+  | "not_set_up"
+  | "not_connected"
+  | "failing"
+  | "copy_running"
+  | "read_check_running"
+  | "no_space"
+  | "too_soon";
+
+export interface BackupDrive {
+  id: string;
+  name: string;
+  daily_at: string | null;
+  state: DriveState;
+  connection: DriveConnection;
+  hardware: Hardware;
+  space: Space | null;
+  last_good_at: string | null;
+  last_run: Run | null;
+  copy: Copying | null;
+  kept_copies: KeptCopies | null;
+  read_check: ReadCheck | null;
+  backup_blocked: Blocked | null;
+}
+
+/** `GET /api/v1/drives`. */
+export interface Drives {
+  checked_at: string;
+  main: MainDrive;
+  backups: BackupDrive[];
+}
+
+export type DrivesReading = Reading<Drives>;

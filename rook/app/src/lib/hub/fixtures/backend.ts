@@ -2,7 +2,8 @@
 // server. It keeps the setting and the app list as the real one would, unless a
 // test replies.
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { App, DisconnectQuestion, Status } from "../protocol";
+import type { App, DisconnectQuestion, DrivesReading, ServerReading, Status } from "../protocol";
+import { drivesReading, serverReading } from "./figures";
 
 type Reply = (args: Record<string, unknown>) => unknown;
 
@@ -54,11 +55,15 @@ export class HubBackend {
   calls: { command: string; args: Record<string, unknown> }[] = [];
   status: Status;
   apps = APPS;
+  drives: DrivesReading = drivesReading();
+  server: ServerReading = serverReading();
   replies: Record<string, Reply>;
 
   constructor(status: Status = OFF) {
     this.status = status;
     this.replies = {
+      hub_drives: () => (this.status.connected && this.status.address !== null ? this.drives : null),
+      hub_server: () => (this.status.connected && this.status.address !== null ? this.server : null),
       hub_status: () => this.status,
       hub_connect: ({ address, token }) => {
         this.status = statusOf({ address: address as string, token_set: token !== "" });

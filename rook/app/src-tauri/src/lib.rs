@@ -161,6 +161,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             hub::commands::hub_app_add,
             hub::commands::hub_app_edit,
             hub::commands::hub_app_remove,
+            hub::commands::hub_server,
+            hub::commands::hub_drives,
             editor::app::editor_list,
             editor::app::editor_open,
             editor::app::editor_save,

@@ -4,12 +4,15 @@
 
 use std::ffi::OsString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::plugin::TauriPlugin;
 use tauri::{Manager, Runtime, State, Url};
 
 use super::address;
+use super::api::answers::{Apps, Drives, ServerFacts};
+use super::api::{Api, ApiError};
 use super::apps::{App, Icon};
 use super::config::Files;
 use super::error::HubError;
@@ -48,6 +51,20 @@ pub struct Status {
 pub struct DisconnectQuestion {
     pub description: String,
     pub token: String,
+}
+
+/// One reading, with how old it is by Rook's monotonic clock.
+#[derive(Serialize)]
+pub struct ReadingView<T> {
+    pub data: T,
+    pub age_ms: u64,
+}
+
+/// What the Server screen shows.
+#[derive(Serialize)]
+pub struct ServerFigures {
+    pub server: ServerFacts,
+    pub apps: Apps,
 }
 
 /// One app as the window sees it.
@@ -232,6 +249,75 @@ pub fn hub_app_edit(
 pub fn hub_app_remove(hub: State<'_, Hub>, id: String) -> Result<(), String> {
     let (_turn, files) = hub.files()?;
     files.remove_app(&id).map_err(text)
+}
+
+/// Copies the files under the lock, then lets go before any work that waits.
+fn files_copy(hub: &Hub) -> Result<Files, String> {
+    let (_turn, files) = hub.files()?;
+    Ok(files.clone())
+}
+
+/// Reads off the main thread. A hub that is off is no server, not an error.
+async fn read_off_main<T: Send + 'static>(
+    hub: State<'_, Hub>,
+    work: impl FnOnce(&Files) -> Result<Option<T>, String> + Send + 'static,
+) -> Result<Option<T>, String> {
+    let files = files_copy(&hub)?;
+    let done = tauri::async_runtime::spawn_blocking(move || work(&files)).await;
+    done.unwrap_or_else(|_| Err("Rook made a mistake; try it again".into()))
+}
+
+/// No server connected is a state of the screen; anything else is an error.
+fn as_reading<T>(result: Result<T, ApiError>) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(ApiError::Hub(HubError::NotConnected)) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn age_ms(age: Duration) -> u64 {
+    u64::try_from(age.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The server's own figures and its apps' health.
+#[tauri::command(async)]
+pub async fn hub_server(hub: State<'_, Hub>) -> Result<Option<ReadingView<ServerFigures>>, String> {
+    read_off_main(hub, |files| {
+        let Some(api) = as_reading(Api::new(files))? else {
+            return Ok(None);
+        };
+        let Some((server, apps)) = as_reading(api.server_and_apps())? else {
+            return Ok(None);
+        };
+        let age = server.age().max(apps.age());
+        Ok(Some(ReadingView {
+            age_ms: age_ms(age),
+            data: ServerFigures {
+                server: server.data,
+                apps: apps.data,
+            },
+        }))
+    })
+    .await
+}
+
+/// The drives and what their last copies did.
+#[tauri::command(async)]
+pub async fn hub_drives(hub: State<'_, Hub>) -> Result<Option<ReadingView<Drives>>, String> {
+    read_off_main(hub, |files| {
+        let Some(api) = as_reading(Api::new(files))? else {
+            return Ok(None);
+        };
+        let Some(drives) = as_reading(api.drives())? else {
+            return Ok(None);
+        };
+        Ok(Some(ReadingView {
+            age_ms: age_ms(drives.age()),
+            data: drives.data,
+        }))
+    })
+    .await
 }
 
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
@@ -761,6 +847,30 @@ mod tests {
         assert!(!problem.is_empty() && !problem.contains(TOKEN), "{problem}");
         let error = call(&window, "hub_apps", json!({})).unwrap_err();
         assert_eq!(error, status["problem"]);
+    }
+
+    #[test]
+    fn the_figures_are_not_read_while_off() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        assert_eq!(call(&window, "hub_drives", json!({})), Ok(Value::Null));
+        assert_eq!(call(&window, "hub_server", json!({})), Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_missing_token_and_an_http_address_are_said_without_private_words() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        connect(&window, "http://hub.example.invalid");
+        let unencrypted = call(&window, "hub_drives", json!({})).unwrap_err();
+        assert!(unencrypted.as_str().unwrap().contains("https://"));
+        assert!(!unencrypted.to_string().contains("hub.example.invalid"));
+
+        let no_token = json!({ "address": SERVER, "token": null });
+        assert_eq!(call(&window, "hub_connect", no_token), Ok(Value::Null));
+        let refused = call(&window, "hub_server", json!({})).unwrap_err();
+        assert!(refused.as_str().unwrap().contains("No API token"));
+        assert!(!refused.to_string().contains(TOKEN));
     }
 
     #[test]
