@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use super::super::run::Output;
 use super::super::status::CHANGE_LIMIT;
-use super::super::test_repo::{TestRepo, script, wait_for};
+use super::super::test_repo::{TestRepo, wait_for};
 use super::*;
 
 /// `main` and `topic` differ in `f`, and only `topic` has `new`.
@@ -139,9 +139,7 @@ fn refusal(r: &TestRepo) -> SwitchError {
 }
 
 fn hook(r: &TestRepo, body: &str) {
-    let folder = r.repo.join(".git/hooks");
-    fs::create_dir_all(&folder).unwrap();
-    script(&folder.join("post-checkout"), body);
+    r.hook("post-checkout", body);
 }
 
 #[test]
@@ -850,4 +848,70 @@ fn a_partial_clone_without_the_files_is_refused() {
     there(&["switch", "--quiet", "topic"]);
     there(&["switch", "--quiet", "main"]);
     switch(&reader, &named("topic")).unwrap();
+}
+
+/// `topic` changes files that `main` has closed to others.
+fn with_closed_files(name: &str) -> TestRepo {
+    let r = TestRepo::new(name);
+    r.commit_closed_files();
+    r.git(&["switch", "--quiet", "--create", "topic"]);
+    r.commit_changes_to_closed_files();
+    r.git(&["switch", "--quiet", "main"]);
+    r.close_files();
+    r
+}
+
+#[test]
+fn files_closed_to_others_stay_closed() {
+    let r = with_closed_files("switch-closed");
+    assert_eq!(to(&r, "topic"), Ok(Switched::default()));
+    r.assert_still_closed();
+}
+
+#[test]
+fn a_file_that_could_not_be_closed_again_is_said() {
+    let r = with_closed_files("switch-open");
+    hook(&r, "chmod 000 private");
+    let note = to(&r, "topic").unwrap().note.unwrap();
+    assert!(note.contains("could not close"), "{note}");
+    assert!(note.ends_with("\nprivate"), "{note}");
+}
+
+/// Also when the switch stops in the middle.
+#[test]
+fn a_stopped_switch_says_what_it_could_not_close() {
+    let r = with_filter("switch-halfway-open");
+    r.set_mode("a", 0o600);
+    filter(&r, "chmod 000 a; exit 1", true);
+    let text = to(&r, "topic").unwrap_err().to_string();
+    assert!(text.contains("could not close"), "{text}");
+    assert!(text.contains("\na\n"), "{text}");
+}
+
+/// `git status --ignored` alone names a whole ignored folder, not its files.
+#[test]
+fn the_command_for_the_other_files_names_each_one() {
+    let r = TestRepo::new("switch-ignored-folder");
+    r.write(".gitignore", "built/\n");
+    r.commit_all();
+    r.git(&["switch", "--quiet", "--create", "topic"]);
+    for number in 0..25 {
+        r.write(format!("built/n{number:02}"), "topic\n");
+    }
+    r.git(&["add", "--force", "built"]);
+    r.git(&["commit", "--quiet", "--message=built"]);
+    r.git(&["switch", "--quiet", "main"]);
+    let left = without_a_move(&r);
+    // As after a stop before Git wrote the index: the new files are ignored.
+    r.git(&["rm", "--quiet", "-r", "--cached", "built"]);
+    let text = left.to_string();
+    let mut quoted = text.split('`');
+    let command = quoted.find(|part| part.starts_with("git status --ignored"));
+    let command = command.unwrap_or_else(|| panic!("{text}"));
+    let script = format!("cd \"$1\" && {command} --porcelain");
+    let script = r.script("status", &script);
+    let args = [script.as_os_str(), r.repo.as_os_str()];
+    let shown = r.git.helper("sh", &args, &r.root, Options::default());
+    let shown = String::from_utf8(shown.unwrap().stdout).unwrap();
+    assert!(shown.contains("built/n24"), "{command}: {shown}");
 }

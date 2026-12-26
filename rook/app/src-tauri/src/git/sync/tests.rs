@@ -267,9 +267,7 @@ exit $code"#
     }
 
     fn hook(&self, name: &str, body: &str) {
-        let folder = self.s.repo.join(".git/hooks");
-        fs::create_dir_all(&folder).unwrap();
-        script(&folder.join(name), body);
+        self.s.hook(name, body);
     }
 
     /// The local refs, the status, and two files.
@@ -1474,4 +1472,38 @@ fn common_failures_are_put_into_plain_words() {
         shown("a\x1b[2K\r\n\nb\u{202e}\n"),
         "a\\u{1b}[2K\nb\\u{202e}"
     );
+}
+
+/// `topic` on the server is one commit ahead, which changes files that are
+/// closed to others here.
+fn behind_with_closed_files(name: &str) -> Test {
+    let t = Test::on_forgejo(name);
+    t.s.commit_closed_files();
+    t.s.commit_changes_to_closed_files();
+    t.push().unwrap();
+    t.s.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
+    t.s.close_files();
+    t
+}
+
+#[test]
+fn a_pull_leaves_files_closed_to_others() {
+    let t = behind_with_closed_files("sync-pull-closed");
+    let Pulled::Moved { files, .. } = t.pull().unwrap() else {
+        panic!("nothing new");
+    };
+    assert_eq!(files, Switched::default());
+    t.s.assert_still_closed();
+}
+
+#[test]
+fn a_pull_says_what_it_could_not_close() {
+    let t = behind_with_closed_files("sync-pull-open");
+    t.s.hook("post-merge", "chmod 000 private");
+    let Pulled::Moved { files, .. } = t.pull().unwrap() else {
+        panic!("nothing new");
+    };
+    let note = files.note.unwrap();
+    assert!(note.contains("could not close"), "{note}");
+    assert!(note.ends_with("\nprivate"), "{note}");
 }

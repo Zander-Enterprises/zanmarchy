@@ -18,6 +18,7 @@ use super::switch::{
 };
 use super::sync::distance;
 use crate::confirm::{Action, Confirmations, Dangerous, Question, State};
+use abort::{keeping_closed, said};
 use left::Computed;
 use record::Record;
 
@@ -351,15 +352,15 @@ pub fn merge(
     if now != seen {
         return Err(MergeError::Stale);
     }
+    let names = ready.names();
     if now.outcome == Outcome::Forward {
         let args = Args::fast_forward(&now.into, &now.from_commit);
-        let ran = held.run(&args, moving(reader)).map(|output| output.stderr);
+        let ran = keeping_closed(reader, &names, || held.run(&args, moving(reader)));
         return ended(reader, &ready, &before, ran);
     }
 
     // Git would otherwise make up a name from the login and the PC.
     identity(reader).map_err(MergeError::Commit)?;
-    let names = ready.names();
     let permissions = permissions_before(reader, &names);
     look_once_more(reader, &ready.changes)?;
     let args = Args::merge_commit(&now.into, &now.from_commit, &now.message());
@@ -367,7 +368,7 @@ pub fn merge(
         windows: true,
         ..moving(reader)
     };
-    let ran = held.run(&args, options).map(|output| output.stderr);
+    let ran = keeping_closed(reader, &names, || held.run(&args, options));
 
     // Without the owner's cancel, which may just have stopped the merge.
     let after = Reader::new(reader.git, reader.path);
@@ -598,11 +599,8 @@ fn stopped(
     let conflicts = status.changes.iter().filter(|c| c.conflict.is_some());
     let conflicts = conflicts.map(|change| change.path.clone()).collect();
     let mut note = match ran {
-        Ok(written)
-        | Err(GitError::Failed {
-            message: written, ..
-        }) => written.trim().to_string(),
-        Err(e) => e.to_string(),
+        Ok(written) => written.trim().to_string(),
+        Err(e) => said(&e),
     };
     if let Err(e) = noted {
         note.push_str(&format!("\n{e} An abort will ask first."));

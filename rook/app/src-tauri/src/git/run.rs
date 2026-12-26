@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::hosts::Urls;
-use super::repos::common_dir;
+use super::repos::{common_dir, git_dir};
 use super::rule::{No, Rule, Side, Write};
 use crate::confirm::{Action, Confirmations, Refused, State};
 use crate::group_signal::{exited, signal, still_runs};
@@ -289,7 +289,7 @@ pub enum GitError {
     TimedOut,
     Cancelled,
     /// Git had to be killed and left its index lock behind.
-    LeftLock,
+    LeftLock(PathBuf),
     /// `TimedOut` or `Cancelled`, for a call that runs hooks: with everything
     /// they wrote until then.
     Stopped {
@@ -355,9 +355,9 @@ impl fmt::Display for GitError {
             ),
             GitError::TimedOut => write!(f, "Git took too long and was stopped."),
             GitError::Cancelled => write!(f, "Stopped."),
-            GitError::LeftLock => write!(
+            GitError::LeftLock(lock) => write!(
                 f,
-                "Git had to be stopped hard and left `.git/index.lock` behind: if no other Git is running in this repository, remove that file in a terminal."
+                "Git had to be stopped hard and left {lock:?} behind: if no other Git is running in this repository, remove that file in a terminal."
             ),
             GitError::Stopped { why, output } => write!(f, "{why}\n{output}"),
             GitError::IndexLocked(lock) => write!(
@@ -1297,10 +1297,11 @@ impl Git {
                 command.env(key, value);
             }
         }
-        let lock_file = repo.join(".git/index.lock");
-        // While a fetch runs, that file can be another Git's.
-        let may_lock = kind != Kind::Fetch && repo.join(".git").is_dir();
-        let lock_file = may_lock.then_some(lock_file);
+        // In a linked working folder `.git` is a file that names the folder.
+        // While a fetch runs, the lock there can be another Git's.
+        let lock_file = git_dir(repo)
+            .filter(|_| kind != Kind::Fetch)
+            .map(|folder| folder.join("index.lock"));
         supervise(command, options, lock_file.as_deref())
     }
 
@@ -1679,8 +1680,11 @@ fn supervise(
     if let Some((why, _)) = stopped {
         // Git is reaped by now, so its group is never signalled here: what it
         // left behind was killed just before the reap.
-        if killed && !lock_was_there && lock_file.is_some_and(Path::exists) {
-            return Err(GitError::LeftLock);
+        if killed
+            && !lock_was_there
+            && let Some(lock) = lock_file.filter(|lock| lock.exists())
+        {
+            return Err(GitError::LeftLock(lock.to_path_buf()));
         }
         if options.hooks {
             return Err(GitError::Stopped {
@@ -2950,8 +2954,40 @@ mod tests {
                 },
             )
             .unwrap_err();
-        assert_eq!(error, GitError::LeftLock);
+        let lock = s.repo.join(".git/index.lock").canonicalize().unwrap();
+        assert_eq!(error, GitError::LeftLock(lock));
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_lock_left_in_a_linked_working_folder_is_reported() {
+        let s = sandbox("left-lock-linked");
+        commit(&s, "first").unwrap();
+        let add = Args::new("worktree")
+            .opt("add")
+            .opt("--quiet")
+            .path("../linked");
+        s.git.change(&s.repo, &add).unwrap();
+        let linked = s.root.join("linked");
+        assert!(linked.join(".git").is_file());
+        // As above; here the Git folder is the one that `.git` names.
+        let fake = s.root.join("stubborn-git");
+        script(
+            &fake,
+            "case \"$*\" in *--version*) echo 'git version 2.56.0'; exit ;; esac\n\
+             trap '' TERM\ntouch \"$(sed 's/^gitdir: //' .git)/index.lock\"\nsleep 30",
+        );
+        let git = Git::with_env(&fake, s.git.env.clone()).unwrap();
+        let options = Options {
+            time_limit: Duration::from_millis(300),
+            ..Options::default()
+        };
+        let error = git
+            .run(&linked, Kind::Change, &Args::new("commit"), options)
+            .unwrap_err();
+        let lock = s.repo.join(".git/worktrees/linked/index.lock");
+        assert!(error.to_string().contains("worktrees/linked/index.lock"));
+        assert_eq!(error, GitError::LeftLock(lock.canonicalize().unwrap()));
     }
 
     #[test]

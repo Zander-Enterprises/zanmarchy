@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -83,6 +84,78 @@ impl TestRepo {
         let file = self.repo.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
+    }
+
+    // For the tests of switch, pull and merge: files that are closed to others,
+    // and a commit that changes what is at their names.
+
+    pub fn commit_closed_files(&self) {
+        for name in [
+            "private", "program", "shared", "gone", "turned", "d/under", "e/under", "other",
+        ] {
+            self.write(name, "1\n");
+        }
+        self.set_mode("program", 0o755);
+        self.commit_all();
+    }
+
+    pub fn commit_changes_to_closed_files(&self) {
+        for name in ["private", "program", "shared"] {
+            self.write(name, "2\n");
+        }
+        fs::remove_file(self.repo.join("gone")).unwrap();
+        fs::remove_file(self.repo.join("turned")).unwrap();
+        symlink("other", self.repo.join("turned")).unwrap();
+        fs::remove_dir_all(self.repo.join("d")).unwrap();
+        symlink("e", self.repo.join("d")).unwrap();
+        self.commit_all();
+    }
+
+    /// Git writes a file with the permissions of a new one, so after each of
+    /// Git's own checkouts they have to be closed again.
+    pub fn close_files(&self) {
+        for (name, mode) in [
+            ("private", 0o600),
+            ("program", 0o700),
+            ("gone", 0o600),
+            ("turned", 0o600),
+            ("d/under", 0o600),
+        ] {
+            self.set_mode(name, mode);
+        }
+    }
+
+    /// After the changes: the closed files are still closed, and nothing that a
+    /// link now leads to was closed with them.
+    pub fn assert_still_closed(&self) {
+        for (name, mode) in [
+            ("private", 0o600),
+            ("program", 0o700),
+            ("shared", 0o644),
+            ("other", 0o644),
+            ("e/under", 0o644),
+        ] {
+            assert_eq!(self.mode(name), mode, "{name}");
+        }
+        assert!(!self.repo.join("gone").exists());
+        assert!(self.repo.join("turned").is_symlink() && self.repo.join("d").is_symlink());
+    }
+
+    pub fn set_mode(&self, name: &str, mode: u32) {
+        let permissions = Permissions::from_mode(mode);
+        fs::set_permissions(self.repo.join(name), permissions).unwrap();
+    }
+
+    pub fn mode(&self, name: &str) -> u32 {
+        let meta = self.repo.join(name).symlink_metadata().unwrap();
+        meta.permissions().mode() & 0o7777
+    }
+
+    /// Git's hook `name`, run in the working folder.
+    pub fn hook(&self, name: &str, body: &str) {
+        let folder = self.repo.join(".git/hooks");
+        fs::create_dir_all(&folder).unwrap();
+        script(&folder.join(name), body);
     }
 
     /// An untracked repository of its own at `name`, with one commit.

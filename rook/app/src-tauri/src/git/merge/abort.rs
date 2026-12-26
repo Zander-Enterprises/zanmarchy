@@ -3,7 +3,9 @@
 //! look at them. The rules are in docs/rook-git.md.
 
 use std::collections::HashSet;
-use std::fs::Permissions;
+use std::fs::{self, Permissions};
+use std::io::{self, ErrorKind};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 
 use serde::Serialize;
@@ -14,7 +16,7 @@ use super::super::read::{Name, Reader, SUBMODULE, failed, hex, list};
 use super::super::replace::{
     After, OldGit, Planned, Ready, StoppedAt, attributes_change, remove_empty_folders, swap_all,
 };
-use super::super::run::{Args, GitError, Options};
+use super::super::run::{Args, GitError, Options, Output};
 use super::super::trash::{Copied, Found, Trash, copy_then_change, look, open_plain};
 use super::MergeError;
 use super::left::{FOLDER, new_permissions, versions};
@@ -340,5 +342,113 @@ fn give_back(reader: &Reader<'_>, name: &Name, mode: u32, is_written: bool) {
     let is_as_new = Some(now) == new_permissions(now & 0o100 != 0);
     if is_written || (is_same_kind && is_as_new) {
         let _ = file.set_permissions(Permissions::from_mode(mode));
+    }
+}
+
+/// Runs a pull, switch or merge of Git's and returns what Git wrote. Git writes a
+/// changed file afresh, so those among `names` that were closed to other
+/// accounts get their permissions back. What could not be closed is added to
+/// Git's words.
+pub(in super::super) fn keeping_closed(
+    reader: &Reader<'_>,
+    names: &[Name],
+    change: impl FnOnce() -> Result<Output, GitError>,
+) -> Result<String, GitError> {
+    let mut closed = super::permissions_before(reader, names);
+    closed.retain(|(name, mode)| is_closed(*mode) && !reader.is_blocked(name));
+    let ran = change().map(|output| output.stderr);
+    let open: Vec<&Name> = closed
+        .iter()
+        .filter(|(name, mode)| close_again(reader, name, *mode).is_err())
+        .map(|(name, _)| name)
+        .collect();
+    if open.is_empty() {
+        return ran;
+    }
+    let open = format!(
+        "Rook could not close these files to other accounts again, as they were before. Look at their permissions:\n{}",
+        list(&open, false)
+    );
+    match ran {
+        Ok(written) => Ok(format!("{written}\n{open}")),
+        // An error's text shows only the first line of what Git wrote, but all
+        // of `output`.
+        Err(why) => Err(GitError::Stopped {
+            why: Box::new(why),
+            output: open,
+        }),
+    }
+}
+
+/// All that Git wrote, or why nothing is known of it.
+pub(in super::super) fn said(error: &GitError) -> String {
+    match error {
+        GitError::Failed { message, .. } => message.trim().to_string(),
+        GitError::Stopped { why, output } => format!("{}\n{output}", said(why)),
+        other => other.to_string(),
+    }
+}
+
+pub(super) fn is_closed(mode: u32) -> bool {
+    mode & 0o007 == 0
+}
+
+/// The permissions that a file, `before` closed and `now` written by Git, gets:
+/// those it had, except that whether it can be run is Git's to say. Never more
+/// reading or writing than before.
+pub(super) fn closed_mode(before: u32, now: u32) -> u32 {
+    if (before ^ now) & 0o100 == 0 {
+        before
+    } else if now & 0o100 != 0 {
+        before | ((before & 0o444) >> 2)
+    } else {
+        before & !0o111
+    }
+}
+
+/// A file that is gone, or has a link or folder in its place, is left alone.
+fn close_again(reader: &Reader<'_>, name: &Name, before: u32) -> io::Result<()> {
+    let path = reader.path.canonicalize()?.join(name);
+    let file = match open_plain(&path) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(()),
+        Err(e) if is_not_there(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // A folder above can be a link now, which leads to another file.
+    if fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != path {
+        return Ok(());
+    }
+    let now = file.metadata()?.permissions().mode() & 0o7777;
+    let wanted = closed_mode(before, now);
+    if now == wanted {
+        return Ok(());
+    }
+    file.set_permissions(Permissions::from_mode(wanted))
+}
+
+/// Nothing, or a link, where the file was.
+fn is_not_there(e: &io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+        || e.raw_os_error() == Some(libc::ELOOP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_permissions_come_back_and_only_the_program_bit_is_gits() {
+        for (before, now, wanted) in [
+            (0o600, 0o644, 0o600),
+            (0o700, 0o755, 0o700),
+            (0o600, 0o755, 0o700),
+            (0o640, 0o755, 0o750),
+            (0o700, 0o644, 0o600),
+        ] {
+            assert_eq!(closed_mode(before, now), wanted, "{before:o} {now:o}");
+        }
+        assert!(is_closed(0o600) && is_closed(0o640) && is_closed(0o770));
+        assert!(!is_closed(0o644) && !is_closed(0o601));
     }
 }

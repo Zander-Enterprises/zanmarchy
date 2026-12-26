@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use super::branch::{Place, commit_at, quoted};
 use super::hosts::{self, Address, Remote};
+use super::merge::abort::keeping_closed;
 use super::read::{Name, Reader, failed, hex, list, odd, plain, text};
 use super::repos::{ASK_LIMIT, default_branch_now, is_protected};
 use super::rule::{No, Rule, Side, Why, Write};
@@ -581,7 +582,8 @@ impl<'a> Server<'a> {
         // From here on without the owner's stop.
         let reader = &Reader::new(reader.git, reader.path);
         let args = Args::fast_forward(&branch, &target);
-        let ran = held.run(&args, moving(reader)).map(|output| output.stderr);
+        let names: Vec<Name> = changes.iter().map(|change| change.path.clone()).collect();
+        let ran = keeping_closed(reader, &names, || held.run(&args, moving(reader)));
         let within = Deadline::new(COMPARE_LIMIT, None);
         let arrived = |now: &Status| {
             now.branch.as_ref() == Some(&branch) && now.commit == Some(target.clone())
@@ -925,7 +927,7 @@ impl<'a> Server<'a> {
     ) -> Result<Option<String>, SyncError> {
         match &ran {
             Ok(_) | Err(GitError::Failed { .. } | GitError::Stopped { .. }) => {}
-            Err(e @ (GitError::LeftLock | GitError::Start(_) | GitError::Unfinished(_))) => {
+            Err(e @ (GitError::LeftLock(_) | GitError::Start(_) | GitError::Unfinished(_))) => {
                 return Err(SyncError::MayHaveArrived(e.to_string()));
             }
             // Rook refused, and Git never started.

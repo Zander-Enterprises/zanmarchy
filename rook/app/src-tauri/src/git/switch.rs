@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::branch::{BranchError, commit_at, in_use, only_at_head, quoted, whole_local};
+use super::merge::abort::{keeping_closed, said};
 use super::overwrite::InTheWay;
 use super::read::{NAMES_SHOWN, Name, Reader, Record, SUBMODULE, list};
 use super::run::{Args, Cancel, Deadline, GitError, KNOWS_ATTR_SOURCE, Options, Version};
@@ -17,7 +18,11 @@ use super::status::{Operation, Status};
 /// middle.
 const SWITCH_LIMIT: Duration = Duration::from_secs(15 * 60);
 
-/// Goes with every `git status --ignored` in an error's text.
+/// Shows the files that a text does not name. Without the last option, a whole
+/// folder can be one line.
+const SHOW_ALL: &str = "git status --ignored --untracked-files=all";
+
+/// Goes with every `SHOW_ALL` in an error's text.
 fn own_too(by: By) -> String {
     format!(
         "It also shows changes and files of your own, which are not from the {by}: leave those alone."
@@ -187,7 +192,7 @@ impl fmt::Display for Halfway {
             .iter()
             .partition(|name| self.can_be_typed(name));
         let not_known = format!(
-            "Rook can't tell whether the {by}, a filter or you wrote these. Copy each one somewhere else first and compare the copy with what you expect. Only then put the file back, or remove it if it is new. `git status --ignored` shows how. {own_too} These are the files:"
+            "Rook can't tell whether the {by}, a filter or you wrote these. Copy each one somewhere else first and compare the copy with what you expect. Only then put the file back, or remove it if it is new. `{SHOW_ALL}` shows how. {own_too} These are the files:"
         );
         let new = format!("These are new and came from the {by}. Remove them by hand:");
         let typed_about =
@@ -244,7 +249,7 @@ impl fmt::Display for Halfway {
         if !covers_all || lists.iter().any(|files| files.len() > NAMES_SHOWN) {
             write!(
                 f,
-                "\n\nNot all files are named above: `git status --ignored` shows the others. {own_too} After the steps, try the {by} again: it names only files that the {by} touches."
+                "\n\nNot all files are named above: `{SHOW_ALL}` shows the others. {own_too} After the steps, try the {by} again: it names only files that the {by} touches."
             )?;
         }
         Ok(())
@@ -310,7 +315,8 @@ fn switch_within(
         .opt("--no-overwrite-ignore")
         .opt("--no-recurse-submodules")
         .name(name);
-    let ran = held.run(&args, moving(reader)).map(|output| output.stderr);
+    let names: Vec<Name> = changes.iter().map(|change| change.path.clone()).collect();
+    let ran = keeping_closed(reader, &names, || held.run(&args, moving(reader)));
     // The owner's stop may just have ended the switch. Another one ends the
     // comparing.
     let within = Deadline::new(compare_limit, reader.cancel.map(Cancel::next));
@@ -435,11 +441,8 @@ pub(super) fn look_again(
     within: &Deadline,
 ) -> Result<Switched, SwitchError> {
     let written = match &ran {
-        Ok(written)
-        | Err(GitError::Failed {
-            message: written, ..
-        }) => written.trim().to_string(),
-        Err(e) => e.to_string(),
+        Ok(written) => written.trim().to_string(),
+        Err(e) => said(e),
     };
     let after = Reader::new(reader.git, reader.path);
     let now = match after.tracked_status() {

@@ -140,9 +140,9 @@ signals go to Git's process group only while Git
 is Rook's own child, not yet reaped (`waitid` with `WNOWAIT`), and still leads
 that group (`getpgid`); after the reap, or if either check fails, nothing is
 sent, since the number may then be someone else's. What Git left running is
-killed just before Git is reaped. If Git had to be killed and `.git/index.lock`
-appeared, the message says so and how to remove it. In a linked worktree, whose
-`.git` is a file, that check is not made.
+killed just before Git is reaped. If Git had to be killed and `index.lock`
+appeared in the Git folder, the message names that file and says how to remove it.
+In a linked worktree, whose `.git` is a file, that is the folder the file names.
 
 **Redaction.** Error text, progress lines and refused names have the user and
 password part of every address removed, and its whole query string, as in
@@ -857,7 +857,8 @@ The command must not touch anything that it does not name:
 `Halfway::way_back` gives the commands without the text, and says whether they name
 all files to put back. With a Git before 2.41, the text says to update Git first.
 
-When a list is cut, the text points to `git status --ignored`, and warns that it also
+When a list is cut, the text points to `git status --ignored --untracked-files=all`
+(without the last option, a whole folder can be one line), and warns that it also
 shows the owner's own changes and files. After the steps, another try at the switch
 names what is still left, and only files that the switch touches.
 
@@ -874,6 +875,29 @@ lock. Its hooks run as for a commit (G4), but without a display.
 Filters from the owner's own settings, such as Git LFS, run too, and Git LFS may
 download. A repository whose own config names a filter is refused, as for every read.
 Submodules are not updated.
+
+### Files closed to others
+
+Git writes a changed file afresh and records only whether it can be run, so a file that
+only its owner could read (mode 600) would come out readable for other accounts (644).
+`keeping_closed` in `git/merge/abort.rs` stops that for a switch, a pull and a merge, also
+one that stops in the middle.
+
+- **Before** Git starts, Rook notes each file the action touches that gives other accounts
+  (not the owner or the group) no access.
+- **Afterwards** it gives those files their permissions back. Whether the file can be run
+  is Git's to say; it never becomes readable or writable for more accounts than before.
+- It follows no link. A file that is now gone, or a link or folder, or that is reached
+  through a folder which became a link, is left alone.
+- A file it cannot close is named in the note or the error of the action.
+
+**There is a moment in which such a file is readable:** from Git writing it until Git has
+ended, its hooks and any passphrase window of a merge included, and Rook has closed it.
+If Rook is killed in between, it stays open. Running Git with a stricter umask would close
+that gap, but was rejected: every other new file would then be private too.
+
+Not covered: a private file that the action renames comes out as a new file at its new
+name, and so does one that you put back later with a command from a stopped switch.
 
 ### Deleting
 
@@ -997,9 +1021,8 @@ A branch's own `mergeOptions`, or `pull.twohead`, can name the strategy `ours`. 
 one never moves forward but makes a merge, so Rook overrides both. For a
 branch with `=` in its name it can't, and the pull is refused.
 
-Git writes the files, not `replace::Ready` (G8, below). So a file that only the owner
-could open is readable for others once a pull has changed it, as in a terminal. A discard
-keeps such permissions; a pull does not, and it does not say so.
+Git writes the files, not `replace::Ready` (G8, below), so Rook closes private files
+again afterwards, as after a switch ("Files closed to others", above).
 
 ### Pushing
 

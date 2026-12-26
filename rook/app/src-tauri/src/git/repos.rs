@@ -55,7 +55,7 @@ pub fn list(home: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// The real Git directory of a working tree: `.git` itself, or the folder a
 /// `.git` file (a linked worktree) names.
-fn git_dir(repo: &Path) -> Option<PathBuf> {
+pub(super) fn git_dir(repo: &Path) -> Option<PathBuf> {
     let dot_git = repo.join(".git");
     let kind = fs::metadata(&dot_git).ok()?;
     if kind.is_dir() {

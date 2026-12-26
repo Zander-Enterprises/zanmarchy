@@ -1455,3 +1455,64 @@ fn a_trash_that_would_show_up_in_the_repository_stops_an_abort() {
     assert!(is_inside, "{refused:?}");
     assert_eq!(everything(&r), before);
 }
+
+/// `topic` changes files that `work` has closed to others. With `ours`, `work`
+/// has a commit of its own too.
+fn with_closed_files(name: &str, ours: Option<&str>) -> TestRepo {
+    let r = TestRepo::new(name);
+    r.commit_closed_files();
+    r.git(&["switch", "--quiet", "--create", "topic"]);
+    r.commit_changes_to_closed_files();
+    r.git(&["switch", "--quiet", "--create", "work", "main"]);
+    if let Some(file) = ours {
+        r.write(file, "ours\n");
+        r.commit_all();
+    }
+    r.close_files();
+    r
+}
+
+#[test]
+fn a_merge_leaves_files_closed_to_others() {
+    for (name, ours) in [("forward", None), ("commit", Some("own"))] {
+        let r = with_closed_files(&format!("merge-closed-{name}"), ours);
+        let Ok(Merged::Done(done)) = merge_topic(&r) else {
+            panic!("{name}: not done");
+        };
+        assert_eq!(done.files, Switched::default(), "{name}");
+        r.assert_still_closed();
+    }
+}
+
+#[test]
+fn a_stopped_merge_leaves_files_closed_and_its_abort_needs_no_question() {
+    // `f` is in conflict, and Git writes `same` anew without one.
+    let r = two(
+        "merge-closed-stopped",
+        |r| {
+            r.write("f", "one\ntheirs\nthree\n");
+            r.write("same", "2\n");
+        },
+        |r| r.write("f", "one\nours\nthree\n"),
+    );
+    r.set_mode("f", 0o600);
+    r.set_mode("same", 0o600);
+    assert_eq!(stop_at_conflict(&r), [named("f")]);
+    assert_eq!((r.mode("f"), r.mode("same")), (0o600, 0o600));
+    // What Rook noted down is what is there, permissions included.
+    let asked = ask_to_abort(&r.reader(), &Confirmations::new()).unwrap();
+    assert!(asked.question.is_none(), "{:?}", asked.copied);
+}
+
+#[test]
+fn a_merge_says_what_it_could_not_close() {
+    for (name, ours) in [("forward", None), ("commit", Some("own"))] {
+        let r = with_closed_files(&format!("merge-open-{name}"), ours);
+        r.hook("post-merge", "chmod 000 private");
+        let Ok(Merged::Done(done)) = merge_topic(&r) else {
+            panic!("{name}: not done");
+        };
+        let note = done.files.note.unwrap();
+        assert!(note.contains("could not close"), "{name}: {note}");
+    }
+}

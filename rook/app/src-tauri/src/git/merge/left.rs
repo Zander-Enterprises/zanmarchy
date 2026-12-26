@@ -13,6 +13,7 @@ use super::super::replace::{PROGRAM, checked_out};
 use super::super::run::{Args, GitError};
 use super::super::switch::COMPARE_LIMIT;
 use super::super::trash::Found;
+use super::abort::{closed_mode, is_closed};
 
 /// Git's mode for a folder.
 pub(super) const FOLDER: &str = "040000";
@@ -48,11 +49,17 @@ pub(super) fn marks(
             break;
         }
         let version = after.get(name);
+        let old = permissions.get(name).copied();
         // Git leaves a file alone that stays as it is.
         let permissions = if version == before.get(name) {
-            permissions.get(name).copied()
+            old
         } else {
-            version.and_then(|(mode, _)| new_permissions(mode == PROGRAM))
+            let new = version.and_then(|(mode, _)| new_permissions(mode == PROGRAM));
+            // One that was closed to others was closed again.
+            new.map(|new| match old {
+                Some(old) if is_closed(old) => closed_mode(old, new),
+                _ => new,
+            })
         };
         if let Some(found) = left(reader, merge.result, name, version, permissions) {
             marks.push((name.clone(), found.mark()));
