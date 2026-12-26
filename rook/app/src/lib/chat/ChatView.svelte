@@ -181,6 +181,8 @@
             refused={conversation.refused[message.id] ?? []}
             unasked={conversation.unasked[message.id] ?? []}
             changed={conversation.changed[message.id] ?? []}
+            session={conversation.session}
+            isBusy={conversation.running !== undefined}
             say={(words) => (conversation.news = words)}
           />
         </li>

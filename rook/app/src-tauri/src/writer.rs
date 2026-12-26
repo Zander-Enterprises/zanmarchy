@@ -6,6 +6,7 @@
 mod recover;
 #[cfg(test)]
 pub(crate) mod testing;
+mod undo;
 
 use std::ffi::OsStr;
 use std::fmt::Display;
@@ -26,6 +27,7 @@ use crate::store::changes::{ChangeId, ChangeState, NO_ROOM, OldVersion, Planned}
 pub(crate) use recover::recover;
 #[cfg(test)]
 use testing::reached;
+pub(crate) use undo::{Ready, UndoJournal, look, undo};
 
 /// Where the writer's record goes. Each call locks what it needs by itself,
 /// since the writer works on the disk between them.
@@ -35,6 +37,8 @@ pub trait Journal {
     /// Saves which folder takes the file, before anything of the file is
     /// written. The error is what the system said.
     fn record_folder(&self, change: ChangeId, inode: u64) -> Result<(), String>;
+    /// Saves which file takes the change, before it is in its place.
+    fn record_file(&self, change: ChangeId, inode: u64) -> Result<(), String>;
     /// Whether the answer that asked for the file still runs.
     fn still_wanted(&self) -> bool;
     /// Puts `words` of the change under the answer, for the owner, however the
@@ -75,6 +79,8 @@ pub(crate) enum Point {
     Recorded,
     Folders,
     Temporary,
+    /// The copy of a file that an undo takes away is in the Trash.
+    Trashed,
     /// Before the last look at whether a replaced file is still wanted.
     #[cfg(test)]
     Checked,
@@ -131,9 +137,11 @@ pub(crate) fn write(
         Ok(bytes) => bytes,
         Err(ended) => return how_it_ended(&file.asked_path, ended, None).1,
     };
-    let old = old_bytes.as_deref().map(|bytes| OldVersion {
+    let old = old_bytes.as_deref().zip(file.before.as_ref());
+    let old = old.map(|(bytes, before)| OldVersion {
         hash: Sha256::digest(bytes).into(),
         bytes,
+        inode: before.file.1,
     });
     // Record it, with the temporary name and the folders it will make.
     let named = replacer::own_name();
@@ -171,8 +179,13 @@ pub(crate) fn write(
 
     // Change the disk. The chat is asked last, after the engine.
     let note_folder = |inode| journal.record_folder(change, inode);
+    let note_file = |inode| journal.record_file(change, inode);
     let mut wanted = || still_there() && journal.still_wanted();
-    let (ended, left) = put(file, &temp, &note_folder, &mut wanted);
+    let notes = Notes {
+        folder: &note_folder,
+        file: &note_file,
+    };
+    let (ended, left) = put(file, &temp, &notes, &mut wanted);
 
     // Save how it ended. The owner is told first, as in recovery: a crash in
     // between can't lose the words.
@@ -289,20 +302,27 @@ fn missing_folders(file: &FileOrder) -> Vec<PathBuf> {
     folders.collect()
 }
 
-/// Saves which folder takes the file, by its number on the drive.
-type NoteFolder<'a> = dyn Fn(u64) -> Result<(), String> + 'a;
+/// Saves the number on the drive of the folder that takes the file, or of the
+/// file.
+type Note<'a> = dyn Fn(u64) -> Result<(), String> + 'a;
+
+/// What `put` writes down on the way.
+struct Notes<'a> {
+    folder: &'a Note<'a>,
+    file: &'a Note<'a>,
+}
 
 /// Puts the file in. If it does not go in, takes away what was made and returns
 /// what stays of it.
 fn put(
     file: &FileOrder,
     temp: &OsStr,
-    note_folder: &NoteFolder<'_>,
+    notes: &Notes<'_>,
     wanted: &mut dyn FnMut() -> bool,
 ) -> (Ended, Vec<PathBuf>) {
     let mut entered = Vec::new();
     let mut made = Vec::new();
-    let ended = put_into(file, temp, &mut entered, &mut made, note_folder, wanted);
+    let ended = put_into(file, temp, &mut entered, &mut made, notes, wanted);
     if matches!(ended, Ended::In) {
         return (ended, Vec::new());
     }
@@ -322,7 +342,7 @@ fn put_into(
     temp: &OsStr,
     entered: &mut Vec<Folder>,
     made: &mut Vec<PathBuf>,
-    note_folder: &NoteFolder<'_>,
+    notes: &Notes<'_>,
     wanted: &mut dyn FnMut() -> bool,
 ) -> Ended {
     // Make the missing folders.
@@ -341,7 +361,7 @@ fn put_into(
     // another one at the same path.
     let folder = entered.last().unwrap_or(&file.folder);
     let inode = folder.inode().map_err(|error| error.to_string());
-    if let Err(error) = inode.and_then(note_folder) {
+    if let Err(error) = inode.and_then(notes.folder) {
         return failed(UNRECORDED, error);
     }
 
@@ -355,6 +375,11 @@ fn put_into(
         Ok(new) => new,
         Err(error) => return failed("Rook couldn't write it.", error),
     };
+    // Which file it is, so that an undo can tell it from another one.
+    if let Err(error) = (notes.file)(new.inode()) {
+        new.remove(folder);
+        return failed(UNRECORDED, error);
+    }
     reached(&file.chat_folder, Point::Temporary);
 
     // Move it to its place, and take it away if it didn't go.

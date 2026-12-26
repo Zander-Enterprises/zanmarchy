@@ -8,6 +8,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use super::folders::{FolderPick, Projects, SessionView};
+use super::undo::UndoQuestion;
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
 use crate::engines::{Decision, chosen};
@@ -238,6 +239,27 @@ pub async fn session_delete(
     session: i64,
 ) -> Result<Option<String>, ChatError> {
     off_main(chats, move |chats| chats.delete(session)).await
+}
+
+/// `Chats::undo_ask`.
+#[tauri::command]
+pub async fn chat_undo_ask(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    change: i64,
+) -> Result<UndoQuestion, ChatError> {
+    off_main(chats, move |chats| chats.undo_ask(session, change)).await
+}
+
+/// `Chats::undo`: the owner's yes to that question.
+#[tauri::command]
+pub async fn chat_undo(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    change: i64,
+    token: String,
+) -> Result<(), ChatError> {
+    off_main(chats, move |chats| chats.undo(session, change, &token)).await
 }
 
 #[cfg(test)]

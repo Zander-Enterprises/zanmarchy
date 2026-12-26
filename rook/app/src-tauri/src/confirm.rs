@@ -1,9 +1,10 @@
 //! One-use confirmations for the actions that can lose work, shared by the Git
-//! screen and the hub. A first call describes the action and returns a token;
-//! the action runs only when that token comes back, once, within a few minutes,
-//! for the same place (a repository, or the hub's switch), action and state.
-//! There is no "don't ask again". The caller holds a lock from the check until
-//! the action has run, as `Git::change_confirmed` does.
+//! screen, the hub and a chat's undo. A first call describes the action and
+//! returns a token; the action runs only when that token comes back, once,
+//! within a few minutes, for the same place (a repository, the hub's switch or a
+//! file), action and state. There is no "don't ask again". The caller keeps
+//! others out from the check until the action has run: by a lock, as
+//! `Git::change_confirmed` does, or by the chat's undo flag.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -34,6 +35,8 @@ pub enum Dangerous {
     UndoCommit,
     /// Deleting the connected server's address and token (`hub`).
     DisconnectServer,
+    /// Taking back a file Rook wrote in a chat (`chat::undo`).
+    UndoChange,
 }
 
 /// One action on one thing: a branch, a stash, a file.
@@ -185,7 +188,9 @@ impl Confirmations {
     /// `discard`, `stash`, `merge` and `commit::last` call it, holding the
     /// repository's lock until the action has run, and `sync` before a pull,
     /// which compares the branch and commit again once it holds that lock. The
-    /// hub's disconnect calls it holding the hub's own lock.
+    /// hub's disconnect calls it holding the hub's own lock. `Chats::undo` calls
+    /// it holding no lock: its chat is marked as undoing, and the writer looks at
+    /// the file again before it changes it.
     pub(crate) fn check(
         &self,
         token: Option<&str>,

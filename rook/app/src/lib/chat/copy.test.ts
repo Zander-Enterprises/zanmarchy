@@ -20,7 +20,7 @@ function show(text = SOURCE): string[] {
   const said: string[] = [];
   const message = answer(2, { text, state: "complete" });
   const say = (words: string) => said.push(words);
-  const props = { message, isWaiting: false, refused: [], unasked: [], changed: [], say };
+  const props = { message, isWaiting: false, refused: [], unasked: [], changed: [], session: null, isBusy: false, say };
   shown = mount(MessageView, { target: document.body, props });
   flushSync();
   return said;

@@ -23,6 +23,8 @@
     "allow-session-relink",
     "allow-session-delete",
     "allow-session-kept-files",
+    "allow-chat-undo-ask",
+    "allow-chat-undo",
     "allow-git-look",
     "allow-git-ask-forgejo",
     "allow-git-remember",

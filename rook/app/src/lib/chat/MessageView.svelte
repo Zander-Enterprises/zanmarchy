@@ -11,6 +11,7 @@
   import Names from "./Names.svelte";
   import type { ChangedFile, Message, ReadFile, Refused } from "./protocol";
   import { visible, visibleLine } from "./text";
+  import UndoChange from "./UndoChange.svelte";
   import Waiting from "./Waiting.svelte";
   import { doingOf, modelOf, stateOf, WHY_SLOW } from "./words";
 
@@ -23,16 +24,22 @@
     unasked: ReadFile[];
     /** The files this answer wrote or tried to, after a yes. */
     changed: ChangedFile[];
+    /** The chat, to undo one of those changes. */
+    session: number | null;
+    /** An answer runs in the chat. */
+    isBusy: boolean;
     /** Tells a screen reader how a copy went. */
     say: (words: string) => void;
   }
 
-  let { message, isWaiting, refused, unasked, changed, say }: Props = $props();
+  let { message, isWaiting, refused, unasked, changed, session, isBusy, say }: Props = $props();
 
   const OUTCOMES: Record<ChangedFile["state"], string> = {
     written: "Written.",
     not_written: "Not written.",
     unknown: "Rook can't tell whether it was written.",
+    undone: "Written, then undone.",
+    undo_unknown: "Written. Rook can't tell whether it was undone.",
   };
 
   /** What to add to a path, unless a file there was simply read. */
@@ -94,9 +101,12 @@
       {#each changed as file (file.id)}
         <li>
           <!-- Marked as on the card, so that a name that passes for another shows it here too. -->
-          <code dir="ltr"><Names text={file.path} between={/(\/)/} /></code>
+          <code dir="ltr" id="{nameId}-file-{file.id}"><Names text={file.path} between={/(\/)/} /></code>
           <span class="note">{countOf(file)} {OUTCOMES[file.state]}</span>
           {#if file.note}<p class="note text" dir="auto">{visible(file.note)}</p>{/if}
+          {#if session !== null}
+            <UndoChange {session} {file} {isBusy} describedBy="{nameId}-file-{file.id}" />
+          {/if}
         </li>
       {/each}
     {/snippet}

@@ -64,6 +64,13 @@ pub const MIGRATIONS: &[&str] = &[
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) STRICT;",
+    // 6: what an undo needs (#59): which file Rook replaced and which it wrote,
+    // by their numbers on the drive, and of an undo the temporary name and the
+    // file that goes back, each saved before it is used.
+    "ALTER TABLE changes ADD COLUMN old_inode INTEGER;
+    ALTER TABLE changes ADD COLUMN file_inode INTEGER;
+    ALTER TABLE changes ADD COLUMN undo_temp BLOB;
+    ALTER TABLE changes ADD COLUMN undo_inode INTEGER;",
 ];
 
 /// Runs each migration the store has not had, one transaction per

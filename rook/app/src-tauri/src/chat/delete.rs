@@ -20,7 +20,7 @@ impl Chats {
     pub fn delete(&self, id: i64) -> Result<Option<String>, ChatError> {
         let (inner, id) = (&self.inner, SessionId(id));
         let mut now = inner.lock();
-        now.may_delete(id)?;
+        now.at_rest(id)?;
         // First, so that a store that fails leaves everything as it was.
         now.store(&inner.desk)?.delete_session(id)?;
         let live = now.live.remove(&id);
@@ -49,12 +49,15 @@ fn copy_stays(why: String) -> String {
 }
 
 impl Now {
-    /// Refuses while the chat answers or waits for a permission, and while its
-    /// thread still ends an answer: that thread holds the chat's words, and may
-    /// yet keep its conversation.
-    fn may_delete(&self, id: SessionId) -> Result<(), ChatError> {
+    /// Refuses while the chat answers or waits for a permission, while its
+    /// thread still ends an answer, which holds the chat's words and may yet
+    /// write a file or keep its conversation, and while a change is undone.
+    pub(super) fn at_rest(&self, id: SessionId) -> Result<(), ChatError> {
         let live = self.live.get(&id);
         let busy = |why: &str| Err(ChatError::new(ErrorKind::Busy, why));
+        if live.is_some_and(|live| live.is_undoing) {
+            return busy("Rook is undoing a change here; try again in a moment");
+        }
         if live.is_some_and(|live| live.writing.is_some()) {
             return busy("stop the answer first");
         }

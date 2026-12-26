@@ -17,7 +17,7 @@ afterEach(async () => {
 /** Shows a running answer that was asked for `seconds` ago. */
 function show(more: Partial<Message> = {}, refused: Refused[] = [], seconds = 0): HTMLElement {
   const message = answer(2, { created_ms: Date.now() - seconds * 1000, ...more });
-  const props = { message, isWaiting: false, refused, unasked: [], changed: [], say: () => {} };
+  const props = { message, isWaiting: false, refused, unasked: [], changed: [], session: null, isBusy: false, say: () => {} };
   shown = mount(MessageView, { target: document.body, props });
   flushSync();
   return document.querySelector("article") as HTMLElement;

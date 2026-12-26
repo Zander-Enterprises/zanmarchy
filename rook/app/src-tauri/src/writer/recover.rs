@@ -4,15 +4,20 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{left_words, remove_folders, sentences};
+use super::{left_words, remove_folders, sentences, undo};
 use crate::replacer::Folder;
 use crate::store::changes::{ChangeState, Unsettled};
 use crate::store::{MessageId, Store, StoreError};
 
-/// Settles every change still recorded as planned, one by one, so that one that
-/// fails holds up no other. Only for a store that was just opened: nothing may
-/// be writing.
+/// Settles every write still recorded as planned and every undo that never
+/// ended, one by one, so that one that fails holds up no other. Only for a store
+/// that was just opened: nothing may be writing.
 pub(crate) fn recover(store: &mut Store) {
+    recover_writes(store);
+    undo::recover(store);
+}
+
+fn recover_writes(store: &mut Store) {
     // With no list there is no answer to say it under: docs/rook-chat.md.
     let Ok(rows) = store.unsettled_changes() else {
         return;
@@ -22,7 +27,11 @@ pub(crate) fn recover(store: &mut Store) {
             .as_ref()
             .is_ok_and(|change| settle(store, answer, change).is_ok());
         if !is_settled {
-            tell_unchecked(store, answer, row.ok());
+            let write = match row.ok() {
+                Some(change) => format!("its write of {:?}", change.folder.join(&change.path)),
+                None => "one of its unfinished writes".to_string(),
+            };
+            tell_unchecked(store, answer, &write);
         }
     }
 }
@@ -37,26 +46,32 @@ fn settle(store: &mut Store, answer: MessageId, change: &Unsettled) -> Result<()
              written. Read it before you change it."
         )
     });
-    let words = sentences(
-        unsure,
-        sentences(left_words(&left), unseen.map(may_be_left)),
-    );
-    // Told first: a crash in between loses no words, and the next start doesn't
-    // add the same ones again.
-    if let Some(words) = &words {
-        store.tell_owner(answer, words)?;
-    }
+    let words = tell(store, answer, unsure, &left, unseen)?;
     store.settle_change(change.id, state, words.as_deref())
 }
 
-/// Tells the owner of a change that stays planned, which a later start takes up.
-fn tell_unchecked(store: &mut Store, answer: MessageId, change: Option<Unsettled>) {
-    let write = match change {
-        Some(change) => format!("its write of {:?}", change.folder.join(&change.path)),
-        None => "one of its unfinished writes".to_string(),
-    };
+/// Tells the owner what Rook can say of a change, before how it ended is saved:
+/// a crash in between loses no words, and the next start doesn't add the same
+/// ones again. Returns the words, to keep with the change.
+pub(super) fn tell(
+    store: &mut Store,
+    answer: MessageId,
+    unsure: Option<String>,
+    left: &[PathBuf],
+    unseen: Option<PathBuf>,
+) -> Result<Option<String>, StoreError> {
+    let words = sentences(unsure, sentences(left_words(left), unseen.map(may_be_left)));
+    if let Some(words) = &words {
+        store.tell_owner(answer, words)?;
+    }
+    Ok(words)
+}
+
+/// Tells the owner of a change that stays as it was, which a later start takes
+/// up.
+pub(super) fn tell_unchecked(store: &mut Store, answer: MessageId, what: &str) {
     let words =
-        format!("Rook couldn't finish checking {write}. It tries again when it next starts.");
+        format!("Rook couldn't finish checking {what}. It tries again when it next starts.");
     // If this can't be saved either, there is nowhere else to say it.
     let _ = store.tell_owner(answer, &words);
 }

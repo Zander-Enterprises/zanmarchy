@@ -121,8 +121,10 @@ interface ChangedFile {
   path: string;
   added: number;            // lines
   removed: number;
-  state: "written" | "not_written" | "unknown"; // "unknown": Rook can't tell
+  // "unknown": Rook can't tell whether it was written; "undo_unknown": undone
+  state: "written" | "not_written" | "unknown" | "undone" | "undo_unknown";
   note: string | null;      // what the owner was told of it
+  no_undo?: string;         // why a written change can't be undone
 }
 
 // A file of a card, and what the tool did with it: "read" or "search".
@@ -544,7 +546,7 @@ Under each answer, **Files changed** lists every file it wrote or tried to write
 after a yes: the path, the lines added and removed, and whether it was written,
 was not, or Rook can't tell, with what you were told about it. The list is read
 from the database's records, so it is there after a restart, until the chat is
-deleted. It shows no old text and has no Undo button yet.
+deleted. It shows no old text. [Undo](#undoing-a-change) is there too.
 
 A `changed` event brings each entry as soon as the write has ended, also after its
 answer did: a stop that comes after the last look can't prevent the write, and the
@@ -565,10 +567,57 @@ take at most 100 MB (100,000,000 bytes). When a file's old version doesn't fit,
 Rook doesn't change that file: the card says so, and a yes is refused with `Rook
 has no room left to keep the old version of this file. Deleting a chat makes
 room.` A new file has no old version and is written all the same. Nothing in the
-window shows or restores an old version yet.
+window shows an old version; [Undo](#undoing-a-change) puts one back.
 
 A record counts as keeping a version only when it was saved whole: the database
 saves each record in one step. A change that was not written gives its room back.
+One that was undone keeps its version until the chat is deleted.
+
+### Undoing a change
+
+**Undo** at a written change (#59) takes back that one change. It asks first, by
+file name, and starts on Cancel. A replaced file gets its old version back, byte
+for byte, and keeps the permissions it has now. A file Rook created goes to the
+Trash: a whole copy first, then the file leaves its place. It is never deleted.
+The copy in the Trash has the file's bytes and your permissions on it, but not its
+access lists or extended attributes (extra notes a drive keeps about a file).
+
+Only you can do this: it is a button, not a tool, so no engine can ask for it.
+The window names the change by its number, never a file. A yes counts once, for
+the file as it was when you were asked.
+
+It gets every check a write gets, and it goes through the same swap. It is
+refused, and nothing is changed, when:
+
+- the file is not exactly what Rook wrote: it changed since, is gone, or another
+  file is at its name, also one with the same text;
+- its folder was replaced, or the chat has another folder now;
+- Rook may not write it now, as in [Writing a file](#writing-a-file);
+- it was undone already, or Rook can't tell how the change or its undo ended;
+- an answer is running in the chat. While Rook undoes, no answer begins there and
+  the chat can't be deleted;
+- an earlier try left a temporary file there. Rook names it, and it has to go
+  first, so that it stays listed until then.
+
+A try that stops can leave that temporary file. Rook then names it, and doesn't
+say that nothing changed.
+
+Two changes to one file are undone newest first. The button stays after a
+refusal, so the older one can be tried again. That works where the newer change
+replaced the very file the older one wrote: if another file had taken its place,
+also with the same text, the older change stays refused. A change made before
+Rook noted which file it wrote can't be undone, and the list says so.
+
+The record says "undoing" before anything on the disk changes, and how it ended
+afterwards. After a crash in between, the next start reads the file. The old
+version means undone, and what Rook wrote means written. A file Rook created
+means undone if it is found under Rook's temporary name. If it is at neither
+name, Rook can't tell whether you moved it, and says that it isn't at its place
+and that a copy was put in the Trash. Anything else means Rook can't tell, which
+it says under the answer.
+
+Not covered: the engine's own conversation is not told of an undo, folders Rook
+made for a new file stay, and there is no redo.
 
 ## Reading without asking
 
@@ -628,6 +677,8 @@ and `rook/app/src/lib/sidebar/`.
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
 | `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
+| `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
+| `chat_undo` | `session: number, change: number, token: string` | nothing; a `changed` event says how the record is now |
 | `session_delete` | `session: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
 
 ```ts
@@ -901,6 +952,11 @@ the file already in memory: 0.2 ms with none, 26 ms with 100 files of 1 MB, 36 m
 with 10,000 of 10 kB and 92 ms with 100,000 of 1 kB. Adding up the room left,
 which Rook does for each card that replaces a file and at each recorded write,
 took 45 ms in that last case. A cold read from the disk was not timed.
+
+For [undoing a change](#undoing-a-change) (#59), on 2026-12-26, the tests are in
+`chat/tests/writes/undo.rs` and `lib/chat/undo.test.ts`. **Not tested for
+undoing:** a real window; a power cut or a killed process; another drive or
+another user's file; and the Trash of a drive other than the home drive.
 
 **Not tested for writing:** a real window; a power cut or a killed process; a real
 disk or network drive; a version 3 store made by a Rook built from main; a folder

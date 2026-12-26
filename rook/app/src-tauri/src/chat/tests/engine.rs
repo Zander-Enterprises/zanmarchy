@@ -43,6 +43,8 @@ pub enum Does {
     Write(usize),
     /// Asks to write `MADE` to this file.
     Make(&'static str),
+    /// Asks to write this text to this file.
+    MakeWith(&'static str, &'static str),
     /// Asks to run a command, this many times.
     Commands(usize),
     /// From here on its model is slow.
@@ -384,6 +386,9 @@ impl EngineSession for Acting {
                 ),
                 Some(Does::Make(path)) => {
                     tool("write", json!({ "filePath": path, "content": MADE }))
+                }
+                Some(Does::MakeWith(path, text)) => {
+                    tool("write", json!({ "filePath": path, "content": text }))
                 }
                 Some(Does::Commands(count)) => {
                     if count > 1 {

@@ -17,6 +17,7 @@ mod models;
 mod prompt;
 #[cfg(test)]
 mod tests;
+pub mod undo;
 pub mod view;
 
 use std::cell::RefCell;
@@ -30,6 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::change::Change;
+use crate::confirm::Confirmations;
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::policy::{Action, Mode, Policy, Refusal};
@@ -79,6 +81,8 @@ struct Inner {
     now: Mutex<Now>,
     /// Told of every change that a waiting thread could wait for.
     changed: Arc<Condvar>,
+    /// The questions about undoing a change that still wait for a yes.
+    asked: Confirmations,
 }
 
 #[derive(Default)]
@@ -107,6 +111,8 @@ struct Live {
     /// was stopped, the following one waits here.
     next: Option<Job>,
     has_thread: bool,
+    /// A change of the chat is being undone, so no answer begins.
+    is_undoing: bool,
     /// The mode the owner picked. It is not saved.
     mode: Option<Mode>,
     /// What was read without a card, by answer.
@@ -215,6 +221,7 @@ impl Chats {
             desk,
             changed: Arc::clone(&now.changed),
             now: Mutex::new(now),
+            asked: Confirmations::new(),
         });
         let teller = Arc::clone(&inner);
         thread::Builder::new()
@@ -885,6 +892,12 @@ impl Now {
             return Err(ChatError::new(
                 ErrorKind::Busy,
                 "an answer is still being written here; stop it or wait",
+            ));
+        }
+        if live.is_some_and(|live| live.is_undoing) {
+            return Err(ChatError::new(
+                ErrorKind::Busy,
+                "Rook is undoing a change here; try again in a moment",
             ));
         }
         let session = self.store(desk)?.session(id)?;

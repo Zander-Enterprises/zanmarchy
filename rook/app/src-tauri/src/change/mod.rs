@@ -61,7 +61,7 @@ pub struct Form {
 }
 
 impl Form {
-    fn of(text: &[u8]) -> Form {
+    pub(crate) fn of(text: &[u8]) -> Form {
         let (mut windows, mut unix) = (false, false);
         let lines = text.split_inclusive(|&byte| byte == b'\n');
         for line in lines.filter_map(|line| line.strip_suffix(b"\n")) {

@@ -173,7 +173,7 @@ pub struct Copied {
 
 impl Copied {
     /// For a change that did not start. Both names were made by `Place`.
-    fn take_back(&self) {
+    pub(crate) fn take_back(&self) {
         let _ = fs::remove_file(&self.copy);
         let _ = fs::remove_file(&self.info);
     }
@@ -187,8 +187,29 @@ pub struct Trash {
 
 impl Trash {
     pub fn of_the_owner() -> Result<Trash, TrashError> {
-        let data = data_home(|name| std::env::var_os(name)).map_err(|_| TrashError::NoFolder)?;
+        Trash::of(|name| std::env::var_os(name))
+    }
+
+    /// The Trash that the variables `var` reads say.
+    pub(crate) fn of(var: impl Fn(&str) -> Option<OsString>) -> Result<Trash, TrashError> {
+        let data = data_home(var).map_err(|_| TrashError::NoFolder)?;
         Ok(Trash::at(data.join("Trash")))
+    }
+
+    /// Puts a whole copy of one file in the Trash, saved on the disk, for a
+    /// change outside Git. `sha` and `mode` are what the file must still be.
+    pub(crate) fn copy_file(
+        &self,
+        original: &Path,
+        sha: [u8; 32],
+        mode: u32,
+    ) -> Result<Copied, TrashError> {
+        let folder = original.parent().unwrap_or(original);
+        let place = self.place_for(folder)?;
+        let name = Name::new(original.as_os_str().as_bytes());
+        let copied = place.copy(original, &name, &Found::File { sha, mode })?;
+        place.sync().inspect_err(|_| copied.take_back())?;
+        Ok(copied)
     }
 
     /// `home` is used for files on its own drive; other drives have their own

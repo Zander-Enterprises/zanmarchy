@@ -745,6 +745,7 @@ fn record(store: &mut Store, session: SessionId, answer: MessageId, old: &[u8]) 
     let old = OldVersion {
         hash: [1; 32],
         bytes: old,
+        inode: 1,
     };
     let planned = Planned {
         folder: Path::new("/p"),
@@ -758,6 +759,78 @@ fn record(store: &mut Store, session: SessionId, answer: MessageId, old: &[u8]) 
     };
     let recorded = store.record_change(session, answer, &planned);
     recorded.unwrap().unwrap()
+}
+
+/// Two chats whose folders are one inside the other can change the same file.
+#[test]
+fn an_undo_reaches_the_change_before_it_from_another_folder_of_the_chat() {
+    let scratch = Scratch::new("undo-nested");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    // Writes [1] in file 5, then [2] over it, from a folder further down.
+    let mut write = |folder: &str, path: &str, old: u8, new: u8, inodes: (u64, u64)| {
+        let planned = Planned {
+            folder: Path::new(folder),
+            path: Path::new(path),
+            temp: OsStr::new(".rook-write-1"),
+            old: Some(OldVersion {
+                hash: [old; 32],
+                bytes: b"old",
+                inode: inodes.0,
+            }),
+            new_hash: [new; 32],
+            made_folders: &[],
+            added: 1,
+            removed: 1,
+        };
+        let id = store.record_change(session, answer, &planned);
+        let id = id.unwrap().unwrap();
+        store.record_file(id, inodes.1).unwrap();
+        store.settle_change(id, ChangeState::Written, None).unwrap();
+        id
+    };
+    let first = write("/p", "a/note.txt", 0, 1, (4, 5));
+    let second = write("/p/a", "note.txt", 1, 2, (5, 6));
+
+    store.begin_undo(second, None).unwrap();
+    store.name_undo_file(second, 7).unwrap();
+    store
+        .settle_undo(second, ChangeState::Undone, None)
+        .unwrap();
+
+    let first = store.undoable(session, first).unwrap().unwrap();
+    assert_eq!(first.file_inode, Some(7));
+}
+
+/// The record of a change from before the undo existed stays, and can't be
+/// undone, since it doesn't say which file was written.
+#[test]
+fn a_version_4_store_keeps_its_changes() {
+    let scratch = Scratch::new("version4");
+    let version_4 = &schema::MIGRATIONS[..4];
+    let mut store = Store::open_with(&scratch.db(), version_4).unwrap();
+    let (session, _) = chat_in(&mut store);
+    store
+        .conn
+        .execute(
+            "INSERT INTO changes (session_id, answer_id, folder, path, temp_name, new_hash,
+                made_folders, lines_added, lines_removed, state, created_ms)
+             SELECT session_id, id, CAST('/p' AS BLOB), CAST('a.txt' AS BLOB),
+                CAST('.rook-write-1' AS BLOB), zeroblob(32), x'', 1, 0, 'written', 0
+             FROM messages WHERE role = 'assistant'",
+            [],
+        )
+        .unwrap();
+    drop(store);
+
+    let store = scratch.open();
+
+    let listed = store.listed_changes(session).unwrap().pop().unwrap();
+    assert!(!listed.has_file);
+    assert_eq!(listed.state, ChangeState::Written);
+    let record = store.undoable(session, listed.id).unwrap().unwrap();
+    assert_eq!((record.file_inode, record.undo_temp), (None, None));
+    assert_eq!(record.path, Path::new("a.txt"));
 }
 
 /// A store with a chat and an answer in it.

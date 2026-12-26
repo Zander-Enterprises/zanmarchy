@@ -62,7 +62,7 @@ test("a view lists the files under the answer that wrote them, each with how it 
   expect(lists()).toEqual([
     [],
     [
-      "/p/a.txt 2 lines added, 1 line removed. Written.",
+      "/p/a.txt 2 lines added, 1 line removed. Written. You can undo this once the answer has ended.",
       "/p/b.txt 1 line added, 0 lines removed. Not written. Rook did not write it.",
       "/p/c\\u{202e}.txt 2 lines added, 1 line removed. Rook can't tell whether it was written.",
       "/p/d.txt 2 lines added, 1 line removed. Not written.",
@@ -94,7 +94,7 @@ test("a change that is told of shows at once, under an answer that has ended too
   await backend.tell(endOf(4));
   await backend.tell({ type: "changed", answer: 2, file: file() });
   flushSync();
-  const written = (path: string) => `${path} 2 lines added, 1 line removed. Written.`;
+  const written = (path: string) => `${path} 2 lines added, 1 line removed. Written. Undo`;
   // In the order the changes were made.
   expect(lists()).toEqual([[], [written("/p/a.txt")], [], [written("/p/eight"), written("/p/nine")]]);
 

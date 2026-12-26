@@ -1352,6 +1352,7 @@ fn the_json_is_as_documented() {
         removed: 1,
         state: "not_written",
         note: Some("why".into()),
+        no_undo: None,
     };
     let changed_json = json!({
         "id": 4, "path": "/a", "added": 2, "removed": 1,

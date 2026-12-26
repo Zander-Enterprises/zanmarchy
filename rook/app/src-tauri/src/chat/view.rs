@@ -296,11 +296,19 @@ pub struct ChangedFile {
     pub path: String,
     pub added: usize,
     pub removed: usize,
-    /// "written", "not_written", or "unknown" where Rook can't tell.
+    /// "written", "not_written", or "unknown" where Rook can't tell; "undone",
+    /// or "undo_unknown" where Rook can't tell that.
     pub state: &'static str,
     /// What the owner was told of it.
     pub note: Option<String>,
+    /// Why a written change can't be undone. Left out where it may be, and
+    /// where `state` says why itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_undo: Option<&'static str>,
 }
+
+/// Said of a write from before Rook noted which file it wrote.
+const NOT_NOTED: &str = "Rook didn't note which file it wrote, so it can't undo this.";
 
 impl From<Listed> for ChangedFile {
     fn from(change: Listed) -> ChangedFile {
@@ -312,10 +320,13 @@ impl From<Listed> for ChangedFile {
             state: match change.state {
                 // One still under way is one Rook can't tell of yet.
                 ChangeState::Planned => ChangeState::Unknown,
+                ChangeState::Undoing => ChangeState::UndoUnknown,
                 state => state,
             }
             .as_str(),
             note: change.note,
+            no_undo: (change.state == ChangeState::Written && !change.has_file)
+                .then_some(NOT_NOTED),
         }
     }
 }

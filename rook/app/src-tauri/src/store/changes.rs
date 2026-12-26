@@ -2,6 +2,10 @@
 //! of one it replaces. A row is there before the disk changes, so that a crash
 //! in between leaves a change Rook can still tell about. It goes with its chat.
 
+mod undo;
+
+pub use undo::{Undoable, Undoing, UndoingRow};
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -30,6 +34,11 @@ pub enum ChangeState {
     NotWritten,
     /// Rook can't tell whether the file was written.
     Unknown,
+    /// Written, and an undo is recorded. The disk may or may not have changed.
+    Undoing,
+    Undone,
+    /// Written, and Rook can't tell whether it was undone.
+    UndoUnknown,
 }
 
 impl ChangeState {
@@ -39,6 +48,9 @@ impl ChangeState {
             ChangeState::Written => "written",
             ChangeState::NotWritten => "not_written",
             ChangeState::Unknown => "unknown",
+            ChangeState::Undoing => "undoing",
+            ChangeState::Undone => "undone",
+            ChangeState::UndoUnknown => "undo_unknown",
         }
     }
 
@@ -48,6 +60,9 @@ impl ChangeState {
             ChangeState::Planned,
             ChangeState::Written,
             ChangeState::NotWritten,
+            ChangeState::Undoing,
+            ChangeState::Undone,
+            ChangeState::UndoUnknown,
         ];
         let found = known.into_iter().find(|state| state.as_str() == name);
         found.unwrap_or(ChangeState::Unknown)
@@ -65,10 +80,12 @@ pub struct Listed {
     pub state: ChangeState,
     /// What the owner was told of it.
     pub note: Option<String>,
+    /// Which file was written is noted, so it can be told from another one.
+    pub has_file: bool,
 }
 
-const LISTED: &str = "SELECT id, answer_id, folder, path, lines_added, lines_removed, state, note
-    FROM changes";
+const LISTED: &str = "SELECT id, answer_id, folder, path, lines_added, lines_removed, state, note,
+    file_inode IS NOT NULL AS has_file FROM changes";
 
 impl Listed {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Listed> {
@@ -81,6 +98,7 @@ impl Listed {
             removed: row.get::<_, i64>("lines_removed")? as usize,
             state: ChangeState::named(&state),
             note: row.get("note")?,
+            has_file: row.get("has_file")?,
         })
     }
 }
@@ -90,10 +108,28 @@ fn path_in(row: &Row<'_>, column: &str) -> rusqlite::Result<PathBuf> {
     Ok(OsString::from_vec(row.get(column)?).into())
 }
 
+/// A SHA-256 as the store keeps it, or None where there is none.
+fn hash_in(row: &Row<'_>, name: &'static str) -> rusqlite::Result<Option<[u8; 32]>> {
+    let Some(found) = row.get::<_, Option<Vec<u8>>>(name)? else {
+        return Ok(None);
+    };
+    let column = row.as_ref().column_index(name)?;
+    let wrong = || unreadable(column, name, "a hash of the wrong length".to_string());
+    found.try_into().map(Some).map_err(|_| wrong())
+}
+
+/// A file's or folder's number on the drive, or None where none was noted.
+fn inode_in(row: &Row<'_>, column: &str) -> rusqlite::Result<Option<u64>> {
+    let inode: Option<i64> = row.get(column)?;
+    Ok(inode.map(i64::cast_unsigned))
+}
+
 /// What a file held before Rook replaces it.
 pub struct OldVersion<'a> {
     pub hash: [u8; 32],
     pub bytes: &'a [u8],
+    /// The file that held it, by its number on the drive.
+    pub inode: u64,
 }
 
 /// A file Rook is about to write. The store keeps paths as their bytes.
@@ -134,24 +170,18 @@ pub struct Unsettled {
 
 impl Unsettled {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Unsettled> {
-        let hash = |name: &'static str, found: Vec<u8>| -> rusqlite::Result<[u8; 32]> {
-            let column = row.as_ref().column_index(name)?;
-            let wrong = || unreadable(column, name, "a hash of the wrong length".to_string());
-            found.try_into().map_err(|_| wrong())
-        };
-        let new_hash = hash("new_hash", row.get("new_hash")?)?;
-        let old: Option<Vec<u8>> = row.get("old_hash")?;
-        let old_hash = old.map(|old| hash("old_hash", old)).transpose()?;
+        let new_hash = hash_in(row, "new_hash")?;
+        // The column is NOT NULL.
+        let new_hash = new_hash.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let folders: Vec<u8> = row.get("made_folders")?;
         let folders = folders.split(|&byte| byte == 0);
-        let inode: Option<i64> = row.get("folder_inode")?;
         Ok(Unsettled {
-            folder_inode: inode.map(i64::cast_unsigned),
+            folder_inode: inode_in(row, "folder_inode")?,
             id: ChangeId(row.get("id")?),
             folder: path_in(row, "folder")?,
             path: path_in(row, "path")?,
             temp: OsString::from_vec(row.get("temp_name")?),
-            old_hash,
+            old_hash: hash_in(row, "old_hash")?,
             new_hash,
             made_folders: folders
                 .filter(|folder| !folder.is_empty())
@@ -204,8 +234,9 @@ impl Store {
         let folders = folders.join(&0);
         tx.execute(
             "INSERT INTO changes (session_id, answer_id, folder, path, temp_name, new_hash,
-                made_folders, lines_added, lines_removed, state, created_ms, old_hash, old_bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                made_folders, lines_added, lines_removed, state, created_ms, old_hash, old_bytes,
+                old_inode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 session.0,
                 answer.0,
@@ -220,6 +251,7 @@ impl Store {
                 now_ms(),
                 old.map(|old| old.hash.as_slice()),
                 old.map(|old| old.bytes),
+                old.map(|old| old.inode.cast_signed()),
             ],
         )?;
         let id = ChangeId(tx.last_insert_rowid());
@@ -231,6 +263,14 @@ impl Store {
     pub fn record_folder(&mut self, id: ChangeId, inode: u64) -> Result<(), StoreError> {
         one_row(self.conn.execute(
             "UPDATE changes SET folder_inode = ?2 WHERE id = ?1",
+            params![id.0, inode.cast_signed()],
+        )?)
+    }
+
+    /// Notes which file takes the change. It is not in its place before.
+    pub fn record_file(&mut self, id: ChangeId, inode: u64) -> Result<(), StoreError> {
+        one_row(self.conn.execute(
+            "UPDATE changes SET file_inode = ?2 WHERE id = ?1",
             params![id.0, inode.cast_signed()],
         )?)
     }
@@ -253,22 +293,30 @@ impl Store {
     }
 
     /// The files changes of this chat may have left: those the owner was told
-    /// of, and those of writes that never ended. A change that leaves one must
-    /// name it in its note by its temporary name.
+    /// of, and those of writes and undos that never ended. A change that leaves
+    /// one must name it in its note by its temporary name.
     pub fn kept_files(&self, session: SessionId) -> Result<Vec<PathBuf>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT folder, path, temp_name FROM changes
+            "SELECT id, folder, path, temp_name AS temp FROM changes
              WHERE session_id = ?1 AND (instr(note, CAST(temp_name AS TEXT)) > 0
                 OR (state = ?2 AND folder_inode IS NOT NULL))
+             UNION ALL
+             SELECT id, folder, path, undo_temp AS temp FROM changes
+             WHERE session_id = ?1 AND undo_temp IS NOT NULL
+                AND (instr(note, CAST(undo_temp AS TEXT)) > 0 OR state = ?3)
              ORDER BY id",
         )?;
-        let asked = params![session.0, ChangeState::Planned.as_str()];
+        let asked = params![
+            session.0,
+            ChangeState::Planned.as_str(),
+            ChangeState::Undoing.as_str()
+        ];
         let rows = statement.query_map(asked, |row| {
             let below = path_in(row, "path")?;
             let parent = below.parent().unwrap_or(Path::new(""));
             Ok(path_in(row, "folder")?
                 .join(parent)
-                .join(path_in(row, "temp_name")?))
+                .join(path_in(row, "temp")?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

@@ -134,7 +134,7 @@ test("an answer of 200 KB is cut and taken apart quickly", { timeout: 4000 }, ()
 /** Shows one answer. */
 function show(text: string): HTMLElement {
   const message = answer(2, { text, state: "complete" });
-  const props = { message, isWaiting: false, refused: [], unasked: [], changed: [], say: () => {} };
+  const props = { message, isWaiting: false, refused: [], unasked: [], changed: [], session: null, isBusy: false, say: () => {} };
   shown = mount(MessageView, { target: document.body, props });
   flushSync();
   return document.querySelector("article") as HTMLElement;

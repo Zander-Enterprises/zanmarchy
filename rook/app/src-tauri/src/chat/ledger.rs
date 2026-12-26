@@ -2,8 +2,8 @@
 //! chat's lock by itself, so that none is held while the writer works on the
 //! owner's files.
 
-use super::Inner;
 use super::view::{Private, What};
+use super::{Inner, Now};
 use crate::store::changes::{ChangeId, ChangeState, Planned};
 use crate::store::{MessageId, SessionId};
 use crate::writer::{Journal, Unrecorded};
@@ -32,6 +32,14 @@ impl Journal for Ledger<'_> {
         let store = now.store(&self.inner.desk);
         let store = store.map_err(|error| error.message)?;
         let recorded = store.record_folder(change, inode);
+        recorded.map_err(|error| error.to_string())
+    }
+
+    fn record_file(&self, change: ChangeId, inode: u64) -> Result<(), String> {
+        let mut now = self.inner.lock();
+        let store = now.store(&self.inner.desk);
+        let store = store.map_err(|error| error.message)?;
+        let recorded = store.record_file(change, inode);
         recorded.map_err(|error| error.to_string())
     }
 
@@ -71,13 +79,23 @@ impl Journal for Ledger<'_> {
         // it from what is on the disk.
         let is_saved = store.settle_change(change, state, note).is_ok();
         // Listed either way: one that stays planned shows that Rook can't tell.
+        now.tell_change(self, change);
+        is_saved
+    }
+}
+
+impl Now {
+    /// Sends the window how a change of `ledger`'s answer is listed now.
+    pub(super) fn tell_change(&mut self, ledger: &Ledger<'_>, change: ChangeId) {
+        let Ok(store) = self.store(&ledger.inner.desk) else {
+            return;
+        };
         if let Ok(Some(listed)) = store.listed_change(change) {
             let changed = What::Changed {
-                answer: self.answer.0,
+                answer: ledger.answer.0,
                 file: Private(listed.into()),
             };
-            now.tell(self.session, changed);
+            self.tell(ledger.session, changed);
         }
-        is_saved
     }
 }

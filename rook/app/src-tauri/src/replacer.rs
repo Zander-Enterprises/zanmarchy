@@ -449,6 +449,11 @@ impl New {
         }
     }
 
+    /// Its number on the drive, which it keeps in the file's place.
+    pub(crate) fn inode(&self) -> u64 {
+        self.id.1
+    }
+
     /// Whether `meta` is of the file Rook made.
     pub(crate) fn is_file(&self, meta: &Metadata) -> bool {
         identity(meta) == self.id
@@ -684,7 +689,7 @@ pub(crate) fn swap(
     go: impl FnOnce(&Seen) -> io::Result<()>,
     is_expected: impl FnOnce(&Path) -> bool,
 ) -> Result<(), Stopped> {
-    swapped(at, name, new, go, is_expected, false)
+    swapped(at, name, new, go, is_expected, false, None)
 }
 
 /// As `swap`, but the old file stays if it changed after the look at what came
@@ -696,7 +701,19 @@ pub(crate) fn swap_watching(
     go: impl FnOnce(&Seen) -> io::Result<()>,
     is_expected: impl FnOnce(&Path) -> bool,
 ) -> Result<(), Stopped> {
-    swapped(at, name, new, go, is_expected, true)
+    swapped(at, name, new, go, is_expected, true, None)
+}
+
+/// As `swap_watching` without a new file, by way of `aside`, a name from
+/// `own_name` that the caller wrote down first.
+pub(crate) fn take_away(
+    at: &Folder,
+    name: &OsStr,
+    aside: OsString,
+    go: impl FnOnce(&Seen) -> io::Result<()>,
+    is_expected: impl FnOnce(&Path) -> bool,
+) -> Result<(), Stopped> {
+    swapped(at, name, None, go, is_expected, true, Some(aside))
 }
 
 fn swapped(
@@ -706,6 +723,7 @@ fn swapped(
     go: impl FnOnce(&Seen) -> io::Result<()>,
     is_expected: impl FnOnce(&Path) -> bool,
     is_watched: bool,
+    aside_name: Option<OsString>,
 ) -> Result<(), Stopped> {
     // Look at the old file.
     let old = see(at, name).map_err(unchanged)?;
@@ -719,7 +737,10 @@ fn swapped(
             new.settle(folder).map_err(unchanged)?;
             (folder, new.name.clone(), libc::RENAME_EXCHANGE)
         }
-        None => (at, own_name().map_err(unchanged)?, libc::RENAME_NOREPLACE),
+        None => {
+            let own = aside_name.map_or_else(own_name, Ok);
+            (at, own.map_err(unchanged)?, libc::RENAME_NOREPLACE)
+        }
     };
     rename(at, name, aside, &own, how).map_err(unchanged)?;
 
@@ -757,11 +778,14 @@ fn swapped(
     crate::writer::testing::reached(&at.top, crate::writer::Point::Looked);
     if is_watched && stamp(&path) != looked {
         // The message names the file: `Store::kept_files` finds it by that.
+        let found = match new {
+            Some(_) => "the new file is in its place, but the old file",
+            None => "the file was taken away, but it",
+        };
         return Err(Stopped {
             is_changed: true,
             why: format!(
-                "the new file is in its place, but the old file changed at the same moment, \
-                 so it was kept at {}",
+                "{found} changed at the same moment, so it was kept at {}",
                 aside.shown(&own)
             ),
         });

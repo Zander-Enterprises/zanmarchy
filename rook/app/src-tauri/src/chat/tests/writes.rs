@@ -6,6 +6,7 @@ mod gate;
 mod listed;
 mod recovery;
 mod replace;
+mod undo;
 
 use std::os::unix::fs::symlink;
 use std::sync::mpsc;

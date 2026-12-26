@@ -47,10 +47,13 @@ export interface ChangedFile {
   path: string;
   added: number;
   removed: number;
-  /** "unknown": Rook can't tell whether it was written. */
-  state: "written" | "not_written" | "unknown";
+  /** "unknown": Rook can't tell whether it was written; "undo_unknown": nor
+      whether it was undone. */
+  state: "written" | "not_written" | "unknown" | "undone" | "undo_unknown";
   /** What the owner was told of it. */
   note: string | null;
+  /** Why a written change can't be undone, if it can't. */
+  no_undo?: string;
 }
 
 /** A change whose lines the card doesn't show, so it can only be refused. */
