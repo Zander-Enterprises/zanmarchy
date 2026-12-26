@@ -8,6 +8,7 @@ import type {
   CommittedDiff,
   Conflict,
   Content,
+  Discarded,
   Kind,
   Line,
   Look,
@@ -84,6 +85,9 @@ export function rowAction(change: Change): { area: Area; label: string } | null 
 /** Whether "Stage all" takes something of this file. */
 export const canStage = (change: Change) => rowAction(change)?.area === "unstaged";
 
+/** Whether "Unstage all" takes something of this file. */
+export const canUnstage = (change: Change) => change.staged !== null && !change.conflict;
+
 export const AREAS: Record<Area, { title: string; verb: string; done: string }> = {
   unstaged: { title: "Not staged", verb: "Stage", done: "Staged" },
   staged: { title: "Staged", verb: "Unstage", done: "Unstaged" },
@@ -105,14 +109,30 @@ const NAMED = 20;
 /** Stands where "Stage all" would be while a search hides files. */
 export const CLEAR_SEARCH = "Clear the search to stage all files.";
 
-/** Says what "Stage all" did with these files, and what it leaves to the owner. */
-export function allStagedWords(taken: Change[], leftOut: Name[]): string {
+/** Says what "Stage all" or "Unstage all" did, and what it leaves to the owner. */
+function allMovedWords(verb: string, taken: Change[], leftOut: Name[]): string {
   const left = new Set(leftOut.map((name) => name.id));
-  const done = `Staged ${files(taken.filter((change) => !left.has(change.path.id)).length)}.`;
+  const done = `${verb} ${files(taken.filter((change) => !left.has(change.path.id)).length)}.`;
   if (leftOut.length === 0) return done;
   const names = leftOut.slice(0, NAMED).map(nameOf).join(", ");
   const more = leftOut.length > NAMED ? ` and ${files(leftOut.length - NAMED)} more` : "";
   return `${done} These were left out, because they are in conflict, repositories of their own, or left by a Rook that was cut off: ${names}${more}.`;
+}
+
+/** Says what "Stage all" did with these files, and what it leaves to the owner. */
+export const allStagedWords = (taken: Change[], leftOut: Name[]) => allMovedWords("Staged", taken, leftOut);
+
+/** Says what "Unstage all" did with these files, and what it leaves to the owner. */
+export const allUnstagedWords = (taken: Change[], leftOut: Name[]) => allMovedWords("Unstaged", taken, leftOut);
+
+/** Says what a discard did, and where the copies are. */
+export function discardedWords(done: Discarded, pick: Pick): string {
+  const names = done.files.map(nameOf).join(", ");
+  const part = pick.kind === "hunk" ? "one part" : pick.kind === "lines" ? lines(pick.lines.length) : "the changes";
+  const first = `Discarded ${part} in ${names}.`;
+  if (done.copies.length === 0) return `${first} No copy was needed in the Trash.`;
+  const copies = done.copies.map((one) => nameOf(one.copy)).join(", ");
+  return `${first} The copies are in the Trash: ${copies}.`;
 }
 
 function size(bytes: number | null): string {

@@ -12,6 +12,7 @@
   import type { Change, Look } from "./protocol";
   import {
     canStage,
+    canUnstage,
     CLEAR_SEARCH,
     count,
     files,
@@ -34,12 +35,19 @@
   /** The button that had the focus last. */
   let visited = $state("");
 
+  /** The discard menu, open on one file. */
+  let menu = $state<{ id: string; change: Change } | null>(null);
+  let menuElement = $state<HTMLElement>();
+  let menuOpener: HTMLElement | null = null;
+
   const all = $derived(changes.listed);
   const found = $derived(changes.found);
   const shown = $derived(found.slice(0, limit));
   const rest = $derived(found.length - shown.length);
   /** How many files "Stage all" takes, shown or not. */
   const stageable = $derived(all.filter(canStage).length);
+  /** How many files "Unstage all" takes. */
+  const unstageable = $derived(all.filter(canUnstage).length);
   /** What the box over the list shows: all, some or none of the files are in the commit. */
   const inCommit = $derived.by((): Stagedness => {
     if (all.some((one) => stagednessOf(one) === "fully")) return stageable === 0 ? "fully" : "partly";
@@ -100,7 +108,71 @@
     await tick();
     list?.children[first]?.querySelector("button")?.focus();
   }
+
+  /** What a file's menu offers: one entry for each side it changed on. */
+  function discardItems(change: Change): { area: "staged" | "unstaged"; label: string }[] {
+    const both = change.staged !== null && change.unstaged !== null;
+    const items: { area: "staged" | "unstaged"; label: string }[] = [];
+    if (change.unstaged) {
+      items.push({ area: "unstaged", label: both ? "Discard not staged changes…" : "Discard changes…" });
+    }
+    if (change.staged) {
+      items.push({ area: "staged", label: both ? "Discard staged changes…" : "Discard changes…" });
+    }
+    return items;
+  }
+
+  function openMenu(event: Event, change: Change, opener: HTMLElement | null) {
+    if (discardItems(change).length === 0) return;
+    event.preventDefault();
+    menuOpener = opener;
+    menu = { id: change.path.id, change };
+    void tick().then(() => menuElement?.querySelector<HTMLElement>("button")?.focus());
+  }
+
+  function closeMenu(refocus = true) {
+    menu = null;
+    if (refocus && menuOpener?.isConnected) menuOpener.focus();
+  }
+
+  function discardFromMenu(area: "staged" | "unstaged") {
+    const change = menu?.change;
+    const opener = menuOpener;
+    menu = null;
+    if (opener?.isConnected) opener.focus();
+    if (change) void changes.askDiscard(area, { kind: "file" }, change.path.id);
+  }
+
+  /** Shift+F10 and the Context Menu key open a file's menu, as a right click does. */
+  function pressedFile(event: KeyboardEvent, change: Change) {
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      openMenu(event, change, event.currentTarget as HTMLElement);
+    }
+  }
+
+  function menuPressed(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+      return;
+    }
+    if (event.key === "Tab") {
+      closeMenu(false);
+      return;
+    }
+    const items = [...(menuElement?.querySelectorAll<HTMLElement>("button") ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const targets: Record<string, number> = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 };
+    const to = targets[event.key];
+    if (to === undefined || items.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    items[(to + items.length) % items.length]?.focus();
+  }
 </script>
+
+<svelte:window onclick={() => menu && closeMenu(false)} />
 
 <section aria-label="Changed files">
   <div class="head git-head">
@@ -114,6 +186,9 @@
       <span class="all"><Checkbox state={inCommit} /></span>
     {/if}
     <p>{count(look.status.total, "changed file")}</p>
+    {#if unstageable > 0 && !changes.isNarrowed}
+      <Button form="ghost" onclick={() => changes.unstageAll()}>Unstage all</Button>
+    {/if}
   </div>
   {#if stageable > 0 && changes.isNarrowed}
     <p class="note-line">{CLEAR_SEARCH}</p>
@@ -138,7 +213,7 @@
         {const name = $derived(nameOf(change.path))}
         {const howMuch = $derived(stagednessOf(change))}
         {const action = $derived(rowAction(change))}
-        <li>
+        <li oncontextmenu={(event) => openMenu(event, change, event.currentTarget.querySelector<HTMLElement>("button.file"))}>
           <button
             type="button"
             class="file"
@@ -146,6 +221,7 @@
             aria-current={change.path.id === changes.chosen?.id ? "true" : undefined}
             title="{name}&#10;{STAGEDNESS[howMuch]}: {whatHappened(change)}"
             onfocus={() => (visited = nameKey(change))}
+            onkeydown={(event) => pressedFile(event, change)}
             onclick={() => changes.choose(change.path)}
           >
             <PathName path={name} />
@@ -167,6 +243,24 @@
           {:else}
             <span class="act"><Checkbox state={howMuch} /></span>
           {/if}
+          {#if menu?.id === change.path.id}
+            <!-- Opened by a right click or Shift+F10, and apart from the box that stages. -->
+            <div
+              class="menu"
+              role="menu"
+              tabindex="-1"
+              aria-label="Discard changes in {name}"
+              bind:this={menuElement}
+              onkeydown={menuPressed}
+              onclick={(event) => event.stopPropagation()}
+            >
+              {#each discardItems(change) as item (item.area)}
+                <button type="button" role="menuitem" class="item" onclick={() => discardFromMenu(item.area)}>
+                  {item.label}
+                </button>
+              {/each}
+            </div>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -181,12 +275,19 @@
     display: flex;
     flex: 1;
     flex-direction: column;
-    min-height: 0;
+    /* Never so low that no file shows. */
+    min-height: calc(var(--git-tabs) + var(--git-row) * 3);
     font-size: var(--sm);
   }
+  /* In a narrow list "Unstage all" takes a line of its own. */
   .head {
+    flex-wrap: wrap;
     gap: var(--b);
-    padding-inline: var(--c);
+    padding: var(--a) var(--c);
+  }
+  .head p {
+    flex: 1;
+    white-space: nowrap;
   }
   .note-line {
     padding: var(--a) var(--c);
@@ -259,6 +360,32 @@
     place-items: center;
     width: var(--d);
     padding: 0;
+  }
+  .menu {
+    position: absolute;
+    top: 100%;
+    right: var(--b);
+    z-index: var(--popover);
+    display: grid;
+    padding: var(--a);
+    border: var(--outline);
+    border-radius: var(--r);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+  .item {
+    padding: var(--a) var(--b);
+    border: 0;
+    border-radius: var(--a);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .item:hover,
+  .item:focus-visible {
+    background: var(--hover);
   }
   .status {
     display: grid;

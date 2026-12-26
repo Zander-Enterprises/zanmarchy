@@ -44,9 +44,14 @@
     <div class="row hunk">
       <p>Part {block.hunk + 1}, {block.place}</p>
       {#if canPick && block.isWhole}
-        <Button form="ghost" onclick={() => changes.stage(diff.area, { kind: "hunk", hunk: block.hunk })}
-          >{words.verb} part {block.hunk + 1}</Button
-        >
+        <div class="actions">
+          <Button form="ghost" onclick={() => changes.stage(diff.area, { kind: "hunk", hunk: block.hunk })}
+            >{words.verb} part {block.hunk + 1}</Button
+          >
+          <Button form="ghost" onclick={() => changes.askDiscard(diff.area, { kind: "hunk", hunk: block.hunk })}
+            >Discard part {block.hunk + 1}…</Button
+          >
+        </div>
       {:else if canPick}
         <p>Show the rest of this part to {words.verb.toLowerCase()} it as one.</p>
       {/if}
@@ -59,6 +64,7 @@
     <h3>{words.title}</h3>
     {#if diff.no_file === null}
       <Button form="ghost" onclick={() => changes.stage(diff.area, { kind: "file" })}>{words.verb} file</Button>
+      <Button form="ghost" onclick={() => changes.askDiscard(diff.area, { kind: "file" })}>Discard file…</Button>
     {/if}
     {#if all.length > 0 && diff.no_lines === null}
       <div class="keys">
@@ -92,6 +98,11 @@
       <!-- Stays in view while the lines scroll. -->
       <div class="row picked">
         <Button form="primary" onclick={() => take([...marked].map(placeOf))}>{words.verb} {lines(marked.size)}</Button>
+        <Button
+          form="ghost"
+          onclick={() => changes.askDiscard(diff.area, { kind: "lines", lines: [...marked].map(placeOf) })}
+          >Discard {lines(marked.size)}…</Button
+        >
       </div>
     {/if}
     {#if rest > 0}
@@ -125,6 +136,10 @@
     min-height: var(--git-row);
     border-bottom: var(--line);
     background: var(--soft);
+  }
+  .actions {
+    display: flex;
+    gap: var(--b);
   }
   .picked {
     position: sticky;

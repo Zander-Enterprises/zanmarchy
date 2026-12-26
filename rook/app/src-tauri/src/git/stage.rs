@@ -150,22 +150,10 @@ pub fn stage_all(
     open: &[FileDiff],
 ) -> Result<Vec<Name>, StageError> {
     let index = PrivateIndex::take(reader)?;
-    let status = reader.status()?;
-    let now: HashMap<&Name, &Change> = status.changes.iter().map(|c| (&c.path, c)).collect();
-    let mut shown = seen.iter().chain(open.iter().map(|diff| &diff.change));
-    if shown.any(|change| now.get(&change.path) != Some(&change)) {
-        return Err(StageError::Stale);
-    }
-    for diff in open {
-        as_seen(reader, diff)?;
-    }
+    check_listed(reader, seen, open)?;
     let (mut left_out, mut gone, mut there) = (Vec::new(), Vec::new(), Vec::new());
     for change in seen {
-        // Git ends the name of an untracked repository with a `/`. The other
-        // case took the place of a file.
-        let is_repository = change.path.bytes().ends_with(b"/")
-            || change.submodule && change.unstaged == Some(Kind::TypeChanged);
-        if change.conflict.is_some() || is_repository || is_leftover(&change.path) {
+        if is_left_out(change) {
             left_out.push(change.path.clone());
             continue;
         }
@@ -194,6 +182,61 @@ pub fn stage_all(
     }
     index.keep()?;
     Ok(left_out)
+}
+
+/// Unstages all of `seen`, the files the owner was shown, as they are now. It
+/// returns those it left out: files in conflict, repositories of their own, and
+/// files that a Rook which was killed left. Any other staged file is unstaged.
+///
+/// `open` is what the owner was shown line by line: nothing is unstaged if that
+/// file isn't the same any more. Of the others they saw only the names.
+pub fn unstage_all(
+    reader: &Reader<'_>,
+    seen: &[Change],
+    open: &[FileDiff],
+) -> Result<Vec<Name>, StageError> {
+    let index = PrivateIndex::take(reader)?;
+    check_listed(reader, seen, open)?;
+    let mut left_out = Vec::new();
+    for change in seen {
+        if change.staged.is_none() {
+            continue;
+        }
+        if is_left_out(change) {
+            left_out.push(change.path.clone());
+            continue;
+        }
+        let record = reader
+            .fingerprinted(change, Area::Staged)?
+            .and_then(|(_, record)| record)
+            .ok_or(StageError::Stale)?;
+        unstage_file(&index, &change.path, &record)?;
+    }
+    index.keep()?;
+    Ok(left_out)
+}
+
+/// Refuses when a file of the list, or the open one, is not as it was shown.
+fn check_listed(reader: &Reader<'_>, seen: &[Change], open: &[FileDiff]) -> Result<(), StageError> {
+    let status = reader.status()?;
+    let now: HashMap<&Name, &Change> = status.changes.iter().map(|c| (&c.path, c)).collect();
+    let mut shown = seen.iter().chain(open.iter().map(|diff| &diff.change));
+    if shown.any(|change| now.get(&change.path) != Some(&change)) {
+        return Err(StageError::Stale);
+    }
+    for diff in open {
+        as_seen(reader, diff)?;
+    }
+    Ok(())
+}
+
+/// Whether "Stage all" and "Unstage all" leave this one to the owner.
+fn is_left_out(change: &Change) -> bool {
+    // Git ends the name of an untracked repository with a `/`. The other case
+    // took the place of a file.
+    let is_repository = change.path.bytes().ends_with(b"/")
+        || change.submodule && change.unstaged == Some(Kind::TypeChanged);
+    change.conflict.is_some() || is_repository || is_leftover(&change.path)
 }
 
 /// Git's record of the change, if it is still the one that was seen.

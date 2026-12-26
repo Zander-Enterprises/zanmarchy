@@ -1296,6 +1296,31 @@ names Rook checked.
   again later. To Git these are untracked files, so "stage all" and "discard all" must
   skip every name for which `replace::is_leftover` is true.
 
+### On the page (#112)
+
+The Changes view has the above now, through `git/changes.rs` and
+`rook/app/src/lib/git/changes/`. Discard is on a file's right-click menu (also
+Shift+F10 or the Context Menu key), and in the diff: whole file, one part, or the
+marked lines. It always asks through `Question.svelte`, names every file in a
+scrolling list with those that were never in Git marked, counts the changed
+lines, says the copy goes to the Trash, starts on Cancel, and Enter never
+confirms. A file that changed while the question was open brings a fresh
+question; for a part or for lines the owner chooses again, because their places
+may mean other lines by then. Afterwards the page names where each copy is.
+"Unstage all" stands beside "Stage all".
+
+Stashes are in `rook/app/src/lib/git/stash/`: a name field to put all changes
+aside, a list, a look into one (its files and lines), restore, and delete after a
+question. `PutResult.stayed` and `still_staged`, and `Restored.conflicts` are
+shown with the stash kept. `SwitchRefused.svelte` offers to put the changes aside
+when uncommitted changes are the reason, and offers nothing when an ignored file
+is in the way. Their commands are registered in `src-tauri/src/lib.rs` and listed
+in `capabilities/default.json`.
+
+**Not built here:** `replace::leftovers` at the top of the list, which needs a
+command of its own; and one question for several files at once ("discard all"),
+which the page does not offer yet.
+
 ### Not tested
 
 The tests do not cover:
@@ -1661,9 +1686,9 @@ emptied only once its commit is made.
 - `git_changes_look` sends `upstream` with ahead and behind. That is the distance to the
   upstream, which can be another branch than the one Rook pulls and pushes. For those,
   `git_sync_look` (G14, below) has the step.
-- **#112:** discard goes into `FileList.svelte` and `DiffSide.svelte`, but away from Stage
-  and Unstage, so that one is not hit for the other. Leftover files are in the list like
-  any new file until then.
+- **#112:** discard is built, away from the tick box that stages (a right-click menu on a
+  file, and buttons in the diff). The `replace::leftovers` list at the top is still left
+  for another issue.
 - **#117:** the message at the bottom of the page is drawn over what is behind it. A
   control reached with Tab must not end up under it, or the owner can't see where the
   focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is

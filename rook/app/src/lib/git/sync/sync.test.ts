@@ -791,3 +791,35 @@ test("a failed push is told only for its own repository and host", async () => {
   expect(alerts()).toContain(HOOK);
 });
 
+test("uncommitted changes can be put aside from a refused pull", async () => {
+  await open(syncOf({ kind: "pull", commits: 1 }));
+  backend.replies.git_sync_pull = () => Promise.reject({ kind: "local_changes", message: "In the way:\nnotes.txt" });
+  await use("Pull 1 commit from Forgejo");
+  expect(alerts()).toContain("notes.txt");
+
+  button("Put changes aside…").focus();
+  press(" ");
+  await settle();
+  const field = $<HTMLInputElement>("input[type=text]") as HTMLInputElement;
+  expect(field).toBeTruthy();
+  type(field, "before pull");
+  backend.replies.git_stash_put_aside = () => ({
+    stash: { commit: "s1", title: "On topic: before pull", time: 0 },
+    copies: [],
+    private: [],
+    stayed: [],
+    still_staged: null,
+  });
+  press("Enter");
+  await vi.waitFor(() => expect(backend.given("git_stash_put_aside")).toEqual([{ repository: MOONSEED.id, name: "before pull" }]));
+  await vi.waitFor(() => expect(page()).toContain("Put the changes aside"));
+});
+
+test("an ignored file in the way is not offered to be put aside", async () => {
+  await open(syncOf({ kind: "pull", commits: 1 }));
+  backend.replies.git_sync_pull = () => Promise.reject({ kind: "in_the_way", message: "In the way:\nnotes.txt" });
+  await use("Pull 1 commit from Forgejo");
+  expect(alerts()).toContain("notes.txt");
+  expect(buttons()).not.toContain("Put changes aside…");
+});
+

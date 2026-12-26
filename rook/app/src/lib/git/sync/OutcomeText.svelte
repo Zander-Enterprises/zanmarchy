@@ -5,14 +5,17 @@
   import SwitchRefused from "./SwitchRefused.svelte";
   import type { Outcome } from "./words";
 
-  let { outcome }: { outcome: Outcome | null } = $props();
+  let { outcome, repository = "" }: { outcome: Outcome | null; repository?: string } = $props();
 </script>
 
 <!-- Always there, or a screen reader could miss its first text. -->
 <p role="status">{visible((outcome?.isProblem ? outcome.done : outcome?.text) ?? "")}</p>
 {#if outcome?.isProblem}
   {#if outcome.kind === "local_changes" || outcome.kind === "in_the_way"}
-    <SwitchRefused kind={outcome.kind} message={outcome.text} isPull={outcome.doing === "pull"} />
+    <!-- A new one for each refusal: what was put aside for the last one is not said again. -->
+    {#key outcome}
+      <SwitchRefused kind={outcome.kind} message={outcome.text} isPull={outcome.doing === "pull"} {repository} />
+    {/key}
   {:else}
     <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(outcome.text)}</p>
   {/if}

@@ -518,6 +518,33 @@ const committedFiles = [
   { path: named("src/orbit.ts"), from: null, kind: "modified", submodule: false },
   { path: named("src/tides.ts"), from: named("src/waves.ts"), kind: "renamed", submodule: false },
 ];
+// Stashes on the Changes view, and the question before a discard.
+const stashReplies = {
+  git_stash_list: [
+    { commit: "a1", title: "On main: half a tide table", time: fetchedStash(0) },
+    { commit: "b2", title: `On tides: ${"a long name that goes on ".repeat(5)}`, time: fetchedStash(1) },
+  ],
+  git_stash_contents: {
+    changed: { entry: { id: "a1" }, files: committedFiles, total: 2 },
+    new: { entry: { id: "a2" }, files: [{ path: named("notes/ideas.txt"), from: null, kind: "added", submodule: false }], total: 1 },
+  },
+  git_stash_ask_delete: {
+    description:
+      "Delete the stash On main: half a tide table? The changes in it are then gone from the list. Until Git cleans up, this brings it back: git stash store -m 'On main: half a tide table' c0ffee1234567890c0ffee1234567890c0ffee12",
+    token: "1",
+    lost: 0,
+  },
+  git_changes_discard_ask: {
+    description:
+      "Discard these changes?\nsrc/orbit.ts: all unstaged changes\n\nRook first puts a copy of each file, as it is now, in the Trash. If a file holds a password or another secret, so does the copy, until you empty the Trash.",
+    token: "1",
+    files: [{ path: named("src/orbit.ts"), never_in_git: false, goes: false }],
+    lines: 6,
+  },
+};
+function fetchedStash(days) {
+  return 1767000000 - days * 86_400;
+}
 const refusal = {
   kind: "other",
   message: "This file has changed since it was shown, so nothing was done: look at it again.",
@@ -844,6 +871,10 @@ window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(c
   if (location.search === "?git-pulls" && command === "git_branches") return ${JSON.stringify(pullBranches)};
   const lastReplies = ${JSON.stringify(lastReplies)};
   if (command in lastReplies) return lastReplies[command];
+  const stashReplies = ${JSON.stringify(stashReplies)};
+  if (command === "git_stash_list" && location.search !== "?git") return [];
+  if (command in stashReplies) return stashReplies[command];
+  if (command === "git_stash_file") return ${JSON.stringify(changedFiles["src/orbit.ts"].unstaged)};
   if (command === "git_amend") throw ${JSON.stringify(amendFailure)};
   if (command === "plugin:event|unlisten") return null;
   if (command === "git_changes_open") return 1;
@@ -976,7 +1007,7 @@ const KEY_CODES = { Tab: 9, ArrowRight: 39 };
  * Opens a page at a window size, as for the color `scheme` if one is given,
  * waits `held` ms, scrolls the element of `first` to its foot, clicks the button
  * named `click` (or several, in order), then the first element of each CSS
- * selector in `press`, scrolls the element of `end` to its end, searches the
+ * selector in `press`, right-clicks `menu` and clicks each of `inMenu`, scrolls the element of `end` to its end, searches the
  * changed files for `search`, commits with the title `commit`, and chooses `choose` in the first select, if they are given,
  * presses Tab `tabs` times and then each of `keys`, types `typed` in the text box with an Enter after it,
  * if there is any, scrolls the content to `top`, if it is given, or the end of
@@ -987,7 +1018,7 @@ async function shot(name, path, width, height, options = {}) {
   if (!name.includes(only)) return;
   const { click = "", press = [], search = "", commit = "", choose = "", tabs = 0, typed = "", top, closes = false, wait = 0 } =
     options;
-  const { scheme = "", held = 0, first = "", end = "", into = "", keys = [], back = 0 } = options;
+  const { scheme = "", held = 0, first = "", end = "", into = "", keys = [], back = 0, menu = "", inMenu = [] } = options;
   // For the editor: text typed into it, then the buttons pressed after, and a row of the tree to focus.
   const { edit = "", after = [], focus = "" } = options;
   complaints.length = 0;
@@ -1010,6 +1041,17 @@ async function shot(name, path, width, height, options = {}) {
     await pause(200);
   }
   for (const selector of press) {
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await pause(200);
+  }
+  // A right click, and then what is pressed in what it opened.
+  if (menu) {
+    await evaluate(
+      `document.querySelector(${JSON.stringify(menu)}).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))`,
+    );
+    await pause(200);
+  }
+  for (const selector of inMenu) {
     await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     await pause(200);
   }
@@ -1330,6 +1372,21 @@ try {
   await shot("app-1000-git-changes-search", "/?git-many", 1000, 900, { click: "Git", search: "docs", top: 200 });
   // Marks a line, and then opens another file.
   await shot("app-1000-git-changes-unmarked", "/?git", 1000, 900, { click: "Git", press: [...partly, fileAt(2)], top: 300 });
+  // A file's discard menu, the question behind it, and the stashes.
+  const inGit = { click: "Git", top: 300 };
+  const discardItem = [`[role="menuitem"]`];
+  await shot("app-1000-git-discard-menu", "/?git", 1000, 900, { ...inGit, menu: fileAt(3) });
+  await shot("app-1000-git-discard-question", "/?git", 1000, 900, { ...inGit, menu: fileAt(3), inMenu: discardItem });
+  await shot("app-1000-git-stash-open", "/?git", 1000, 900, {
+    ...inGit,
+    press: ["[aria-label=Stashes] li button", "[aria-label=Stashes] .files button"],
+  });
+  await shot("app-600-git-stash-open", "/?git", 600, 700, { click: "Git", press: ["[aria-label=Stashes] li button"], top: 600 });
+  await shot("app-1000-git-stash-name", "/?git", 1000, 900, { ...inGit, press: ["[aria-label=Stashes] .head button"] });
+  await shot("app-1000-git-stash-delete", "/?git", 1000, 900, {
+    ...inGit,
+    press: ["[aria-label=Stashes] li button", "[aria-label=Stashes] .details .row button:last-child"],
+  });
   // The stand-in refuses to stage, and its hook stops every commit.
   const stage = [fileAt(3), "[data-side=unstaged] button"];
   await shot("app-1000-git-changes-refused", "/?git", 1000, 900, { click: "Git", press: stage, top: 700 });

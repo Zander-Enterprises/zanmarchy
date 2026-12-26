@@ -50,6 +50,16 @@ impl Room {
                 crate::git::changes::git_changes_file,
                 crate::git::changes::git_changes_stage,
                 crate::git::changes::git_changes_stage_all,
+                crate::git::changes::git_changes_unstage_all,
+                crate::git::changes::git_changes_discard_ask,
+                crate::git::changes::git_changes_discard,
+                crate::git::changes::git_stash_list,
+                crate::git::changes::git_stash_contents,
+                crate::git::changes::git_stash_file,
+                crate::git::changes::git_stash_put_aside,
+                crate::git::changes::git_stash_restore,
+                crate::git::changes::git_stash_ask_delete,
+                crate::git::changes::git_stash_delete,
                 crate::git::changes::git_commit,
                 crate::git::changes::git_commit_stop,
                 crate::git::changes::git_amend_ask,
@@ -226,6 +236,78 @@ fn what_is_not_as_shown_is_refused() {
     let refused = room.commit(&now, " ").unwrap_err();
     assert_eq!(refused["message"], "A commit needs a title.");
     room.commit(&now, "t").unwrap();
+}
+
+#[test]
+fn a_discard_takes_only_what_was_asked_about() {
+    let room = Room::new("changes-discard");
+    room.r.write("f", "1\n");
+    room.r.commit_all();
+    room.r.write("f", "1\n2\n3\n");
+    room.open();
+    let shown = room.file("f");
+    let about = |number: &Value| json!({ "target": { "shown": number, "file": hex(b"f"), "area": "unstaged", "pick": { "kind": "file" } } });
+    let ask = |number: &Value| room.call("git_changes_discard_ask", about(number)).unwrap();
+    let discard = |number: &Value, asked: &Value| {
+        let mut arguments = about(number);
+        arguments["token"] = asked["token"].clone();
+        room.call("git_changes_discard", arguments)
+    };
+    let text = || fs::read_to_string(room.r.repo.join("f")).unwrap();
+
+    // The open file is read anew while its question is open.
+    let asked = ask(&shown["number"]);
+    assert_eq!(asked["lines"], 2);
+    room.r.write("f", "4\n");
+    assert_ne!(room.file("f")["number"], shown["number"]);
+    let refused = discard(&shown["number"], &asked).unwrap_err();
+    assert_eq!(refused["kind"], "ask_again");
+    assert_eq!(text(), "4\n");
+
+    // And one asked about from the list, which changes on the disk only.
+    let asked = ask(&Value::Null);
+    room.r.write("f", "5\n");
+    let refused = discard(&Value::Null, &asked).unwrap_err();
+    assert_eq!(refused["kind"], "ask_again");
+    assert_eq!(text(), "5\n");
+
+    let asked = ask(&Value::Null);
+    let done = discard(&Value::Null, &asked).unwrap();
+    assert_eq!(text(), "1\n");
+    let copy = done["copies"][0]["copy"]["shown"].as_str().unwrap();
+    assert_eq!(fs::read_to_string(copy).unwrap(), "5\n");
+}
+
+#[test]
+fn changes_are_put_aside_listed_and_deleted_only_after_a_question() {
+    let room = Room::new("changes-stash");
+    room.r.write("f", "1\n");
+    room.r.commit_all();
+    room.r.write("f", "2\n");
+    room.r.write("new", "n\n");
+    room.open();
+    let put = room
+        .call("git_stash_put_aside", json!({ "name": "wip" }))
+        .unwrap();
+    let commit = put["stash"]["commit"].clone();
+    let list = || room.call("git_stash_list", json!({})).unwrap();
+    assert_eq!(list()[0]["title"], "On main: wip");
+
+    let inside = json!({ "commit": commit, "file": hex(b"new") });
+    let lines = room.call("git_stash_file", inside).unwrap();
+    assert_eq!(lines["content"]["hunks"][0]["lines"][0]["text"], "n");
+
+    let delete = |token: Value| {
+        let arguments = json!({ "commit": commit, "token": token });
+        room.call("git_stash_delete", arguments)
+    };
+    assert_eq!(delete(json!("made-up")).unwrap_err()["kind"], "ask_again");
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    let asked = room
+        .call("git_stash_ask_delete", json!({ "commit": commit }))
+        .unwrap();
+    delete(asked["token"].clone()).unwrap();
+    assert_eq!(list(), json!([]));
 }
 
 #[test]

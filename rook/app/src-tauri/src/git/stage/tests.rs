@@ -588,6 +588,39 @@ fn stage_all_takes_every_kind_of_change_and_leaves_out_what_it_must() {
 }
 
 #[test]
+fn unstage_all_goes_back_to_the_last_commit_only_as_shown() {
+    let r = TestRepo::new("unstage-all");
+    for name in ["edited", "gone", "partly", "old"] {
+        r.write(name, format!("{name}\n1\n2\n3\n4\n5\n6\n"));
+    }
+    r.commit_all();
+    let committed = index(&r);
+    r.write("edited", "new\n");
+    r.write("added", "added\n");
+    fs::remove_file(r.repo.join("gone")).unwrap();
+    fs::rename(r.repo.join("old"), r.repo.join("moved")).unwrap();
+    r.write("partly", "one\n");
+    r.git(&["add", "--all"]);
+    r.write("partly", "two\n");
+
+    let shown = r.status().changes;
+    r.write("edited", "newer\n");
+    let before = state(&r);
+    assert_eq!(
+        unstage_all(&r.reader(), &shown, &[]),
+        Err(StageError::Stale)
+    );
+    assert_eq!(state(&r), before);
+
+    let left_out = unstage_all(&r.reader(), &r.status().changes, &[]).unwrap();
+    assert_eq!(left_out, []);
+    assert_eq!(index(&r), committed);
+    // The folder keeps what was there.
+    assert_eq!(fs::read(r.repo.join("partly")).unwrap(), b"two\n");
+    assert_eq!(fs::read(r.repo.join("edited")).unwrap(), b"newer\n");
+}
+
+#[test]
 fn stage_all_takes_no_file_that_was_not_shown_and_none_in_conflict() {
     let r = TestRepo::new("stage-all-seen");
     r.write("f", "1\n");

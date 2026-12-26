@@ -170,7 +170,7 @@
 
     <!-- Stays in view at the bottom: the button that it is about can be far up or down. -->
     <div class={["said", { filled: hasNews }]}>
-      <OutcomeText outcome={pulls.outcome} />
+      <OutcomeText outcome={pulls.outcome} repository={pulls.repository} />
       {#if isHeld}<p>Look at the pull requests on {on} to see what happened. Then press Refresh.</p>{/if}
       {#if pulls.outcome?.kind === "not_pushed"}
         <div><Button onclick={goToSync}>Go to the branch control</Button></div>

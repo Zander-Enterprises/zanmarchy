@@ -3,12 +3,31 @@
 // the backend can refuse it when something has changed since.
 import { invoke } from "@tauri-apps/api/core";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { reasonOf } from "../../chat/protocol";
+import { kindOf, reasonOf } from "../../chat/protocol";
 import { oneAtATime } from "../oneAtATime";
 import { Watched } from "../watched.svelte";
 import { boxOf, type CommitBox } from "./commit.svelte";
-import type { Area, FileView, LastCommit, Look, Name, Pick } from "./protocol";
-import { allStagedWords, AREAS, busyWords, canStage, CLEAR_SEARCH, doneWords, nameOf } from "./words";
+import type { Area, DiscardQuestionView, DiscardTarget, Discarded, FileView, LastCommit, Look, Name, Pick } from "./protocol";
+import {
+  allStagedWords,
+  allUnstagedWords,
+  AREAS,
+  busyWords,
+  canStage,
+  canUnstage,
+  CLEAR_SEARCH,
+  discardedWords,
+  doneWords,
+  nameOf,
+} from "./words";
+
+/** A discard the owner has to answer. */
+export interface AskingDiscard {
+  target: DiscardTarget;
+  question: DiscardQuestionView;
+  /** Something changed since the question before. */
+  isAgain: boolean;
+}
 
 /** How diffs are shown, for every file and repository. */
 export const display = $state({ isSplit: false });
@@ -42,6 +61,8 @@ export class Changes extends Watched {
   /** Null until its lines have come. */
   file = $state.raw<FileView | null>(null);
   fileProblem = $state("");
+  /** The discard question on the page, or null. */
+  discard = $state.raw<AskingDiscard | null>(null);
   /** The marked lines of its two sides, by `keyOf`. */
   readonly marks: Record<Area, SvelteSet<string>> = { unstaged: new SvelteSet(), staged: new SvelteSet() };
 
@@ -56,6 +77,8 @@ export class Changes extends Watched {
 
   /** The staging under way and what waits for it, each by what it does to what. */
   readonly #actions = new Set<string>();
+  /** A discard question is on its way from the backend. */
+  #isAskingDiscard = false;
   /** Ends with the last of them. */
   #last: Promise<void> = Promise.resolve();
 
@@ -133,6 +156,85 @@ export class Changes extends Watched {
       if (this.isNarrowed) throw new Error(`Nothing was staged, because a search hides some files now. ${CLEAR_SEARCH}`);
       this.news = allStagedWords(taken, await invoke<Name[]>("git_changes_stage_all", args));
     });
+  }
+
+  /** Unstages every file in the list, by the list and the open file as shown. */
+  unstageAll(): Promise<void> {
+    if (!this.look || this.#isBusyFor("Unstage all")) return Promise.resolve();
+    const args = { repository: this.repository, look: this.look.number, shown: this.file?.number ?? null };
+    const taken = this.listed.filter(canUnstage);
+    return this.#inLine("unstage all", null, async () => {
+      if (this.isNarrowed) throw new Error(`Nothing was unstaged, because a search hides some files now. Clear the search to unstage all files.`);
+      this.news = allUnstagedWords(taken, await invoke<Name[]>("git_changes_unstage_all", args));
+    });
+  }
+
+  /**
+   * Asks before discarding a side of a file or the open one. A whole file from
+   * the list is named; from the diff the open file is used.
+   */
+  askDiscard(area: Area, pick: Pick, file: string | null = null, isAgain = false): Promise<void> {
+    const id = file ?? this.chosen?.id ?? "";
+    if (id === "" || this.#isAskingDiscard || this.#isBusyFor("Discard")) return Promise.resolve();
+    // A file changed since the question is read again, so the new question is
+    // about what is there now.
+    const shown = isAgain || this.chosen?.id !== id ? null : (this.file?.number ?? null);
+    const target: DiscardTarget = { shown, file: id, area, pick };
+    this.#isAskingDiscard = true;
+    return invoke<DiscardQuestionView>("git_changes_discard_ask", { repository: this.repository, target })
+      .then((question) => {
+        this.#clearMessages();
+        this.discard = { target, question, isAgain };
+      })
+      .catch((error) => this.#refuse(reasonOf(error)))
+      .finally(() => {
+        this.#isAskingDiscard = false;
+      });
+  }
+
+  /** Discards what the question was about, if the owner said yes. */
+  answerDiscard(isConfirmed: boolean): Promise<void> {
+    const asked = this.discard;
+    this.discard = null;
+    if (!asked || !isConfirmed) return Promise.resolve();
+    return this.#discard(asked);
+  }
+
+  async #discard(asked: AskingDiscard): Promise<void> {
+    const { target } = asked;
+    let isStale = false;
+    await this.#inLine("discard", null, async () => {
+      try {
+        const done = await invoke<Discarded>("git_changes_discard", {
+          repository: this.repository,
+          target,
+          token: asked.question.token,
+        });
+        this.news = discardedWords(done, target.pick);
+      } catch (error) {
+        if (kindOf(error) !== "ask_again") throw error;
+        isStale = true;
+        // The places of a part or of lines may mean others now, so they are not asked about again.
+        const next = target.pick.kind === "file" ? "" : " Choose the part or the lines again.";
+        throw new Error(`Nothing was discarded. ${reasonOf(error)}${next}`);
+      }
+    });
+    // The token is used up; a changed file needs a fresh question.
+    if (isStale && target.pick.kind === "file") await this.askDiscard(target.area, target.pick, target.file, true);
+  }
+
+  /** Runs a change to the folder that is made elsewhere in this view, as Rook's own. */
+  async asOwn<T>(work: () => Promise<T>): Promise<T> {
+    const end = this.box.beginOwn();
+    let isDone = false;
+    try {
+      const done = await work();
+      isDone = true;
+      return done;
+    } finally {
+      end(isDone);
+      await this.again();
+    }
   }
 
   /**

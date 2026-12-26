@@ -41,14 +41,15 @@ press or the focus anywhere else closes it too.
 | Branch menu | As the repository list. Tab also goes to a branch's Delete button and to the field for a new branch, where Enter makes it |
 | Clone dialog | It opens from the repository list or the page with no repository. Host: radio buttons, as on the Git page. Typing in the search narrows the list, Tab goes to the repositories, Enter or Space chooses one. Enter held down and the second click of a double click do nothing |
 | Fetch, pull and push | Buttons. In this control and the branch menu, Enter held down and the second click of a double click do nothing |
-| Questions about Git: before a force-push, a deletion, a pull that Forgejo can't be asked about, the first push to GitHub, amending or undoing the last commit, and closing Rook during a push | Tab moves between the safe choice and the action. Enter on a new question means the safe choice: Cancel, or Keep Rook open |
+| Questions about Git: before a force-push, a deletion, a pull that Forgejo can't be asked about, the first push to GitHub, amending or undoing the last commit, discarding, deleting a stash, and closing Rook during a push | Tab moves between the safe choice and the action. Enter on a new question means the safe choice: Cancel, or Keep Rook open. A discard never confirms with Enter, and neither does deleting a stash |
 | Merge view | Buttons, and a native select for the branch in the merge dialog. Stepping through that select with the arrow keys or letters looks at no branch: Enter does, or leaving the select. Ctrl+Enter in the title or description of the merge commit finishes the merge, if the button is on. In the merge view's questions Enter never says yes, also on the yes button: Space or a click does. Enter held down and the second click of a double click do nothing |
 | Connect a server, in Settings | Enter in a field of the form does what its button does, once however long it is held. Buttons: Enter held down and the second click of a double click do nothing |
 | Question before a disconnect | As the questions about Git: Enter on a new one means Cancel, and Escape does too |
 | Apps, in Settings | Buttons: Enter held down and the second click of a double click do nothing. In the form, Enter in a field or on an icon does what its button does, once however long it is held. The icons are radio buttons: one stop for Tab, and the arrow keys choose. Escape in the form is Cancel, unless a save is running. The question before a removal is as the one before a disconnect |
+| Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Left to the file's box, which stages or unstages it, and Right back. Enter or Space opens the file, or stages or unstages it. A right click, Shift+F10 or the Context Menu key opens a file's discard menu; Up and Down move in it, Escape closes it and gives the focus back. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
+| Stashes | "Put changes aside…" opens a name field; Enter in it or the button puts the changes aside, Cancel closes it. A stash opens and closes by its button, and each of its files is a button. Restore and Delete are buttons; Delete asks first |
 | This app, in Settings | The notification switch is a checkbox: Space turns it on or off. Smaller, Larger and Normal size are buttons |
 | Anywhere | Ctrl with plus or equals makes everything larger, with minus smaller, with 0 normal, on the number pad too. It works with the focus in a text box or the editor, and with a dialog open |
-| Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Left to the file's box, which stages or unstages it, and Right back. Enter or Space opens the file, or stages or unstages it. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
 | Editor's file tree | One stop for Tab. Up, Down, Home and End move, Right opens a folder or goes into it, Left closes it or goes to the one that holds it, a letter jumps to the next name that starts with it. Enter or Space opens a file and puts the focus in it, or opens and closes a folder |
@@ -62,7 +63,7 @@ press or the focus anywhere else closes it too.
 | Card for a change | Its buttons are Review changes and Refuse. A change with no lines to review, because nothing would change or Rook can't show it, has only Refuse. Review changes is off for the first second. The yes, Create the file or Change the file, is only in the review, below the last line. To say yes with the keyboard: press Review changes, which puts the focus on the lines, scroll to their end, wait a second, then Tab to the button and press Space. Enter never says yes. The button is off until all of it has been in view for a second, and goes off again when it leaves the view or the window takes the focus back, changes size, or is hidden or shown; if it had the focus then, the lines take it. In the review, Shift+Tab from the text box leads to Refuse, then to the yes (or to Show more lines, while not all lines are shown), then to the lines, then to Back, then to the summary. The lines are one stop, which the arrow keys, Page Up and Page Down scroll. Enter on them does nothing |
 | Editor: open by name | With the focus on the editor's page, Ctrl+P opens a box over the page with the focus in its text field. Typing parts of a name, split by spaces, narrows the list; Up and Down choose, Enter opens the file and puts the focus in it, and Escape closes the box and gives the focus back. Enter held down opens nothing |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
-| Escape | In the chat tray: closes it (above). In the folder choice of a new session or a relink, the Git page's repository list, branch menu, the questions about Git, the one about deleting a chat, the one before a disconnect and the one before removing an app: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. In the form that adds or changes a hub app it is Cancel, unless a save is running. Elsewhere it does nothing |
+| Escape | In the chat tray: closes it (above). In the folder choice of a new session or a relink, the Git page's repository list, branch menu, a file's discard menu, the questions about Git (a discard and a stash deletion among them), the one about deleting a chat, the one before a disconnect and the one before removing an app: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. In the form that adds or changes a hub app it is Cancel, unless a save is running. Elsewhere it does nothing |
 
 ## Where focus goes
 
@@ -111,7 +112,9 @@ press or the focus anywhere else closes it too.
   the button.
 - **Try again on the Git page:** stays, or moves to the host switcher if the button
   goes away.
-- **The questions about Git:** to the safe choice, and back to what had the focus.
+- **The questions about Git:** to the safe choice, and back to what had the focus. A discard question and a stash-deletion question do the same.
+- **Opening a file's discard menu:** to its first item, and Escape back to the file.
+- **Putting the changes aside, and Cancel:** to the name field, and Cancel back to the button.
 - **Connect a server:** Change connection… leads to the address, and Cancel back to the
   button. A connect or a disconnect that takes away what had the focus leads to the
   line that says whether a server is connected. A refused address or token takes it to
@@ -152,6 +155,8 @@ press or the focus anywhere else closes it too.
 - **Commit, Stop and I have looked:** to the title, because the button is turned off or
   goes away.
 - **Show more files, and Show more lines:** to the first one that was added.
+- **A stash opened, a file in it, restore and delete:** opening a stash or a file stays on its button. After a restore it stays on Restore, and after a delete it goes to "Put changes aside…".
+- **After a discard:** to the line or file that is in its place, or to the view. A discard that has to be asked about again starts on Cancel.
 - **In the history:** opening a commit or a file stays in the list, and the page scrolls
   the list to the top, so that what opened below it is seen. Show older commits
   and Show more files go to the first one that was added. Show more lines stays, or

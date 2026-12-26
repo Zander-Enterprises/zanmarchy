@@ -707,7 +707,7 @@ test("a late answer about one file is never shown under another", async () => {
   // The question about b goes out once a is answered.
   await vi.waitFor(() => expect(backend.given("git_changes_file").length).toBe(2));
   await settle();
-  expect($("h2")?.textContent).toBe("b.ts");
+  expect($(".diff h2")?.textContent).toBe("b.ts");
   expect(page()).not.toContain("from a");
   expect(page()).toContain("Reading the file…");
   b.resolve(fileOf(6, diffOf("b.ts", textOf(["+from b"]))));
@@ -1320,4 +1320,251 @@ test("a new message outlives its view, and says when the last commit is another"
   show();
   await vi.waitFor(() => expect(statuses()).toContain("The last commit has changed since you began writing."));
   expect(amendField("New title").value).toBe("Half written");
+});
+
+const ASK = (description: string, token: string, files: { path: Name; never_in_git: boolean; goes: boolean }[]) => ({
+  description,
+  token,
+  files,
+  lines: 2,
+});
+
+test("a file is discarded from its menu after a question that names every file", async () => {
+  backend = new ChangesBackend(lookOf([changeOf("a.ts"), changeOf("b.ts", { unstaged: "untracked" })]));
+  backend.replies.git_changes_discard_ask = () =>
+    ASK("Discard these changes?\nRook first puts a copy of each file, as it is now, in the Trash.\na.ts: the whole file goes\n2 not staged lines", "d1", [
+      { path: named("a.ts"), never_in_git: false, goes: true },
+      { path: named("b.ts"), never_in_git: true, goes: true },
+    ]);
+  show();
+  await vi.waitFor(() => expect($("h1")?.textContent).toBe("Changes"));
+
+  nameButton("a.ts").focus();
+  press("F10", { shiftKey: true });
+  await settle();
+  expect(document.activeElement?.textContent).toContain("Discard changes…");
+  // The menu is not the box that stages.
+  expect(act("a.ts").querySelector(".menu")).toBeNull();
+  press(" ");
+
+  await vi.waitFor(() => expect($("dialog")).not.toBeNull());
+  const dialog = $("dialog") as HTMLDialogElement;
+  expect(dialog.textContent).toContain("a.ts");
+  expect(dialog.textContent).toContain("b.ts");
+  expect(dialog.textContent).toContain("never in Git");
+  expect(dialog.textContent).toContain("Trash");
+  expect(dialog.textContent).toContain("2 not staged lines");
+  expect(dialog.textContent).toContain("Changed lines that go: 2.");
+  expect(document.activeElement?.textContent).toBe("Cancel");
+
+  // Enter never confirms it.
+  button("Discard changes").focus();
+  press("Enter");
+  expect(backend.given("git_changes_discard").length).toBe(0);
+  expect($("dialog")).not.toBeNull();
+
+  backend.replies.git_changes_discard = () => ({
+    files: [named("a.ts")],
+    copies: [{ path: named("a.ts"), copy: named("a.ts") }],
+  });
+  press(" ");
+  await vi.waitFor(() => expect(statuses()).toContain("The copies are in the Trash: a.ts"));
+  expect(backend.given("git_changes_discard")).toEqual([
+    { repository, target: { shown: null, file: named("a.ts").id, area: "unstaged", pick: { kind: "file" } }, token: "d1" },
+  ]);
+});
+
+test("a part and marked lines are discarded from the diff", async () => {
+  await openFile(textOf(["+1", "-2"]));
+
+  button("Discard part 1…").focus();
+  press(" ");
+  await vi.waitFor(() => expect($("dialog")).not.toBeNull());
+  expect(backend.given("git_changes_discard_ask")[0]).toMatchObject({
+    repository,
+    target: { shown: 5, area: "unstaged", pick: { kind: "hunk", hunk: 0 } },
+  });
+  press("Escape");
+  await vi.waitFor(() => expect($("dialog")).toBeNull());
+
+  lines()[0]?.focus();
+  press(" ");
+  button("Discard 1 line…").focus();
+  press(" ");
+  await vi.waitFor(() => expect(backend.given("git_changes_discard_ask").length).toBe(2));
+  expect(backend.given("git_changes_discard_ask")[1]).toMatchObject({ target: { area: "unstaged", pick: { kind: "lines" } } });
+});
+
+test("a discard asks again when the file changed while the question was open", async () => {
+  backend = new ChangesBackend(lookOf([changeOf("a.ts")]));
+  let asks = 0;
+  backend.replies.git_changes_discard_ask = () => {
+    asks++;
+    return ASK(asks === 1 ? "Discard these changes?" : "Discard these changes now?", `t${asks}`, [
+      { path: named("a.ts"), never_in_git: false, goes: true },
+    ]);
+  };
+  backend.replies.git_changes_discard = () => Promise.reject({ kind: "ask_again", message: "changed" });
+  show();
+  await vi.waitFor(() => expect($("h1")?.textContent).toBe("Changes"));
+
+  nameButton("a.ts").focus();
+  press("F10", { shiftKey: true });
+  await settle();
+  button("Discard changes…").focus();
+  press(" ");
+  await vi.waitFor(() => expect($("dialog")).not.toBeNull());
+  button("Discard changes").focus();
+  press(" ");
+
+  await vi.waitFor(() => expect(backend.given("git_changes_discard_ask").length).toBe(2));
+  expect($("dialog")?.textContent).toContain("Something has changed since you were asked");
+  expect($("dialog")?.textContent).toContain("Discard these changes now?");
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  expect(backend.given("git_changes_discard_ask")[1]).toMatchObject({ target: { shown: null, file: named("a.ts").id } });
+});
+
+test("a part that changed under its question is not asked about again", async () => {
+  await openFile(textOf(["+1", "-2"]));
+  backend.replies.git_changes_discard = () => Promise.reject({ kind: "ask_again", message: "It changed." });
+
+  button("Discard part 1…").focus();
+  press(" ");
+  await vi.waitFor(() => expect($("dialog")).not.toBeNull());
+  button("Discard changes").focus();
+  press(" ");
+
+  // The same place may hold other lines now.
+  await vi.waitFor(() => expect(alerts()).toContain("Nothing was discarded. It changed."));
+  expect(alerts()).toContain("Choose the part or the lines again.");
+  await settle();
+  expect($("dialog")).toBeNull();
+  expect(backend.given("git_changes_discard_ask").length).toBe(1);
+});
+
+test("a Trash that can't be used says that nothing was discarded", async () => {
+  backend = new ChangesBackend(lookOf([changeOf("a.ts")]));
+  backend.replies.git_changes_discard = () =>
+    Promise.reject({ kind: "other", message: "Rook could not put a copy in the Trash, so nothing was changed." });
+  show();
+  await vi.waitFor(() => expect($("h1")?.textContent).toBe("Changes"));
+
+  nameButton("a.ts").focus();
+  press("F10", { shiftKey: true });
+  await settle();
+  button("Discard changes…").focus();
+  press(" ");
+  await vi.waitFor(() => expect($("dialog")).not.toBeNull());
+  button("Discard changes").focus();
+  press(" ");
+  await vi.waitFor(() => expect(alerts()).toContain("nothing was changed"));
+  expect(statuses()).not.toContain("The copies are in the Trash");
+});
+
+test("Unstage all stands beside Stage all and unstages every staged file", async () => {
+  const look = lookOf([changeOf("s.ts", { staged: "modified", unstaged: null }), changeOf("u.ts")]);
+  backend = new ChangesBackend(look);
+  backend.replies.git_changes_unstage_all = () => [];
+  show();
+  await vi.waitFor(() => expect($("h1")?.textContent).toBe("Changes"));
+
+  expect(hasButton("Stage all")).toBe(true);
+  expect(hasButton("Unstage all")).toBe(true);
+  button("Unstage all").focus();
+  press(" ");
+  await vi.waitFor(() => expect(statuses()).toContain("Unstaged 1 file."));
+  expect(backend.given("git_changes_unstage_all")).toEqual([{ repository, look: look.number, shown: null }]);
+});
+
+test("what a slow answer says of one stash is not shown under another", async () => {
+  backend = new ChangesBackend(lookOf([changeOf("a.ts")]));
+  backend.replies.git_stash_list = () => [
+    { commit: "s1", title: "On topic: first", time: null },
+    { commit: "s2", title: "On topic: second", time: null },
+  ];
+  const inside = (name: string) => ({
+    changed: { entry: { id: name }, files: [{ path: named(name), from: null, kind: "modified", submodule: false }], total: 1 },
+    new: null,
+  });
+  let answerFirst = () => {};
+  backend.replies.git_stash_contents = (args) =>
+    args.commit === "s2"
+      ? inside("second.ts")
+      : new Promise((resolve) => (answerFirst = () => resolve(inside("first.ts"))));
+  show();
+  await vi.waitFor(() => expect(hasButton("On topic: first")).toBe(true));
+
+  button("On topic: first").focus();
+  press(" ");
+  button("On topic: second").focus();
+  press(" ");
+  await vi.waitFor(() => expect(hasButton("second.ts")).toBe(true));
+  answerFirst();
+  await settle();
+  expect(hasButton("second.ts")).toBe(true);
+  expect(hasButton("first.ts")).toBe(false);
+});
+
+test("changes are put aside under a name, and a stash is looked into, restored and deleted", async () => {
+  const stash = { commit: "s1", title: "On topic: wip", time: null };
+  backend = new ChangesBackend(lookOf([changeOf("a.ts")]));
+  backend.replies.git_stash_list = () => [stash];
+  backend.replies.git_stash_contents = () => ({
+    changed: { entry: { id: "s1" }, files: [{ path: named("a.ts"), from: null, kind: "modified", submodule: false }], total: 1 },
+    new: null,
+  });
+  backend.replies.git_stash_file = () => diffOf("a.ts", textOf(["+1"]));
+  show();
+  await vi.waitFor(() => expect($("h1")?.textContent).toBe("Changes"));
+  await vi.waitFor(() => expect(hasButton("On topic: wip")).toBe(true));
+
+  button("Put changes aside…").focus();
+  press(" ");
+  // The commit box has a text field too.
+  const field = "[aria-label=Stashes] input";
+  await vi.waitFor(() => expect(document.activeElement).toBe($(field)));
+  type($<HTMLInputElement>(field)!, "before pull");
+  backend.replies.git_stash_put_aside = () => ({
+    stash: { commit: "s2", title: "On topic: before pull", time: 0 },
+    copies: [{ path: named("a.ts"), copy: named("a.ts") }],
+    private: [named("secret")],
+    stayed: [],
+    still_staged: null,
+  });
+  press("Enter");
+  await vi.waitFor(() => expect(backend.given("git_stash_put_aside")).toEqual([{ repository, name: "before pull" }]));
+  await vi.waitFor(() => expect(statuses()).toContain("Put the changes aside"));
+  expect(statuses()).toContain("The stash can't give these back exactly");
+  expect(statuses()).toContain("Only you could open these");
+
+  button("On topic: wip").focus();
+  press(" ");
+  await vi.waitFor(() => expect(backend.given("git_stash_contents").length).toBe(1));
+  await vi.waitFor(() => expect(hasButton("a.ts")).toBe(true));
+  button("a.ts").focus();
+  press(" ");
+  await vi.waitFor(() => expect(backend.given("git_stash_file").length).toBe(1));
+
+  backend.replies.git_stash_restore = () => ({ conflicts: [named("a.ts")], missing: [], staged_again: false });
+  button("Restore stash").focus();
+  press(" ");
+  await vi.waitFor(() => expect(statuses()).toContain("The stash was kept"));
+  expect(statuses()).toContain("Restoring caused conflicts in a.ts");
+
+  backend.replies.git_stash_ask_delete = () => ({
+    description: "Delete the stash On topic: wip? The changes in it are then gone.",
+    token: "del-1",
+    lost: 0,
+  });
+  button("Delete stash…").focus();
+  press(" ");
+  await vi.waitFor(() => expect($("dialog")).not.toBeNull());
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  button("Delete stash").focus();
+  press("Enter");
+  expect(backend.given("git_stash_delete").length).toBe(0);
+
+  backend.replies.git_stash_delete = () => ({ commit: "s1", bring_back: "git stash store -m wip s1" });
+  press(" ");
+  await vi.waitFor(() => expect(statuses()).toContain("Deleted the stash"));
 });

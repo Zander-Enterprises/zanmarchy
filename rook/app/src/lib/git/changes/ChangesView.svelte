@@ -1,6 +1,6 @@
 <!--
   The Changes view of the Git page: the changed files, the chosen one line by line,
-  the commit box and the last commit. Discard and stash (#112) get their buttons later.
+  the commit box, the last commit and the stashes.
 -->
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
@@ -12,9 +12,11 @@
   import type { PlaceProps } from "../frame/places";
   import { Changes } from "./changes.svelte";
   import CommitForm from "./CommitForm.svelte";
+  import DiscardQuestion from "./DiscardQuestion.svelte";
   import FileDiff from "./FileDiff.svelte";
   import FileList from "./FileList.svelte";
   import LastCommit from "./LastCommit.svelte";
+  import Stashes from "../stash/Stashes.svelte";
 
   let { id }: PlaceProps = $props();
 
@@ -37,20 +39,24 @@
     if (hasNoFocus()) view?.focus();
   }
 
-  // Staging takes away the line or button that was used. The focus then goes to
-  // the line that is in its place, so that the next one can follow by keyboard.
+  const namesIn = () => [...(view?.querySelectorAll<HTMLElement>("li > button.file") ?? [])];
+
+  // Staging and discarding take away the line, button or file that was used. The
+  // focus then goes to what is in its place, so that the next one can follow by keyboard.
   $effect.pre(() => {
     void [changes.look, changes.file];
     const focused = document.activeElement;
     if (!(focused instanceof HTMLElement) || !view?.contains(focused)) return;
     const area = focused.closest<HTMLElement>("[data-side]")?.dataset.side;
     const at = linesIn(focused.closest("[data-side]")).indexOf(focused);
+    const row = namesIn().findIndex((name) => name.parentElement === focused.closest("li"));
     void tick().then(() => {
       if (!hasNoFocus()) return;
       if (focused.isConnected) return focused.focus();
       const side = area && view?.querySelector<HTMLElement>(`[data-side="${area}"]`);
       const lines = at < 0 ? [] : linesIn(side || null);
-      (lines[Math.min(at, lines.length - 1)] ?? (side || view))?.focus();
+      const names = row < 0 ? [] : namesIn();
+      (lines[Math.min(at, lines.length - 1)] ?? names[Math.min(row, names.length - 1)] ?? (side || view))?.focus();
     });
   });
 </script>
@@ -84,7 +90,10 @@
         </ErrorPanel>
       {/if}
     </div>
-    <div class="files"><FileList {changes} look={changes.look} /></div>
+    <div class="files">
+      <FileList {changes} look={changes.look} />
+      <Stashes {changes} />
+    </div>
     <div class="diff"><FileDiff {changes} total={changes.look.status.total} /></div>
     <div class="commit"><CommitForm {changes} box={changes.box} look={changes.look} /></div>
     <div class="last"><LastCommit {changes} box={changes.box} look={changes.look} /></div>
@@ -97,6 +106,13 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if changes.discard}
+  <!-- Its own for each question, so that it starts on Cancel. -->
+  {#key changes.discard.question.token}
+    <DiscardQuestion asked={changes.discard} onanswer={(isConfirmed) => changes.answerDiscard(isConfirmed)} />
+  {/key}
 {/if}
 
 <style>
@@ -123,7 +139,8 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    overflow: clip;
+    /* In a low window the files and the stashes scroll together. */
+    overflow-y: auto;
   }
   .commit {
     grid-row: 4;

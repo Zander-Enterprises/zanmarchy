@@ -184,7 +184,7 @@
             >
           {/if}
         </div>
-        <OutcomeText outcome={menu.isOfForm ? menu.outcome : null} />
+        <OutcomeText outcome={menu.isOfForm ? menu.outcome : null} repository={sync.repository} />
       </form>
     </div>
   {/if}
@@ -197,7 +197,7 @@
         {#if menu.isAsking}<Button onclick={() => menu.stopAsking()}>Stop asking</Button>{/if}
       </div>
     {/if}
-    <OutcomeText outcome={isOpen && menu.isOfForm ? null : menu.outcome} />
+    <OutcomeText outcome={isOpen && menu.isOfForm ? null : menu.outcome} repository={sync.repository} />
   </div>
   {#if menu.question}
     {#key menu.question.token}

@@ -11,15 +11,19 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use super::commit::last::{self, Amend, LastCommit, LastError};
 use super::commit::{self, CommitError, Committed, Message, ToCommit};
-use super::diff::FileDiff;
+use super::diff::{CommittedDiff, FileDiff};
+use super::discard::{self, Asked};
 use super::exchange::QuestionView;
-use super::lines::{LineAt, Pick};
+use super::lines::{self, LineAt, Pick, Shown};
+use super::log;
 use super::read::{Name, Reader, hex};
 use super::repos::is_protected;
 use super::run::{Args, Cancel, GitError};
-use super::screen::{Desk, Problem, Tools, off_main};
+use super::screen::{Desk, Problem, ProblemKind, Tools, off_main, shown};
 use super::stage::{self, StageError};
+use super::stash::{self, Contents, Deleted, Left, PutAside, Restored, Stash, StashError};
 use super::status::{Area, Change, Status};
+use super::trash::Copied;
 use super::watch::Watch;
 use super::works::{Work, stop_and_wait, take_off};
 use crate::confirm::Confirmations;
@@ -127,6 +131,17 @@ pub struct DiffView {
     pub no_lines: Option<String>,
 }
 
+/// What the owner chose to discard. The page sends the same one with the
+/// question and with the yes.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DiscardTarget {
+    /// The number of the open file. None for one from the list.
+    pub shown: Option<u64>,
+    pub file: String,
+    pub area: Area,
+    pub pick: Picked,
+}
+
 /// `Pick`, as the page sends it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -134,6 +149,75 @@ pub enum Picked {
     File,
     Hunk { hunk: usize },
     Lines { lines: Vec<LineAt> },
+}
+
+impl Picked {
+    fn pick(&self) -> Pick<'_> {
+        match self {
+            Picked::File => Pick::File,
+            Picked::Hunk { hunk } => Pick::Hunk(*hunk),
+            Picked::Lines { lines } => Pick::Lines(lines),
+        }
+    }
+}
+
+/// What the owner is asked before a discard. `files` is all of them; the words
+/// name only the first few.
+#[derive(Debug, Serialize)]
+pub struct DiscardQuestionView {
+    pub description: String,
+    pub token: String,
+    pub files: Vec<Asked>,
+    /// How many changed lines a whole file loses. None for a part or lines,
+    /// which the description counts, and where there are no lines to count.
+    pub lines: Option<usize>,
+}
+
+/// The added and removed lines of a diff that is shown in full.
+fn changed_lines(seen: &FileDiff) -> Option<usize> {
+    match lines::shown(seen) {
+        Ok(Shown::Hunks(hunks)) => Some(lines::changes(hunks).len()),
+        Ok(Shown::New(new)) => Some(new.len()),
+        Err(_) => None,
+    }
+}
+
+/// What came of putting all changes aside. `stayed` and `still_staged` are set
+/// when the stash is there but the folder or the index is not clean.
+#[derive(Debug, Serialize)]
+pub struct PutResult {
+    pub stash: Stash,
+    pub copies: Vec<Copied>,
+    pub private: Vec<Name>,
+    pub stayed: Vec<String>,
+    pub still_staged: Option<String>,
+}
+
+impl PutResult {
+    fn done(done: PutAside) -> PutResult {
+        PutResult {
+            stash: done.stash,
+            copies: done.copies,
+            private: done.private,
+            stayed: Vec::new(),
+            still_staged: None,
+        }
+    }
+
+    fn left(left: Left) -> PutResult {
+        let Left {
+            done,
+            stayed,
+            still_staged,
+        } = left;
+        PutResult {
+            stash: done.stash,
+            copies: done.copies,
+            private: done.private,
+            stayed,
+            still_staged: still_staged.map(|why| why.to_string()),
+        }
+    }
 }
 
 impl From<StageError> for Problem {
@@ -159,6 +243,31 @@ impl From<LastError> for Problem {
         // Not through a `CommitError`, whose words are a commit's.
         match error {
             LastError::Git(error) | LastError::Commit(CommitError::Git(error)) => error.into(),
+            error => Problem::other(error),
+        }
+    }
+}
+
+impl From<discard::DiscardError> for Problem {
+    fn from(error: discard::DiscardError) -> Problem {
+        match error {
+            discard::DiscardError::Git(error) => error.into(),
+            // The file is not what the owner saw, so read it and ask again.
+            stale @ discard::DiscardError::Stale(_) => {
+                Problem::new(ProblemKind::AskAgain, stale.to_string())
+            }
+            trash @ discard::DiscardError::Trash(_) => {
+                Problem::other(format!("Nothing was discarded. {trash}"))
+            }
+            error => Problem::other(error),
+        }
+    }
+}
+
+impl From<StashError> for Problem {
+    fn from(error: StashError) -> Problem {
+        match error {
+            StashError::Git(error) => error.into(),
             error => Problem::other(error),
         }
     }
@@ -329,11 +438,7 @@ impl Changes {
             Area::Unstaged => file.unstaged,
         };
         let seen = seen.ok_or_else(stale)?;
-        let pick = match picked {
-            Picked::File => Pick::File,
-            Picked::Hunk { hunk } => Pick::Hunk(*hunk),
-            Picked::Lines { lines } => Pick::Lines(lines),
-        };
+        let pick = picked.pick();
         let working = self.begin(repository, Action::Quick);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(stage::carry_over(&reader, &seen, pick)?)
@@ -360,6 +465,234 @@ impl Changes {
         let working = self.begin(repository, Action::Quick);
         let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
         Ok(stage::stage_all(&reader, &seen, &open)?)
+    }
+
+    /// Unstages every file in the list, by the list and the open file as shown.
+    fn unstage_all(
+        self: &Arc<Self>,
+        tools: &Tools,
+        repository: &str,
+        look: u64,
+        number: Option<u64>,
+    ) -> Result<Vec<Name>, Problem> {
+        let path = tools.repository(repository)?;
+        let seen = self.shown_look(repository, look)?.status.changes;
+        let file = number.map(|number| self.shown_file(repository, number));
+        let file = file.transpose()?;
+        let open: Vec<FileDiff> = file
+            .into_iter()
+            .flat_map(|file| [file.unstaged, file.staged])
+            .flatten()
+            .collect();
+        let working = self.begin(repository, Action::Quick);
+        let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
+        Ok(stage::unstage_all(&reader, &seen, &open)?)
+    }
+
+    /// The side of the file that a discard is about: the open one under
+    /// `number`, or else read now. None when that is not there any more.
+    fn seen_diff(
+        &self,
+        reader: &Reader<'_>,
+        repository: &str,
+        number: Option<u64>,
+        file: &str,
+        area: Area,
+    ) -> Result<Option<FileDiff>, Problem> {
+        if let Some(number) = number {
+            let Ok(kept) = self.shown_file(repository, number) else {
+                return Ok(None);
+            };
+            if hex(kept.change.path.bytes()) != file {
+                return Ok(None);
+            }
+            return Ok(match area {
+                Area::Staged => kept.staged,
+                Area::Unstaged => kept.unstaged,
+            });
+        }
+        let changes = reader.status()?.changes;
+        let change = changes
+            .into_iter()
+            .find(|change| hex(change.path.bytes()) == file);
+        match change {
+            Some(change) => Ok(reader.diff(&change, area)?),
+            None => Ok(None),
+        }
+    }
+
+    /// Reads the whole file for a discard from the list, or the open one.
+    fn ask_discard(
+        &self,
+        tools: &Tools,
+        repository: &str,
+        target: &DiscardTarget,
+    ) -> Result<DiscardQuestionView, Problem> {
+        let path = tools.repository(repository)?;
+        let reader = Reader::new(&tools.git, &path);
+        let seen = self.seen_diff(&reader, repository, target.shown, &target.file, target.area)?;
+        let seen = seen.ok_or_else(stale)?;
+        let lines = match target.pick {
+            Picked::File => changed_lines(&seen),
+            Picked::Hunk { .. } | Picked::Lines { .. } => None,
+        };
+        let asked = discard::ask_to_discard(
+            &reader,
+            &self.confirmations,
+            &[discard::Choice {
+                seen: &seen,
+                pick: target.pick.pick(),
+            }],
+        )?;
+        Ok(DiscardQuestionView {
+            description: shown(asked.question.description),
+            token: asked.question.token,
+            files: asked.files,
+            lines,
+        })
+    }
+
+    /// Discards the chosen side, with the token of the question asked before.
+    fn discard(
+        self: &Arc<Self>,
+        tools: &Tools,
+        repository: &str,
+        target: &DiscardTarget,
+        token: &str,
+    ) -> Result<discard::Discarded, Problem> {
+        let path = tools.repository(repository)?;
+        let working = self.begin(repository, Action::Quick);
+        let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
+        let seen = self.seen_diff(&reader, repository, target.shown, &target.file, target.area)?;
+        let seen = seen.ok_or_else(|| {
+            Problem::new(
+                ProblemKind::AskAgain,
+                "The file has changed since it was shown, so nothing was discarded.",
+            )
+        })?;
+        let trash = tools.trash();
+        Ok(discard::discard(
+            &reader,
+            &trash,
+            &self.confirmations,
+            Some(token),
+            &[discard::Choice {
+                seen: &seen,
+                pick: target.pick.pick(),
+            }],
+        )?)
+    }
+
+    /// Every stash, the newest first.
+    fn stashes(&self, tools: &Tools, repository: &str) -> Result<Vec<Stash>, Problem> {
+        let path = tools.repository(repository)?;
+        let reader = Reader::new(&tools.git, &path);
+        Ok(stash::stashes(&reader)?)
+    }
+
+    /// What is in one stash.
+    fn stash_contents(
+        &self,
+        tools: &Tools,
+        repository: &str,
+        commit: &str,
+    ) -> Result<Contents, Problem> {
+        let path = tools.repository(repository)?;
+        let reader = Reader::new(&tools.git, &path);
+        Ok(stash::contents(&reader, commit)?)
+    }
+
+    /// The lines of one file in a stash.
+    fn stash_file(
+        &self,
+        tools: &Tools,
+        repository: &str,
+        commit: &str,
+        file: &str,
+    ) -> Result<Option<CommittedDiff>, Problem> {
+        let path = tools.repository(repository)?;
+        let reader = Reader::new(&tools.git, &path);
+        let contents = stash::contents(&reader, commit)?;
+        // Files that were new are in a commit of their own.
+        let mut commits = std::iter::once(&contents.changed).chain(&contents.new);
+        let found = commits.find_map(|commit| {
+            let wanted = commit.files.iter().find(|f| hex(f.path.bytes()) == file)?;
+            Some((commit, wanted))
+        });
+        match found {
+            Some((commit, wanted)) => Ok(log::commit_diff(&reader, commit, wanted)?),
+            None => Ok(None),
+        }
+    }
+
+    /// Puts all changes aside under a name.
+    fn put_aside(
+        self: &Arc<Self>,
+        tools: &Tools,
+        repository: &str,
+        name: &str,
+    ) -> Result<PutResult, Problem> {
+        let path = tools.repository(repository)?;
+        let working = self.begin(repository, Action::Quick);
+        let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
+        let trash = tools.trash();
+        match stash::put_aside(&reader, &trash, name) {
+            Ok(done) => Ok(PutResult::done(done)),
+            Err(StashError::NotCleared(left)) => Ok(PutResult::left(*left)),
+            Err(StashError::StillStaged(left)) => {
+                let mut result = PutResult::left(*left);
+                if result.still_staged.is_none() {
+                    result.still_staged = Some("What was staged still shows as staged.".into());
+                }
+                Ok(result)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Brings a stash back into a folder without changes. The stash stays.
+    fn restore(
+        self: &Arc<Self>,
+        tools: &Tools,
+        repository: &str,
+        commit: &str,
+    ) -> Result<Restored, Problem> {
+        let path = tools.repository(repository)?;
+        let working = self.begin(repository, Action::Quick);
+        let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
+        Ok(stash::restore(&reader, commit)?)
+    }
+
+    /// The question before deleting a stash.
+    fn ask_delete_stash(
+        &self,
+        tools: &Tools,
+        repository: &str,
+        commit: &str,
+    ) -> Result<QuestionView, Problem> {
+        let path = tools.repository(repository)?;
+        let reader = Reader::new(&tools.git, &path);
+        let asked = stash::ask_to_delete(&reader, &self.confirmations, commit)?;
+        Ok(QuestionView::new(asked.question, 0))
+    }
+
+    /// Deletes a stash, with the token of the question asked before.
+    fn delete_stash(
+        self: &Arc<Self>,
+        tools: &Tools,
+        repository: &str,
+        commit: &str,
+        token: &str,
+    ) -> Result<Deleted, Problem> {
+        let path = tools.repository(repository)?;
+        let working = self.begin(repository, Action::Quick);
+        let reader = Reader::new(&tools.git, &path).cancel(&working.cancel);
+        Ok(stash::delete(
+            &reader,
+            &self.confirmations,
+            Some(token),
+            commit,
+        )?)
     }
 
     /// Commits what the look with this number said is staged, or refuses.
@@ -678,6 +1011,151 @@ pub async fn git_changes_stage_all(
 ) -> Result<Vec<Name>, Problem> {
     act(desk, changes, repository, move |changes, tools, id| {
         changes.stage_all(tools, id, look, shown)
+    })
+    .await
+}
+
+/// `Changes::unstage_all`.
+#[tauri::command]
+pub async fn git_changes_unstage_all(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    look: u64,
+    shown: Option<u64>,
+) -> Result<Vec<Name>, Problem> {
+    act(desk, changes, repository, move |changes, tools, id| {
+        changes.unstage_all(tools, id, look, shown)
+    })
+    .await
+}
+
+/// `Changes::ask_discard`.
+#[tauri::command]
+pub async fn git_changes_discard_ask(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    target: DiscardTarget,
+) -> Result<DiscardQuestionView, Problem> {
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| {
+        changes.ask_discard(tools, &repository, &target)
+    })
+    .await
+}
+
+/// `Changes::discard`.
+#[tauri::command]
+pub async fn git_changes_discard(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    target: DiscardTarget,
+    token: String,
+) -> Result<discard::Discarded, Problem> {
+    act(desk, changes, repository, move |changes, tools, id| {
+        changes.discard(tools, id, &target, &token)
+    })
+    .await
+}
+
+/// `Changes::stashes`.
+#[tauri::command]
+pub async fn git_stash_list(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+) -> Result<Vec<Stash>, Problem> {
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| changes.stashes(tools, &repository)).await
+}
+
+/// `Changes::stash_contents`.
+#[tauri::command]
+pub async fn git_stash_contents(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    commit: String,
+) -> Result<Contents, Problem> {
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| {
+        changes.stash_contents(tools, &repository, &commit)
+    })
+    .await
+}
+
+/// `Changes::stash_file`.
+#[tauri::command]
+pub async fn git_stash_file(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    commit: String,
+    file: String,
+) -> Result<Option<CommittedDiff>, Problem> {
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| {
+        changes.stash_file(tools, &repository, &commit, &file)
+    })
+    .await
+}
+
+/// `Changes::put_aside`.
+#[tauri::command]
+pub async fn git_stash_put_aside(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    name: String,
+) -> Result<PutResult, Problem> {
+    act(desk, changes, repository, move |changes, tools, id| {
+        changes.put_aside(tools, id, &name)
+    })
+    .await
+}
+
+/// `Changes::restore`.
+#[tauri::command]
+pub async fn git_stash_restore(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    commit: String,
+) -> Result<Restored, Problem> {
+    act(desk, changes, repository, move |changes, tools, id| {
+        changes.restore(tools, id, &commit)
+    })
+    .await
+}
+
+/// `Changes::ask_delete_stash`.
+#[tauri::command]
+pub async fn git_stash_ask_delete(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    commit: String,
+) -> Result<QuestionView, Problem> {
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| {
+        changes.ask_delete_stash(tools, &repository, &commit)
+    })
+    .await
+}
+
+/// `Changes::delete_stash`.
+#[tauri::command]
+pub async fn git_stash_delete(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+    commit: String,
+    token: String,
+) -> Result<Deleted, Problem> {
+    act(desk, changes, repository, move |changes, tools, id| {
+        changes.delete_stash(tools, id, &commit, &token)
     })
     .await
 }

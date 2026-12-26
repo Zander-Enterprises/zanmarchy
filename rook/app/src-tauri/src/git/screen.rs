@@ -19,6 +19,7 @@ use super::repos;
 use super::rule::{HostKind, Look, No, Outlook, Rule, Side, Why};
 use super::run::{Deadline, Git, GitError, redact};
 use super::shared_run::{NoResult, SharedRun};
+use super::trash::Trash;
 use crate::store::file::data_home;
 
 /// How long looking at every repository may take. One it leaves no time for is
@@ -46,6 +47,7 @@ pub struct Tools {
     pub git: Arc<Git>,
     pub rule: Rule,
     home: PathBuf,
+    data: PathBuf,
     /// However often a page asks, and however many pages.
     looks: SharedRun<Result<ScreenView, Problem>>,
     asks: SharedRun<Result<(), Problem>>,
@@ -208,11 +210,12 @@ impl Desk {
 }
 
 impl Tools {
-    fn new(git: Arc<Git>, rule: Rule, home: PathBuf) -> Tools {
+    fn new(git: Arc<Git>, rule: Rule, home: PathBuf, data: PathBuf) -> Tools {
         Tools {
             git,
             rule,
             home,
+            data,
             looks: SharedRun::new(LOOK_LIMIT + GRACE),
             asks: SharedRun::new(ASK_LIMIT + GRACE),
             lists: SharedRun::new(LIST_LIMIT),
@@ -227,11 +230,16 @@ impl Tools {
             .ok_or_else(|| Problem::other("HOME is not an absolute path"))?;
         let data = data_home(|name| std::env::var_os(name)).map_err(Problem::other)?;
         let rule = Rule::open(remember::path(&data));
-        Ok(Tools::new(Arc::new(Git::find()?), rule, home))
+        Ok(Tools::new(Arc::new(Git::find()?), rule, home, data))
     }
 
     pub(super) fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// The owner's Trash, or the test's temporary one.
+    pub(super) fn trash(&self) -> Trash {
+        Trash::at(self.data.join("Trash"))
     }
 
     /// The repository with this ID, if the screen may still work in it.
@@ -564,7 +572,7 @@ esac"#
 
     pub(in crate::git) fn tools(root: &Path, git: &Arc<Git>) -> Tools {
         let rule = Rule::open(remember::path(&root.join("data")));
-        Tools::new(Arc::clone(git), rule, root.join("home"))
+        Tools::new(Arc::clone(git), rule, root.join("home"), root.join("data"))
     }
 
     fn app_with(desk: Desk) -> App<MockRuntime> {

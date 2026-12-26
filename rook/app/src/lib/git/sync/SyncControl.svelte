@@ -181,7 +181,7 @@
           {/if}
         </p>
       {/if}
-      <OutcomeText outcome={sync.outcome} />
+      <OutcomeText outcome={sync.outcome} repository={sync.repository} />
 
       {#if force?.never}
         <p class="lines">{on} refused your push, and Rook can't replace the branch there. {visible(force.never)}</p>

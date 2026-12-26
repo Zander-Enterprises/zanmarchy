@@ -150,6 +150,43 @@ export interface LineAt {
 
 export type Pick = { kind: "file" } | { kind: "hunk"; hunk: number } | { kind: "lines"; lines: LineAt[] };
 
+/** What the owner chose to discard, sent with the question and with the yes. */
+export interface DiscardTarget {
+  /** The number of the open file. Null for one from the list. */
+  shown: number | null;
+  file: string;
+  area: Area;
+  pick: Pick;
+}
+
+export interface DiscardFile {
+  path: Name;
+  /** Git has no version of it, so only the Trash copy can bring it back. */
+  never_in_git: boolean;
+  /** The whole file goes, not only some of its lines. */
+  goes: boolean;
+}
+
+/** What the owner is asked before a discard. `files` is all of them. */
+export interface DiscardQuestionView {
+  description: string;
+  token: string;
+  files: DiscardFile[];
+  /** How many changed lines a whole file loses; null otherwise, and without lines. */
+  lines: number | null;
+}
+
+/** A copy of a file that is in the Trash. */
+export interface Copied {
+  path: Name;
+  copy: Name;
+}
+
+export interface Discarded {
+  files: Name[];
+  copies: Copied[];
+}
+
 export interface Committed {
   commit: string | null;
   /** The commit holds something else than what was shown. */
