@@ -103,6 +103,7 @@ fn it_names_the_project_and_nothing_of_the_chat() {
             problem: None,
         },
         doing: Doing::Nothing,
+        used_ms: 0,
     };
     let sessions = [
         listed(1, "project", "/home/sam/Documents/Projects/app"),
