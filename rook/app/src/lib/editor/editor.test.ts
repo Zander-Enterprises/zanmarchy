@@ -61,9 +61,15 @@ test("the theme names only tokens that exist, and no raw colour or size", () => 
   expect(theme).not.toMatch(/#[0-9a-f]{3,8}\b|\d(?:px|em|rem)\b/i);
 });
 
-test("the current line has no background, which would cover the selection", () => {
+test("the current line's background lets the selection under it show", () => {
   showEditor("fn main() {}");
   view().dispatch({ selection: { anchor: 0, head: 7 } });
   expect(root()?.querySelector(".cm-activeLineGutter")).toBeTruthy();
-  expect(root()?.querySelector(".cm-activeLine")).toBeNull();
+  expect(root()?.querySelector(".cm-activeLine")).toBeTruthy();
+  const theme = readFileSync(join(import.meta.dirname, "theme.ts"), "utf8");
+  const tokens = readFileSync(join(import.meta.dirname, "../tokens/tokens.css"), "utf8");
+  expect(theme).toContain('".cm-activeLine": { backgroundColor: "var(--editor-line)" }');
+  // Eight digits, the last two how solid it is.
+  const solid = /--editor-line: #[0-9a-f]{6}([0-9a-f]{2});/i.exec(tokens)?.[1] ?? "ff";
+  expect(parseInt(solid, 16)).toBeLessThan(64);
 });

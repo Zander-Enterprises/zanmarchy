@@ -147,6 +147,10 @@ export class Files {
     }
   }
 
+  closeFolders(): void {
+    for (const folder of this.#folders.values()) folder.isOpen = false;
+  }
+
   /** Opens or closes a folder, loading it the first time it opens. */
   toggle(path: string): Promise<void> {
     const folder = this.folder(path);

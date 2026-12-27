@@ -76,7 +76,7 @@ async function open(name: string) {
   row(name).click();
   // The new tab's editor, not the one of the tab before it.
   await vi.waitFor(() => {
-    expect($(".foot .path")?.textContent).toContain(name);
+    expect($(".path")?.textContent).toContain(name);
     expect(view().state.doc.length).toBeGreaterThan(0);
   });
 }
@@ -582,7 +582,7 @@ test("closing a tab that is not shown shows it before asking", async () => {
   button("Close a.ts").click();
   await vi.waitFor(() => expect(title()).toBe("Close without saving?"));
   expect(files.active).toBe("a.ts");
-  expect($(".foot .path")?.textContent).toContain("a.ts");
+  expect($(".path")?.textContent).toContain("a.ts");
   backend.put(session, "a.ts", "disk");
   button("Save and close").click();
   await vi.waitFor(() => expect(button("Keep mine")).toBeTruthy());

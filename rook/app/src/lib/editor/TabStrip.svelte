@@ -5,7 +5,9 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { visible } from "../chat/text";
+  import EditorIcon from "./EditorIcon.svelte";
   import type { Files, Tab } from "./files.svelte";
+  import { iconOf } from "./icons";
   import { baseName, folderOf } from "./tree";
 
   interface Props {
@@ -80,6 +82,7 @@
         title={visible(tab.path)}
         onclick={() => files.show(tab.path)}
       >
+        <EditorIcon name={iconOf(tab.path)} />
         <span class="base">{name}</span>
         {#if isShared(tab)}<span class="folder">{visible(folderOf(tab.path) || "./")}</span>{/if}
         {#if tab.isUnsaved}
@@ -94,7 +97,7 @@
         aria-hidden="true"
         aria-label="Close {visible(tab.path)}"
         title="Close (Ctrl+W)"
-        onclick={() => onclose(tab.path)}><span aria-hidden="true">×</span></button
+        onclick={() => onclose(tab.path)}><EditorIcon name="close" /></button
       >
     </div>
   {/each}
@@ -119,8 +122,8 @@
     max-width: min(var(--editor-tab), 100%);
     padding-right: var(--a);
     border-right: var(--line);
-    border-bottom: var(--focus);
-    border-bottom-color: transparent;
+    border-top: var(--focus);
+    border-top-color: transparent;
     color: var(--secondary);
     font-size: var(--sm);
   }
@@ -128,8 +131,8 @@
     background: var(--hover);
   }
   .active {
-    border-bottom-color: var(--info);
-    background: var(--surface);
+    border-top-color: var(--primary);
+    background: var(--canvas);
     color: var(--primary);
   }
   button {
@@ -163,12 +166,13 @@
     font-size: var(--xs);
   }
   .close {
+    display: grid;
     flex: none;
+    place-content: center;
     width: var(--editor-row);
     height: var(--editor-row);
     border-radius: var(--r);
     color: var(--secondary);
-    font-size: var(--lead);
   }
   .close:hover {
     background: var(--edge);

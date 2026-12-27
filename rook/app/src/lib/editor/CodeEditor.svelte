@@ -13,10 +13,12 @@
     selectLineBoundaryForward,
   } from "@codemirror/commands";
   import { rust } from "@codemirror/lang-rust";
+  import { foldGutter, foldKeymap, syntaxTree } from "@codemirror/language";
   import { Compartment, EditorSelection, EditorState, type StateEffect } from "@codemirror/state";
   import {
     drawSelection,
     EditorView,
+    highlightActiveLine,
     highlightActiveLineGutter,
     highlightSpecialChars,
     keymap,
@@ -24,6 +26,7 @@
     type ViewUpdate,
   } from "@codemirror/view";
   import { type Marked, marksOf } from "./marks";
+  import { type Outline, outlineOf } from "./outline";
   import { theme } from "./theme";
 
   /** What is kept of a file while another one is shown: cursor, undo and scroll place. */
@@ -78,6 +81,8 @@
     isReadOnly: boolean,
     marked?: Marked,
   ): EditorState {
+    // Not while comparing: a fold could hide a marked line.
+    const isFoldable = isRust && !isReadOnly && !marked;
     return EditorState.create({
       doc: text,
       extensions: [
@@ -87,8 +92,10 @@
         EditorView.clipboardInputFilter.of((pasted, state) => pasted.replace(/\r\n?|\n/g, state.lineBreak)),
         lineNumbers(),
         marked ? marksOf(marked) : [],
+        isFoldable ? [foldGutter(), keymap.of(foldKeymap)] : [],
         history(),
         drawSelection(),
+        highlightActiveLine(),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
         keymap.of([{ key: "End", run: (view) => endBeforeCr(view), shift: (view) => endBeforeCr(view, true) }]),
@@ -139,12 +146,24 @@
     marked?: Marked;
     /** The owner typed; `file` says into which. */
     onchange?: (file: object, text: string) => void;
-    /** Where the cursor is, both from 1. */
-    onplace?: (line: number, column: number) => void;
+    /** Where the cursor is: line and column from 1, then its place in the text. */
+    onplace?: (line: number, column: number, at: number) => void;
+    /** A Rust file's functions and types, whenever the parser has read it anew. */
+    onoutline?: (outline: Outline) => void;
   }
 
-  let { label, text, version = 0, file, isRust = false, isReadOnly = false, marked, onchange, onplace }: Props =
-    $props();
+  let {
+    label,
+    text,
+    version = 0,
+    file,
+    isRust = false,
+    isReadOnly = false,
+    marked,
+    onchange,
+    onplace,
+    onoutline,
+  }: Props = $props();
 
   let view = $state.raw<EditorView>();
   /** What the view shows now. */
@@ -154,15 +173,37 @@
     view?.focus();
   }
 
+  /** The text as places in it are counted: every line break is one character. */
+  export function content(): string {
+    return view?.state.doc.toString() ?? "";
+  }
+
+  export function selection(): { from: number; text: string } {
+    const range = view?.state.selection.main;
+    if (!view || !range) return { from: 0, text: "" };
+    return { from: range.from, text: view.state.sliceDoc(range.from, range.to) };
+  }
+
+  /** Selects and scrolls there, and leaves the focus where it is. */
+  export function select(from: number, to = from) {
+    view?.dispatch({ selection: EditorSelection.single(from, to), scrollIntoView: true, userEvent: "select" });
+  }
+
   function tellPlace(state: EditorState) {
     const head = state.selection.main.head;
     const line = state.doc.lineAt(head);
-    onplace?.(line.number, head - line.from + 1);
+    onplace?.(line.number, head - line.from + 1, head);
+  }
+
+  function tellOutline(state: EditorState) {
+    if (isRust) onoutline?.(outlineOf(state));
   }
 
   function updated(update: ViewUpdate) {
     if (update.docChanged && shown) onchange?.(shown.file, update.state.sliceDoc());
     if (update.docChanged || update.selectionSet) tellPlace(update.state);
+    // The parser also works on after a change, and says so with a new tree.
+    if (syntaxTree(update.state) !== syntaxTree(update.startState)) tellOutline(update.state);
   }
 
   function remember() {
@@ -192,6 +233,7 @@
       editor.setState(newState(text, label, isRust, isReadOnly, marked));
     }
     tellPlace(editor.state);
+    tellOutline(editor.state);
   }
 
   function show(editor: EditorView, key: object, to: number) {

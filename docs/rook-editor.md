@@ -27,6 +27,13 @@ comes from `editor_files` each time the box opens, and the page searches it: eve
 part must be in the path, files whose own name holds them all come first, then
 shorter paths. The first 50 matches are drawn.
 
+Ctrl+F searches in the open file (`editor/FindBar.svelte`), whatever the case of
+the letters, and counts up to 10,000 places. It only reads the text.
+
+A Rust file has an outline under the file tree (`editor/outline.ts`): its functions,
+types, constants and modules with their lines, from the parser that also colours the
+code. Rust blocks fold too, but not in Compare, where a fold could hide a marked line.
+
 "Compare" marks each line that only one side has: a `+` beside it, a frame round
 it, and "Only in yours:" or "Only on the disk:" for a screen reader. The lines
 come from `editor_compare(mine, disk)`, which uses the line search of the chat's

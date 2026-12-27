@@ -249,3 +249,26 @@
     --git-segment-sign: none;
   }
 }
+
+/* The editor page (10-editor): its bars, its side and the colours of code. */
+:root {
+  --editor-side: #070707;
+  --editor-gutter: #818181;
+  /* See-through, so that a selection still shows in the current line. */
+  --editor-line: #ffffff14;
+  --editor-selection: #293951;
+  --editor-code-size: 14px;
+  --editor-icon: 15px;
+  --editor-tabs: 39px;
+  --editor-crumbs: 29px;
+  --editor-status: 27px;
+  --editor-search: 255px;
+  --editor-outline-limit: 35%;
+
+  --syntax-keyword: #c5a2fb;
+  --syntax-type: #84d4cb;
+  --syntax-name: #9ac9ff;
+  --syntax-text: #b6dc98;
+  --syntax-number: #f5bb88;
+  --syntax-comment: #8a8a8a;
+}

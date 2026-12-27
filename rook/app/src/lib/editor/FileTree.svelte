@@ -5,7 +5,9 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { visible } from "../chat/text";
+  import EditorIcon from "./EditorIcon.svelte";
   import type { Files } from "./files.svelte";
+  import { iconOf } from "./icons";
   import { folderOf, type Row, rowsOf } from "./tree";
 
   interface Props {
@@ -92,8 +94,8 @@
     <button
       type="button"
       role="treeitem"
-      class={{ note: row.note, refused: entry?.refused, folder: entry?.kind === "folder" }}
-      style:padding-left="calc({row.level} * var(--c) - var(--a))"
+      class={{ note: row.note, refused: entry?.refused }}
+      style:padding-left="calc({row.level} * var(--d) - var(--b))"
       tabindex={row.key === stop ? 0 : -1}
       aria-level={row.level}
       aria-posinset={row.place}
@@ -105,7 +107,10 @@
       onfocus={() => (visited = row.key)}
       onclick={() => choose(row)}
     >
-      <span class="caret" aria-hidden="true">{entry?.kind === "folder" ? (row.isOpen ? "▾" : "▸") : ""}</span>
+      <span class="caret" aria-hidden="true">
+        {#if entry?.kind === "folder"}<EditorIcon name={row.isOpen ? "down" : "right"} />{/if}
+      </span>
+      {#if entry}<EditorIcon name={entry.kind === "folder" ? "folder" : iconOf(entry.name)} />{/if}
       <span class="name">{entry ? visible(entry.name) : visible(row.note ?? "")}</span>
       {#if entry?.refused}
         <span class="mark" aria-hidden="true">⊘</span>
@@ -147,12 +152,10 @@
     background: var(--hover);
     box-shadow: var(--chosen);
   }
-  .folder {
-    font-weight: var(--strong-weight);
-  }
   .caret {
+    display: flex;
     flex: none;
-    width: var(--c);
+    width: var(--editor-icon);
     color: var(--secondary);
   }
   .name {
