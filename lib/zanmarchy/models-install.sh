@@ -2,8 +2,10 @@
 # The queue behind `zanmarchy models install --all`: one model at a time, checked
 # before it counts. Rules are in models/README.md.
 
-# download_gib is an estimate: a file may run this far over it, and this much stays free.
+# download_gib is an estimate: each download may run this far over it.
 ZM_MODEL_SPARE_GIB=1
+# This much stays free on a disk even if every download on it runs that far.
+ZM_MODEL_RESERVE_GIB=1
 
 # Always the local daemon, so a remote OLLAMA_HOST never receives a pull.
 zm_ollama() { OLLAMA_HOST=127.0.0.1:11434 ollama "$@"; }
@@ -12,7 +14,8 @@ zm_ollama() { OLLAMA_HOST=127.0.0.1:11434 ollama "$@"; }
 zm_model_fetch() {
   local url=$1 scheme=${1%%:*}
   shift
-  curl -q --fail --location --show-error --proto "=$scheme" --proto-redir "=$scheme" \
+  # --proto binds redirects too: https never becomes http. The pin decides what counts.
+  curl -q --fail --location --show-error --proto "=$scheme" \
     --connect-timeout 30 --speed-limit 1 --speed-time 60 "$@" -- "$url"
 }
 
@@ -31,7 +34,7 @@ zm_model_plan() {
     echo "fail|cannot tell whether it fits; set ZANMARCHY_GPU_MIB to the graphics memory in MiB"
     return
   fi
-  if [[ $url != https://?* && $url != http://127.0.0.1:* ]]; then echo "fail|no https download address"; return; fi
+  if [[ $url != https://?* && ! $url =~ ^http://127\.0\.0\.1:[0-9]+/ ]]; then echo "fail|no https download address"; return; fi
   if ((kib == 0)); then echo "fail|no download size is listed"; return; fi
   if [[ $runner == ollama ]]; then
     zm_ollama list >/dev/null 2>&1 ||
@@ -50,30 +53,49 @@ zm_model_plan() {
 }
 
 # Every download must fit on its disk before the first one starts. Arguments are
-# pairs of folder and KiB still to fetch. Says what is short and fails.
+# pairs of folder and KiB that may still be written there. Says what is short and fails.
 zm_model_space() {
-  local dir line free mount
-  local -A needed=() available=()
+  local dir line device free mount unknown=0 all=0 lowest='' lowest_mount=''
+  local -A needed=() available=() mounted=()
   while (($#)); do
     dir=$1
     while [[ ! -e $dir && $dir == */?* ]]; do dir=${dir%/*}; done
     line=$(df -Pk -- "$dir" | awk 'NR == 2') || line=
-    read -r _ _ _ free _ mount <<<"$line"
+    read -r device _ _ free _ mount <<<"$line"
     if [[ ! $free =~ ^[0-9]+$ || -z $mount ]]; then
       echo "cannot read the free space of $dir"
       return 1
     fi
-    needed[$mount]=$((${needed[$mount]:-0} + $2))
-    available[$mount]=$free
+    # Counted by device, not mount point: btrfs subvolumes share one disk.
+    [[ $device == /dev/* ]] || unknown=1
+    needed[$device]=$((${needed[$device]:-0} + $2))
+    available[$device]=$free
+    mounted[$device]=$mount
+    all=$((all + $2))
+    if [[ -z $lowest ]] || ((free < lowest)); then lowest=$free lowest_mount=$mount; fi
     shift 2
   done
-  for mount in "${!needed[@]}"; do
-    free=${available[$mount]}
-    ((free >= needed[$mount] + ZM_MODEL_SPARE_GIB * 1048576)) && continue
-    echo "not enough free space on $mount: $(((needed[$mount] + 1048575) / 1048576 + ZM_MODEL_SPARE_GIB)) GiB needed," \
-      "$((free / 1048576)) GiB free"
+  # A source that is no block device does not say which disk it is on: count all as one.
+  if ((unknown)); then needed=([one]=$all) available=([one]=$lowest) mounted=([one]=$lowest_mount); fi
+  for device in "${!needed[@]}"; do
+    free=${available[$device]}
+    all=$((needed[$device] + ZM_MODEL_RESERVE_GIB * 1048576))
+    ((free >= all)) && continue
+    echo "not enough free space on ${mounted[$device]}: $(((all + 1048575) / 1048576)) GiB needed, $((free / 1048576)) GiB free"
     return 1
   done
+}
+
+# A pull would replace a tag the daemon already has, so ask it just before.
+zm_model_ollama_lacks() {
+  local listing
+  if ! listing=$(zm_ollama list 2>/dev/null) || [[ $listing != NAME* ]]; then
+    echo "cannot tell whether Ollama already has this tag; nothing was pulled"
+    return 1
+  fi
+  awk -v tag="${1,,}" 'NR > 1 && tolower($1) == tag { exit 1 }' <<<"$listing" && return 0
+  echo "Ollama already has this tag; left as it is, nothing was pulled"
+  return 1
 }
 
 # Pull one tag. The registry is asked first, so a moved tag is never pulled.
@@ -87,32 +109,37 @@ zm_model_get_ollama() {
     echo "the registry's manifest no longer matches the pinned checksum; nothing was pulled"
     return 1
   fi
-  if ! zm_ollama pull "$source" >&2; then
+  zm_model_ollama_lacks "$source" || return 1
+  if ! zm_ollama pull -- "$source" >&2; then
     echo "ollama pull failed; run the same command to go on"
     return 1
   fi
   entry=$(jq -cn --arg source "$source" '{runner:"ollama",$source}')
   state=$(zm_model_state "$entry" "$pins" "$root" verify) || state=damaged
   [[ $state == ok ]] && return 0
-  echo "pulled, but the check in $root says $state: not counted as installed (nothing was removed)"
+  echo "pulled, but the check in $root says $state: not counted as installed (nothing was removed;" \
+    "to discard it: ollama rm $source)"
   return 1
 }
 
 # Download one ComfyUI file to <name>.part, and give it its name only once it checks out.
 zm_model_get_comfy() {
-  local source=$1 pin=$2 url=$3 cap=$4 target part rc=0
-  local options=(--progress-bar --max-filesize "$cap" --continue-at -)
+  local source=$1 pin=$2 url=$3 cap=$4 target part have=0 rc=0
+  local options=(--progress-bar --continue-at -)
   target=$(zm_comfy_root)/$source
   part=$target.part
   if ! mkdir -p -- "${target%/*}"; then echo "cannot create ${target%/*}"; return 1; fi
   # A run stopped between the last byte and the rename needs no second download.
   if [[ ! -f $part ]] || ! zm_model_hash "$part" "$pin"; then
-    zm_model_fetch "$url" "${options[@]}" -o "$part" || rc=$?
+    [[ -f $part ]] && have=$(stat -c %s -- "$part")
+    # --max-filesize counts one request, so allow only what the part lacks; 0 would mean no limit.
+    if ((have >= cap)); then echo "refused: $part is larger than allowed; delete it to start over"; return 1; fi
+    zm_model_fetch "$url" "${options[@]}" --max-filesize $((cap - have)) -o "$part" || rc=$?
     # 33: this source can't resume, so start the file again.
     if ((rc == 33)); then
       rc=0
       : >"$part"
-      zm_model_fetch "$url" "${options[@]}" -o "$part" || rc=$?
+      zm_model_fetch "$url" "${options[@]}" --max-filesize "$cap" -o "$part" || rc=$?
     fi
   fi
   if ((rc == 63)); then echo "refused: the file is far larger than the listed size"; return 1; fi
@@ -171,16 +198,19 @@ zm_model_install() {
     results+=("${plan%%|*}") notes+=("${plan#*|}")
   done <<<"$rows"
 
-  local total=0 partial folder
+  local total=0 partial folder left
   for i in "${!sources[@]}"; do
     [[ ${results[i]} == get ]] || continue
     folder=$root partial=0
     if [[ ${runners[i]} == comfyui ]]; then
-      folder=$(zm_comfy_root)
-      [[ -f $folder/${sources[i]}.part ]] && partial=$(($(stat -c %s -- "$folder/${sources[i]}.part") / 1024))
+      folder=$(zm_comfy_root)/${sources[i]}
+      [[ -f $folder.part ]] && partial=$(($(stat -c %s -- "$folder.part") / 1024))
+      # The file's own folder: a subfolder may link to another disk.
+      folder=${folder%/*}
     fi
     total=$((total + sizes[i]))
-    space+=("$folder" $((sizes[i] > partial ? sizes[i] - partial : 0)))
+    left=$((sizes[i] + ZM_MODEL_SPARE_GIB * 1048576 - partial))
+    space+=("$folder" $((left > 0 ? left : 0)))
   done
   local total_gib=$(((total + 1048575) / 1048576))
   echo "To download: about $total_gib GiB" >&2

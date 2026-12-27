@@ -20,18 +20,26 @@ Ollama models. It never uses sudo and never removes a model.
   does not exist ("waiting for ComfyUI").
 - Refused: a cloud model, a source with no pin, a fit that is unknown (set
   `ZANMARCHY_GPU_MIB`), an address that is not https (loopback http serves the tests).
-- Before anything starts, every disk must have room for all its downloads by
-  their listed sizes, plus 1 GiB. Otherwise nothing is downloaded.
+- Before anything starts, every disk must have room for all its downloads, each
+  counted as its listed size plus 1 GiB, with 1 GiB more left free. Otherwise
+  nothing is downloaded. Disks are told apart by the device `df` names, so btrfs
+  subvolumes count once; if any source is not under `/dev/`, everything counts
+  as one disk with the smallest free space. An Ollama pull has no size limit of
+  its own, and what Ollama already holds of a partial pull is counted again.
+- A redirect stays within the protocol: https may go to another https host (as
+  Hugging Face does), never to http. The pinned SHA-256 still decides.
 - **Ollama:** the daemon on `127.0.0.1:11434` does the pull, whatever
   `OLLAMA_HOST` says; if it does not answer, start it with
   `sudo systemctl start ollama`. The registry's manifest is read from `url` first,
-  and a tag that no longer matches its pin is not pulled. After the pull the model
-  counts only if `verify` passes. Ollama resumes its own partial downloads.
+  and a tag that no longer matches its pin is not pulled. Just before the pull
+  `ollama list` is asked: a tag Ollama already has, or a list that cannot be read,
+  means no pull. After the pull the model counts only if `verify` passes. Ollama
+  resumes its own partial downloads and keeps them until it discards them itself.
 - **ComfyUI:** the file downloads to `<name>.part`, which a later run resumes
   (or starts again if the source cannot resume). Delete the `.part` to discard it.
   It gets its real name only after its SHA-256 matches, and never over another
-  file. A `.part` with a wrong checksum is deleted. A download more than 1 GiB
-  over its listed size is refused.
+  file. A `.part` with a wrong checksum is deleted. A file is not downloaded past
+  its listed size plus 1 GiB, counted over all runs, not per request.
 
 ## Sources and estimates
 
@@ -140,4 +148,5 @@ a real Ollama service or real AMD, NVIDIA or hybrid hardware.
 
 tests/models runs in a bubblewrap fake HOME and uses a fake HOME, fake
 sysfs and PATH stubs for systemctl, getent, ollama, df and nvidia-smi. Its download
-server is socat with a Bash handler.
+server is socat with a Bash handler, over http and, with a certificate made by
+openssl, https.

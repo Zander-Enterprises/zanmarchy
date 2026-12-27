@@ -38,7 +38,7 @@ inside() {
     XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" \
     XDG_CACHE_HOME="$home/.cache" ZANMARCHY_REPO="$repo" ${models+OLLAMA_MODELS="$models"} ZANMARCHY_SYSFS="$home/sys" \
     COMFYUI_MODELS="$home/images" ZANMARCHY_MEMINFO="$home/memory" ${gpu+ZANMARCHY_GPU_MIB="$gpu"} \
-    OLLAMA_HOST=other.invalid:1 "$@" >"$work/out" 2>"$work/err"
+    OLLAMA_HOST=other.invalid:1 CURL_CA_BUNDLE="$fake/web/cert.pem" "$@" >"$work/out" 2>"$work/err"
   rc=$? out=$(<"$work/out")
 }
 zm() { inside "$REPO/bin/zanmarchy" models "$@"; }
@@ -273,6 +273,10 @@ file=$web/files$path
 echo "$path $range" >>"$web/log"
 # shellcheck disable=SC1090
 [[ -f $file.hook ]] && source "$file.hook"
+if [[ -f $file.redirect ]]; then
+  printf 'HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' "$(<"$file.redirect")"
+  exit
+fi
 if [[ ! -f $file ]]; then printf 'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'; exit; fi
 [[ -e $file.norange ]] && range=0
 size=$(stat -c %s "$file")
@@ -295,9 +299,14 @@ cat >"$home/bin/ollama" <<'STUB'
 #!/bin/bash
 [[ $OLLAMA_HOST == 127.0.0.1:11434 ]] || exit 9
 case $1 in
-  list) [[ ! -e $HOME/ollama-down ]] ;;
+  list)
+    [[ ! -e $HOME/ollama-down && ! -e $HOME/list-dead ]] || exit 1
+    # Answers once, then fails: the daemon dies between the plan and the pull.
+    [[ ! -e $HOME/list-once ]] || : >"$HOME/list-dead"
+    if [[ -e $HOME/tags ]]; then cat "$HOME/tags"; else echo 'NAME ID SIZE MODIFIED'; fi ;;
   pull)
-    echo "$2" >>"$HOME/pulls"
+    [[ $2 == -- ]] || exit 2
+    echo "$3" >>"$HOME/pulls"
     [[ ! -e $HOME/pull-fails ]] || exit 1
     [[ -e $HOME/pull-nothing ]] || cp -r "$HOME/registry/." "$HOME/text/" ;;
   *) exit 2 ;;
@@ -308,11 +317,21 @@ cat >"$home/bin/df" <<'STUB'
 free=999999999
 [[ -f $HOME/free ]] && free=$(<"$HOME/free")
 [[ $free != broken ]] || exit 1
-mount=/text
-[[ -e $HOME/one-disk || ${*: -1} != "$HOME/images"* ]] || mount=/images
-printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfs 1 1 %s 1%% %s\n' "$free" "$mount"
+device=/dev/text mount=/text
+if [[ ${*: -1} == "$HOME/images"* ]]; then
+  device=/dev/images mount=/images
+  [[ -f $HOME/free-images ]] && free=$(<"$HOME/free-images")
+fi
+[[ ${*: -1} == */unet && -f $HOME/free-unet ]] && free=$(<"$HOME/free-unet") device=/dev/unet mount=/unet
+# one-disk: two mount points of one device. no-device: sources that name no disk.
+[[ ! -e $HOME/one-disk ]] || device=/dev/both
+[[ ! -e $HOME/no-device ]] || device=fs$mount
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n%s 1 1 %s 1%% %s\n' "$device" "$free" "$mount"
 STUB
 chmod +x "$web/handler" "$home/bin/ollama" "$home/bin/df"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+  -keyout "$web/key.pem" -out "$web/cert.pem" 2>/dev/null || { echo "FAIL  openssl made no certificate"; exit 1; }
+tls=https://127.0.0.1:18443
 
 head -c 300000 /dev/urandom >"$work/large"
 head -c 1000 /dev/urandom >"$work/second"
@@ -327,7 +346,7 @@ echo 'MemTotal: 31457280 kB' >"$home/memory"
 # Back to nothing installed, a healthy server and the usual list.
 fresh() {
   rm -rf "${home:?}/text" "${home:?}/images" "${home:?}/.local/state" "${web:?}/files" "${web:?}/log"
-  rm -f "${home:?}"/{pulls,free,one-disk,ollama-down,pull-fails,pull-nothing,.curlrc}
+  rm -f "${home:?}"/{pulls,free,free-images,free-unet,one-disk,no-device,ollama-down,list-once,list-dead,tags,pull-fails,pull-nothing,.curlrc}
   mkdir -p "$home/images" "$web/files"
   : >"$web/log"
   : >"$home/pulls"
@@ -353,7 +372,11 @@ queue() {
   [[ ${1:-} == --front ]] && read -r -a front <<<"$2" && shift 2
   # shellcheck disable=SC2016
   inside bash -c 'socat TCP-LISTEN:18080,bind=127.0.0.1,reuseaddr,fork EXEC:"$0" 2>/dev/null &
-    for _ in {1..100}; do (exec 3<>/dev/tcp/127.0.0.1/18080) 2>/dev/null && break; sleep 0.05; done
+    web=${0%/*}
+    socat OPENSSL-LISTEN:18443,bind=127.0.0.1,reuseaddr,fork,verify=0,cert="$web/cert.pem",key="$web/key.pem" EXEC:"$0" 2>/dev/null &
+    for port in 18080 18443; do
+      for _ in {1..100}; do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.05; done
+    done
     "$@"' "$web/handler" "${front[@]}" "$REPO/bin/zanmarchy" models install --all "$@"
 }
 requests() { tr '\n' ';' <"$web/log"; }
@@ -490,6 +513,57 @@ sed -i 's|"download_gib":3,|"download_gib":0,|' "$dir/manifest.json"
 queue
 refused "no size listed" "no download size is listed"
 
+# A loopback address with a user part really goes elsewhere.
+fresh
+sed -i "s|$url/large|http://127.0.0.1:1@example.invalid/large|" "$dir/manifest.json"
+queue
+refused "a disguised host" "no https download address"
+
+# Redirects stay within the protocol; the checksum decides what another host sent.
+fresh
+echo "$url/moved" >"$web/files/large.redirect"
+cp "$work/large" "$web/files/moved"
+queue
+check "a redirect is followed" 0 "$rc"
+fresh
+echo "$tls/large" >"$web/files/large.redirect"
+queue
+refused "http to https" "the download stopped (curl exit 1)"
+fresh
+sed -i "s|$url/large|$tls/start|" "$dir/manifest.json"
+echo "https://localhost:18443/large" >"$web/files/start.redirect"
+queue
+check "https to another https host" 0 "$rc"
+check "it got the file" 0 "$(cmp -s "$large" "$work/large"; echo $?)"
+fresh
+sed -i "s|$url/large|$tls/start|" "$dir/manifest.json"
+echo "https://localhost:18443/large" >"$web/files/start.redirect"
+echo another >"$web/files/large"
+queue
+refused "another host's wrong file" "wrong checksum"
+fresh
+sed -i "s|$url/large|$tls/start|" "$dir/manifest.json"
+echo "$url/large" >"$web/files/start.redirect"
+queue
+refused "https to http" "the download stopped (curl exit 1)"
+check "http was never asked" "/tiny 0;/start 0;/second 0;" "$(requests)"
+
+# The size limit holds over runs: a part counts against it.
+oversize() {
+  fresh
+  sed -i 's|"download_gib":3,|"download_gib":0.0001,|' "$dir/manifest.json"
+  mkdir -p "${large%/*}"
+  truncate -s "$1" "$large.part"
+}
+oversize 1G
+echo 200000 >"$web/files/large.claim"
+queue
+refused "a resume past the limit" "refused: the file is far larger"
+oversize 1100M
+queue
+refused "a part past the limit" "refused: $large.part is larger than allowed"
+check "a part past the limit is not requested" "/tiny 0;/second 0;" "$(requests)"
+
 fresh
 gpu=''
 queue
@@ -527,6 +601,21 @@ queue
 has "no registry answer" "Tiny: cannot read the registry's manifest" "$out"
 check "no answer, no pull" "" "$(pulls)"
 fresh
+printf 'NAME ID SIZE MODIFIED\nTINY:V1 abc 1GB now\n' >"$home/tags"
+queue
+ollama_refused "a tag the daemon has" "Ollama already has this tag"
+check "it is not replaced" "" "$(pulls)"
+fresh
+echo 'something else' >"$home/tags"
+queue
+ollama_refused "an unreadable list" "cannot tell whether Ollama already has this tag"
+check "unreadable list: no pull" "" "$(pulls)"
+fresh
+touch "$home/list-once"
+queue
+ollama_refused "a list that fails" "cannot tell whether Ollama already has this tag"
+check "failed list: no pull" "" "$(pulls)"
+fresh
 touch "$home/pull-fails"
 queue
 ollama_refused "a failed pull" "ollama pull failed"
@@ -548,23 +637,34 @@ queue
 ollama_refused "a cloud model" "cloud model refused"
 check "cloud is not pulled" "" "$(pulls)"
 
-# Free space: 2 + 3 + 1 GiB to fetch, and 1 GiB spare on each disk.
+# Free space: 2, 3 and 1 GiB listed, each may run 1 GiB over, and 1 GiB stays free.
 gib=1048576
 fresh
-echo $((4 * gib)) >"$home/free"
+echo $((6 * gib)) >"$home/free"
 queue
 check "full disk" 1 "$rc"
-has "full disk is named" "not enough free space on /images: 5 GiB needed, 4 GiB free; nothing was downloaded" "$(<"$work/err")"
+has "full disk is named" "not enough free space on /images: 7 GiB needed, 6 GiB free; nothing was downloaded" "$(<"$work/err")"
 check "full disk: nothing starts" "" "$(requests)$(pulls)$(files)"
-echo $((5 * gib)) >"$home/free"
+echo $((7 * gib)) >"$home/free"
 queue
 check "two disks with enough each" 0 "$rc"
-fresh
-echo $((6 * gib)) >"$home/free"
-touch "$home/one-disk"
+# Two mount points that fit one by one (4 and 7 GiB) but not together (10).
+for case in one-disk no-device; do
+  fresh
+  echo $((9 * gib)) >"$home/free"
+  touch "$home/$case"
+  queue
+  has "$case needs the sum" "10 GiB needed, 9 GiB free" "$(<"$work/err")"
+  check "$case: nothing starts" "" "$(requests)$(pulls)"
+done
+echo $((20 * gib)) >"$home/free-images"
 queue
-has "one disk needs the sum and the spare" "7 GiB needed" "$(<"$work/err")"
-check "one disk: nothing starts" "" "$(requests)$(pulls)"
+has "unnamed disks count the smallest free space" "10 GiB needed, 9 GiB free" "$(<"$work/err")"
+fresh
+mkdir -p "$home/images/unet"
+echo $((3 * gib)) >"$home/free-unet"
+queue
+has "a subfolder's own disk is measured" "not enough free space on /unet" "$(<"$work/err")"
 fresh
 echo broken >"$home/free"
 queue
@@ -573,7 +673,7 @@ check "unreadable free space: nothing starts" "" "$(requests)$(pulls)"
 fresh
 mkdir -p "${large%/*}"
 truncate -s 1G "$large.part"
-echo $((4 * gib)) >"$home/free"
+echo $((6 * gib)) >"$home/free"
 queue
 has "bytes already here need no room" "/large 1073741824;" "$(requests)"
 
