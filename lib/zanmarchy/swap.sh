@@ -99,6 +99,10 @@ zm_drop_folder() {
   rm -rf -- "${temp:?}"
 }
 
+# zm_mode_was FILE MODE: the mode is still the one a run's record says apply gave the file.
+# False for a record without one, because a later chmod can't be ruled out then.
+zm_mode_was() { [[ $2 == 0[0-7][0-7][0-7] ]] && ((8#$(stat -c %a -- "$1") == 8#$2)); }
+
 # zm_clean_staged RUN: removes what a run left waiting beside the files, and its empty
 # folders. Returns 1, with one of the names in ZM_LEFTOVER, if something can't be removed.
 zm_clean_staged() {

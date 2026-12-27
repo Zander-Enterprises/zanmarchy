@@ -1,7 +1,7 @@
 # bin
 
 `zanmarchy`, the command; `zanmarchy help` lists what is written. Still to come:
-`verify`, `rollback`, `update`, `storage`. Its shared functions are in
+`update`, `storage`. Its shared functions are in
 `lib/zanmarchy/`, its tests in `tests/apply`, and its JSON output and install location
 in `docs/apply.md`.
 

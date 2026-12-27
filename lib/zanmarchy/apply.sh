@@ -216,19 +216,26 @@ zm_all_still() {
 
 # --- the backup
 
+# zm_private_paths HASH LISTING: the private files of a private ZM_FOLDER with that hash. The
+# run that wrote it knows which; without it, all of them count.
+zm_private_paths() {
+  local file private='' known=''
+  for file in "$ZM_STATE"/backups/*/folder.new; do
+    [[ -f $file && $(zm_sha <"$file") == "$1" ]] || continue
+    private+=$(<"${file%new}private")$'\n' && known=1 || return 1
+  done
+  [[ -n $known ]] || private=$(cut -f3- <<<"$2")
+  printf '%s\n' "$private"
+}
+
 # zm_backup_folder RUN KIND: what ZM_FOLDER held and will hold and, for an update, a copy of
 # its files. A private one is never copied.
 zm_backup_folder() {
-  local copy=$1/files/${ZM_FOLDER#\~/} home hash mode path file private='' known=''
+  local copy=$1/files/${ZM_FOLDER#\~/} home hash mode path file private=''
   home=$(zm_home_path "$ZM_FOLDER")
   if [[ $2 == update ]]; then
-    # The run that wrote the present folder knows which. Without it, all of them count.
     if [[ ${ZM_JOURNAL_PRIVATE[$ZM_FOLDER]:-} == private ]]; then
-      for file in "$ZM_STATE"/backups/*/folder.new; do
-        [[ -f $file && $(zm_sha <"$file") == "${ZM_JOURNAL[$ZM_FOLDER]}" ]] || continue
-        private+=$(<"${file%new}private")$'\n' && known=1 || return 1
-      done
-      [[ -n $known ]] || private=$(cut -f3- <<<"$ZM_FOLDER_OLD")
+      private=$(zm_private_paths "${ZM_JOURNAL[$ZM_FOLDER]}" "$ZM_FOLDER_OLD") || return
     fi
     printf '%s\n' "$ZM_FOLDER_OLD" >"$1/folder.old" && [[ $(<"$1/folder.old") == "$ZM_FOLDER_OLD" ]] || return
     mkdir -p -- "$copy" || return
@@ -394,15 +401,21 @@ zm_clean() {
   [[ -z $ZM_EDIT ]] || ZM_NOTES+=("An edit made in $ZM_FOLDER while apply replaced it is in $ZM_EDIT now.")
 }
 
+# Sets ZM_RUN_INFO, the "# run" line of a run's record.
+zm_read_record() {
+  local header
+  ZM_RUN_INFO=''
+  { IFS= read -r header && IFS= read -r ZM_RUN_INFO; } 2>/dev/null <"$1/actions"
+  [[ ${header:-} == "$ZM_RUN_HEADER" && $ZM_RUN_INFO == "# run ${1##*/} "* ]] ||
+    zm_problem "$1/actions is not a record apply understands; look at that run, then move its folder away"
+}
+
 # Brings the journal in line with what a run really put in place, by the hashes, and closes
 # the run. The same code finishes a complete run and one that was cut short.
 zm_reconcile() {
-  local run=$1 header info kind old new mode flag dest lines=''
-  { IFS= read -r header && IFS= read -r info; } 2>/dev/null <"$run/actions"
-  if [[ ${header:-} != "$ZM_RUN_HEADER" || ${info:-} != "# run ${run##*/} "* ]]; then
-    zm_problem "$run/actions is not a record apply understands; look at that run, then move its folder away"
-    return
-  fi
+  local run=$1 info kind old new mode flag dest lines=''
+  zm_read_record "$run" || return
+  info=$ZM_RUN_INFO
   zm_clean "$run" || return
   while IFS=$'\t' read -r kind old new mode flag dest; do
     case $kind in adopt | create | update | line) ;; *) continue ;; esac

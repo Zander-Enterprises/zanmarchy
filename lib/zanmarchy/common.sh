@@ -118,6 +118,9 @@ zm_read_manifests() {
 
 zm_err() { ZM_ERRORS+=("$1: $2"); }
 
+# True if "~/..." has one spelling: no empty part (//), no . and no .. anywhere.
+zm_plain_dest() { [[ $1 == '~/'?* && $1 != *//* && /$1/ != */../* && /$1/ != */./* ]]; }
+
 # Checks one entry. For own and seed, adds "entry-index|file destination" to ZM_FILES.
 zm_check_entry() {
   local repo=$1 where=$2 class=$3 source=$4 dest=$5 mode=$6 method=$7 profiles=$8
@@ -128,7 +131,7 @@ zm_check_entry() {
   esac
   # One spelling per path, so the never-manage and private-folder checks can compare
   # strings: no empty part (//), no . and no .. anywhere.
-  [[ $dest == '~/'?* && $dest != *//* && /$dest/ != */../* && /$dest/ != */./* ]] ||
+  zm_plain_dest "$dest" ||
     zm_err "$where" "bad destination '$dest': it starts with ~/ and has no empty, . or .. parts"
   [[ $profiles =~ ^(all|(laptop|desktop|headless)(,(laptop|desktop|headless))*)$ ]] ||
     zm_err "$where" "bad profiles '$profiles': use all, or a comma-separated list of laptop, desktop, headless"

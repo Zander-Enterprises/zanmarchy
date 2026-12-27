@@ -54,6 +54,11 @@ trouble() { echo "restore: $1: $2. This is not finished; run it again: $again" >
 sha() { sha256sum <"$1" | cut -d' ' -f1; }
 is() { [[ -f $1 && ! -L $1 && $(sha "$1") == "$2" ]]; }
 same_mode() { [[ $(stat -c %a -- "$1") == "$(stat -c %a -- "$2")" ]]; }
+# A later chmod is the owner's edit too. Why such a file is kept, by the record's mode.
+mode_why() {
+  if [[ $1 == 0[0-7][0-7][0-7] ]]; then echo "its mode was changed since apply wrote it"
+  else echo "the record holds no mode for it, so a later chmod can't be ruled out"; fi
+}
 # copy_to FROM HASH TEMP TO: a checked copy takes TO's place, by one rename.
 copy_to() {
   rm -f -- "$3" && cp -p -- "$1" "$3" && is "$3" "$2" && sync -- "$3" &&
@@ -96,7 +101,7 @@ linked() {
   return 1
 }
 
-# put DEST OLD NEW: the backup goes back, if DEST still holds what apply wrote or is missing.
+# put DEST OLD NEW MODE: the backup goes back, if DEST is still as apply wrote it or is missing.
 put() {
   local home=$HOME/${1#\~/} copy=$run/files/${1#\~/} hint=''
   behind_link "$1" && { keep "$1" "a folder above it is a link"; return; }
@@ -107,6 +112,7 @@ put() {
   if [[ -e $home || -L $home ]]; then
     [[ $home != "$hypr" || -L $home ]] || hint=". To put that one back, and keep yours beside it:"$'\n'"  $put_back"
     is "$home" "$3" || { keep "$1" "edited since apply wrote it. The old one is $copy$hint"; return; }
+    zm_mode_was "$home" "$4" || { keep "$1" "$(mode_why "$4"). The old one is $copy$hint"; return; }
   elif [[ ! -d ${home%/*} ]]; then
     keep "$1" "its folder is missing. The old one is $copy"
     return
@@ -121,6 +127,7 @@ take_away() {
   behind_link "$1" && { keep "$1" "a folder above it is a link"; return; }
   [[ -e $home || -L $home ]] || return 0
   is "$home" "$2" || { keep "$1" "edited since apply created it"; return; }
+  zm_mode_was "$home" "$3" || { keep "$1" "$(mode_why "$3")"; return; }
   rm -- "$home" && sync -- "${home%/*}" || trouble "$1" "it could not be removed"
   echo "gone  $1"
 }
@@ -231,7 +238,7 @@ relink() {
     mv --exchange --no-copy -T -- "$temp" "$home" && sync -- "${home%/*}" &&
       mv --no-copy -T -- "$temp" "$saved" && sync -- "${home%/*}" || trouble "$1" "the link could not be put back whole"
     echo "back  $1, a link again. The real folder is now $saved"
-  elif [[ $3 == file && -f $temp ]] && is "$home" "$4"; then
+  elif [[ $3 == file && -f $temp ]] && is "$home" "$4" && same_mode "$home" "$(readlink -e -- "$temp")"; then
     mv -f --no-copy -T -- "$temp" "$home" && sync -- "${home%/*}" || trouble "$1" "the link could not be put back"
     echo "back  $1, a link again"
   else
@@ -257,8 +264,8 @@ for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
   case $kind-$mode in
     create-dir) take_folder_away "$dest" "$new" ;;
     update-dir) put_folder "$dest" "$old" "$new" ;;
-    line-* | update-*) put "$dest" "$old" "$new" ;;
-    create-*) take_away "$dest" "$new" ;;
+    line-* | update-*) put "$dest" "$old" "$new" "$mode" ;;
+    create-*) take_away "$dest" "$new" "$mode" ;;
     unline-*)
       # Before the run it loaded a file that was missing.
       zm_loads_folder "$HOME/${dest#\~/}" ||
