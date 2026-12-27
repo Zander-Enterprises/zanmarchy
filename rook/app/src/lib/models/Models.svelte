@@ -14,7 +14,7 @@
     state: string;
   }
 
-  /** A preview: `zanmarchy models` has no real install until #38. */
+  /** Only the preview: Rook starts no download. */
   const PREVIEW = "zanmarchy models install --all --dry-run";
 
   const RUNNERS: Record<string, string> = { ollama: "Ollama", comfyui: "ComfyUI" };
@@ -71,7 +71,7 @@
       {#if models.some((model) => model.state === "missing")}
         <div class="preview">
           <h2>Installing</h2>
-          <p>zanmarchy can't install models yet. This command shows what installing would take, and changes nothing:</p>
+          <p>Rook installs no models. This command shows what installing would take, and changes nothing:</p>
           <p><code>{PREVIEW}</code></p>
           <Button onclick={copy}>Copy the command</Button>
           <p role="status">{copied}</p>

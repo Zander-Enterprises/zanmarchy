@@ -35,6 +35,7 @@ Commands:
             if nothing usable is packaged. Takes --profile, not --replace-links.
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
   models    status | verify | install --all --dry-run (offline estimates)
+            install --all downloads the listed models that fit, one at a time.
   help      Show this help.
 
   verify, rollback, update and storage are not

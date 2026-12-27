@@ -2,15 +2,43 @@
 
 Run `zanmarchy models install --all --dry-run` for a preview, `zanmarchy models status`
 for file presence and `zanmarchy models verify` for SHA-256 checks. All three use
-local data only and use Bash, jq and sha256sum. Other install forms exit 2 until #38.
-Keep weights outside Git.
+local data only and use Bash, jq and sha256sum. `zanmarchy models install --all` is
+the only command that downloads, and only the owner runs it. Keep weights outside Git.
+
+## Installing
+
+`zanmarchy models install --all` also needs curl, flock and df, and `ollama` for
+Ollama models. It never uses sudo and never removes a model.
+
+- One run at a time (a lock in `$XDG_STATE_HOME/zanmarchy/models.lock`), one model
+  at a time, in manifest order. A failure does not stop the models after it; the
+  end lists each one not installed, and the command exits 1.
+- A model that already passes `verify` is skipped. Anything else already there
+  (another version, a damaged or unpinned file) is left alone and reported.
+- Skipped without failing: a model too big for this machine, and a ComfyUI model
+  while the ComfyUI models folder (`COMFYUI_MODELS`, default `~/ComfyUI/models`)
+  does not exist ("waiting for ComfyUI").
+- Refused: a cloud model, a source with no pin, a fit that is unknown (set
+  `ZANMARCHY_GPU_MIB`), an address that is not https (loopback http serves the tests).
+- Before anything starts, every disk must have room for all its downloads by
+  their listed sizes, plus 1 GiB. Otherwise nothing is downloaded.
+- **Ollama:** the daemon on `127.0.0.1:11434` does the pull, whatever
+  `OLLAMA_HOST` says; if it does not answer, start it with
+  `sudo systemctl start ollama`. The registry's manifest is read from `url` first,
+  and a tag that no longer matches its pin is not pulled. After the pull the model
+  counts only if `verify` passes. Ollama resumes its own partial downloads.
+- **ComfyUI:** the file downloads to `<name>.part`, which a later run resumes
+  (or starts again if the source cannot resume). Delete the `.part` to discard it.
+  It gets its real name only after its SHA-256 matches, and never over another
+  file. A `.part` with a wrong checksum is deleted. A download more than 1 GiB
+  over its listed size is refused.
 
 ## Sources and estimates
 
 `manifest.json` uses Ollama library tags (the 4B tag follows OL1 in the
 [plan](../docs/plans/zanmarchy.md)) and relative ComfyUI filenames for the
 Z-Image Turbo and FLUX.2 Klein 4B diffusion weights. Each entry's `url` names
-where its pin was looked up and where #38 downloads from: the Ollama registry
+where its pin was looked up and where `install --all` downloads from: the Ollama registry
 manifest for a tag, or a Hugging Face file at a fixed commit. The estimates cover the named weights
 only, excluding shared encoders and decoders. They are planning figures based on
 roughly four bits per parameter plus quantization overhead for text, two bytes
@@ -80,7 +108,10 @@ manifest to the registry's before changing the pin.
 ## JSON for #39
 
 Rook's Models page reads `status --json` and no other form of this command. It names
-the `install --all --dry-run` preview for missing models; change that with #38.
+the `install --all --dry-run` preview for missing models and installs nothing.
+`install --all --json` prints one envelope at the end (progress goes to stderr); its
+data holds action, total_download_gib and, per model, name, source, result
+(installed, done, skip or fail) and message.
 
 Append `--json` for the [version 1 envelope](../docs/apply.md#the---json-envelope)
 with command `models`. Data contains action (install, status or verify),
@@ -102,9 +133,11 @@ with rows retained. Inventory load failures return null data.
 
 ## Validation limits
 
-No live runner, real weights, hardware fit or download was tested. The Ollama folder lookup,
+No live runner, real weights, hardware fit or real download was tested: the queue ran only
+against a fake server on loopback and a stub `ollama`. The Ollama folder lookup,
 the `manifests-v2/` layout and the APU rule were tested only with stub `systemctl`/`getent` and fake sysfs, not
 a real Ollama service or real AMD, NVIDIA or hybrid hardware.
 
 tests/models runs in a bubblewrap fake HOME and uses a fake HOME, fake
-sysfs and PATH stubs for systemctl, getent, ollama and nvidia-smi.
+sysfs and PATH stubs for systemctl, getent, ollama, df and nvidia-smi. Its download
+server is socat with a Bash handler.
