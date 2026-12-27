@@ -291,7 +291,7 @@ zm_plan() {
   for line in "${ZM_FILES[@]}"; do
     idx=${line%%|*} target=${line#*|}
     IFS='|' read -r -a f <<<"${ZM_ENTRIES[idx]}"
-    zm_entry_profiles "${f[6]}" | grep -qx "$p" || continue
+    zm_entry_applies "${f[6]}" "$p" || continue
     [[ ${f[2]} == */ ]] && rank=0 || rank=1
     rank=$((rank * 100000 + ${#f[3]} * 10))
     [[ ${f[6]} == all ]] || rank=$((rank + 1))
@@ -319,7 +319,7 @@ zm_plan() {
   for i in "${!ZM_ENTRIES[@]}"; do
     IFS='|' read -r where class source dest mode method profiles <<<"${ZM_ENTRIES[i]}"
     [[ $class == never && -z $ZM_ONLY ]] || continue
-    zm_entry_profiles "$profiles" | grep -qx "$p" || continue
+    zm_entry_applies "$profiles" "$p" || continue
     zm_record leave never "$dest" - - - 0 0 "never touched: Omarchy, a program or the user owns it" ''
     ZM_PLAN+=("$ZM_RECORD")
   done
