@@ -1076,7 +1076,8 @@ saved in its `problem` at once, and the window shows it when the answer ends.
 
 **An older Rook can't open the store any more.** An update can add to it, as the
 [memory switch of a chat](rook-memory.md#the-switch) did (schema 11, the column
-`sessions.memory_off`). A Rook from before the update then
+`sessions.memory_off`), and as the store for the
+[cloud model](rook-cloud.md) does (schema 12). A Rook from before the update then
 opens no chats and changes nothing in the store, and Rook makes no backup first. To
 be able to go back, close Rook and copy `$XDG_DATA_HOME/rook/rook.db` before the
 update.
