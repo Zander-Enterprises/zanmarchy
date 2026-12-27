@@ -32,6 +32,7 @@
   let search = $state<HTMLInputElement>();
   let nameField = $state<HTMLInputElement>();
 
+  const shown = $derived(current ? nameOf(current) : "none");
   const all = $derived(menu.list?.branches ?? []);
   const found = $derived(all.filter((one) => nameOf(one.name).toLowerCase().includes(wanted.trim().toLowerCase())));
   const groups = $derived(
@@ -107,8 +108,8 @@
 <div class="menu" onkeydown={pressed}>
   <div class="segment" bind:this={opener}>
     <button type="button" class="git-segment" aria-expanded={isOpen} onclick={toggle}
-      ><Sign name="branch" /><span class="sr-only">{"Branch: "}</span><span class="value"
-        >{current ? nameOf(current) : "none"}</span
+      ><Sign name="branch" /><span class="sr-only">{"Branch: "}</span><span class="value" title={shown}
+        >{shown}</span
       ></button
     >
   {#if isOpen}

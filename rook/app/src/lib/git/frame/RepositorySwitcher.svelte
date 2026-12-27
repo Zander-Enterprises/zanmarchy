@@ -17,6 +17,7 @@
     opener.querySelector("button")?.focus();
   }
 
+  const chosen = $derived(frame.repository ? visible(frame.repository.name) : "none chosen");
   const listId = $props.id();
   let isOpen = $state(false);
   let wanted = $state("");
@@ -73,8 +74,8 @@
 <div class="switcher" onkeydown={pressed}>
   <div class="opener" bind:this={opener}>
     <button type="button" class="git-segment" aria-expanded={isOpen} onclick={toggle}
-      ><Sign name="repository" /><span class="sr-only">{"Repository: "}</span><span class="value"
-        >{frame.repository ? visible(frame.repository.name) : "none chosen"}</span
+      ><Sign name="repository" /><span class="sr-only">{"Repository: "}</span><span class="value" title={chosen}
+        >{chosen}</span
       ></button
     >
   </div>

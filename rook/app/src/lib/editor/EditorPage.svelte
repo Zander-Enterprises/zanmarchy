@@ -13,6 +13,7 @@
   import Icon from "../components/Icon.svelte";
   import { dropRepeat, hasNoFocus } from "../git/focus";
   import { type BesideChat, TO_CODE } from "../shell/location";
+  import { onChatWrite } from "./chatWrites";
   import CodeEditor from "./CodeEditor.svelte";
   import Compare from "./Compare.svelte";
   import EditorIcon from "./EditorIcon.svelte";
@@ -95,9 +96,16 @@
   /** For a screen reader, which sees no mark on a tab. */
   const news = $derived(tab ? `${visible(baseName(tab.path))}: ${saveState}` : "");
 
-  onMount(() => {
+  /** Reads the tree and the open files again. Unsaved text stays, and is marked. */
+  function readAgain() {
     void files.reload();
     void files.checkDisk();
+  }
+
+  onMount(() => onChatWrite(readAgain));
+
+  onMount(() => {
+    readAgain();
     // The button that led here is gone.
     void tick().then(() => {
       if (!hasNoFocus()) return;
@@ -126,8 +134,7 @@
     isFinding = false;
     comparisonSeq++;
     comparison = null;
-    void files.reload();
-    void files.checkDisk();
+    readAgain();
   });
 
   // Keep the comparison in step with the tab and the disk version.

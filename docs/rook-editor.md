@@ -24,6 +24,12 @@ unsaved text come along, marked as changed on the disk. A tab whose file
 is being saved cannot be discarded until the save ends.
 `CodeEditor.svelte` keeps each tab's cursor, scroll place and undo history.
 
+The open files and the tree are read again when the page opens, when the window
+gets the focus, and after each write or undo of any chat (`editor/chatWrites.ts`
+hears the chat's `changed` event). The last one is needed with the chat beside the
+code: a yes to a change never takes the focus from the window. A file without
+unsaved text shows the new version at once; one with unsaved text keeps it.
+
 A tab whose file changed on the disk offers "Keep mine", "Take the disk's" and
 "Compare". After taking the disk's text, Undo brings the owner's text back; it
 then counts as unsaved, and a save goes by the disk's new stamp. A carriage return

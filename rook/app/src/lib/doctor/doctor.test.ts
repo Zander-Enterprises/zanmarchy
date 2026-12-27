@@ -9,7 +9,7 @@ import { sections } from "../shell/navigation";
 import Doctor from "./Doctor.svelte";
 import { DoctorBackend, missingChecks } from "./fixtures/backend";
 import type { Check, Program, State } from "./protocol";
-import { PROGRAMS, stateView } from "./words";
+import { PROGRAMS, stateView, stillWorks } from "./words";
 
 let shown: ReturnType<typeof mount> | undefined;
 
@@ -56,7 +56,10 @@ test("every state has its own words, icon and next step", () => {
   const table: [Program, State, string, string, string][] = [
     ["ollama", { state: "running", version: "0.5.1", started_by_rook: true }, "Running, version 0.5.1", "security", "Nothing to do"],
     ["ollama", { state: "not_running" }, "Not running", "updates", "Start it"],
-    ["opencode", { state: "not_running" }, "Not running", "updates", "OpenCode"],
+    ["opencode", { state: "not_running" }, "Not running", "updates", "when a chat needs it"],
+    ["ollama", { state: "not_installed" }, "Not installed", "updates", "Install it"],
+    ["opencode", { state: "not_installed" }, "Not installed", "updates", "Install it"],
+    ["comfyui", { state: "not_installed" }, "Not installed", "updates", "ROOK_COMFYUI_DIR"],
     ["comfyui", { state: "not_running" }, "Not running", "updates", "image job"],
     ["ollama", { state: "leaves_machine" }, "Set for another machine", "updates", "OLLAMA_HOST"],
     ["ollama", { state: "runtime_error" }, "Gave an error", "updates", "Restart Ollama"],
@@ -76,7 +79,9 @@ test("every state has its own words, icon and next step", () => {
     ["gh", { state: "bad_answer" }, "Unexpected answer", "updates", "in a while"],
     ["gh", { state: "stopped" }, "Check stopped", "updates", "check again"],
     ["gh", { state: "not_saved" }, "Address not saved", "updates", "data folder"],
-    ["claude", { state: "installed" }, "Installed", "security", "Nothing to do"],
+    ["claude", { state: "installed" }, "Installed, sign-in not checked", "updates", "sign in from a terminal"],
+    ["codex", { state: "installed" }, "Installed, sign-in not checked", "updates", "sign in from a terminal"],
+    ["clamav", { state: "installed" }, "Installed", "security", "Nothing to do"],
     ["clamav", { state: "absent" }, "Not installed", "updates", "ClamAV"],
     ["codex", { state: "absent" }, "Not installed", "updates", "Install codex"],
     ["ollama", { state: "timed_out" }, "Timed out", "updates", "Check again"],
@@ -116,6 +121,48 @@ test("an optional program is never shown as a failure", () => {
     if (!info.optional) continue;
     for (const state of states) expect([program, stateView(program, state).tone]).not.toEqual([program, "problem"]);
   }
+});
+
+test("a missing required program is a problem with a command to install it", () => {
+  for (const program of ["ollama", "opencode"] as const) {
+    const found = stateView(program, { state: "not_installed" });
+    expect([found.tone, found.command]).toEqual(["problem", `sudo pacman -S ${program}`]);
+  }
+});
+
+test("a found claude or codex is no failure, and nothing is offered to run", () => {
+  for (const program of ["claude", "codex"] as const) {
+    const found = stateView(program, { state: "installed" });
+    expect([found.tone, found.command]).toEqual(["quiet", null]);
+  }
+});
+
+test("forgejo-api not asked yet says when pushing is refused", () => {
+  expect(stateView("forgejo_api", { state: "not_asked" }).next).toContain("never reached Forgejo, it refuses to push");
+  expect(stateView("gh", { state: "not_asked" }).next).not.toContain("push");
+});
+
+test("an optional program that is not there says what still works, and only then", async () => {
+  const missing: Partial<Record<Program, State>> = {
+    comfyui: { state: "not_installed" },
+    git: { state: "git_missing" },
+    gh: { state: "not_installed" },
+    forgejo_api: { state: "not_installed" },
+    claude: { state: "absent" },
+    codex: { state: "absent" },
+    clamav: { state: "absent" },
+  };
+  for (const [program, info] of Object.entries(PROGRAMS) as [Program, (typeof PROGRAMS)[Program]][]) {
+    const state = missing[program];
+    expect([program, Boolean(info.without)]).toEqual([program, info.optional]);
+    if (state) expect(stillWorks(program, state)).toBe(info.without);
+    expect(stillWorks(program, { state: "timed_out" })).toBeNull();
+  }
+  expect(stillWorks("ollama", { state: "not_installed" })).toBeNull();
+
+  await show(new DoctorBackend());
+  expect(row("clamav").textContent).toContain("The rest of Rook still works.");
+  expect(row("ollama").textContent).not.toContain("still work");
 });
 
 test("both Git settings get their own command line, shown as they are copied", async () => {

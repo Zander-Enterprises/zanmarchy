@@ -12,7 +12,7 @@
   import Icon from "../components/Icon.svelte";
   import Spinner from "../components/Spinner.svelte";
   import type { Check } from "./protocol";
-  import { PROGRAMS, stateView } from "./words";
+  import { PROGRAMS, stateView, stillWorks } from "./words";
 
   let checks = $state.raw<Check[] | null>(null);
   /** Why the whole check could not be read. */
@@ -63,6 +63,7 @@
       {#each checks as check (check.program)}
         {const info = $derived(PROGRAMS[check.program])}
         {const view = $derived(stateView(check.program, check.state))}
+        {const still = $derived(stillWorks(check.program, check.state))}
         <li data-program={check.program} data-tone={view.tone}>
           <div class="about">
             <h2>{info.name}</h2>
@@ -75,6 +76,7 @@
           </p>
           <div class="next">
             <p>{view.next}</p>
+            {#if still}<p>{still}</p>{/if}
             {#if view.command}
               <div class="command">
                 <code>{view.command}</code>
