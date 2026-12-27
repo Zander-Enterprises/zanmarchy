@@ -58,44 +58,47 @@
 </script>
 
 <section aria-label="Composer">
-  {@render notice?.()}
-  <label>
-    <span>Message</span>
-    <textarea
-      bind:this={box}
-      bind:value={draft}
-      onkeydown={pressed}
-      placeholder="Ask Rook"
-      aria-describedby={hint ? hintId : undefined}
-    ></textarea>
-  </label>
+  <div class="box">
+    {@render notice?.()}
+    <label>
+      <span>Message</span>
+      <textarea
+        bind:this={box}
+        bind:value={draft}
+        onkeydown={pressed}
+        placeholder="Ask Rook"
+        aria-describedby={hint ? hintId : undefined}
+      ></textarea>
+    </label>
+    {#if tools || actions}
+      <div class="row">
+        {#if tools}
+          <div class="tools">{@render tools()}</div>
+        {/if}
+        {#if actions}
+          <div class="actions">{@render actions(place)}</div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+  <!-- Under the box, not in it: the box holds only what is typed and pressed. -->
   {#if hint}
     <p id={hintId}>{hint}</p>
-  {/if}
-  {#if tools || actions}
-    <div class="row">
-      {#if tools}
-        <div class="tools">{@render tools()}</div>
-      {/if}
-      {#if actions}
-        <div class="actions">{@render actions(place)}</div>
-      {/if}
-    </div>
   {/if}
 </section>
 
 <style>
-  section {
+  .box {
     padding: var(--b);
     /* Always there, so that nothing moves when it shows. */
     border: var(--outline);
     border-color: transparent;
-    border-radius: var(--lg);
+    border-radius: var(--box);
     background: var(--soft);
     transition: border-color var(--ease);
   }
   /* The focus ring of the text box, drawn around the whole box. */
-  section:has(textarea:focus-visible) {
+  .box:has(textarea:focus-visible) {
     border-color: var(--control);
   }
   label {

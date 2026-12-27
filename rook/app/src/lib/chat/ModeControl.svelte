@@ -29,12 +29,15 @@
 
 {#if conversation.session !== null}
   <div>
-    <!-- A status, so that a screen reader is told when it changes. -->
-    <p id="{id}-says" role="status">{says}</p>
+    <!-- A status, so that a screen reader is told when it changes. Not shown: the
+      composer holds no sentences, and the button's tooltip says it. -->
+    <p id="{id}-says" class="sr-only" role="status">{says}</p>
     {#if isReading || conversation.canReadUnasked}
-      <Button round describedBy="{id}-says" disabled={!conversation.isReady} onclick={change}>
-        {isReading ? "Always ask" : "Read without asking"}
-      </Button>
+      <span title={says}>
+        <Button round describedBy="{id}-says" disabled={!conversation.isReady} onclick={change}>
+          {isReading ? "Always ask" : "Read without asking"}
+        </Button>
+      </span>
     {/if}
   </div>
 {/if}
@@ -46,10 +49,5 @@
     align-items: center;
     gap: var(--b);
     min-width: 0;
-  }
-  p {
-    padding-inline-start: var(--b);
-    color: var(--secondary);
-    font-size: var(--xs);
   }
 </style>

@@ -95,6 +95,8 @@
   --page-top: var(--f);
   --dock-text: var(--base);
   --field-height: 54px;
+  /* The composer's corners, rounder than a panel's. */
+  --box: 18px;
   /* The most a text box grows to when it shows all of its text. */
   --field-limit: 40dvh;
   /* Smaller for a card's call, so that the text box and Stop fit a short window.

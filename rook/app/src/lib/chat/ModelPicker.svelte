@@ -122,7 +122,8 @@
     {#if conversation.switching}
       <Spinner>{conversation.switching}</Spinner>
     {:else if current !== null}
-      Model: {visible(current)}{pinned !== null ? " · Pinned" : saved === null ? " · Automatic" : ""}{isMissing
+      <!-- Read out, not shown: the chip stands where the model is chosen. -->
+      <span class="sr-only">Model:</span>{" "}{visible(current)}{pinned !== null ? " · Pinned" : saved === null ? " · Automatic" : ""}{isMissing
         ? " · Missing"
         : ""}
     {:else if problem}
