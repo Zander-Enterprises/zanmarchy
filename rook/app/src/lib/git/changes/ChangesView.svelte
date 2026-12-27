@@ -16,6 +16,7 @@
   import FileDiff from "./FileDiff.svelte";
   import FileList from "./FileList.svelte";
   import LastCommit from "./LastCommit.svelte";
+  import Leftovers from "./Leftovers.svelte";
   import Stashes from "../stash/Stashes.svelte";
 
   let { id }: PlaceProps = $props();
@@ -91,6 +92,7 @@
       {/if}
     </div>
     <div class="files">
+      <Leftovers {changes} />
       <FileList {changes} look={changes.look} />
       <Stashes {changes} />
     </div>

@@ -55,6 +55,7 @@
     "allow-git-changes-refresh",
     "allow-git-changes-look",
     "allow-git-changes-file",
+    "allow-git-changes-leftovers",
     "allow-git-changes-stage",
     "allow-git-changes-stage-all",
     "allow-git-changes-unstage-all",

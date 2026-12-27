@@ -10,7 +10,9 @@ use super::lines::content;
 use super::read::{LINK, Name, Reader, failed};
 use super::run::{Args, GitError, KNOWS_ATTR_SOURCE, Kind, Options};
 use super::trash::{Found, look_at};
-use crate::replacer::{self, Folder, Mode, New, PREFIX, Seen, Stopped, unchanged};
+use crate::replacer::{
+    self, Folder, Mode, New, PREFIX, Seen, Stopped, has_own_form, is_in_use, unchanged,
+};
 
 /// Git's mode for a file that may be run as a program.
 pub(super) const PROGRAM: &str = "100755";
@@ -41,9 +43,9 @@ pub(super) struct Planned {
     pub(super) after: After,
 }
 
-/// Files that a Rook which was killed in the middle left, in ignored folders
-/// too. Each may be the owner's old file, so they are only shown. Refused while
-/// a change by Rook runs, which has such files of its own.
+/// Files that Rook seems to have left when a change did not finish, in ignored
+/// folders too. Each may be the owner's old file, so they are only shown.
+/// Refused while a change by Rook runs, which has such files of its own.
 pub fn leftovers(reader: &Reader<'_>) -> Result<Vec<Name>, GitError> {
     let _held = reader.git.hold(reader.path)?;
     // Only these patterns count as ignored here, not the owner's.
@@ -56,11 +58,26 @@ pub fn leftovers(reader: &Reader<'_>) -> Result<Vec<Name>, GitError> {
     }
     let answer = reader.read(&args)?;
     let names = answer.split(|&b| b == 0).filter(|name| !name.is_empty());
-    Ok(names.map(Name::new).filter(is_leftover).collect())
+    let names = names.map(Name::new);
+    Ok(names.filter(|name| was_left(reader.path, name)).collect())
 }
 
-/// Whether a file has the name of such a leftover. "Stage all" must leave
-/// these out.
+/// A plain file under exactly a name Rook makes, which no change of this Rook
+/// works with.
+fn was_left(top: &Path, name: &Name) -> bool {
+    let below: &Path = name.as_ref();
+    let file = below.file_name().unwrap_or_default();
+    // Asked before the disk: what a change keeps is there when its name is free.
+    LEFTOVERS.iter().any(|begin| has_own_form(file, begin))
+        && !is_in_use(file)
+        && top
+            .join(below)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+}
+
+/// Whether a name begins as such a leftover's does. "Stage all" must leave all
+/// of these out.
 pub fn is_leftover(name: &Name) -> bool {
     let name = name.bytes().rsplit(|&b| b == b'/').next();
     let starts = |begin: &&str| name.is_some_and(|name| name.starts_with(begin.as_bytes()));

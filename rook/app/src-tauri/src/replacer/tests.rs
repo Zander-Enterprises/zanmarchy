@@ -680,7 +680,7 @@ fn a_new_file_that_cant_be_checked_is_not_said_to_be_changed() {
     fs::create_dir(&g).unwrap();
     let meta = g.symlink_metadata().unwrap();
     let new = New {
-        name: "unused".into(),
+        name: own_name().unwrap(),
         id: identity(&meta),
         holds: Holds::File {
             sha: [0; 32],

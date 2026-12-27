@@ -124,6 +124,7 @@ export class ChangesBackend {
   calls: { command: string; args: Record<string, unknown> }[] = [];
   replies: Record<string, Reply> = {
     git_changes_open: () => 77,
+    git_changes_leftovers: () => [],
     git_changes_stage_all: () => [],
     git_changes_unstage_all: () => [],
     git_changes_discard_ask: () => ({

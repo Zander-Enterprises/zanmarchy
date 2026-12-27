@@ -89,7 +89,15 @@
     clearMessages();
     try {
       const args = { repository: changes.repository, name };
-      const done = await changes.asOwn(() => invoke<PutResult>("git_stash_put_aside", args));
+      const done = await changes.asOwn(async () => {
+        const done = await invoke<PutResult>("git_stash_put_aside", args).catch((error) => {
+          changes.askForLeftovers();
+          throw error;
+        });
+        // A file that couldn't be cleared can leave one behind.
+        if (done.stayed.length > 0) changes.askForLeftovers();
+        return done;
+      });
       news = putAsideWords(done);
       isNaming = false;
       name = "";
