@@ -535,8 +535,8 @@ impl Inner {
                 if !prompt::may_go(&asked, kind) {
                     return Err(ChatError::new(
                         ErrorKind::Refused,
-                        "this question was asked on this PC, so Rook did not send it to the \
-                         cloud. To ask the cloud, send it again",
+                        "this question was asked on this PC or before this chat was relinked, \
+                         so Rook did not send it to the cloud. To ask the cloud, send it again",
                     ));
                 }
                 asked.content

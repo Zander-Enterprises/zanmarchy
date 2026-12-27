@@ -31,7 +31,8 @@ pub const CUT_HISTORY: &str = "The model didn't get all of the earlier messages:
     long to repeat in full.";
 
 /// Kept under a cloud answer whose question went without what was said here.
-pub const LEFT_LOCAL: &str = "Earlier messages written on this PC were not sent to the cloud.";
+pub const LEFT_LOCAL: &str = "Earlier messages written on this PC, or before this chat was \
+                              relinked, were not sent to the cloud.";
 
 /// Under an answer whose model kept stopping at its longest length.
 pub const AT_LONGEST: &str = "The answer reached the longest length allowed and was stopped there, \

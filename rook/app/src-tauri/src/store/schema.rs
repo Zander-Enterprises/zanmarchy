@@ -112,6 +112,10 @@ pub const MIGRATIONS: &[&str] = &[
     ) STRICT;
     ALTER TABLE sessions ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1));
     ALTER TABLE messages ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1));",
+    // 13: messages said before their chat was relinked (#253). A yes for the
+    // new project is no yes for them, so the cloud never gets them.
+    "ALTER TABLE messages ADD COLUMN other_folder INTEGER NOT NULL DEFAULT 0
+        CHECK (other_folder IN (0, 1));",
 ];
 
 /// Runs each migration the store has not had, one transaction per

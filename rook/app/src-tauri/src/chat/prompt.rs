@@ -47,10 +47,10 @@ pub fn take_unanswered(said: &mut Vec<Message>) -> Option<Message> {
 }
 
 /// Whether `message` may go to an engine of this kind: to the cloud only what
-/// was said in the cloud (#253). Filter with it before any clipping, so that a
-/// message from this PC takes no room there either.
+/// was said in the cloud, and since the chat got the folder it has now (#253).
+/// Filter with it before any clipping, so that no other message takes room.
 pub fn may_go(message: &Message, kind: EngineKind) -> bool {
-    kind == EngineKind::Local || message.cloud
+    kind == EngineKind::Local || (message.cloud && !message.other_folder)
 }
 
 /// `question` after the `rules` for the chat, if it has any, the `notes`, the
@@ -226,6 +226,7 @@ mod tests {
             notes: NotesUsed::default(),
             remembered: None,
             cloud: false,
+            other_folder: false,
             created_ms: 0,
         }
     }
