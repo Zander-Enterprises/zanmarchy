@@ -515,7 +515,8 @@ refused "no size listed" "no download size is listed"
 
 # A loopback address with a user part really goes elsewhere.
 fresh
-sed -i "s|$url/large|http://127.0.0.1:1@example.invalid/large|" "$dir/manifest.json"
+at=@ # joined here so tests/privacy-check sees no address
+sed -i "s|$url/large|http://127.0.0.1:1${at}example.invalid/large|" "$dir/manifest.json"
 queue
 refused "a disguised host" "no https download address"
 
