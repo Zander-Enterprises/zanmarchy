@@ -765,14 +765,14 @@ session there by that number.
   `tauri-plugin-dialog`), so the window never names a path: it names a chosen folder
   by its number in the store's `projects` table. The window has no permission of the
   plugin's own.
-- **What can be chosen** (`Inner::choosable` in `chat/folders.rs`): a folder a
+- **What can be chosen** (`may_be_chosen` in `chat/folders.rs`): a folder a
   session may be bound to by the policy's own rule (`Policy::session_folder`), inside
   the home folder, that is not the home folder and does not hold it, with no hidden
   folder and no name that can't be shown on the way to it. Anything else is refused
   with the reason and nothing is kept. A folder directly in `~/Documents/Projects`
   is a project already, so it is answered by its name and not kept.
 - **A chosen folder is kept by its real path.** A session in it works only while the
-  path leads to itself (`check_project`): a link put in its place is refused, also if
+  path leads to itself (`check_chosen`): a link put in its place is refused, also if
   it leads to another chosen project, or to the folder of the same name in the
   projects folder. Only a folder kept as `~/Documents/Projects/<name>` goes by its
   name. A project session whose folder is neither in the projects folder nor chosen
@@ -784,10 +784,10 @@ session there by that number.
   chooser that can't be opened is an error, not a closed chooser.
 - **The plugin replaces `window.alert` and `window.confirm`** in the page with calls
   the window has no permission for, so both do nothing. Rook's page uses neither.
-- **Not done yet for a chosen folder:** more than one folder for a project, a relink
-  to a chosen folder, forgetting a chosen folder, and the Git page's list of
-  repositories, the Team page and Memory's choice of a project, which still offer
-  only the folders in `~/Documents/Projects`.
+- **Not done yet for a chosen folder:** more than one folder for a project,
+  forgetting a chosen folder, and the Git page's list of repositories, the Team page
+  and Memory's choice of a project, which still offer only the folders in
+  `~/Documents/Projects`.
 - **`~/Documents/Projects` may itself be a link**, for example to another disk, but
   not to Home or a folder above it.
 - **Home must be asked for by name.** A project that can't be used is an error, never
@@ -1241,8 +1241,8 @@ after, and off again once scrolled partly away.
 **Not tested for the yes:** a real window with a real pointer and keyboard, so
 whether WebKit treats focus and Enter, and reports what is in view, as the tests
 assume; a real input method; a screen reader with the button's description; a real
-engine, as none is offered `write`; replacing a file on a disk that is really
-full; whether one second is the right hold; and a write to the old file while Rook
+model (a real OpenCode, offered `write`, has had the yes with a scripted model in
+the model's place); replacing a file on a disk that is really full; whether one second is the right hold; and a write to the old file while Rook
 asks which file came out of a swap. The test of the stamp writes while the content
 is compared, and there is no point to write from during the other question, so a
 stamp moved to between the two would not be noticed if their order were swapped
@@ -1257,8 +1257,9 @@ to a new file, a failed check, the home folder the card compares with, the
 reasons kept from answers given at once, the card's mark, title and line, the
 `.rook-` names, and the warning for an old `#!` file behind a start mark.
 
-**Not tested:** a chat with a real engine or a real model, offline on the laptop
-or anywhere else; a real window as the listener; a full disk while an answer is
+**Not tested:** a chat with a real model, offline on the laptop or anywhere else (a
+real OpenCode has run chats with a scripted model in the model's place: "The token
+gate" in [rook-engines.md](rook-engines.md)); a real window as the listener; a full disk while an answer is
 saved; and the time a very long history takes to open. Of the reasons Rook could
 never make a change: a real second drive, Windows drive or network folder was not
 tried. Their kinds were given to the rule as made-up values; on the real disk it
