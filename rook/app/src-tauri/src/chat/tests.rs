@@ -4,6 +4,7 @@
 mod cards;
 mod chat_memory;
 mod chosen;
+mod cloud;
 mod delete;
 pub mod engine;
 mod folders;

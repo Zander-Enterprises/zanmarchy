@@ -19,6 +19,17 @@ its contents changed, or that a disk cloned block for block is mounted there.
 gateway. Rook keeps no limit, ledger or cost count of its own. When Vercel
 answers that the limit is reached or that the credit is used up, Rook says so.
 
+## What a cloud question takes along
+
+No chat can ask the cloud yet; the chat already has the rule for when one can.
+Of the earlier messages, a question to a cloud engine takes only those marked
+cloud, filtered before the history is cut to size (`chat/prompt.rs`, `may_go`).
+A conversation that a local engine holds is never continued by a cloud one. A
+question that was asked on this PC is not retried in the cloud: you send it
+again. The project's rules, your words for the chat role, notes you allowed for
+the cloud and the new question still go. Local chats take all earlier messages,
+as before.
+
 ## One request
 
 `cloud/client.rs` sends one `POST /v1/chat/completions` to
