@@ -1272,7 +1272,7 @@ fn a_yes_to_the_cloud_is_only_for_the_text_the_owner_saw() {
 fn messages_before_notes(store: &Store, id: SessionId) -> Vec<Message> {
     let sql = "SELECT id, session_id, role, content, model, engine, state, problem,
                    NULL AS notes, 0 AS notes_left_out, NULL AS memory_note,
-                   NULL AS memory_refused, 0 AS cloud, created_ms
+                   NULL AS memory_refused, 0 AS cloud, 0 AS other_folder, created_ms
                FROM messages WHERE session_id = ?1 ORDER BY id";
     let mut statement = store.conn.prepare(sql).unwrap();
     let rows = statement.query_map([id.0], Message::from_row).unwrap();
