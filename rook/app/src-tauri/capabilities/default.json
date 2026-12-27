@@ -24,6 +24,7 @@
     "allow-worktree-start",
     "allow-session-relink",
     "allow-session-delete",
+    "allow-session-holds",
     "allow-session-search",
     "allow-session-rename",
     "allow-session-kept-files",

@@ -141,7 +141,7 @@ type ReadFile = Card["files"][number] & { action: Card["action"] };
 
 interface ChatError {
   kind: "busy" | "empty" | "too_long" | "no_session" | "folder_missing" | "refused"
-    | "nothing_to_retry" | "other_chat" | "no_model" | "store" | "closing" | "internal";
+    | "nothing_to_retry" | "other_chat" | "no_model" | "changed" | "store" | "closing" | "internal";
   message: string;          // for the owner
   chat?: number;            // only with "other_chat": the session that stands in the way
 }
@@ -721,7 +721,8 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 | `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
 | `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
 | `chat_undo` | `session: number, change: number, token: string` | nothing; a `changed` event says how the record is now |
-| `session_delete` | `session: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
+| `session_holds` | `session: number` | `{ messages, notes }`: the chat's messages and the notes saved from it, for the question before a delete |
+| `session_delete` | `session: number, messages: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
 | `session_rename` | `session: number, name: string` | nothing. With an empty `name` the title is automatic again |
 | `session_search` | `text: string` | a `SearchResult`: see [Searching the chats](#searching-the-chats) |
 
@@ -918,6 +919,15 @@ under the pointer or with the focus. It always asks, with the chat's title and
 folder. Cancel has the focus, and Enter never says yes. The code is in
 `chat/delete.rs` and `lib/sidebar/DeleteChat.svelte`.
 
+- **The question says what is lost and what stays:** how many messages go, how
+  many notes saved from the chat stay in [Memory](rook-memory.md), if any, and
+  that backups and disk snapshots made earlier may still hold the chat. Rust
+  counts in the store, not from what the window has loaded.
+- **The yes is for that number.** If the chat holds another number of messages by
+  then, nothing is deleted: the question shows the new number, puts the focus
+  back on Cancel and asks again. Without a count there is no "Delete chat"
+  button, and Rust deletes nothing it can't count.
+
 - **Refused while the chat answers or waits for a permission** ("stop the answer
   first"), and for the moment after, while Rook still ends that answer. Rust decides
   this under the lock that starts answers, so a message sent meanwhile is either
@@ -934,8 +944,8 @@ folder. Cancel has the focus, and Enter never says yes. The code is in
   Rook told you of, and those of a change it never finished checking. They can hold
   your own text, so look before you remove them. A listed file may be gone
   already: Rook doesn't look. It never removes them, and after the delete it has no
-  record of them. The list is read again each time the chat stops answering, and
-  the question has no "Delete chat" button until it is in.
+  record of them. The list and the counts are read again each time the chat stops
+  answering, and the question has no "Delete chat" button until both are in.
 - **The engine's own copy goes too.** OpenCode keeps one of the chat it was started
   for, in that start's private folder. Deleting that chat ends that OpenCode and
   removes the folder. If another chat has asked since, that OpenCode has ended
@@ -1280,6 +1290,9 @@ permission. In the window: no yes while the chat answers or waits, Enter, a doub
 click and a held Enter in the question, the words for a failed delete and for a copy
 that stays, what the window forgets, where `rook --ask` text goes, an old list, the
 arrow keys and where the focus goes.
+
+For the counts in that question (#194), on 2026-12-27, the tests are in
+`chat/tests/delete.rs` and `lib/sidebar/sidebar.test.ts`.
 
 **Not tested for deleting:** a real window, with the Delete button under a real
 pointer and the question in WebKit; a screen reader; a chat of a real model; a disk

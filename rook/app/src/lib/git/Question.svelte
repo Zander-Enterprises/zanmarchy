@@ -101,6 +101,11 @@
     onalso?.();
   }
 
+  /** Puts the focus back on the safe choice, for a question that now says more. */
+  export function toSafe() {
+    safePlace.querySelector("button")?.focus();
+  }
+
   /** Not while the yes is on its way: it would count after a "Cancel". */
   function cancel() {
     if (!isBusy) answer(false);

@@ -482,7 +482,7 @@ fn deleting_the_chat_forgets_its_changes_and_keeps_the_file() {
     let asking = Asking::for_file("write-delete", "new.txt");
     assert_eq!(asking.yes_to_the_end(), State::Complete);
 
-    asking.chats.delete(asking.id).unwrap();
+    asking.chats.delete_seen(asking.id).unwrap();
 
     assert!(asking.changes().is_empty());
     assert!(asking.file().exists());

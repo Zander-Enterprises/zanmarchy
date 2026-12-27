@@ -582,7 +582,7 @@ fn deleting_a_chat_makes_room() {
     let other = fill(&room, 0);
     let asking = Asking::in_room(room, FILE, [Does::Make(FILE)]);
     assert!(matches!(card(&asking), CardChange::Unshown(_)));
-    asking.chats.delete(other).unwrap();
+    asking.chats.delete_seen(other).unwrap();
 
     // That card said there was no room, so it takes no yes. The next one does.
     let (id, answer) = (asking.id, asking.answer);

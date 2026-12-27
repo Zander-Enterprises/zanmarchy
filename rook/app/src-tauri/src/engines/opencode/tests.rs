@@ -1153,7 +1153,7 @@ fn chat_with(
 fn deleted(chats: &Chats, id: i64) -> Option<String> {
     let began = Instant::now();
     loop {
-        match chats.delete(id) {
+        match chats.delete_seen(id) {
             Ok(said) => return said,
             Err(error) => assert_eq!(error.kind, ErrorKind::Busy),
         }
