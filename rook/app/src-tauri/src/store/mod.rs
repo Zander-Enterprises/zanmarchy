@@ -175,7 +175,7 @@ pub struct Session {
     pub pinned_model: Option<String>,
     /// The owner turned memory off for this chat (#211).
     pub memory_off: bool,
-    /// The chat answers with the cloud model (#253). No chat does yet.
+    /// The chat answers with the cloud model (#253). The owner can't set it yet.
     pub cloud: bool,
     /// Milliseconds since 1970.
     pub created_ms: i64,

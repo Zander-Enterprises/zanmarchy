@@ -169,7 +169,9 @@ impl fmt::Display for KeyError {
         f.write_str(match self {
             KeyError::NoProgram => "Rook can't run /usr/bin/secret-tool, which reads the keyring.",
             KeyError::NoKey => {
-                "The keyring gave no AI Gateway key. Store one, or unlock the keyring."
+                "The keyring gave no AI Gateway key. Unlock the keyring, or store the key by \
+                 typing this in a terminal: secret-tool store --label='Rook: AI Gateway key' \
+                 application rook purpose ai-gateway"
             }
             KeyError::Refused => {
                 "Rook can't read the keyring. It may be locked, or access was refused."

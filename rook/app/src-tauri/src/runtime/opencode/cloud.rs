@@ -1,5 +1,5 @@
 //! A server of OpenCode for the cloud model, which it reaches through a relay
-//! of its own. Nothing in Rook starts one yet: see docs/rook-cloud.md.
+//! of its own: see docs/rook-cloud.md.
 
 use std::io;
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use crate::cloud::relay::{Failure, Failures, Relay, RelayAddress, Upstream};
 /// The name in OpenCode of the one provider, which is the relay.
 const PROVIDER: &str = "rook-cloud";
 /// The tokens OpenCode plans with. They are not the model's measured figures.
-const CONTEXT: u32 = 128_000;
+pub const CONTEXT: u32 = 128_000;
 const OUTPUT: u32 = 8_192;
 
 /// One start of OpenCode for the cloud model. It is not a `Launch`, so nothing
@@ -100,7 +100,7 @@ fn config(relay: RelayAddress, token: &str) -> Value {
         "settings": { "baseURL": relay.base_url(), "apiKey": token },
         "models": { MODEL: model_entry(CONTEXT, OUTPUT) },
     });
-    // No chat uses this server yet, so it gets no `write`.
+    // A cloud chat changes no files yet, so it gets no `write`.
     config_with(PROVIDER, MODEL, provider, false)
 }
 

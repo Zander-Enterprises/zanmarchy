@@ -554,7 +554,6 @@ fn writing_chat_telling(
         let engine = Adapter::new(Arc::clone(&runtime), CHAT, CONTEXT);
         Ok(chosen::Chosen {
             engine: Box::new(engine),
-            kind: crate::memory::EngineKind::Local,
             model: CHAT.into(),
             max_message: CONTEXT as usize,
             measured: false,

@@ -23,6 +23,7 @@ use crate::store::{self, Folder, Store};
 use crate::test_wall;
 
 mod cloud;
+mod cloud_chat;
 mod folder_check;
 mod real_gate;
 mod writes;
@@ -1147,6 +1148,7 @@ fn chat_with(
         git: Box::new(|| Err("no worktree is made here".into())),
         close_cloud: Box::new(|_| {}),
         stop_cloud: Box::new(|_| {}),
+        cloud: Box::new(|_| panic!("no chat here is a cloud one")),
     })
     .unwrap();
     (chats, id.0)

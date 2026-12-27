@@ -19,6 +19,8 @@ use crate::policy::{Refusal, Tool};
 
 /// The model a session gets that has none pinned.
 pub const ASKED: &str = "asked-model";
+/// The model of the cloud stand-in.
+pub const CLOUD: &str = "cloud-model";
 /// The longest message it takes.
 pub const MAX_MESSAGE: usize = 2 * 1024;
 /// What `Does::Make` writes.
@@ -53,6 +55,8 @@ pub enum Does {
     /// From here on its model is slow.
     Slow,
     Crash,
+    /// Ends the request with this error.
+    Fail(EngineError),
     Panic,
     /// Completes the answer, by this model.
     Done(Option<&'static str>),
@@ -68,8 +72,10 @@ struct Script {
     slow_start: bool,
     /// Sending waits for `go`, as for the GPU's turn.
     slow_send: bool,
-    /// The engine runs in the cloud, as none does yet.
+    /// The engine of a local chat says it runs in the cloud, as none does.
     is_cloud: bool,
+    /// Its own words for why it got no answer.
+    why: Option<&'static str>,
     /// The model is partly outside the graphics card.
     slow_model: bool,
     /// The longest first prompt it takes, if it holds it to any.
@@ -120,6 +126,8 @@ pub struct Log {
     /// Every model a chat asked for, in order: the pin or choice, or None when
     /// it had neither.
     pub asked_models: Vec<Option<String>>,
+    /// The starts of the cloud engine, counted from 1 among all starts.
+    pub clouds: Vec<usize>,
 }
 
 /// Shared by the test and the engine.
@@ -159,6 +167,10 @@ impl Stage {
 
     pub fn runs_in_the_cloud(&self) {
         self.lock().is_cloud = true;
+    }
+
+    pub fn knows_why(&self, why: &'static str) {
+        self.lock().why = Some(why);
     }
 
     pub fn has_a_slow_model(&self) {
@@ -225,14 +237,17 @@ impl Stage {
             .log
             .asked_models
             .push(pinned.map(str::to_string));
-        let kind = match self.lock().is_cloud {
-            true => EngineKind::Cloud,
-            false => EngineKind::Local,
-        };
+        self.engine_for(pinned.unwrap_or(ASKED), false)
+    }
+
+    pub fn cloud_chosen(&self) -> Chosen {
+        self.engine_for(CLOUD, true)
+    }
+
+    fn engine_for(&self, model: &str, is_cloud: bool) -> Chosen {
         Chosen {
-            engine: Box::new(Actor(self.clone())),
-            kind,
-            model: pinned.unwrap_or(ASKED).to_string(),
+            engine: Box::new(Actor(self.clone(), is_cloud)),
+            model: model.to_string(),
             max_message: MAX_MESSAGE,
             measured: true,
         }
@@ -257,7 +272,8 @@ impl Stage {
     }
 }
 
-struct Actor(Stage);
+/// The engine on the stage, and whether the cloud builder made it.
+struct Actor(Stage, bool);
 
 impl Engine for Actor {
     fn name(&self) -> &'static str {
@@ -269,7 +285,7 @@ impl Engine for Actor {
     }
 
     fn kind(&self) -> EngineKind {
-        match self.0.lock().is_cloud {
+        match self.1 || self.0.lock().is_cloud {
             true => EngineKind::Cloud,
             false => EngineKind::Local,
         }
@@ -289,7 +305,11 @@ impl Engine for Actor {
             }
             script.lost = false;
             script.log.starts.push(folder.clone());
-            (script.log.starts.len(), script.slow_start)
+            let number = script.log.starts.len();
+            if self.1 {
+                script.log.clouds.push(number);
+            }
+            (number, script.slow_start)
         };
         if slow {
             self.0.wait(|_| false);
@@ -322,6 +342,10 @@ impl EngineSession for Acting {
 
     fn is_slow(&self) -> bool {
         self.stage.lock().slow_model
+    }
+
+    fn why_no_answer(&mut self) -> Option<String> {
+        self.stage.lock().why.map(str::to_string)
     }
 
     fn longest_first_prompt(&self) -> Option<usize> {
@@ -432,6 +456,7 @@ impl EngineSession for Acting {
                     self.stage.has_a_slow_model();
                     continue;
                 }
+                Some(Does::Fail(error)) => return Err(error),
                 Some(Does::Panic) => panic!("the stand-in panics on purpose"),
                 Some(Does::Done(model)) => Event::Done {
                     model: model.map(str::to_string),

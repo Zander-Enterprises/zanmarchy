@@ -51,6 +51,8 @@ pub struct Room {
     cloud_server: Arc<Mutex<Option<PathBuf>>>,
     /// How many yeses the store held each time its relay was closed.
     cloud_closed: Arc<Mutex<Vec<i64>>>,
+    /// What the relay of the last cloud engine would ask before a request.
+    may_send: Arc<Mutex<Option<MaySend>>>,
 }
 
 /// How many projects the store at `db` holds a yes for.
@@ -70,6 +72,7 @@ impl Room {
             memory_off: Arc::default(),
             cloud_server: Arc::default(),
             cloud_closed: Arc::default(),
+            may_send: Arc::default(),
             scratch,
         };
         // The scratch folder removes only what it made itself.
@@ -95,7 +98,12 @@ impl Room {
     pub fn desk(&self) -> Desk {
         let (db, stage) = (self.db(), self.stage.clone());
         let (told, ears) = (Arc::clone(&self.told), Arc::clone(&self.ears));
+        let (cloud, may_send) = (self.stage.clone(), Arc::clone(&self.may_send));
         Desk {
+            cloud: Box::new(move |ask| {
+                *may_send.lock().unwrap() = Some(ask);
+                cloud.cloud_chosen()
+            }),
             open_store: Box::new(move || Store::open(&db)),
             engine: Box::new(move |pinned| Ok(stage.chosen(pinned))),
             var: Box::new(self.scratch.var(&[])),

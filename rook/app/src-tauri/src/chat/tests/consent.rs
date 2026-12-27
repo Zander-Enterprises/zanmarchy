@@ -119,7 +119,10 @@ fn home_is_never_asked_about_or_sent_to_the_cloud() {
     refused(allowed, ErrorKind::Refused, "Home chats");
     refused(chats.withdraw_cloud(id), ErrorKind::Refused, "Home chats");
     // Even a Home chat that the store calls cloud.
-    writes_in_the_cloud(&room, &chats, id);
+    goes_to_the_cloud(&room, id);
+    let sent = chats.send(id, "go".into()).map(drop);
+    refused(sent, ErrorKind::Refused, "Home chats stay on this PC");
+    assert!(room.saved(id).is_empty() && room.stage.log().starts.is_empty());
     assert!(!chats.may_send_to_cloud(id));
 }
 
@@ -218,6 +221,7 @@ fn a_request_needs_a_cloud_answer_being_written_and_the_yes() {
     chats.withdraw_cloud(id).unwrap();
 
     let answer = writes_in_the_cloud(&room, &chats, id);
+    sql(&room, "DELETE FROM cloud_allowed");
     assert!(!chats.may_send_to_cloud(id), "there is no yes");
     allows(&chats, id);
     assert!(chats.may_send_to_cloud(id));

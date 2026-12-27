@@ -343,6 +343,10 @@ impl<S: Server> EngineSession for Session<S> {
         self.latest_request
     }
 
+    fn why_no_answer(&mut self) -> Option<String> {
+        self.server.why_no_answer()
+    }
+
     fn is_slow(&self) -> bool {
         self.slow
     }

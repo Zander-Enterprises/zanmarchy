@@ -1,15 +1,13 @@
 # Rook and the cloud model
 
 The plan (issue 253) is to let Rook use one cloud model, DeepSeek, through the
-Vercel AI Gateway. **Nothing in Rook uses it yet:** no chat, command, screen,
-setting or entry in the model picker reaches the code in
-`rook/app/src-tauri/src/cloud/`, the start of OpenCode for it
-(`runtime/opencode/cloud.rs`) or [its engine](#the-cloud-engine). Only tests
-call them. Since database version 12
-the store can keep your yes for a project folder and mark which chats and
-messages are cloud (`store/cloud.rs`), and the chat can ask you for that yes and
-take it back ([The yes](#the-yes)). **No command or screen reaches that yet:**
-nothing can ask you, record a yes or make a chat cloud.
+Vercel AI Gateway. **You can't reach it yet:** no command, screen, setting or
+entry in the model picker asks you for a yes or makes a chat cloud. Only tests
+do. The rest is built: since database version 12 the store keeps your yes for a
+project folder and which chats and messages are cloud (`store/cloud.rs`), the
+chat can ask for that yes and take it back ([The yes](#the-yes)), and a chat
+marked cloud is answered by [the cloud engine](#the-cloud-engine) (see
+[A cloud chat](#a-cloud-chat)).
 
 A yes is for a path and for the folder that was there: its inode number (the
 filesystem's number for it) and its birth time. A folder without a birth time
@@ -21,9 +19,27 @@ its contents changed, or that a disk cloned block for block is mounted there.
 gateway. Rook keeps no limit, ledger or cost count of its own. When Vercel
 answers that the limit is reached or that the credit is used up, Rook says so.
 
+## A cloud chat
+
+- A question in a chat marked cloud goes to the cloud engine, and only while its
+  project is allowed. In Home, or without the yes, it fails and nothing is
+  saved. Rook never answers a cloud chat with a model of this PC instead, nor a
+  local chat with the cloud.
+- The question and the answer are both marked cloud. The chat can't be switched
+  while the question is being saved.
+- Pinning a model of this PC, or taking a pin off, makes the chat a local one
+  again, and first stops a running cloud answer. The choice of a model for all
+  chats does not change the mark.
+- Sending a cloud question loads no model on this PC and frees none. Team jobs,
+  the Git page and the choice for all chats use local models only, also in an
+  allowed project.
+- When the relay refuses a request, the failed answer says why in Rook's words
+  (no network, no key, key refused, spending limit, no credit, no provider that
+  keeps no data, and so on) and keeps the text written so far. Rook does not try
+  again by itself.
+
 ## What a cloud question takes along
 
-No chat can ask the cloud yet; the chat already has the rule for when one can.
 Of the earlier messages, a question to a cloud engine takes only those marked
 cloud, filtered before the history is cut to size (`chat/prompt.rs`, `may_go`).
 A conversation that a local engine holds is never continued by a cloud one. A
@@ -90,8 +106,8 @@ answers, so that OpenCode does not send them back.
 
 **Permission and the key.** Before each request the relay asks a function it was
 given, `may_send`, and sends nothing when it says no. `Chats::may_send_to_cloud`
-is the answer for a chat (see [The yes](#the-yes)); nothing gives it to a relay
-yet. The key is then read from the keyring for that request alone.
+is the answer for a chat (see [The yes](#the-yes)), and each cloud chat gives its
+relay that one. The key is then read from the keyring for that request alone.
 
 **Ending.** When OpenCode closes the connection, or `stop_answers` or the end of
 the relay stops the turn, curl is ended. The relay never tries again, and tells
@@ -173,7 +189,7 @@ itself. If the relay can't start, OpenCode is not started.
 
 `engines/opencode/cloud.rs` is the engine for the cloud model. It runs the same
 session as the [local adapter](rook-engines.md#opencode), over a server that
-takes no turn of the graphics card. No chat uses it yet.
+takes no turn of the graphics card. Only a cloud chat uses it.
 
 - Its one tool is `read`. A write or a command that the model asks for all the
   same is refused without a card.

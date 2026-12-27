@@ -45,13 +45,25 @@ impl Chats {
         Ok(())
     }
 
+    /// Before this chat gets a pin: ends its cloud answer, then asks as for any
+    /// change of the model.
+    pub fn check_pin(&self, id: i64) -> Result<(), ChatError> {
+        self.stop_cloud_answer(id);
+        self.check_model_change(id)
+    }
+
     /// Pins `model` to one chat, or unpins it with `None`. Only this chat is
-    /// changed, and a pin wins over the choice for all chats.
+    /// changed, and a pin wins over the choice for all chats. Both are a model of
+    /// this PC, so a cloud chat is a local one from here on.
     pub fn pin_model(&self, id: i64, model: Option<&str>) -> Result<(), ChatError> {
+        self.stop_cloud_answer(id);
         let (inner, id) = (&self.inner, SessionId(id));
         let mut now = inner.lock();
         now.may_change_model(&inner.desk, id)?;
-        if !now.store(&inner.desk)?.pin_model(id, model)? {
+        let store = now.store(&inner.desk)?;
+        // The mark first: a failure in between leaves the chat on this PC.
+        store.set_session_cloud(id, false)?;
+        if !store.pin_model(id, model)? {
             return Err(ChatError::no_session(id));
         }
         Ok(())

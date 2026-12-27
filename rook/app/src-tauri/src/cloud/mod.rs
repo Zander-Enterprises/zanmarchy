@@ -1,4 +1,4 @@
-//! The cloud model behind the Vercel AI Gateway. Nothing in Rook calls it yet.
+//! The cloud model behind the Vercel AI Gateway. Only a cloud chat calls it.
 //! See docs/rook-cloud.md.
 
 pub mod client;

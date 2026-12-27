@@ -60,6 +60,29 @@ pub(crate) fn open(host: SocketAddr, token: &str) -> TcpStream {
     stream
 }
 
+/// A gateway that refuses every request with this status and type of error.
+pub(crate) fn refusing_gateway(status: u16, kind: &str) -> Stand {
+    let body = json!({ "error": { "type": kind } }).to_string();
+    answering(whole(status, &body))
+}
+
+/// `upstream` with a keyring whose program runs `script` instead.
+pub(crate) fn with_keyring(upstream: Upstream, script: &str) -> Upstream {
+    Upstream {
+        keyring: Keyring::stand_in(Duration::from_secs(5), vec!["-c".into(), script.into()]),
+        ..upstream
+    }
+}
+
+/// `upstream` with a gateway at an address where nothing listens.
+pub(crate) fn unreachable(upstream: Upstream) -> Upstream {
+    Upstream {
+        // Port 1 takes a listener only from root, and none is in the wall.
+        client: at("http://127.0.0.1:1"),
+        ..upstream
+    }
+}
+
 /// What a relay sends to `gateway` with, saying `yes` to each request or not.
 pub(crate) fn upstream(gateway: &Stand, yes: bool) -> Upstream {
     let script = format!("printf %s {KEY}");

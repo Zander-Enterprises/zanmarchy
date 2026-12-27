@@ -15,6 +15,9 @@ use super::search::SearchView;
 use super::undo::UndoQuestion;
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
+use crate::cloud::client::GATEWAY;
+use crate::cloud::key::KEYRING;
+use crate::cloud::relay::Upstream;
 use crate::engines::{Decision, chosen};
 use crate::git::screen;
 use crate::git::worktrees::Start;
@@ -67,7 +70,21 @@ fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
     let for_memory = app.clone();
     let for_git = app.clone();
     let (for_cloud, for_relay) = (app.clone(), app.clone());
+    let for_cloud_engine = app.clone();
     Desk {
+        cloud: Box::new(move |may_send| {
+            let upstream = move || {
+                let may_send = Arc::clone(&may_send);
+                Upstream {
+                    client: GATEWAY,
+                    keyring: KEYRING,
+                    var: Box::new(|name| std::env::var_os(name)),
+                    may_send: Box::new(move || may_send()),
+                }
+            };
+            let runtime = for_cloud_engine.state::<Arc<Runtime>>();
+            chosen::for_cloud(&runtime, Box::new(upstream))
+        }),
         close_cloud: Box::new(move |is_meant| {
             let runtime = for_relay.state::<Arc<Runtime>>();
             runtime.close_cloud_relay_where(is_meant);
@@ -237,7 +254,7 @@ pub async fn chat_pin_model(
 ) -> Result<(), ChatError> {
     let runtime = Arc::clone(&runtime);
     off_main(chats, move |chats| {
-        chats.check_model_change(session)?;
+        chats.check_pin(session)?;
         if let Some(model) = &model {
             chosen::load_model(&runtime, model).map_err(no_model)?;
         }

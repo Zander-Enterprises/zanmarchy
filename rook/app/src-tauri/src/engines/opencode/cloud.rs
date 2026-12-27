@@ -1,6 +1,6 @@
 //! The adapter for OpenCode with the cloud model, which it reaches through the
 //! relay. It reads and no more, and takes no turn of the graphics card: see
-//! "The cloud engine" in docs/rook-cloud.md. No chat uses it yet.
+//! "The cloud engine" in docs/rook-cloud.md.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ fn tools() -> &'static [Tool] {
 }
 
 /// What the relay of one start sends with.
-type NewUpstream = Box<dyn Fn() -> Upstream + Send>;
+pub type NewUpstream = Box<dyn Fn() -> Upstream + Send>;
 
 /// OpenCode for the cloud model.
 pub struct Adapter {
@@ -144,6 +144,10 @@ impl Server for Cloud {
 
     fn discard(&self) -> bool {
         self.runtime.discard_cloud_opencode(&self.launch)
+    }
+
+    fn why_no_answer(&self) -> Option<String> {
+        self.launch.take_failure().map(|why| why.to_string())
     }
 
     /// It is never offered `write`, so no change is ever asked about.

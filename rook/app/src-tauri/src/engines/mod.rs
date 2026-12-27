@@ -278,6 +278,12 @@ pub trait EngineSession: Send {
         None
     }
 
+    /// Rook's own words for why the last request got no answer, once, where
+    /// the engine knows them.
+    fn why_no_answer(&mut self) -> Option<String> {
+        None
+    }
+
     /// Whether the model was found partly outside the graphics card since the
     /// last `send`, so that this answer is slow.
     fn is_slow(&self) -> bool {
@@ -481,6 +487,18 @@ impl Conversation {
     /// See `EngineSession::latest_request`.
     pub fn latest_request(&self) -> Option<u64> {
         self.engine.latest_request()
+    }
+
+    /// `error`, in Rook's own words where it is a failure the engine knows the
+    /// reason of.
+    pub fn explain(&mut self, error: EngineError) -> EngineError {
+        if !matches!(error, EngineError::Failed(_)) {
+            return error;
+        }
+        match self.engine.why_no_answer() {
+            Some(why) => EngineError::Refused(Refusal::new(why)),
+            None => error,
+        }
     }
 
     /// See `EngineSession::is_slow`.

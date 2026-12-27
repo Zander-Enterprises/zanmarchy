@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -107,6 +108,13 @@ pub enum Failure {
     NotAllowed,
     Key(KeyError),
     Cloud(CloudError),
+}
+
+/// Rook's own words, which hold nothing of the request.
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.told().1)
+    }
 }
 
 /// Why the latest refused request of the launch's OpenCode got no answer, title
