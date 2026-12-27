@@ -9,19 +9,43 @@ export interface ProgramInfo {
   name: string;
   purpose: string;
   optional: boolean;
+  /** What still works while an optional program is not there. */
+  without?: string;
 }
 
 export const PROGRAMS: Record<Program, ProgramInfo> = {
   ollama: { name: "Ollama", purpose: "Runs the local chat models.", optional: false },
   opencode: { name: "OpenCode", purpose: "Connects the chat to Ollama.", optional: false },
-  comfyui: { name: "ComfyUI", purpose: "Runs local image models.", optional: true },
-  git: { name: "Git", purpose: "Shows changes, history and commits.", optional: true },
-  gh: { name: "gh", purpose: "Reads and updates repositories on GitHub.", optional: true },
-  forgejo_api: { name: "forgejo-api", purpose: "Reads and updates repositories on Forgejo.", optional: true },
-  claude: { name: "claude", purpose: "Runs the claude engine.", optional: true },
-  codex: { name: "codex", purpose: "Runs the codex engine.", optional: true },
-  clamav: { name: "ClamAV", purpose: "Scans files for viruses.", optional: true },
+  comfyui: { name: "ComfyUI", purpose: "Runs local image models.", optional: true, without: "Chat still works." },
+  git: {
+    name: "Git",
+    purpose: "Shows changes, history and commits.",
+    optional: true,
+    without: "Chat still works, without new worktrees.",
+  },
+  gh: {
+    name: "gh",
+    purpose: "Reads and updates repositories on GitHub.",
+    optional: true,
+    without: "Local Git work and Forgejo still work.",
+  },
+  forgejo_api: {
+    name: "forgejo-api",
+    purpose: "Reads and updates repositories on Forgejo.",
+    optional: true,
+    without: "Local Git work still works; so does pushing to a Forgejo remote once Rook knows Forgejo's address.",
+  },
+  claude: { name: "claude", purpose: "Runs the claude engine.", optional: true, without: "Local chat still works." },
+  codex: { name: "codex", purpose: "Runs the codex engine.", optional: true, without: "Local chat still works." },
+  clamav: { name: "ClamAV", purpose: "Scans files for viruses.", optional: true, without: "The rest of Rook still works." },
 };
+
+const MISSING: State["state"][] = ["not_installed", "absent", "git_missing"];
+
+/** What still works, said only for an optional program that is not there. */
+export function stillWorks(program: Program, state: State): string | null {
+  return MISSING.includes(state.state) ? (PROGRAMS[program].without ?? null) : null;
+}
 
 /** A state's colour. "problem" is only for a program Rook can't do without. */
 export type Tone = "ok" | "problem" | "quiet" | "note";
@@ -59,36 +83,40 @@ function gitView(version: string, nameSet: boolean, emailSet: boolean): StateVie
 
 function notRunningView(program: Program): StateView {
   if (program === "ollama") {
-    return view(
-      "Not running",
-      "problem",
-      "Start it with this command, then check again. If the command is not found, install it with “sudo pacman -S ollama”.",
-      "ollama serve",
-    );
+    return view("Not running", "problem", "Start it with this command, then check again.", "ollama serve");
   }
-  const next =
-    program === "opencode"
-      ? "Rook starts it when a chat needs it. If a chat fails to start, check that OpenCode is installed."
-      : "Rook starts it when an image job needs it.";
-  return view("Not running", "quiet", next);
+  const need = program === "opencode" ? "a chat" : "an image job";
+  return view("Not running", "quiet", `Rook starts it when ${need} needs it.`);
 }
 
-/** Only gh and forgejo-api can be reported as not installed by the Git part. */
+/** The programs the backend can report as not installed: a next step for each. */
+const INSTALL: Partial<Record<Program, { next: string; command: string | null }>> = {
+  ollama: { next: "Install it, then check again.", command: "sudo pacman -S ollama" },
+  opencode: { next: "Install it, then check again.", command: "sudo pacman -S opencode" },
+  comfyui: {
+    next: "Rook starts it from ~/ComfyUI, or the folder ROOK_COMFYUI_DIR names, with Python in its .venv. Set it up there, then check again.",
+    command: null,
+  },
+  gh: {
+    next: "Install the GitHub CLI and sign in, then check again.",
+    command: "sudo pacman -S github-cli && gh auth login",
+  },
+  forgejo_api: {
+    next: "Run this in the Zanmarchy repository to copy it to a folder on your PATH, then check again.",
+    command: "cp agents/bin/forgejo-api ~/.local/bin/",
+  },
+};
+
 function notInstalledView(program: Program): StateView {
-  if (program === "gh") {
-    return view(
-      "Not installed",
-      "quiet",
-      "Install the GitHub CLI and sign in, then check again.",
-      "sudo pacman -S github-cli && gh auth login",
-    );
-  }
-  return view(
-    "Not installed",
-    "quiet",
-    "Run this in the Zanmarchy repository to copy it to a folder on your PATH, then check again.",
-    "cp agents/bin/forgejo-api ~/.local/bin/",
-  );
+  const step = INSTALL[program];
+  const tone: Tone = PROGRAMS[program].optional ? "quiet" : "problem";
+  return view("Not installed", tone, step?.next ?? "Install it, then check again.", step?.command ?? null);
+}
+
+/** Rook only looks for claude and codex: it can't say whether they are signed in. */
+function installedView(program: Program): StateView {
+  if (program === "clamav") return ready("Installed");
+  return view("Installed, sign-in not checked", "quiet", "If you have not yet, sign in from a terminal.");
 }
 
 export function stateView(program: Program, state: State): StateView {
@@ -122,7 +150,7 @@ export function stateView(program: Program, state: State): StateView {
         "quiet",
         program === "gh"
           ? "Rook learns this when the Git page first asks GitHub, such as for its pull requests. Then check again."
-          : "Open the Git page, which asks Forgejo, then check again.",
+          : "Open the Git page, which asks Forgejo, then check again. If Rook has never reached Forgejo, it refuses to push until it has once.",
       );
     case "not_installed":
       return notInstalledView(program);
@@ -141,7 +169,7 @@ export function stateView(program: Program, state: State): StateView {
     case "not_saved":
       return view("Address not saved", "quiet", "See that Rook's data folder can be written, then check again.");
     case "installed":
-      return ready("Installed");
+      return installedView(program);
     case "absent":
       return view(
         "Not installed",
