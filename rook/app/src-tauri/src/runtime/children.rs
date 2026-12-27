@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::RuntimeError;
 use super::locality::Loopback;
+use super::namespace;
 use super::proc::{Proc, own_session_ending_with_rook};
 use crate::sandbox::{BWRAP, REFUSED_STATUS, SandboxedStart};
 
@@ -50,14 +51,19 @@ pub struct Program {
 
 impl Program {
     /// The command that starts it as it is, outside any sandbox.
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.command);
+    pub(super) fn command(&self) -> Command {
+        let mut command = self.command_running(&self.command);
+        command.args(&self.args);
+        command
+    }
+
+    /// `first` with the program's environment and folder, and no arguments.
+    pub(super) fn command_running(&self, first: &OsStr) -> Command {
+        let mut command = Command::new(first);
         if self.clear_env {
             command.env_clear();
         }
-        command
-            .args(&self.args)
-            .envs(self.env.iter().map(|(k, v)| (k, v)));
+        command.envs(self.env.iter().map(|(k, v)| (k, v)));
         if let Some(dir) = &self.dir {
             command.current_dir(dir);
         }
@@ -99,6 +105,8 @@ pub struct Children {
     exiting: AtomicBool,
     next_generation: AtomicU64,
     grace: Duration,
+    /// The `bwrap` that gives an unsandboxed child its namespace, if any.
+    bwrap: Option<PathBuf>,
 }
 
 impl Default for Children {
@@ -117,12 +125,13 @@ impl Children {
             exiting: AtomicBool::new(false),
             next_generation: AtomicU64::new(0),
             grace,
+            bwrap: namespace::KEEPER.map(PathBuf::from),
         }
     }
 
     /// Starts `name` unless it runs already, and waits until it answers.
     pub fn start(&self, name: Name, program: &Program) -> Result<Started, RuntimeError> {
-        let command = || Ok(program.command());
+        let command = || Ok(namespace::command(program, self.bwrap.as_deref()));
         self.start_with(name, program.addr, program.ready_within, command)
     }
 

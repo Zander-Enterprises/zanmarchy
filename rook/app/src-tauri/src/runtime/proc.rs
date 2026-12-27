@@ -19,8 +19,8 @@ const TICK: Duration = Duration::from_millis(20);
 /// Makes `command` start in a session of its own, and the kernel send it
 /// SIGKILL when the thread that started it ends, so it goes when Rook crashes.
 /// SIGKILL rather than SIGTERM, so a child that ignores SIGTERM can't outlive
-/// Rook. What the child itself started is not reached; see
-/// docs/rook-runtime.md.
+/// Rook. This alone does not reach what the child itself started; see "When
+/// Rook crashes" in docs/rook-runtime.md.
 pub(crate) fn own_session_ending_with_rook(command: &mut Command) {
     let rook = std::process::id() as libc::pid_t;
     // SAFETY: setsid, prctl and getppid are async-signal-safe, and the

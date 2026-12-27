@@ -4,10 +4,41 @@
 use std::net::TcpListener;
 
 use super::*;
+use crate::runtime::proc::with_descendants;
 use crate::runtime::testing::{fake_program, free_port, is_gone, read_pid, temp_file, wait_gone};
 
 fn pid_of(children: &Children, name: Name) -> u32 {
     children.pid(name).expect("Rook runs it")
+}
+
+/// The child and every process below it, as this PID namespace numbers them.
+/// A PID a program in Rook's namespace reports itself means nothing out here.
+fn family_of(children: &Children, name: Name) -> Vec<u32> {
+    with_descendants(pid_of(children, name))
+}
+
+/// `server` started by a shell that runs `script` with the server's command
+/// line as `"$@"`.
+fn under_a_shell(script: &str, server: Program) -> Program {
+    let mut args: Vec<OsString> = vec![
+        "-c".into(),
+        script.into(),
+        "sh".into(),
+        server.command.clone(),
+    ];
+    args.extend(server.args.clone());
+    Program {
+        command: "/bin/sh".into(),
+        args,
+        ..server
+    }
+}
+
+/// Children that start every program as it is, without a namespace.
+fn without_namespaces() -> Children {
+    let mut children = Children::default();
+    children.bwrap = None;
+    children
 }
 
 /// Not a test: a stand-in for Rook that starts a child and then ends
@@ -21,16 +52,42 @@ fn fake_rook() {
     ) else {
         return;
     };
-    let children = Children::default();
+    let children = match std::env::var_os("ROOK_FAKE_NO_NAMESPACE") {
+        Some(_) => without_namespaces(),
+        None => Children::default(),
+    };
     let addr = Loopback::new(addr.parse().unwrap()).unwrap();
-    // It ignores SIGTERM, so only the SIGKILL of the parent-death signal ends it.
-    let started = children
-        .start(Name::OpenCode, &fake_program(addr, None, true))
-        .unwrap();
+    // The child ignores SIGTERM, so only the SIGKILL of the parent-death signal
+    // ends it. What it started is not told that its parent ended.
+    let program = under_a_shell("sleep 30 & exec \"$@\"", fake_program(addr, None, true));
+    let started = children.start(Name::ComfyUi, &program).unwrap();
     assert_eq!(started, Started::Now);
-    std::fs::write(pid_file, pid_of(&children, Name::OpenCode).to_string()).unwrap();
+    let family = family_of(&children, Name::ComfyUi);
+    let family: Vec<String> = family.iter().map(u32::to_string).collect();
+    std::fs::write(pid_file, family.join(" ")).unwrap();
     // Ends the process at once: no destructor runs, as in a crash.
     std::process::exit(0);
+}
+
+/// Runs `fake_rook` to its crash and returns its child's family.
+fn family_of_a_crashed_rook(namespace: bool) -> Vec<u32> {
+    let pid_file = temp_file("crash");
+    let mut rook = Command::new(std::env::current_exe().unwrap());
+    rook.args([
+        "--ignored",
+        "--exact",
+        "runtime::children::tests::fake_rook",
+    ])
+    .env("ROOK_FAKE_CHILD_ADDR", free_port().to_string())
+    .env("ROOK_FAKE_PID_FILE", &pid_file)
+    .stdout(Stdio::null());
+    if !namespace {
+        rook.env("ROOK_FAKE_NO_NAMESPACE", "1");
+    }
+    assert!(rook.status().unwrap().success());
+    let family = std::fs::read_to_string(&pid_file).unwrap();
+    let _ = std::fs::remove_file(pid_file);
+    family.split(' ').map(|pid| pid.parse().unwrap()).collect()
 }
 
 #[test]
@@ -46,15 +103,15 @@ fn children_and_what_they_started_are_gone_after_rook_exits() {
         children.start(Name::ComfyUi, &comfyui),
         Ok(Started::Already)
     );
-    let pids = [
-        pid_of(&children, Name::OpenCode),
-        pid_of(&children, Name::ComfyUi),
-    ];
-    let sleep = read_pid(&grandchild);
-    assert!(!is_gone(sleep));
+    // The sleep has started once its PID is written.
+    read_pid(&grandchild);
+    let mut pids = family_of(&children, Name::OpenCode);
+    pids.extend(family_of(&children, Name::ComfyUi));
+    // Two of `bwrap` and one server each, and the sleep.
+    assert_eq!(pids.len(), 7, "{pids:?}");
 
     children.stop_all();
-    for pid in pids.into_iter().chain([sleep]) {
+    for pid in pids {
         assert!(wait_gone(pid), "{pid} still runs");
     }
     assert!(!answers(opencode.addr));
@@ -123,7 +180,7 @@ fn a_stop_waits_for_what_the_child_left_outside_its_group() {
         args,
         ..server
     };
-    let children = Children::default();
+    let children = without_namespaces();
     assert_eq!(children.start(Name::OpenCode, &program), Ok(Started::Now));
     let outside = read_pid(&pid_file);
     assert!(!is_gone(outside), "it ended too soon to prove anything");
@@ -159,7 +216,7 @@ fn a_stop_waits_until_the_childs_address_is_free() {
         args,
         ..server
     };
-    let children = Children::default();
+    let children = without_namespaces();
     assert_eq!(children.start(Name::OpenCode, &program), Ok(Started::Now));
     assert!(children.stop(Name::OpenCode));
     assert!(!answers(program.addr), "the stop left the address taken");
@@ -232,6 +289,7 @@ fn a_program_that_cant_be_started_is_named_and_so_is_a_missing_bubblewrap() {
     let error = children.start(Name::ComfyUi, &missing).unwrap_err();
     assert!(
         matches!(&error, RuntimeError::Start(m) if m.contains("/nowhere/rook-made-up")
+            && m.contains("is not installed")
             && !m.contains("bubblewrap")),
         "{error:?}"
     );
@@ -259,25 +317,120 @@ fn dropping_the_children_stops_them() {
     assert!(wait_gone(pid));
 }
 
+/// The gap the namespace closes: without it the parent-death signal reaches the
+/// child alone. The sleep left behind ends by itself.
 #[test]
-fn a_child_goes_when_rook_crashes() {
+fn without_a_namespace_what_the_child_started_outlives_a_crash() {
     crate::test_wall::require();
-    let pid_file = temp_file("crash");
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "runtime::children::tests::fake_rook",
-        ])
-        .env("ROOK_FAKE_CHILD_ADDR", free_port().to_string())
-        .env("ROOK_FAKE_PID_FILE", &pid_file)
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let child = read_pid(&pid_file);
+    let family = family_of_a_crashed_rook(false);
+    let [child, sleep] = family[..] else {
+        panic!("not the child and its sleep: {family:?}");
+    };
     assert!(wait_gone(child), "the child outlived Rook");
-    let _ = std::fs::remove_file(pid_file);
+    assert!(!is_gone(sleep), "nothing is left to show the gap");
+}
+
+#[test]
+fn a_child_and_what_it_started_go_when_rook_crashes() {
+    crate::test_wall::require();
+    let family = family_of_a_crashed_rook(true);
+    assert_eq!(family.len(), 4, "`bwrap` twice, child, sleep: {family:?}");
+    for pid in family {
+        assert!(wait_gone(pid), "{pid} outlived Rook");
+    }
+}
+
+/// A signal to the child's group doesn't reach a process that left it.
+#[test]
+fn a_stop_ends_what_left_the_childs_group() {
+    crate::test_wall::require();
+    let server = fake_program(free_port(), None, false);
+    let program = under_a_shell("setsid sleep 30 & exec \"$@\"", server);
+    let children = Children::default();
+    assert_eq!(children.start(Name::Ollama, &program), Ok(Started::Now));
+    let family = family_of(&children, Name::Ollama);
+    assert_eq!(family.len(), 4, "{family:?}");
+    assert!(children.stop(Name::Ollama));
+    for pid in family {
+        assert!(wait_gone(pid), "{pid} still runs");
+    }
+}
+
+/// And so does one whose program ends by itself.
+#[test]
+fn what_a_child_started_goes_when_the_child_ends_by_itself() {
+    crate::test_wall::require();
+    let server = fake_program(free_port(), None, false);
+    // The shell ends after three seconds, and the server and sleep stay behind.
+    let program = under_a_shell("sleep 30 & \"$@\" & sleep 3", server);
+    let children = Children::default();
+    assert_eq!(children.start(Name::Ollama, &program), Ok(Started::Now));
+    let family = family_of(&children, Name::Ollama);
+    for pid in family {
+        assert!(wait_gone(pid), "{pid} still runs");
+    }
+    assert!(!children.is_running(Name::Ollama));
+}
+
+#[test]
+fn a_stop_lets_the_program_end_by_itself_before_anything_is_killed() {
+    crate::test_wall::require();
+    let ended = temp_file("ended");
+    let server = fake_program(free_port(), None, false);
+    let mut program = under_a_shell(
+        "trap 'sleep 0.3; echo done > \"$ROOK_ENDED\"; exit 0' TERM; \"$@\" & wait",
+        server,
+    );
+    program
+        .env
+        .push(("ROOK_ENDED".into(), ended.clone().into()));
+    let children = Children::default();
+    assert_eq!(children.start(Name::Ollama, &program), Ok(Started::Now));
+    let asked = Instant::now();
+    assert!(children.stop(Name::Ollama));
+    assert!(asked.elapsed() < Duration::from_secs(3), "it was not done");
+    assert_eq!(std::fs::read_to_string(&ended).unwrap(), "done\n");
+    let _ = std::fs::remove_file(ended);
+}
+
+/// The switch off, `bwrap` missing, and `bwrap` that can't make a namespace.
+#[test]
+fn where_there_is_no_namespace_the_program_starts_as_it_is() {
+    crate::test_wall::require();
+    for bwrap in [None, Some("/nowhere/bwrap"), Some("/usr/bin/false")] {
+        let mut children = Children::default();
+        children.bwrap = bwrap.map(PathBuf::from);
+        let program = fake_program(free_port(), None, false);
+        assert_eq!(children.start(Name::Ollama, &program), Ok(Started::Now));
+        let family = family_of(&children, Name::Ollama);
+        assert_eq!(family.len(), 1, "{bwrap:?}: {family:?}");
+        assert!(children.stop(Name::Ollama));
+        assert!(wait_gone(family[0]));
+    }
+}
+
+/// A folder of ComfyUI's may have any name, and it runs `main.py` in there.
+#[test]
+fn the_program_starts_in_its_folder_whatever_it_is_called() {
+    crate::test_wall::require();
+    let dir = temp_file("folder");
+    std::fs::create_dir(&dir).unwrap();
+    let command = dir.join("a=b");
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &command).unwrap();
+    let program = Program {
+        command: command.into(),
+        dir: Some(dir.clone()),
+        ..fake_program(free_port(), None, false)
+    };
+    let children = Children::default();
+    assert_eq!(children.start(Name::ComfyUi, &program), Ok(Started::Now));
+    let family = family_of(&children, Name::ComfyUi);
+    assert_eq!(family.len(), 3, "{family:?}");
+    let folder = std::fs::read_link(format!("/proc/{}/cwd", family[2])).unwrap();
+    assert_eq!(folder, std::fs::canonicalize(&dir).unwrap());
+    assert!(children.stop(Name::ComfyUi));
+    std::fs::remove_file(dir.join("a=b")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]
@@ -288,11 +441,13 @@ fn a_child_that_ignores_sigterm_is_killed_after_the_grace() {
         .start(Name::ComfyUi, &fake_program(free_port(), None, true))
         .unwrap();
     assert_eq!(started, Started::Now);
-    let pid = pid_of(&children, Name::ComfyUi);
+    let family = family_of(&children, Name::ComfyUi);
     let asked = Instant::now();
     children.stop(Name::ComfyUi);
     assert!(asked.elapsed() >= Duration::from_millis(300));
-    assert!(wait_gone(pid));
+    for pid in family {
+        assert!(wait_gone(pid), "{pid} still runs");
+    }
     assert!(!children.is_running(Name::ComfyUi));
 }
 
@@ -360,7 +515,8 @@ fn a_child_that_never_answers_is_explained_and_stopped() {
         addr: free_port(),
         ready_within: Duration::from_secs(1),
     };
-    let children = Children::default();
+    // Without a namespace, so that the PID it writes is the one out here.
+    let children = without_namespaces();
     let error = children.start(Name::OpenCode, &program).unwrap_err();
     assert!(
         matches!(&error, RuntimeError::Start(m) if m.contains("did not answer in time") && m.contains("waiting")),

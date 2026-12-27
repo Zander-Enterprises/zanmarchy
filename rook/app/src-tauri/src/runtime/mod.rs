@@ -8,6 +8,7 @@ mod context;
 mod http;
 pub mod locality;
 mod memory;
+mod namespace;
 pub mod ollama;
 pub mod omarchy_models;
 pub mod opencode;

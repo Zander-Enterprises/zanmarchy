@@ -151,6 +151,18 @@ they would keep models loaded while Rook is closed.
   is stopped and the error carries its last 20 stderr lines.
 - **Someone else's.** If another program already answers on the port, Rook
   never stops it. It uses it as Ollama or ComfyUI, but never as OpenCode.
+- **A namespace of their own.** Ollama and ComfyUI are started through
+  `/usr/bin/bwrap` in a process-id namespace of their own
+  (`runtime/namespace.rs`): when the program or Rook ends, the kernel ends all
+  that is in it. It is not a sandbox: files, devices and network stay as they
+  are. Two things do change. `bwrap` runs without root, so it needs a user
+  namespace: files of other users show as `nobody`, and no setuid program works
+  inside, `nvidia-modprobe` among them, which the NVIDIA driver uses to load its
+  compute module if nothing loaded it yet. And the processes Rook sees first are
+  two of `bwrap`, with the program below them. If `bwrap` is missing, may not
+  make the namespace or can't find the program, the program starts as it is,
+  and Rook says so on its standard error. `KEEPER` in that file turns it off
+  for good. An Ollama that Rook didn't start is not touched.
 - **Stopping.** Each child runs in a session of its own, so it and what it
   starts form one process group. Stopping sends SIGTERM to that group, waits
   three seconds, then SIGKILL. Before each signal `src/group_signal.rs`, which
@@ -160,7 +172,9 @@ they would keep models loaded while Rook is closed.
   another program. No other process is ever signalled. After each child it
   stops, ComfyUI too, Rook waits until everything that holds the child's
   standard error has closed it, and then until nothing answers on its port, five
-  seconds at most for both. OpenCode's child is the `bwrap` of its sandbox, which
+  seconds at most for both. The two `bwrap` of a namespace ignore SIGTERM, so
+  Ollama or ComfyUI can still end by itself within the three seconds; SIGKILL
+  then ends the whole namespace. OpenCode's child is the `bwrap` of its sandbox, which
   ends at SIGTERM and takes all inside with it, in other groups too. The second
   wait is needed: with a real OpenCode the port stayed taken a few milliseconds
   after standard error closed, and about one new conversation in five then failed
@@ -169,12 +183,12 @@ they would keep models loaded while Rook is closed.
   starts after that. A panic elsewhere in Rook doesn't prevent it.
 - **When Rook crashes.** Each child is started with Linux's parent-death signal
   (SIGKILL, so a child can't ignore it), from one thread that lives as long as
-  Rook. If Rook dies, the kernel ends the child at once. **The gap:** what the
-  child itself started is not reached, and keeps running until it ends by
-  itself or the owner stops it. For Ollama that may be the process that runs a
-  model, which then keeps its graphics memory; this was not tried with a real
-  Ollama. OpenCode has no such gap: all in its sandbox ends
-  with `bwrap`.
+  Rook. If Rook dies, the kernel ends the child at once. What the child started
+  goes with it: for Ollama and ComfyUI with their namespace, for OpenCode with
+  its sandbox. **The gap** that is left: where Ollama or ComfyUI started without
+  a namespace, what it started keeps running until it ends by itself or the
+  owner stops it. For Ollama that may be the process that runs a model, which
+  then keeps its graphics memory; neither was tried with a real Ollama.
 
 ## Context
 
@@ -662,6 +676,11 @@ children are stand-in servers (the test program itself). The tests cover:
   event, and after a panic that poisoned the lock; a child and a short command
   gone when Rook ends without cleaning up, as in a crash; a child that ignores
   SIGTERM killed after the grace;
+- in a namespace, what a child started gone after a crash, a stop and the
+  child's own end, also when it left the child's group; a child that gets
+  SIGTERM and ends by itself; without a namespace, what it started still
+  running after a crash; a program started as it is with the switch off and
+  with a `bwrap` that is missing or refuses;
 - a child that was reaped elsewhere or leads no group of its own never
   signalled, and not waited for;
 - the omarchy-models parser on its fixture and each unit state, other shapes
@@ -688,7 +707,8 @@ wall has none. The fixture `runtime/fixtures/omarchy-models-status.json` is
 (`models` keyed by recipe, each with a `name` and a `unit`). Record the real
 output and replace it. Also untested: whether `omarchy models status --json`
 answers within five seconds, ComfyUI's venv path (CU1, #32, decides it),
-the window calling `runtime_status`, and grandchildren after a crash.
+the window calling `runtime_status`, and whether a real Ollama or ComfyUI finds
+the graphics card inside its namespace.
 
 **OpenCode (#35):** the tests cover, with a stand-in server, one start for
 several uses, a crash and restart with a new password, another model or context
