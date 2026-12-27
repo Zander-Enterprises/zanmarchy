@@ -16,6 +16,7 @@ export const icons = {
   storage: "M3 6C3 1 21 1 21 6S3 11 3 6V18C3 23 21 23 21 18V6M3 12C3 17 21 17 21 12",
   // Its two circles are written as arcs, so it is one path like the others.
   git: "M3 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0M6 15V3m0 12Q18 15 18 9",
+  team: "M5 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M2 21V19A4 4 0 0 1 6 15H12A4 4 0 0 1 16 19V21M16 3A4 4 0 0 1 16 11M22 21V19A4 4 0 0 0 19 15",
   settings: "M3 6H7M11 6H21M3 12H15M19 12H21M3 18H7M11 18H21M7 4H11V8H7ZM15 10H19V14H15ZM7 16H11V20H7Z",
   // The hub's drawing, which a hub app can have too.
   server: "M3 3H21V10H3Z M3 14H21V21H3Z M7 6V7M7 17V18",

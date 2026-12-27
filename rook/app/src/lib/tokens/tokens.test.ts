@@ -327,6 +327,7 @@ test("the drawings are the handoff's", () => {
     updates: "icon19.svg",
     storage: "icon20.svg",
     git: "git.svg",
+    team: "team.svg",
     settings: "icon21.svg",
     server: "../hub/assets/server.svg",
   };

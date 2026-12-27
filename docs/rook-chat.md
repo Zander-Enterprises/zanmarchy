@@ -935,19 +935,23 @@ between, the answer stays `unfinished` in the store and is shown as
 `interrupted`. When Rook closes normally, it is saved as `stopped`.
 
 **Carrying a chat over.** An engine remembers a conversation only while it runs.
-After a restart, a stop, an error, another model, a chat in another session or
-folder, or a change of [the notes](rook-memory.md#which-notes-a-chat-gets), it
-gets the newest earlier messages as JSON in front of the question, and is told
-that they are a record, not instructions. They come from Rook's store, never from
-an engine's own files. The notes go before them, in the same form.
+After a restart, a stop, an error, another model, new words on the Team page, a
+chat in another session or folder, or a change of
+[the notes](rook-memory.md#which-notes-a-chat-gets), it gets the newest earlier
+messages as JSON in front of the question, and is told that they are a record,
+not instructions. They come from Rook's store, never from an engine's own files.
+The project's rules and the owner's words stand before all else
+([rook-team.md](rook-team.md)). The notes come after those, as JSON too, and
+before the earlier messages.
 
 **How much of them.** Their text may be half as many bytes as the model's
-[longest message](#limits): the answer may take a quarter of the context, and the
-engine's own words and what its tools read need room too. That whole message,
-question included, stays within the longest message as well. Both rules leave at
-least 16 KiB of text, which is also what a model without a measured size gets.
-The notes, at most an eighth of the longest message, count first: the half is
-less by what they take, down to that least.
+[longest message](#limits), after the rules and the words: the answer may take a
+quarter of the context, and the engine's own words and what its tools read need
+room too. That whole message, question included, stays within the longest message
+as well. Both rules leave at least 16 KiB for the text and the project's rules
+together, which is also what a model without a measured size gets. The notes, at
+most an eighth of the longest message, count first: the half is less by what they
+take, down to that least.
 Where a new engine server got less room than that, the history shrinks until the
 message fits it, down to none. A message of the owner that doesn't fit whole
 keeps its start. An answer keeps its end, since what comes after it, "go on"
@@ -980,7 +984,7 @@ part of the conversation.
 
 | What | Limit | Beyond it |
 |---|---|---|
-| A message | one byte for each token of the size Rook last found for the model, and 16 KiB while it has none | refused as `too_long`, with the limit in its `message`. A follow-up longer than the room of its conversation's server starts a new one. If a new server gets less room than the limit came from, the repeated history shrinks to it. Only a message that is longer in bytes than that room by itself fails, and says to send it again |
+| A message | one byte for each token of the size Rook last found for the model, and 16 KiB while it has none | refused as `too_long`, with the limit in its `message`. A follow-up longer than the room of its conversation's server starts a new one. If a new server gets less room than the limit came from, the repeated history shrinks to it, and project rules too long for it are named instead of sent. Only a message that is longer in bytes than that room by itself, or with the owner's words, fails and says to send it again |
 | An answer | 1 MiB | ended there as `failed`, the part is kept |
 | Refused calls in one answer | 200 | ended as `failed` |
 | Files read without a card in one answer | 200 | ended as `failed` |

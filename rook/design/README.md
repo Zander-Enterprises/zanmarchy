@@ -18,7 +18,7 @@ whether it is accepted; R5 (#23) applies it to the unstyled shell.
 | `rook.css` | The tokens, as CSS custom properties on `:root`, and the shell rules. |
 | `Rook.html` | Every screen as a numbered frame (`#v1` to `#v62`), plus the component library at `#vcomponents`. |
 | `storage.html`, `storage.css`, `storage.js` | The interactive disk treemap for Storage, with its nine sample states (`storage.html?scene=whole` and so on). The Storage frames link to it. |
-| `assets/*.svg` | The Rook lockup (`icon0.svg`), the bird-and-tower mark (`rook21.svg`), the Z mark (`rook27.svg`) and the outline icons. |
+| `assets/*.svg` | The Rook lockup (`icon0.svg`), the bird-and-tower mark (`rook21.svg`), the Z mark (`rook27.svg`) and the outline icons. `team.svg` was drawn for the Team page (AT2) and did not come with the handoff. |
 | `assets/Geist.ttf`, `assets/GeistMono.ttf` | Geist 1.800 and Geist Mono 1.701, under the SIL Open Font License; see `assets/OFL.txt`. |
 
 The Git section has its own handoff decision (G22, #95) and its own files.

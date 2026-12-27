@@ -30,6 +30,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
+use crate::team;
+
 pub use error::StoreError;
 pub use file::{private_files, side_files};
 
@@ -263,6 +265,11 @@ const SESSION_COLUMNS: &str =
 /// The settings row that holds the model chosen for all chats (#60).
 const CHOSEN_MODEL: &str = "chosen_model";
 
+/// The settings row that holds the owner's words for a role.
+fn words_key(role: team::Role) -> String {
+    format!("role_words.{}", role.key())
+}
+
 impl Store {
     /// The store's place for this user: `$XDG_DATA_HOME/rook/rook.db`, or
     /// `~/.local/share/rook/rook.db`.
@@ -456,32 +463,45 @@ impl Store {
 
     /// The model the owner chose for every chat (#60), if any.
     pub fn chosen_model(&self) -> Result<Option<String>, StoreError> {
-        let found = self
-            .conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = ?1",
-                [CHOSEN_MODEL],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(found)
+        self.setting(CHOSEN_MODEL)
     }
 
     /// Saves the model chosen for every chat, or clears it with `None`. A
     /// chat's own pin stays and still wins for that chat.
     pub fn set_chosen_model(&mut self, model: Option<&str>) -> Result<(), StoreError> {
-        match model {
-            Some(model) => {
-                self.conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                    params![CHOSEN_MODEL, model],
-                )?;
-            }
-            None => {
-                self.conn
-                    .execute("DELETE FROM settings WHERE key = ?1", [CHOSEN_MODEL])?;
-            }
-        }
+        self.set_setting(CHOSEN_MODEL, model)
+    }
+
+    /// The owner's own words for a role, if they wrote any.
+    pub fn role_words(&self, role: team::Role) -> Result<Option<String>, StoreError> {
+        self.setting(&words_key(role))
+    }
+
+    /// Saves the owner's words for a role, or goes back to Rook's with `None`.
+    pub fn set_role_words(
+        &mut self,
+        role: team::Role,
+        words: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.set_setting(&words_key(role), words)
+    }
+
+    fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT value FROM settings WHERE key = ?1";
+        let found = self.conn.query_row(sql, [key], |row| row.get(0));
+        Ok(found.optional()?)
+    }
+
+    fn set_setting(&mut self, key: &str, value: Option<&str>) -> Result<(), StoreError> {
+        match value {
+            Some(value) => self.conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])?,
+        };
         Ok(())
     }
 

@@ -119,6 +119,8 @@
     "allow-zanmarchy-apps",
     "allow-editor-files",
     "allow-editor-compare",
+    "allow-team-roles",
+    "allow-team-set-words",
     "allow-notices-on",
     "allow-notices-set",
     "allow-text-size",

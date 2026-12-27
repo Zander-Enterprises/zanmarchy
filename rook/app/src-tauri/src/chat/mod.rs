@@ -16,6 +16,7 @@ mod mode;
 mod models;
 mod notes;
 mod prompt;
+mod roles;
 pub mod search;
 #[cfg(test)]
 mod tests;
@@ -42,9 +43,11 @@ use crate::store::notes::{Note, NoteId};
 use crate::store::{
     self, Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError, now_ms,
 };
+use crate::team::Role;
 use crate::writer::{self, sentences};
 use ledger::Ledger;
 pub use mode::NEW_CHAT_MODE;
+use roles::first_prompt;
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
 use view::{Private, ReadFile, Refused, by_answer};
 
@@ -147,6 +150,8 @@ struct Writing {
     owed: Vec<String>,
     /// The owner was told that its model is slow.
     slow: bool,
+    /// What the owner is told where the model doesn't get the project's rules.
+    rules_note: Option<String>,
     /// Its engine got the chat again, and not all of it.
     cut: bool,
     /// Since when its model has been thinking, while it does.
@@ -160,13 +165,14 @@ struct Writing {
 
 impl Writing {
     /// What stands under the answer however it ends, as one text: that not all
-    /// of the chat was repeated, that its model is slow, and what is owed of
-    /// files.
+    /// of the chat was repeated, that its model is slow or didn't get the rules,
+    /// and what is owed of files.
     fn owed_words(&self) -> Option<String> {
         let cut = self.cut.then(|| view::CUT_HISTORY.to_string());
         let slow = self.slow.then(|| view::SLOW_WARNING.to_string());
         let files = (!self.owed.is_empty()).then(|| self.owed.join(" "));
-        sentences(cut, sentences(slow, files))
+        let about_model = sentences(slow, self.rules_note.clone());
+        sentences(cut, sentences(about_model, files))
     }
 }
 
@@ -179,7 +185,7 @@ struct Job {
     folder: PathBuf,
     /// Where that led when the owner asked. The engine works only there.
     real_folder: PathBuf,
-    /// The chat's project folder, whose notes it gets; none for Home.
+    /// The chat's project folder, whose rules and notes it gets; none for Home.
     project: Option<PathBuf>,
     /// The note this question's words just made.
     own_note: Option<NoteId>,
@@ -189,6 +195,8 @@ struct Job {
     question: String,
     /// What was said before the question, for an engine that wasn't there.
     said: Vec<store::Message>,
+    /// The words for this chat's role.
+    words: String,
 }
 
 /// The conversation that gave the last complete answer. The engine remembers
@@ -199,6 +207,8 @@ struct Kept {
     engine: &'static str,
     model: String,
     real_folder: PathBuf,
+    /// The words for its role that it began with.
+    words: String,
     conversation: Conversation,
     /// The notes it was given when it began.
     notes: notes::Given,
@@ -473,6 +483,7 @@ impl Inner {
         now.may_ask_beside(id)?;
         let store = now.store(&inner.desk)?;
         let mut said = store.messages(id)?;
+        let words = roles::words(store, Role::Chat)?;
         let is_retry = text.is_none();
         let question = match text {
             Some(text) => text,
@@ -505,6 +516,7 @@ impl Inner {
             own_note,
             after: said.last().map(|last| last.id).filter(|_| !is_retry),
             said,
+            words,
             question,
             chosen,
             mode: now.mode(id),
@@ -522,6 +534,7 @@ impl Inner {
             is_changing: false,
             owed: Vec::new(),
             slow: false,
+            rules_note: None,
             cut: false,
             thinking_since_ms: None,
             decision: None,
@@ -682,6 +695,7 @@ impl Inner {
                 engine: job.chosen.engine.name(),
                 model: job.chosen.model,
                 real_folder: job.real_folder,
+                words: job.words,
                 conversation,
                 notes,
             };
@@ -791,10 +805,10 @@ impl Inner {
         if ended() {
             return Err(because(EngineError::Stopped));
         }
-        let policy = Policy::new(&self.desk.var).map_err(EngineError::Refused)?;
+        let policy = Arc::new(Policy::new(&self.desk.var).map_err(EngineError::Refused)?);
         let mut conversation = Conversation::start_unless(
             &mut *job.chosen.engine,
-            Arc::new(policy),
+            Arc::clone(&policy),
             &Folder::Project(real_folder.clone()),
             job.mode,
             &self.desk.var,
@@ -810,13 +824,8 @@ impl Inner {
         // Read again, as the owner may have changed them while it started.
         let (notes, own) = notes::set_apart(self.notes_for(project, kind)?, job.own_note);
         // Built now, as only a started engine knows how much it takes.
-        let repeated = prompt::with_history(
-            &job.said,
-            &job.question,
-            &notes,
-            job.chosen.max_message,
-            conversation.longest_first_prompt(),
-        );
+        let longest = conversation.longest_first_prompt();
+        let (repeated, rules_note) = first_prompt(job, &notes, &policy, longest);
         let mut given = notes::Given {
             eligible: notes,
             used: repeated.notes,
@@ -827,6 +836,7 @@ impl Inner {
             .map_err(because)?;
         self.note_answer(id, answer, &given.used)?;
         self.can_stop(id, answer, stopper)?;
+        self.lock().writing(id, answer)?.rules_note = rules_note;
         if repeated.cut {
             self.say_history_was_cut(id, answer)?;
         }
@@ -858,6 +868,7 @@ impl Inner {
             && job.chosen.engine.name() == kept.engine
             && job.chosen.model == kept.model
             && job.real_folder == kept.real_folder
+            && job.words == kept.words
             && notes::are_the_same(&kept.notes.eligible, notes);
         fits.then_some((kept.conversation, kept.notes))
     }

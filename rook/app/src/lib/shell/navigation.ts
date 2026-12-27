@@ -29,6 +29,7 @@ export const sections: Section[] = [
   { id: "git", label: "Git", icon: "git", fills: true, view: () => import("../git/frame/GitView.svelte") },
   { id: "apps", label: "Apps", icon: "apps", view: () => import("../apps/Apps.svelte") },
   { id: "models", label: "Models", icon: "models", view: () => import("../models/Models.svelte") },
+  { id: "team", label: "Team", icon: "team", view: () => import("../team/Team.svelte") },
   { id: "drives", label: "Drives", icon: "storage", view: () => import("../hub/drives/DrivesView.svelte") },
   { id: "server", label: "Server", icon: "server", view: () => import("../hub/server/ServerView.svelte") },
   { id: "doctor", label: "Doctor", icon: "security", view: () => import("../doctor/Doctor.svelte") },

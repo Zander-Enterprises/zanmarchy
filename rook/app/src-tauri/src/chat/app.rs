@@ -17,6 +17,7 @@ use crate::policy::Mode;
 use crate::prefs;
 use crate::runtime::{ModelEntry, Runtime, RuntimeError};
 use crate::store::Store;
+use crate::team::{Role, RoleView};
 
 /// Every `ChatEvent` is sent to the window under this name.
 pub const CHAT_EVENT: &str = "rook://chat";
@@ -147,6 +148,22 @@ pub async fn chat_set_mode(
     mode: Mode,
 ) -> Result<(), ChatError> {
     off_main(chats, move |chats| chats.set_mode(session, mode)).await
+}
+
+/// `Chats::roles`.
+#[tauri::command]
+pub async fn team_roles(chats: State<'_, Arc<Chats>>) -> Result<Vec<RoleView>, ChatError> {
+    off_main(chats, Chats::roles).await
+}
+
+/// `Chats::set_role_words`.
+#[tauri::command]
+pub async fn team_set_words(
+    chats: State<'_, Arc<Chats>>,
+    role: Role,
+    words: String,
+) -> Result<RoleView, ChatError> {
+    off_main(chats, move |chats| chats.set_role_words(role, &words)).await
 }
 
 fn no_model(error: RuntimeError) -> ChatError {

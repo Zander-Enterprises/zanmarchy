@@ -25,6 +25,7 @@ mod replacer;
 pub mod runtime;
 pub mod sandbox;
 pub mod store;
+pub mod team;
 #[cfg(test)]
 mod test_program;
 #[cfg(test)]
@@ -178,6 +179,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             zanmarchy::zanmarchy_apps,
             editor::app::editor_files,
             editor::app::editor_compare,
+            chat::app::team_roles,
+            chat::app::team_set_words,
             notices::notices_on,
             notices::notices_set,
             text_size::text_size,
@@ -302,6 +305,7 @@ mod tests {
             "session_kept_files",
             "chat_undo_ask",
             "chat_undo",
+            "team_set_words",
         ] {
             let error = call(&window, command, json!({ "session": "x" })).unwrap_err();
             assert!(error.to_string().contains("invalid args"), "{error}");
