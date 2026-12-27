@@ -36,11 +36,45 @@ from the baseline. Review the file before using it because Bash runs it.
 Leave only `_template.conf` behind. The scripts never move or delete old files.
 
 Root uses baseline defaults in a checkout. The installed root commands read
-private files from `/usr/local/lib/zempire/rook/security/machines/`.
-`local.conf` stays beside `baseline.conf`. **Until #26**, `install-zempire`
-still sources the old machine path and copies the checkout's security tree.
-It does not pick up files moved to your private folder. Keep the installed
-copy and do not reinstall until #26.
+private files from `/usr/local/lib/zempire/rook/security/machines/`, where
+`install-zempire` copies them from your private folder. Your machine file is
+installed `0640` for root and your group, `allowed_signers` `0644`. Run the
+installer again after changing either. `local.conf` stays beside `baseline.conf`.
+
+## Install the daily audit
+
+```bash
+sudo rook/security/bin/install-zempire
+sudo systemctl start zempire-audit.service
+```
+
+The installer stops, before changing anything, if:
+
+- it was not started with `sudo` from your account, or got an unknown argument;
+- your main group has other members, who could read your files;
+- your machine file is missing, fails, or moves `CONF_DIR` or `STATE_DIR`;
+- your private files or folder are not yours alone (`0600`, `0700`), or a file
+  is a link;
+- an `allowed_signers` is installed but your private folder has none;
+- the checkout is not a Git checkout, holds a link, or still holds private
+  files in `machines/`;
+- an installed file or folder is a link or can be changed by others, the
+  deploy key is half there, or another user is recorded as the owner;
+- `STATUS_REPO` is not a `git@github.com:owner/repo.git` address.
+
+It shows how `allowed_signers` would change and keeps the installed one unless
+you answer yes. If a step fails after the first change, it names what was
+changed and how to undo it.
+
+## The copy you can read without root
+
+The full result stays in `/var/lib/zempire/latest.json`, which only root can
+read. After each audit the service writes
+`/var/lib/zempire-public/status.json`, readable by root and your group. It
+holds check ids, results, counts, the time and a fixed title per check, and
+nothing the audit printed. A new check needs a title in
+`bin/security-publish`. If anything is unexpected, no copy is written and an
+earlier one stays, with its older time.
 
 ## Layout
 
@@ -52,13 +86,15 @@ copy and do not reinstall until #26.
 | `machines/_template.conf` | Starting point for a private machine file |
 | `checks/NN-*.sh` | One read-only check per baseline item |
 | `bin/security-audit` | Runs the checks, prints the report |
+| `bin/security-publish` | Writes the redacted copy of the root audit |
 | `bin/security-report` | Signs and pushes the report to zempire-wall; checks everyone else's |
 | `bin/zempire-wall` | **Your verified view** of every machine |
 | `bin/install-zempire` | Sets up the timers on a machine (run with sudo; asks first) |
 | `bin/setup-secure-boot` | Turns on Secure Boot with your own keys, Windows still boots (sudo; asks first) |
 | `bin/setup-yubikey` | YubiKey PIN, an SSH key that lives on it, and adding it to GitHub (asks first) |
 | `bin/zempire-update-reminder` | Weekly "updates ready, click to install" notification |
-| `lib/wall.sh` | Signature and history checks shared by the two above |
+| `lib/safe.sh` | Owner and file checks shared by the installer and the redacted copy |
+| `lib/wall.sh` | Signature and history checks shared by `security-report` and `zempire-wall` |
 | `systemd/` | `zempire-audit` (daily audit + report) and `zempire-update` (weekly reminder) |
 | `docs/checklists/` | Manual items (accounts, password manager, GitHub plan) |
 | `docs/workflows/` | How to review AUR packages and run unfamiliar code safely |

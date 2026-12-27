@@ -6,10 +6,13 @@
 #   sudo rook/security/bin/install-zempire --uninstall   remove the timers and installed copy
 #
 # Shows what it will do and asks before changing anything. Safe to re-run.
+# Anything it doesn't expect stops it; after a change it says what was changed.
 #
 # What it installs:
-#   /usr/local/lib/zempire/      root-owned copy of security/ and the app lists (what the timer runs)
+#   /usr/local/lib/zempire/      root-owned copy of security/, the app lists and your private
+#                                machine file and allowed_signers (what the timer runs)
 #   /etc/zempire/                this machine's deploy key for the status repo, GitHub's host keys
+#   /var/lib/zempire-public/     where the audit writes the redacted copy you can read
 #   /etc/systemd/system/zempire-audit.*   daily audit + report
 #   /etc/systemd/user/zempire-update.*    weekly update reminder, for every user's desktop session
 #
@@ -17,25 +20,42 @@
 # pushed to GitHub only reaches root after you've reviewed it and re-run this.
 
 set -euo pipefail
+umask 022
 
-SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
-REPO_DIR=$(cd "$SECURITY_DIR/../.." && pwd)
-DEST=/usr/local/lib/zempire
-HOST=$(tr '[:upper:]' '[:lower:]' </proc/sys/kernel/hostname)
+refuse() {
+  echo "Refused: $*" >&2
+  exit 1
+}
 
-source "$SECURITY_DIR/baseline.conf"
-if [[ -f $SECURITY_DIR/local.conf ]]; then
-  source "$SECURITY_DIR/local.conf"
-fi
-if [[ -f $SECURITY_DIR/machines/$HOST.conf ]]; then
-  source "$SECURITY_DIR/machines/$HOST.conf"
-fi
-source "$SECURITY_DIR/lib/wall.sh"
-
+action=install
+case "$#:${1:-}" in
+  0:) ;;
+  1:--uninstall) action=uninstall ;;
+  *)
+    echo "Usage: sudo install-zempire [--uninstall]" >&2
+    exit 64
+    ;;
+esac
 if ((EUID != 0)); then
   echo "Run with sudo: sudo $0 $*" >&2
   exit 1
 fi
+
+SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+DEST=/usr/local/lib/zempire
+PREVIOUS=$DEST.previous
+PUBLIC_DIR=/var/lib/zempire-public
+INSTALLED_SIGNERS=$DEST/rook/security/machines/allowed_signers
+
+# Shared settings only. Your machine file is not run until you have said yes.
+source "$SECURITY_DIR/lib/settings.sh"
+source "$SECURITY_DIR/lib/safe.sh"
+source "$SECURITY_DIR/baseline.conf"
+if [[ -f $SECURITY_DIR/local.conf ]]; then
+  source "$SECURITY_DIR/local.conf"
+fi
+source "$SECURITY_DIR/lib/wall.sh"
+HOST=$(machine_host) || refuse "this machine has no usable host name"
 
 confirm() {
   local answer
@@ -46,7 +66,7 @@ confirm() {
 uninstall() {
   echo "This will:"
   echo "  - stop and remove zempire-audit.timer and zempire-update.timer"
-  echo "  - delete $DEST"
+  echo "  - delete $DEST and the redacted copy in $PUBLIC_DIR"
   echo "It keeps $CONF_DIR (deploy key) and $STATE_DIR (last report, history witness)."
   confirm "Proceed?" || exit 1
 
@@ -54,97 +74,278 @@ uninstall() {
   systemctl --global disable zempire-update.timer 2>/dev/null || true
   rm -f /etc/systemd/system/zempire-audit.{service,timer} /etc/systemd/user/zempire-update.{service,timer}
   systemctl daemon-reload
-  rm -rf "${DEST:?}"
+  rm -rf "${DEST:?}" "${PREVIOUS:?}" "${PUBLIC_DIR:?}"
   echo "Removed. To remove the rest: sudo rm -rf $CONF_DIR $STATE_DIR"
   echo "and delete this machine's deploy key on GitHub (zempire-wall → Settings → Deploy keys)."
 }
 
-if [[ ${1:-} == --uninstall ]]; then
+if [[ $action == uninstall ]]; then
   uninstall
   exit 0
 fi
 
-# --- What would be installed ----------------------------------------------------
+# --- Checks before anything changes ------------------------------------------------
 
-git_() { git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" "$@"; }
-commit=$(git_ rev-parse --short HEAD)
-uncommitted=$(git_ status --porcelain -- rook/security apps/packages apps/aur apps/ignore apps/manifest)
+check_commands() {
+  local name
+  for name in git jq curl ssh-keygen systemctl diff; do
+    command -v "$name" >/dev/null || refuse "$name is not installed"
+  done
+}
 
-echo "Installing Zempire security for $HOST from $REPO_DIR (commit $commit)"
-echo
-echo "This will:"
-echo "  - copy rook/security/ and the app lists to $DEST (root-owned, replacing any older copy)"
-if [[ -n $STATUS_REPO ]]; then
-  echo "  - refresh GitHub's SSH host keys in $CONF_DIR/known_hosts (from https://api.github.com/meta)"
-  if [[ ! -f $CONF_DIR/status_key ]]; then
-    echo "  - create this machine's deploy key $CONF_DIR/status_key (for $STATUS_REPO only)"
+# Everything already on disk must be what an earlier run would have left.
+check_installed() {
+  local path
+  for path in "$DEST" "$CONF_DIR" "$STATE_DIR" "$PUBLIC_DIR"; do
+    [[ ! -e $path && ! -L $path ]] || safe_path d "$path" ||
+      refuse "$path is not a folder that only root can change"
+  done
+  for path in "$CONF_DIR"/{primary-user,known_hosts,status_key,status_key.pub} "$INSTALLED_SIGNERS" \
+    /etc/systemd/system/zempire-audit.{service,timer} /etc/systemd/user/zempire-update.{service,timer}; do
+    [[ ! -e $path && ! -L $path ]] || safe_path f "$path" ||
+      refuse "$path is not a file that only root can change"
+  done
+  [[ ! -e $PREVIOUS && ! -L $PREVIOUS ]] ||
+    refuse "$PREVIOUS is left from a run that stopped. Restore or remove it first"
+  if [[ -f $CONF_DIR/primary-user && $(<"$CONF_DIR/primary-user") != "$SUDO_USER" ]]; then
+    refuse "$CONF_DIR/primary-user names another user. Remove it if '$SUDO_USER' now owns this machine"
   fi
-  echo "  - install and enable zempire-audit.timer (daily read-only audit, report pushed to the status repo)"
-else
-  echo "  - install and enable zempire-audit.timer (daily read-only audit, kept on this machine)"
-fi
-echo "  - install and enable zempire-update.timer for all users (weekly update reminder)"
-if [[ -n $uncommitted ]]; then
-  echo
-  echo "Warning: these files have uncommitted changes and will be installed as they are now:"
-  sed 's/^/    /' <<<"$uncommitted"
-fi
-echo
-confirm "Proceed?" || exit 1
+  if [[ -e $CONF_DIR/status_key && ! -e $CONF_DIR/status_key.pub ]] ||
+    [[ ! -e $CONF_DIR/status_key && -e $CONF_DIR/status_key.pub ]]; then
+    refuse "$CONF_DIR holds only half of the deploy key"
+  fi
+}
 
-# --- Installed copy ------------------------------------------------------------
+# The checkout must hold only real files, and no private ones.
+check_checkout() {
+  local found
+  found=$(find "$SECURITY_DIR" "$REPO_DIR"/apps/{packages,aur,ignore,manifest} -type l -print -quit) ||
+    refuse "the checkout is incomplete"
+  [[ -z $found ]] || refuse "$found is a link; the installed copy takes real files only"
+  found=$(find "$SECURITY_DIR/machines" -mindepth 1 ! -name _template.conf -print -quit) ||
+    refuse "$SECURITY_DIR/machines is missing"
+  [[ -z $found ]] ||
+    refuse "$found is in the checkout. Move your private files to $private (rook/security/README.md)"
+}
+
+# Only the owner may read or change the file or folder at this path.
+private_to_owner() {
+  local owner mode
+  read -r owner mode < <(stat -L -c '%u %a' "$1") || return 1
+  ((owner == OWNER_UID && (8#$mode & 8#077) == 0))
+}
+
+# Read one private file, once. The checks are on the file that was opened, so
+# swapping it for a link can't make root read something else.
+snapshot() {
+  local from=$private/$1 fd
+  [[ ! -L $from && -f $from ]] || refuse "$from is not a plain file"
+  exec {fd}<"$from"
+  private_to_owner "/proc/$$/fd/$fd" || refuse "$from must belong to $SUDO_USER, mode 0600"
+  cat <&"$fd" >"$work/$1"
+  exec {fd}<&-
+}
+
+read_private_files() {
+  [[ -d $private ]] && private_to_owner "$private" ||
+    refuse "$private must be a folder of $SUDO_USER's, mode 0700"
+  [[ -e $private/$HOST.conf || -L $private/$HOST.conf ]] ||
+    refuse "there is no $private/$HOST.conf. As $SUDO_USER, run: security-machine create"
+  snapshot "$HOST.conf"
+  bash -n "$work/$HOST.conf" || refuse "your machine file is not valid Bash"
+  if [[ -e $private/allowed_signers || -L $private/allowed_signers ]]; then
+    snapshot allowed_signers
+  elif [[ -e $INSTALLED_SIGNERS ]]; then
+    refuse "an allowed_signers is installed but $private has none"
+  fi
+}
+
+# --- Questions ----------------------------------------------------------------------
+
+describe_plan() {
+  echo "Installing Zempire security for $HOST from $REPO_DIR (commit $commit)"
+  echo
+  echo "This will:"
+  echo "  - copy rook/security/ and the app lists to $DEST (root-owned, replacing any older copy)"
+  echo "  - run $private/$HOST.conf as root, and install it readable by root and $SUDO_USER"
+  echo "  - install and enable zempire-audit.timer (daily read-only audit, redacted copy in $PUBLIC_DIR)"
+  echo "  - if STATUS_REPO is set (local.conf or your machine file): refresh GitHub's host keys and"
+  echo "    create a deploy key in $CONF_DIR if there is none, and push each report there"
+  echo "  - install and enable zempire-update.timer for all users (weekly update reminder)"
+  if [[ -n $uncommitted ]]; then
+    echo
+    echo "Warning: these files have uncommitted changes and will be installed as they are now:"
+    sed 's/^/    /' <<<"$uncommitted"
+  fi
+  echo
+}
+
+# A swapped key would let a forged report look genuine, so a change is shown.
+# Answering no keeps the installed list.
+choose_signers() {
+  local new=$work/allowed_signers
+  [[ -f $INSTALLED_SIGNERS && -f $new ]] || return 0
+  cmp -s "$INSTALLED_SIGNERS" "$new" && return
+  echo "allowed_signers (which key belongs to which machine) would change:"
+  diff -u --label installed --label yours "$INSTALLED_SIGNERS" "$new" >"$work/diff" || (($? == 1)) ||
+    refuse "couldn't compare allowed_signers"
+  cat -v "$work/diff"
+  if ! confirm "Replace the installed allowed_signers?"; then
+    cp "$INSTALLED_SIGNERS" "$new"
+    echo "Keeping the installed allowed_signers"
+  fi
+}
+
+# Run the machine file apart, so it can't change what this script does.
+read_machine_settings() {
+  local values conf_dir state_dir
+  values=$(bash -eo pipefail -c '
+    source "$1"
+    if [[ -f $2 ]]; then source "$2"; fi
+    source "$3" >&2
+    printf "%s\n" "$STATUS_REPO" "$CONF_DIR" "$STATE_DIR"
+  ' settings "$SECURITY_DIR/baseline.conf" "$SECURITY_DIR/local.conf" "$work/$HOST.conf") ||
+    refuse "your machine file failed"
+  {
+    read -r STATUS_REPO
+    read -r conf_dir
+    read -r state_dir
+  } <<<"$values"
+  [[ $conf_dir == "$CONF_DIR" && $state_dir == "$STATE_DIR" ]] ||
+    refuse "your machine file moves CONF_DIR or STATE_DIR, which the service doesn't support"
+  [[ -z $STATUS_REPO || $STATUS_REPO =~ ^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+    refuse "STATUS_REPO is not of the form git@github.com:owner/repo.git"
+}
+
+# --- Prepare, then apply ---------------------------------------------------------------
+
 # Built next to the destination, then swapped in, so the timer never sees a
 # half-copied folder.
-
-staging=$(mktemp -d "$DEST.new.XXXXXX")
-mkdir -p "$staging/rook" "$staging/apps"
-cp -r "$SECURITY_DIR" "$staging/rook/security"
-cp "$REPO_DIR"/apps/{packages,aur,ignore,manifest} "$staging/apps/"
-echo "$commit${uncommitted:+-uncommitted}" >"$staging/VERSION"
-chown -R root:root "$staging"
-chmod -R u=rwX,go=rX "$staging"
-chmod 0755 "$staging"/rook/security/bin/*
-rm -rf "${DEST:?}"
-mv "$staging" "$DEST"
-echo "Installed $DEST ($(cat "$DEST/VERSION"))"
-
-# --- Deploy key and GitHub host keys ----------------------------------------------
-
-install -d -m 0700 "$CONF_DIR"
-if [[ -n $STATUS_REPO ]]; then
-  keys=$(curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .')
-  if [[ -z $keys ]]; then
-    echo "Couldn't fetch GitHub's host keys" >&2
-    exit 1
+build_copy() {
+  local machines
+  staging=$(mktemp -d "$DEST.new.XXXXXX")
+  machines=$staging/rook/security/machines
+  mkdir -p "$staging/rook" "$staging/apps"
+  cp -r "$SECURITY_DIR" "$staging/rook/security"
+  cp "$REPO_DIR"/apps/{packages,aur,ignore,manifest} "$staging/apps/"
+  echo "$commit${uncommitted:+-uncommitted}" >"$staging/VERSION"
+  cp "$work/$HOST.conf" "$machines/"
+  if [[ -f $work/allowed_signers ]]; then
+    cp "$work/allowed_signers" "$machines/"
   fi
-  echo "$keys" >"$CONF_DIR/known_hosts"
+  chown -R root:root "$staging"
+  chmod -R u=rwX,go=rX "$staging"
+  chmod 0755 "$staging"/rook/security/bin/*
+  chgrp "$OWNER_GID" "$machines/$HOST.conf"
+  chmod 0640 "$machines/$HOST.conf"
+}
 
+# Everything that needs the network or can fail for outside reasons, before the first change.
+prepare_reporting() {
+  local keys
+  [[ -n $STATUS_REPO ]] || return 0
+  keys=$(curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .') ||
+    refuse "couldn't fetch GitHub's host keys"
+  [[ -n $keys ]] || refuse "GitHub sent no host keys"
+  echo "$keys" >"$work/known_hosts"
   if [[ ! -f $CONF_DIR/status_key ]]; then
-    ssh-keygen -q -t ed25519 -N "" -C "zempire-wall@$HOST" -f "$CONF_DIR/status_key"
+    ssh-keygen -q -t ed25519 -N "" -C "zempire-wall@$HOST" -f "$work/status_key"
+  fi
+}
+
+# Each step is noted before it starts, so a failure names what may have changed.
+changed=()
+staging=""
+on_exit() {
+  local status=$?
+  rm -rf "${work:?}"
+  if [[ -n $staging && -d $staging ]]; then
+    rm -rf "${staging:?}"
+  fi
+  ((status)) || return 0
+  if ((${#changed[@]} == 0)); then
+    echo "Nothing was changed." >&2
+    return
+  fi
+  echo "STOPPED part way. Changed, or partly changed:" >&2
+  printf '  - %s\n' "${changed[@]}" >&2
+  echo "To remove the installation: sudo $(printf '%q' "$SECURITY_DIR/bin/install-zempire") --uninstall" >&2
+  if [[ -d $PREVIOUS ]]; then
+    echo "The copy installed before is kept. To go back to it: sudo rm -rf ${DEST:?} && sudo mv $PREVIOUS $DEST" >&2
+    echo "To keep the new one and run again: sudo rm -rf ${PREVIOUS:?}" >&2
+  fi
+}
+
+install_copy() {
+  changed+=("the installed copy in $DEST")
+  if [[ -d $DEST ]]; then
+    mv -T "$DEST" "$PREVIOUS"
+  fi
+  mv -T "$staging" "$DEST"
+  echo "Installed $DEST ($(cat "$DEST/VERSION"))"
+}
+
+install_settings() {
+  changed+=("$CONF_DIR (deploy key, host keys, owner's name)")
+  install -d -m 0700 "$CONF_DIR"
+  if [[ -f $work/known_hosts ]]; then
+    install -m 0644 "$work/known_hosts" "$CONF_DIR/known_hosts"
+  fi
+  if [[ -f $work/status_key ]]; then
+    install -m 0600 "$work/status_key" "$CONF_DIR/status_key"
+    install -m 0644 "$work/status_key.pub" "$CONF_DIR/status_key.pub"
     echo "Created deploy key $CONF_DIR/status_key"
   fi
-fi
-
-# The machine's main user (whoever ran sudo), so the root audit knows whose
-# SSH keys and git config to check. Kept on this machine, never in the repo.
-if [[ -n ${SUDO_USER:-} ]]; then
+  # The root audit checks this user's SSH keys and git config, and lets them read the redacted copy.
   echo "$SUDO_USER" >"$CONF_DIR/primary-user"
-fi
 
-# --- Timers ----------------------------------------------------------------------
+  # The service can't start without this folder.
+  changed+=("$PUBLIC_DIR (the redacted copy's folder)")
+  install -d -m 0750 "$PUBLIC_DIR"
+  chgrp "$OWNER_GID" "$PUBLIC_DIR"
+}
 
-install -m 0644 "$SECURITY_DIR"/systemd/zempire-audit.{service,timer} /etc/systemd/system/
-install -d /etc/systemd/user
-install -m 0644 "$SECURITY_DIR"/systemd/user/zempire-update.{service,timer} /etc/systemd/user/
-systemctl daemon-reload
-systemctl enable --now zempire-audit.timer
-systemctl --global enable zempire-update.timer
+install_timers() {
+  changed+=("the zempire systemd units and timers")
+  install -d /etc/systemd/system /etc/systemd/user
+  install -m 0644 "$SECURITY_DIR"/systemd/zempire-audit.{service,timer} /etc/systemd/system/
+  install -m 0644 "$SECURITY_DIR"/systemd/user/zempire-update.{service,timer} /etc/systemd/user/
+  systemctl daemon-reload
+  systemctl enable --now zempire-audit.timer
+  systemctl --global enable zempire-update.timer
+}
+
+[[ -n ${SUDO_USER:-} ]] || refuse "SUDO_USER is not set. Run this with sudo from your own account"
+load_owner "$SUDO_USER" || refuse "see above"
+private=$OWNER_HOME/.config/zanmarchy/security
+
+work=$(mktemp -d)
+trap on_exit EXIT
+check_commands
+check_installed
+check_checkout
+read_private_files
+
+git_() { git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" "$@"; }
+commit=$(git_ rev-parse --short HEAD) || refuse "$REPO_DIR is not a Git checkout"
+uncommitted=$(git_ status --porcelain -- rook/security apps/packages apps/aur apps/ignore apps/manifest) ||
+  refuse "git couldn't check for uncommitted changes"
+
+describe_plan
+confirm "Proceed?" || exit 1
+choose_signers
+read_machine_settings
+build_copy
+prepare_reporting
+
+install_copy
+install_settings
+install_timers
+rm -rf "${PREVIOUS:?}"
 
 # Start the reminder in the current desktop session too (otherwise it starts at next login).
-if [[ -n ${SUDO_USER:-} ]]; then
-  systemctl --user -M "$SUDO_USER@" daemon-reload 2>/dev/null &&
-    systemctl --user -M "$SUDO_USER@" start zempire-update.timer 2>/dev/null || true
-fi
+systemctl --user -M "$SUDO_USER@" daemon-reload 2>/dev/null &&
+  systemctl --user -M "$SUDO_USER@" start zempire-update.timer 2>/dev/null || true
 
 # --- Next steps --------------------------------------------------------------------
 

@@ -340,14 +340,21 @@ undo "$(newest)"
 check "undo removes a folder that only a comment names" none "$(folder)"
 
 # The command for the security audit is printed only when the installed copy is another one.
-mkdir -p "$work/repo/rook/security/bin" "$work/repo/apps" "$work/audit/rook"
-printf 'x\n' | tee "$work/repo/rook/security/bin/install-zempire" "$work/repo/apps/"{packages,aur,ignore,manifest} >/dev/null
-for copied in 0 1; do
-  if ((copied)); then cp -r "$work/repo/rook/security" "$work/audit/rook/"; cp -r "$work/repo/apps" "$work/audit/"; fi
+mkdir -p "$work/repo/rook/security/"{bin,machines} "$work/repo/apps" "$work/audit/rook"
+printf 'x\n' | tee "$work/repo/rook/security/bin/install-zempire" "$work/repo/rook/security/machines/_template.conf" \
+  "$work/repo/apps/"{packages,aur,ignore,manifest} >/dev/null
+audit_named() {
   reset_home one
   ap ZANMARCHY_ZEMPIRE_DIR="$work/audit" apply --profile laptop
-  check "the security audit's command, installed copy the same: $copied" "0 $((!copied))" "$rc $(grep -c 'sudo .*install-zempire' <<<"$out")"
-done
+  check "the security audit's command, $1" "0 $2" "$rc $(grep -c 'sudo .*install-zempire' <<<"$out")"
+}
+audit_named "nothing installed" 1
+cp -r "$work/repo/rook/security" "$work/audit/rook/"; cp -r "$work/repo/apps" "$work/audit/"
+audit_named "installed copy the same" 0
+echo mine | tee "$work/audit/rook/security/machines/"{a-pc.conf,allowed_signers} >/dev/null
+audit_named "the installed copy has your private files" 0
+echo y >>"$work/audit/rook/security/machines/_template.conf"
+audit_named "another machine template installed" 1
 rm -r "${work:?}/repo/rook" "${work:?}/repo/apps"
 
 # hyprland.lua is a link into ~/dotfiles, and the folder is real.

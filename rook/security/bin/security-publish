@@ -1,0 +1,113 @@
+#!/bin/bash
+
+# Write the redacted copy of the root audit that the owner (and Rook) can read
+# without root: check ids, results, counts, the time and a fixed line per check.
+# Nothing the audit printed is copied. Run as root by zempire-audit.service.
+
+set -euo pipefail
+
+SECURITY_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+CONF_DIR=/etc/zempire
+report=/var/lib/zempire/latest.json
+public=/var/lib/zempire-public
+target=$public/status.json
+
+# A refusal leaves any earlier copy as it was, with its own older time.
+refuse() {
+  echo "No redacted copy written: $*" >&2
+  exit 3
+}
+
+(($# == 0)) || refuse "it takes no arguments"
+((EUID == 0)) || refuse "only root can write it"
+source "$SECURITY_DIR/lib/safe.sh"
+
+safe_path f "$CONF_DIR/primary-user" || refuse "$CONF_DIR/primary-user is missing or not root's alone"
+load_owner "$(<"$CONF_DIR/primary-user")" || refuse "the owner can't be trusted with it"
+safe_path f "$report" || refuse "$report is missing or not root's alone"
+safe_path d "$public" && [[ $(stat -c '%a %g' "$public") == "750 $OWNER_GID" ]] ||
+  refuse "$public must be root's, mode 0750, with the owner's group (run install-zempire)"
+if [[ -e $target || -L $target ]]; then
+  safe_path f "$target" || refuse "$target is not a plain file of root's"
+fi
+
+# The only text that reaches the copy, one title per check id. An unknown id
+# could carry a name, so it stops everything.
+titles='{
+  "account-keys": "Security keys registered with accounts",
+  "accounts-review": "Accounts checklist review",
+  "aur-installed": "Trusted AUR packages",
+  "aur-unexpected": "Unexpected AUR packages",
+  "aur-updates": "Pending AUR updates",
+  "backup": "Encrypted backup",
+  "bitlocker": "Windows disk encryption",
+  "commit-signing": "Signed Git commits",
+  "docker-group": "Docker group membership",
+  "docker-ports": "Published Docker ports",
+  "dual-boot": "Dual boot",
+  "esp-permissions": "Boot partition permissions",
+  "firewall": "Firewall",
+  "firmware-password": "Firmware password",
+  "history-rewritten": "Report history",
+  "key-present": "Security key plugged in",
+  "key-tools": "Security key tools",
+  "last-upgrade": "Last full upgrade",
+  "limine-config": "Boot loader settings",
+  "limine-signed": "Signed boot loader",
+  "luks-root": "Encrypted system disk",
+  "luks-version": "Disk encryption format",
+  "open-port": "Unexpected listening port",
+  "open-ports": "Listening ports",
+  "packages": "Package checks",
+  "password-manager": "Password manager",
+  "pending-updates": "Pending updates",
+  "reboot": "Restart after upgrade",
+  "report-error": "Report delivery",
+  "reporting": "Central reporting",
+  "repos": "Package repositories",
+  "restore-test": "Backup restore test",
+  "sandbox": "Sandbox for unfamiliar code",
+  "secure-boot": "Secure Boot",
+  "setup-mode": "Secure Boot setup mode",
+  "signatures": "Package signatures",
+  "snapshots": "Disk snapshots",
+  "sshd": "OpenSSH server",
+  "ssh-hardware-key": "Hardware SSH key",
+  "ssh-software-key": "SSH keys stored as files",
+  "swap": "Encrypted swap",
+  "tailscale-ssh": "Tailscale SSH",
+  "tpm": "Security chip",
+  "uki-signed": "Signed kernel image",
+  "unexpected-packages": "Unexpected packages",
+  "unknown-machine": "Machine settings",
+  "updates": "Update checks",
+  "update-timer": "Weekly update reminder",
+  "zempire-wall": "Zempire Wall checks"
+}'
+
+umask 077
+fresh=$(mktemp "$public/.status.XXXXXX")
+trap 'rm -f -- "${fresh:?}"' EXIT
+
+# Build it from the fields that are known to be safe, or not at all.
+jq --argjson titles "$titles" '
+  def need(ok; what): if ok then . else error(what) end;
+  need((.time | type) == "string"
+    and (.time | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}\\z")); "bad time")
+  | need((.results | type) == "array" and (.results | length) > 0; "no results")
+  | need(all(.results[]; .status as $status | ["PASS", "WARN", "FAIL", "SKIP", "INFO"] | index([$status]) != null);
+      "unknown result")
+  | need(all(.results[]; (.id | type) == "string" and $titles[.id] != null); "unknown check id")
+  | {version: 1, time,
+     counts: (.results | group_by(.status) | map({key: .[0].status, value: length}) | from_entries),
+     results: (.results | group_by([.id, .status])
+       | map({id: .[0].id, status: .[0].status, count: length, summary: $titles[.[0].id]}))}
+' "$report" >"$fresh" 2>/dev/null || refuse "$report is not a report this version understands"
+[[ -s $fresh ]] || refuse "$report is empty"
+
+# Renamed into place, so a reader sees the old copy or the whole new one.
+chgrp "$OWNER_GID" "$fresh"
+chmod 0640 "$fresh"
+mv -f -T -- "$fresh" "$target"
+trap - EXIT
+echo "Wrote $target"
