@@ -232,6 +232,21 @@ zm_has_nul() { [[ $(zm_content "$1" | tr -d '\0' | wc -c) != "$(zm_content "$1" 
 
 zm_mode_of() { printf '%04o' "$((8#$(stat -L -c %a -- "$1")))"; }
 
+# zm_kept_mode MODE NOW: MODE, but for group and others no read or write permission that NOW
+# lacks, and nothing at all for a file private to its owner. So no file is made more open.
+zm_kept_mode() {
+  local allowed=$((8#700))
+  ((!(8#$2 & 8#077))) || allowed=$((8#$2 | 8#711))
+  printf '%04o' "$((8#$1 & allowed))"
+}
+
+# zm_held_back DEST MODE KEPT: what to say when a permission of Zanmarchy's is held back.
+# Adds it to ZM_KEPT and sets ZM_HELD.
+zm_held_back() {
+  ZM_HELD="mode stays $3, Zanmarchy's is $2: apply makes no file that exists more open"
+  ZM_KEPT+=("$1: $ZM_HELD")
+}
+
 # The hash of what stdin holds.
 zm_sha() { sha256sum | cut -d' ' -f1; }
 
@@ -268,7 +283,7 @@ zm_plan() {
   local -a f
   local -A win=() winrank=()
   local -a unit=()
-  ZM_PLAN=() ZM_LINK_STATE=()
+  ZM_PLAN=() ZM_LINK_STATE=() ZM_KEPT=()
   zm_load_values
 
   # Which entry decides each file: a file entry beats a folder entry, a deeper folder
@@ -380,7 +395,7 @@ zm_in_the_way() {
 
 # zm_decide CLASS DEST SOURCE MODE METHOD: adds one record to ZM_PLAN.
 zm_decide() {
-  local class=$1 dest=$2 source=$3 mode=$4 method=$5 home src private=0 now same
+  local class=$1 dest=$2 source=$3 mode=$4 method=$5 home src private=0 now same want
   local outcome reason skipped=0
   home=$(zm_home_path "$dest")
   src=git:$source
@@ -438,13 +453,25 @@ zm_decide() {
     cmp -s -- "$home" <(zm_content "$src") && same=1 || same=0
   fi
   now=$(zm_mode_of "$home")
-  if ((same)) && [[ $now == "$mode" ]]; then
-    if [[ -n ${ZM_JOURNAL[$dest]:-} ]]; then reason=''; else reason="same as Zanmarchy's; apply will adopt it"; fi
+  # The mode apply would give the file. It adopts only a file that has Zanmarchy's own.
+  want=$mode
+  [[ -z ${ZM_JOURNAL[$dest]:-} ]] || want=$(zm_kept_mode "$mode" "$now")
+  if ((same)) && [[ $now == "$want" ]]; then
+    reason=''
+    [[ -n ${ZM_JOURNAL[$dest]:-} ]] || reason="same as Zanmarchy's; apply will adopt it"
+    if [[ $want != "$mode" ]]; then
+      zm_held_back "$dest" "$mode" "$want"
+      reason=$ZM_HELD mode=$want
+    fi
     zm_decided unchanged "$reason"
   elif [[ -n ${ZM_JOURNAL[$dest]:-} ]]; then
     if [[ $(sha256sum -- "$home") == "${ZM_JOURNAL[$dest]} "* ]]; then
       reason=''
-      [[ $now == "$mode" ]] || reason="mode $now -> $mode"
+      [[ $now == "$want" ]] || reason="mode $now -> $want"
+      if [[ $want != "$mode" ]]; then
+        zm_held_back "$dest" "$mode" "$want"
+        reason+="${reason:+; }$ZM_HELD" mode=$want
+      fi
       zm_decided update "$reason"
     else
       zm_decided leave "edited by the user since apply wrote it"
@@ -485,12 +512,18 @@ zm_start_over() {
 #   ZM_FOLDER_GONE      the files among those that are missing
 zm_decide_folder() {
   local r dest source mode method src private rel hash home outcome=leave reason='' wait='' new='' flag=0 unread=''
-  local journal=${ZM_JOURNAL[$ZM_FOLDER]:-}
+  local journal=${ZM_JOURNAL[$ZM_FOLDER]:-} want untouched=0
   local -A dirs=()
   ZM_FOLDER_OUTCOME='' ZM_FOLDER_REASON='' ZM_FOLDER_OLD='' ZM_FOLDER_NEW='' ZM_FOLDER_FILES=() ZM_FOLDER_PRIVATE=''
   ZM_FOLDER_DIFFS='' ZM_FOLDER_GONE='' ZM_LUA_NOTE=''
   (($#)) || return 0
   [[ ${ZM_JOURNAL_PRIVATE[$ZM_FOLDER]:-} == private ]] && flag=1
+  home=$(zm_home_path "$ZM_FOLDER")
+  if [[ -d $home ]]; then
+    ZM_FOLDER_OLD=$(zm_folder_list "$home") || unread=1
+    # A mode the owner changed is an edit, and is left to the comparison below.
+    [[ -n $unread || $(zm_sha <<<"$ZM_FOLDER_OLD") != "$journal" ]] || untouched=1
+  fi
   for r in "$@"; do
     IFS=$ZM_SEP read -r dest source mode method <<<"$r"
     rel=${dest#"$ZM_FOLDER"/} src=git:$source private=0
@@ -501,6 +534,11 @@ zm_decide_folder() {
       continue
     fi
     ((private)) && flag=1 ZM_FOLDER_PRIVATE+=$rel$'\n'
+    if ((untouched)) && [[ -f $home/$rel ]]; then
+      want=$(zm_kept_mode "$mode" "$(zm_mode_of "$home/$rel")")
+      [[ $want == "$mode" ]] || zm_held_back "$dest" "$mode" "$want"
+      mode=$want
+    fi
     ZM_FOLDER_FILES+=("$src$ZM_SEP$method$ZM_SEP$mode$ZM_SEP$rel")
     hash=$(zm_new_content "$src" "$method" | zm_sha)
     printf -v mode %o "$((8#$mode))" # as find prints it
@@ -510,9 +548,7 @@ zm_decide_folder() {
   for rel in "${!dirs[@]}"; do new+=d$'\t'755$'\t'$rel$'\n'; done
   new=$(LC_ALL=C sort <<<"${new%$'\n'}")
 
-  home=$(zm_home_path "$ZM_FOLDER")
   if [[ -d $home ]]; then
-    ZM_FOLDER_OLD=$(zm_folder_list "$home") || unread=1
     # While a source can't be used, $new lacks that file, and the folder may too.
     if [[ -z $unread && ($ZM_FOLDER_OLD != "$new" || -n $wait) && $(zm_sha <<<"$ZM_FOLDER_OLD") != "$journal" ]]; then
       zm_folder_compare "$new"

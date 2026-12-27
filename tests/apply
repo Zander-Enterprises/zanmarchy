@@ -598,6 +598,7 @@ source "$REPO/tests/apply-folder.sh"
 source "$REPO/tests/apply-real.sh"
 source "$REPO/tests/apply-package.sh"
 source "$REPO/tests/apply-rollback.sh"
+source "$REPO/tests/apply-modes.sh"
 check "apply and undo never call sudo or touch the session" "" "$(cat "$fake/tmp/calls" 2>/dev/null)"
 rm -rf "${h:?}"
 rm -f "$fake/tmp/count" "$fake/tmp/count.reached" "$fake/tmp/moment"*

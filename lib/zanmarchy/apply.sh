@@ -203,7 +203,11 @@ zm_still() {
     create) [[ ! -e $home && ! -L $home ]] ;;
     dir) home=$(zm_place "$dest") && [[ -d $home && ! -L $home ]] ;; # zm_stage made it
     adopt) [[ $(zm_hash "$home") == "$new" ]] ;;
-    *) [[ $(zm_hash "$home") == "$old" ]] ;;
+    *)
+      [[ $(zm_hash "$home") == "$old" ]] || return 1
+      # A chmod since the decision must not be undone. A folder's hash holds its modes.
+      [[ $mode == dir || $(zm_kept_mode "$mode" "$(zm_mode_of "$home")") == "$mode" ]]
+      ;;
   esac
 }
 
@@ -563,7 +567,7 @@ zm_apply_command() {
   fi
   # An --only run installs no zanmarchy command, so it records no checkout for one.
   if [[ $ok == true && -z $ZM_ONLY ]] && ! zm_save_repo; then ok=false errors+=("apply|$ZM_PROBLEM"); fi
-  next=("${ZM_NOTES[@]}")
+  next=("${ZM_NOTES[@]}" "${ZM_KEPT[@]}")
   if [[ -d $ZM_RUN ]]; then
     undo="bash $(printf '%q' "$ZM_RUN/restore.sh")"
     [[ " $ZM_DONE" != *" unline "* ]] ||
