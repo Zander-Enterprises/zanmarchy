@@ -1,6 +1,6 @@
 <!--
-  The page around both read-only screens: the heading, the states that are not a
-  reading, and the two ways out. Nothing here changes the server.
+  The page around the Drives and Server screens: the heading, the states that are
+  not a reading, and the two ways out. Nothing here changes the server.
 -->
 <script lang="ts" generics="T">
   import type { Snippet } from "svelte";
@@ -16,9 +16,11 @@
     state: ReadingState<T>;
     onreload: () => void;
     children: Snippet<[T]>;
+    /** Stays under the heading in every state. */
+    notice?: Snippet;
   }
 
-  let { title, state, onreload, children }: Props = $props();
+  let { title, state, onreload, children, notice }: Props = $props();
 
   const id = $props.id();
 
@@ -30,6 +32,7 @@
 
 <div class="page">
   <h1>{title}</h1>
+  {@render notice?.()}
 
   {#if state.kind === "loading"}
     <Spinner>Reading the {title.toLowerCase()}…</Spinner>

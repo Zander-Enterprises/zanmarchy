@@ -2,7 +2,7 @@
 //! stand-in on loopback. Those that start a program run only inside the wall.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -27,7 +27,7 @@ fn read_sample(path: &Path) -> Value {
 }
 
 /// The answer's body in the sample of that name.
-fn body_of(name: &str) -> Value {
+pub(crate) fn body_of(name: &str) -> Value {
     read_sample(&samples().join(format!("{name}.json")))["body"].clone()
 }
 
@@ -54,14 +54,14 @@ fn drives(body: &str) -> Result<Drives, ApiError> {
 
 // --- The stand-in server
 
-struct Stand {
-    address: String,
-    /// The request line and headers of each request.
+pub(crate) struct Stand {
+    pub(crate) address: String,
+    /// The request line, headers and body of each request.
     seen: Arc<Mutex<Vec<String>>>,
 }
 
 impl Stand {
-    fn requests(&self) -> Vec<String> {
+    pub(crate) fn requests(&self) -> Vec<String> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -81,23 +81,32 @@ fn serve(mut handle: impl FnMut(&str, TcpStream) + Send + 'static) -> Stand {
     Stand { address, seen }
 }
 
-/// The request up to its empty line, which is two bytes long.
+/// The request up to its empty line, which is two bytes long, then as much body
+/// as it announces.
 fn head_of(stream: &TcpStream) -> String {
     let mut reader = BufReader::new(stream);
     let mut head = String::new();
     while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .and_then(|length| length.parse().ok());
+    let mut body = vec![0; length.unwrap_or(0)];
+    if reader.read_exact(&mut body).is_ok() {
+        head.push_str(&String::from_utf8_lossy(&body));
+    }
     head
 }
 
 /// A stand-in that writes what `respond` returns and hangs up.
-fn stand(respond: impl Fn(&str) -> Vec<u8> + Send + 'static) -> Stand {
+pub(crate) fn stand(respond: impl Fn(&str) -> Vec<u8> + Send + 'static) -> Stand {
     serve(move |head, mut stream| {
         let _ = stream.write_all(&respond(head));
     })
 }
 
 /// An answer that states its length.
-fn answer(status: u16, body: &str) -> Vec<u8> {
+pub(crate) fn answer(status: u16, body: &str) -> Vec<u8> {
     let length = body.len();
     format!("HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}")
         .into_bytes()
@@ -119,7 +128,7 @@ fn connected(address: &str, token: Option<&str>) -> (Home, Files) {
 }
 
 /// The shipped curl, told to speak plain http.
-fn plain() -> Curl {
+pub(crate) fn plain() -> Curl {
     Curl {
         seam: Seam {
             plain_http: true,
@@ -131,7 +140,7 @@ fn plain() -> Curl {
 
 /// The shipped settings, with a shell script in curl's place, which gets curl's
 /// arguments and `record` as `$0`.
-fn script(text: &str, record: &Path) -> Curl {
+pub(crate) fn script(text: &str, record: &Path) -> Curl {
     Curl {
         program: "/bin/sh",
         seam: Seam {

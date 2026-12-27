@@ -118,6 +118,8 @@
     "allow-hub-app-remove",
     "allow-hub-server",
     "allow-hub-drives",
+    "allow-hub-ask-backup",
+    "allow-hub-back-up",
     "allow-editor-list",
     "allow-editor-open",
     "allow-editor-save",

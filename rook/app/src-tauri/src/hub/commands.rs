@@ -10,8 +10,11 @@ use serde::Serialize;
 use tauri::plugin::TauriPlugin;
 use tauri::{Manager, Runtime, State, Url};
 
+pub mod backup;
+
 use super::address;
 use super::api::answers::{Apps, Drives, ServerFacts};
+use super::api::curl::{self, Curl};
 use super::api::{Api, ApiError};
 use super::apps::{App, Icon};
 use super::config::Files;
@@ -24,6 +27,13 @@ const DISCONNECTING: &str = "Disconnect deletes the server's address and API tok
 /// `Refused::StateChanged`, which `confirm` words for Git.
 const CONNECTED_SINCE: &str = "A server was connected after you were asked; please confirm again.";
 
+fn refusal(refused: Refused) -> String {
+    match refused {
+        Refused::StateChanged => CONNECTED_SINCE.to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// In Tauri's state.
 pub struct Hub {
     files: Result<Files, HubError>,
@@ -31,6 +41,10 @@ pub struct Hub {
     /// One command at a time reads or changes the files. It counts the
     /// connects, so that an older question can be told from a current one.
     turn: Mutex<u64>,
+    /// The newest Back up now question (`backup`).
+    backup: Mutex<Option<backup::Asked>>,
+    /// How Back up now starts curl: tests put a stand-in's in.
+    curl: fn() -> Curl,
 }
 
 /// Whether a server is connected, and whether it can be used.
@@ -87,6 +101,8 @@ impl Hub {
             files: Files::find(var),
             confirmations: Confirmations::new(),
             turn: Mutex::new(0),
+            backup: Mutex::new(None),
+            curl: || curl::SHIPPED,
         }
     }
 
@@ -200,10 +216,7 @@ pub fn hub_disconnect(hub: State<'_, Hub>, confirmation: String) -> Result<(), S
     let (action, seen) = disconnecting(*connects);
     hub.confirmations
         .check(Some(&confirmation), files.switch(), &action, &seen)
-        .map_err(|refused| match refused {
-            Refused::StateChanged => CONNECTED_SINCE.to_string(),
-            other => other.to_string(),
-        })?;
+        .map_err(refusal)?;
     files.disconnect().map_err(text)
 }
 
@@ -351,7 +364,14 @@ mod tests {
     /// state it was given first, so the plugin's own, of the real home, is
     /// dropped. That is checked here, before any call can reach a file.
     fn app(home: &Home) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
-        let builder = mock_builder().manage(Hub::new(home.0.var(&[])));
+        app_with(home, Hub::new(home.0.var(&[])))
+    }
+
+    pub(super) fn app_with(
+        home: &Home,
+        hub: Hub,
+    ) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
+        let builder = mock_builder().manage(hub);
         let app = crate::register(builder)
             .build(mock_context(noop_assets()))
             .unwrap();
