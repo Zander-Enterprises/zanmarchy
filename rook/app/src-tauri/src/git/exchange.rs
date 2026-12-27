@@ -27,6 +27,8 @@ use super::sync::{
     progress_of,
 };
 use super::works::{Work, stop_and_wait, take_off};
+use super::worktrees::remove::{self, Asked, Removed};
+use crate::chat::Chats;
 use crate::confirm::{Confirmations, Question};
 
 /// The event with the progress of a fetch, pull or push, and its end.
@@ -873,6 +875,29 @@ impl Exchange {
         )?)
     }
 
+    fn ask_remove_worktree(
+        self: &Arc<Self>,
+        tools: &Tools,
+        chats: &Chats,
+        repository: &str,
+    ) -> Result<Asked, Problem> {
+        let tree = remove::tree_of(tools.home(), &tools.repository(repository)?)?;
+        let _working = self.begin(repository, Task::ChangeBranches)?;
+        remove::ask(&tools.git, &self.confirmations, chats, &tree)
+    }
+
+    fn remove_worktree(
+        self: &Arc<Self>,
+        tools: &Tools,
+        chats: &Chats,
+        repository: &str,
+        token: &str,
+    ) -> Result<Removed, Problem> {
+        let tree = remove::tree_of(tools.home(), &tools.repository(repository)?)?;
+        let _working = self.begin(repository, Task::ChangeBranches)?;
+        remove::remove(&tools.git, &self.confirmations, chats, &tree, token)
+    }
+
     /// Asks the fetch, pull or push in this repository to stop, or else the
     /// question to the servers before a branch is deleted. False if there is
     /// none, or if it can't be stopped any more. It signals only the Git that
@@ -1211,6 +1236,37 @@ pub async fn git_branch_delete(
     let exchange = Arc::clone(&exchange);
     off_main(desk, move |tools| {
         exchange.delete(tools, &repository, &branch, &token)
+    })
+    .await
+}
+
+/// `Exchange::ask_remove_worktree`.
+#[tauri::command]
+pub async fn git_worktree_ask_remove(
+    desk: State<'_, Arc<Desk>>,
+    exchange: Held<'_>,
+    chats: State<'_, Arc<Chats>>,
+    repository: String,
+) -> Result<Asked, Problem> {
+    let (exchange, chats) = (Arc::clone(&exchange), Arc::clone(&chats));
+    off_main(desk, move |tools| {
+        exchange.ask_remove_worktree(tools, &chats, &repository)
+    })
+    .await
+}
+
+/// `Exchange::remove_worktree`.
+#[tauri::command]
+pub async fn git_worktree_remove(
+    desk: State<'_, Arc<Desk>>,
+    exchange: Held<'_>,
+    chats: State<'_, Arc<Chats>>,
+    repository: String,
+    token: String,
+) -> Result<Removed, Problem> {
+    let (exchange, chats) = (Arc::clone(&exchange), Arc::clone(&chats));
+    off_main(desk, move |tools| {
+        exchange.remove_worktree(tools, &chats, &repository, &token)
     })
     .await
 }

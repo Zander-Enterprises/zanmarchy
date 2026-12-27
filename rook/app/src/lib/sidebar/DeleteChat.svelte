@@ -91,6 +91,7 @@
         Its messages are deleted, and Rook can't bring them back. So are the old versions Rook kept of files changed
         in it. The files in its folder stay as they are.
       </p>
+      {#if entry.folder.worktree}<p>Its worktree stays, and you can remove it on the Git page.</p>{/if}
       {#if kept?.length}
         <p>
           Rook may have left these files there. They can hold your own text, so look before you remove them. After this

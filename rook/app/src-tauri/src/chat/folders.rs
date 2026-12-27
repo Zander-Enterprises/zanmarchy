@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::claim::overlap;
 use super::view::{ChatError, ErrorKind, FolderView, Private};
 use super::{Chats, Inner};
 use crate::git::repos::common_dir;
@@ -347,9 +348,7 @@ impl Chats {
     pub fn works_in(&self, folder: &Path) -> bool {
         let now = self.inner.lock();
         let mut working = now.live.values().filter_map(|live| live.writing.as_ref());
-        working.any(|writing| {
-            folder.starts_with(&writing.folder) || writing.folder.starts_with(folder)
-        })
+        working.any(|writing| overlap(folder, &writing.folder))
     }
 
     /// The real folder of a project chat, if it can be used.

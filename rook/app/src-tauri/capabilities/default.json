@@ -49,6 +49,8 @@
     "allow-git-branch-create",
     "allow-git-branch-ask-delete",
     "allow-git-branch-delete",
+    "allow-git-worktree-ask-remove",
+    "allow-git-worktree-remove",
     "allow-git-branch-stop",
     "allow-git-changes-open",
     "allow-git-changes-close",

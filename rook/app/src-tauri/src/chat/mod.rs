@@ -9,6 +9,7 @@
 //! ever called with it held.
 
 pub mod app;
+mod claim;
 mod delete;
 pub mod folders;
 mod ledger;
@@ -111,6 +112,8 @@ struct Now {
     closing: bool,
     /// The number of the last card.
     cards: u64,
+    /// Folders that are being removed, where no chat starts work (`claim`).
+    claimed: Vec<PathBuf>,
 }
 
 /// What a session does now. The store has the rest.
@@ -125,6 +128,8 @@ struct Live {
     /// was stopped, the following one waits here.
     next: Option<Job>,
     has_thread: bool,
+    /// The real folder of its last answer, also while the thread ends it.
+    folder: PathBuf,
     /// A change of the chat is being undone, so no answer begins.
     is_undoing: bool,
     /// The mode the owner picked. It is not saved.
@@ -484,6 +489,7 @@ impl Inner {
         now.may_ask_again(&inner.desk, id, &session)?;
         // Under the lock that opens cards and begins answers.
         now.may_ask_beside(id)?;
+        now.may_work_in(&real_folder)?;
         let store = now.store(&inner.desk)?;
         let mut said = store.messages(id)?;
         let words = roles::words(store, Role::Chat)?;
@@ -527,6 +533,7 @@ impl Inner {
         };
         let engine = job.chosen.engine.name();
         let live = now.live.entry(id).or_default();
+        live.folder = job.real_folder.clone();
         live.writing = Some(Writing {
             answer: answer_id,
             folder: job.real_folder.clone(),

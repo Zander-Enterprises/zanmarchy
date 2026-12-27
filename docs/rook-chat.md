@@ -873,10 +873,11 @@ in `git/worktrees.rs`.
   main checkout, the other worktrees and the shared Git directory are outside it.
 - **Project rules** such as `AGENTS.md` are the worktree's own, as committed.
 - **Notes** are the project's: a worktree chat gets them and saves to them.
-- **It stays when the chat is deleted,** as it may hold work. To remove one, in the
-  project's folder: `git worktree remove ../.rook-worktrees/<project>/<name>`, which
-  refuses while it has changes, then `git branch -d rook/<name>`. **It deletes ignored
-  files, such as a `.env`, without a word**, so save those first.
+- **It stays when the chat is deleted,** as it may hold work. To remove one, choose it
+  on the Git page and press "Remove this worktree…", which names the ignored files
+  that go with it and keeps the branch ([rook-git.md](rook-git.md#removing-a-chats-worktree)).
+  `git worktree remove` in a terminal **deletes ignored files, such as a `.env`,
+  without a word**.
 - **If Rook ends in the middle of a start,** the worktree and branch may stay without a
   chat. A finished one is on the Git page, where a chat can be opened in it.
 - **Once it has gone,** its chat can be relinked to a project, like any other.

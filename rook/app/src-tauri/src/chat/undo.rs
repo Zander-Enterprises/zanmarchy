@@ -28,7 +28,7 @@ pub struct UndoQuestion {
 }
 
 /// Keeps answers out of a chat until the undo is over, however it ends.
-struct Busy<'a> {
+pub(super) struct Busy<'a> {
     inner: &'a Inner,
     session: SessionId,
 }
@@ -110,9 +110,13 @@ fn state_of(ready: &Ready) -> State {
 
 impl Inner {
     /// Marks the chat as undoing, if nothing else is under way in it.
-    fn begin_undo(&self, id: SessionId) -> Result<Busy<'_>, ChatError> {
+    pub(super) fn begin_undo(&self, id: SessionId) -> Result<Busy<'_>, ChatError> {
         let mut now = self.lock();
         now.at_rest(id)?;
+        if !now.claimed.is_empty() {
+            let why = "Rook is removing a worktree; try again in a moment";
+            return Err(ChatError::new(ErrorKind::Busy, why));
+        }
         now.live.entry(id).or_default().is_undoing = true;
         Ok(Busy {
             inner: self,

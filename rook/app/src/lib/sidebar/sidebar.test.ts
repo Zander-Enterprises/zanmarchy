@@ -781,6 +781,17 @@ test.each<[string, (old: ReturnType<typeof later<string[]>>) => void]>([
   expect($("dialog [role=alert]")).toBeNull();
 });
 
+test("deleting a chat in a worktree says that the worktree stays", async () => {
+  const list = [entryOf(SESSION, { title: "a" }), entryOf(OTHER, { title: "b", folder: worktree("app", "fix-it") })];
+  const backend = await show(list);
+  backend.replies.session_kept_files = () => [];
+  await askToDelete("a");
+  expect($("dialog")?.textContent).not.toContain("worktree");
+  click("Cancel");
+  await askToDelete("b");
+  expect($("dialog")?.textContent).toContain("Its worktree stays, and you can remove it on the Git page.");
+});
+
 test("what a failed look at the files said goes with the next look", async () => {
   const list = [entryOf(SESSION, { title: "a" })];
   const backend = await show(list);

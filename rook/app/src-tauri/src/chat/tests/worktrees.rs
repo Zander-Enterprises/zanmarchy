@@ -20,12 +20,12 @@ pub(super) fn git_of(home: PathBuf) -> Arc<Git> {
 }
 
 impl Room {
-    fn run(&self, folder: &Path, args: Args) {
+    pub(super) fn run(&self, folder: &Path, args: Args) {
         git_of(self.home()).change(folder, &args).unwrap();
     }
 
     /// Turns the project "app" into a repository with one commit on `main`.
-    fn repository(&self) -> PathBuf {
+    pub(super) fn repository(&self) -> PathBuf {
         let config = "[user]\n\tname = Test\n\temail = test@example.com\n";
         self.scratch.file(&self.home().join(".gitconfig"), config);
         let app = self.scratch.project();
@@ -38,13 +38,13 @@ impl Room {
         app
     }
 
-    fn kept(&self, name: &str) -> PathBuf {
+    pub(super) fn kept(&self, name: &str) -> PathBuf {
         self.home()
             .join("Documents/Projects/.rook-worktrees/app")
             .join(name)
     }
 
-    fn folder_in(&self, id: i64) -> Folder {
+    pub(super) fn folder_in(&self, id: i64) -> Folder {
         let store = Store::open(&self.db()).unwrap();
         store.session(SessionId(id)).unwrap().unwrap().folder
     }
@@ -54,7 +54,7 @@ impl Room {
     }
 }
 
-fn new_worktree(task: &str) -> FolderPick {
+pub(super) fn new_worktree(task: &str) -> FolderPick {
     FolderPick::NewWorktree {
         project: "app".into(),
         task: task.into(),

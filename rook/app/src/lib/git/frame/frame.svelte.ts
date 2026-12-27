@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { kindOf, reasonOf } from "../../chat/protocol";
 import { oneAtATime } from "../oneAtATime";
 import type { Wanted } from "./chats";
-import type{ Host, Repository, ScreenView } from "./protocol";
+import type{ Host, RemovedWorktree, Repository, ScreenView } from "./protocol";
 
 export class Frame {
   /** Null until the first look has come. */
@@ -21,6 +21,8 @@ export class Frame {
   askProblem = $state("");
   /** Why the last choice may not come back after a restart. */
   unsaved = $state("");
+  /** The branch of the worktree removed last, and its project's repository. */
+  removed = $state.raw<{ id: string; branch: string } | null>(null);
 
   /** The repositories of the chosen host. */
   listed = $derived(this.view?.repositories.filter((one) => one[this.host].listed) ?? []);
@@ -113,6 +115,15 @@ export class Frame {
     this.asking = false;
   }
 
+  /** Shows the project's own repository after its worktree has gone, and says so. */
+  async removedWorktree({ repository, branch }: RemovedWorktree): Promise<void> {
+    await this.look();
+    const project = this.find(repository);
+    if (project && !project[this.host].listed) this.host = this.host === "forgejo" ? "github" : "forgejo";
+    this.chooseRepository(repository);
+    this.removed = { id: repository, branch };
+  }
+
   /** Changes the host, and keeps the repository if the new host has it too. */
   chooseHost(host: Host): void {
     if (host === this.host) return;
@@ -124,6 +135,7 @@ export class Frame {
   chooseRepository(id: string): void {
     const chosen = this.listed.find((one) => one.id === id);
     if (!chosen) return;
+    this.removed = null;
     this.#chosen = chosen;
     this.#save();
   }

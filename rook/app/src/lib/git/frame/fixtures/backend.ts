@@ -17,6 +17,7 @@ const repositoryOf = (name: string, more: Partial<Repository>): Repository => ({
   id: `id-${name}`,
   name,
   path: `/home/user/Documents/Projects/${name}`,
+  is_worktree: false,
   kind: "this_pc",
   forgejo: sideOf(),
   github: sideOf(),

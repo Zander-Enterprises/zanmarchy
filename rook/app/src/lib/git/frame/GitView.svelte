@@ -26,6 +26,8 @@
   import HostSwitcher from "./HostSwitcher.svelte";
   import { type Place, places as allPlaces } from "./places";
   import PlaceView from "./PlaceView.svelte";
+  import type { RemovedWorktree } from "./protocol";
+  import RemoveWorktree from "./RemoveWorktree.svelte";
   import RepositorySwitcher from "./RepositorySwitcher.svelte";
   import { PROMOTE_PLACE, type PromotePlace } from "./top";
   import { accessOf, HOSTS, KIND_NOTES, KINDS } from "./words";
@@ -66,6 +68,13 @@
     isCloning = false;
     await tick();
     // The button that opened it can be gone, as on the empty page.
+    if (hasNoFocus()) repositorySwitcher?.focus();
+  }
+
+  async function removed(worktree: RemovedWorktree) {
+    await frame.removedWorktree(worktree);
+    await tick();
+    // The button that was pressed is gone with the worktree.
     if (hasNoFocus()) repositorySwitcher?.focus();
   }
 
@@ -118,6 +127,11 @@
             <p role="alert"><span aria-hidden="true">{"! "}</span>No chat was opened: {visible(chatProblem.why)}</p>
           {/if}
         </div>
+      {/if}
+      {#if repository?.is_worktree}
+        {#key repository.id}
+          <RemoveWorktree repository={repository.id} onremoved={removed} />
+        {/key}
       {/if}
       <div class="end">
         <div class="host">
@@ -182,6 +196,13 @@
       {#if frame.askProblem}
         <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(frame.askProblem)}</p>
       {/if}
+      <!-- There before its words, so that a screen reader is told. -->
+      <p role="status" class={frame.removed?.id === repository?.id && frame.removed ? "" : "sr-only"}>
+        {#if frame.removed && frame.removed.id === repository?.id}
+          The worktree is gone. The branch <bdi>{visible(frame.removed.branch)}</bdi> stays, and its chat can be linked to
+          the project.
+        {/if}
+      </p>
       {#if frame.unsaved}
         <p role="alert">
           <span aria-hidden="true">{"! "}</span>This choice may not come back after a restart: {visible(frame.unsaved)}

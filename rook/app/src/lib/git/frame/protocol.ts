@@ -24,6 +24,8 @@ export interface Repository {
   id: string;
   name: string;
   path: string;
+  /** A chat's worktree, which the page offers to remove. */
+  is_worktree: boolean;
   kind: Kind;
   forgejo: Side;
   github: Side;
@@ -31,6 +33,26 @@ export interface Repository {
   origin_warning: string | null;
   /** What the GitHub-only question is about: the addresses, one per line. */
   to_confirm: string | null;
+}
+
+/** What the owner is asked before a chat's worktree is removed. */
+export interface AskedToRemove {
+  token: string;
+  project: string;
+  name: string;
+  branch: string;
+  /** The last commit's title. */
+  title: string;
+  /** The first ignored files and folders, which are deleted. */
+  ignored: string[];
+  more: number;
+}
+
+export interface RemovedWorktree {
+  /** The ID of the project's own repository. */
+  repository: string;
+  /** The branch, which stays. */
+  branch: string;
 }
 
 export type Trouble =
