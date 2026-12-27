@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::{Action, Approval, Call, Field, Mode, Policy, Refusal, Session, Tool, Verdict};
 use crate::change::{Before, Proposal};
+use crate::memory::EngineKind;
 use crate::replacer::Folder;
 
 /// An undo, spelled as a call so that it gets every check of a write. No
@@ -94,6 +95,8 @@ impl Policy {
         let session = Session {
             folder,
             mode: Mode::AskAlways,
+            // The owner's own undo: nothing of it goes to an engine.
+            engine: EngineKind::Local,
         };
         let call = Call::read(&[UNDO], UNDO.name, json!({ "path": below }))?;
         let approval = match self.judge(&session, call) {

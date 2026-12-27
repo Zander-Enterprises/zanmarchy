@@ -51,6 +51,21 @@ fn a_home_chat_gets_no_project_rules() {
     assert_eq!(room.told(&chats, id, "one").1, "one");
 }
 
+/// A project kept under a name that may hold secrets: the cloud gets nothing
+/// that is in it, its rules neither.
+#[test]
+fn a_cloud_answer_gets_the_rules_only_by_the_rules_for_a_cloud_read() {
+    let room = Room::new("cloudrules");
+    let folder = room.scratch.project().with_file_name("secrets");
+    room.scratch.file(&folder.join("AGENTS.md"), BIBLE);
+    let chats = room.chats();
+    let id = room.session_in(folder);
+    room.stage.runs_in_the_cloud();
+    let (_, prompt, note) = room.told(&chats, id, "one");
+    assert_eq!(prompt, "one");
+    assert!(note.contains("may hold a password"), "{note}");
+}
+
 #[test]
 fn a_prompt_that_was_not_sent_says_nothing_of_the_rules() {
     let room = Room::new("unsentrules");

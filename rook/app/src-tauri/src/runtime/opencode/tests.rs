@@ -15,7 +15,7 @@ use crate::runtime::locality::Endpoint;
 use crate::runtime::proc::with_descendants;
 use crate::runtime::testing::{self, FakeOllama, free_port, is_gone, wait_gone};
 
-mod cloud;
+pub(crate) mod cloud;
 mod confined;
 mod folders;
 mod room;

@@ -2,13 +2,15 @@
 //! never the real keyring.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use serde_json::json;
 
 use super::client::MODEL;
-use super::client_tests::{Stand, answering, at, whole};
+pub(crate) use super::client_tests::Stand;
+use super::client_tests::{answering, at, holding, whole};
 use super::key::Keyring;
 use super::relay::{Relay, Upstream};
 
@@ -23,6 +25,20 @@ pub(crate) fn gateway() -> Stand {
 /// Sends `relay` one request for an answer, as its OpenCode does, and returns
 /// the status.
 pub(crate) fn ask(relay: &Relay) -> u16 {
+    let mut stream = open(relay.address().socket(), relay.token());
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
+/// A gateway that takes a request and then says nothing, and reports when the
+/// relay has hung up on it.
+pub(crate) fn silent_gateway() -> (Stand, Receiver<()>) {
+    holding(String::new())
+}
+
+/// The same request to the relay at `host`, its connection left open.
+pub(crate) fn open(host: SocketAddr, token: &str) -> TcpStream {
     let body = json!({
         "model": MODEL,
         "messages": [{ "role": "user", "content": "made up" }],
@@ -30,7 +46,6 @@ pub(crate) fn ask(relay: &Relay) -> u16 {
         "tools": [{ "type": "function", "function": { "name": "read", "parameters": {} } }],
     });
     let body = body.to_string();
-    let host = relay.address().socket();
     let mut stream = TcpStream::connect(host).unwrap();
     let limit = Duration::from_secs(10);
     stream.set_read_timeout(Some(limit)).unwrap();
@@ -38,13 +53,11 @@ pub(crate) fn ask(relay: &Relay) -> u16 {
         stream,
         "POST /v1/chat/completions HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        relay.token(),
+        token,
         body.len()
     )
     .unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
-    answer.split(' ').nth(1).unwrap().parse().unwrap()
+    stream
 }
 
 /// What a relay sends to `gateway` with, saying `yes` to each request or not.

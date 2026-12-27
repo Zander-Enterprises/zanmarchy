@@ -6,7 +6,7 @@ use std::sync::mpsc;
 
 use super::super::folders::FolderPick;
 use super::super::mode::MAX_UNASKED;
-use super::cards::cards;
+use super::cards::{cards, refusals};
 use super::*;
 
 /// A chat in a project with `note.txt` and `.env`. `chats` comes first, so that
@@ -387,4 +387,45 @@ fn an_answer_that_reads_too_much_without_asking_is_ended() {
     // The one too many got no yes.
     assert_eq!(chat.room.stage.log().answers, vec![true; MAX_UNASKED]);
     assert_eq!(chat.view().unasked.0[&answer].len(), MAX_UNASKED);
+}
+
+/// Marks the chat in the store, as the picker will.
+fn goes_to_the_cloud(chat: &Chat) {
+    let mut store = Store::open(&chat.room.db()).unwrap();
+    store.set_session_cloud(SessionId(chat.id), true).unwrap();
+}
+
+#[test]
+fn a_cloud_chat_is_not_offered_the_mode_and_shows_that_it_asks() {
+    let chat = Chat::reading("modes-cloud");
+    assert!(chat.view().can_read_unasked);
+    goes_to_the_cloud(&chat);
+    // Also a chat that was set to it before.
+    let view = chat.view();
+    assert_eq!((view.mode, view.can_read_unasked), (Mode::AskAlways, false));
+    let refused = chat.chats.set_mode(chat.id, Mode::ReadInFolder);
+    assert_eq!(kind(refused), ErrorKind::Refused);
+    chat.set(Mode::AskAlways);
+}
+
+#[test]
+fn a_cloud_engine_reads_nothing_unasked_and_no_secret_at_all() {
+    let chat = Chat::reading("modes-cloud-engine");
+    chat.room.stage.runs_in_the_cloud();
+    let answer = chat.ask(one_read());
+    let card = chat.card(1);
+    chat.deny(answer, &card);
+    assert!(chat.told_unasked().is_empty());
+
+    // Named by the call, and read along with it.
+    let secret = chat.room.scratch.project().join(".env");
+    for (name, brought) in [(".env", vec![]), ("note.txt", vec![secret])] {
+        chat.room.stage.brings(brought);
+        let answer = chat.ask([Does::Read(name.into()), Does::Done(None)]);
+        chat.room.end_of(answer);
+        let refused = refusals(&chat.room.events(|_| true));
+        let last = refused.last().unwrap();
+        assert!(last.contains("may hold a password"), "{name}: {last}");
+    }
+    assert_eq!(cards(&chat.room.events(|_| true)).len(), 1);
 }

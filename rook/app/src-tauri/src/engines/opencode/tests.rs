@@ -22,6 +22,7 @@ use crate::runtime::opencode::tests::{Bench, CHAT, CLOUD, CONTEXT, live_in, star
 use crate::store::{self, Folder, Store};
 use crate::test_wall;
 
+mod cloud;
 mod folder_check;
 mod real_gate;
 mod writes;

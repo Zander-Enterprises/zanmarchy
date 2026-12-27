@@ -253,7 +253,7 @@ fn bench(fault: &str) -> Bench {
     bench_with(fault, |_| {})
 }
 
-fn bench_with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
+pub(crate) fn bench_with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
     Bench::with(fault, |config| {
         config.opencode.args = [
             "--ignored",
@@ -264,6 +264,25 @@ fn bench_with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
         .into();
         change(config);
     })
+}
+
+/// The bodies the stand-in of the one server got at a path that ends in `end`,
+/// as `Bench::posted` has them for a local one.
+pub(crate) fn posted(bench: &Bench, end: &str) -> Vec<Value> {
+    let data = bench.runtime.config.data.as_ref().unwrap();
+    let starts = data.join("opencode").read_dir().unwrap();
+    let posts = starts.flat_map(|start| {
+        let file = start.unwrap().path().join("data/posted.jsonl");
+        let lines = fs::read_to_string(file).unwrap_or_default();
+        lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    });
+    posts
+        .filter(|post| post["path"].as_str().unwrap().ends_with(end))
+        .map(|post| post["body"].clone())
+        .collect()
 }
 
 /// Sends one chat request to the relay with `token`, and returns the status.
@@ -344,6 +363,9 @@ fn fake_cloud_opencode() {
         project.join(name)
     });
     let mut unanswered = Vec::new();
+    // Once a session is opened, it is answered as the local stand-in does.
+    let (mut sessions, mut opened) = (sessions::Sessions::new(&fault, &config), false);
+    let posts = Path::new(&env["XDG_DATA_HOME"]).join("posted.jsonl");
     for stream in TcpListener::bind(addr).unwrap().incoming().flatten() {
         let Some(request) = read_request(&stream) else {
             continue;
@@ -359,12 +381,24 @@ fn fake_cloud_opencode() {
         } else if let Some((list, folder)) = request.path.split_once("?location[directory]=") {
             let folder = decoded(folder);
             in_folder(stream, list, &folder, &config, &fault, &mut folder_lists);
+        } else if let Some(body) = offer(&request.path, &config, &fault) {
+            reply(stream, 200, &body);
+        } else if opened || request.path == "/api/session" {
+            opened = true;
+            let Request {
+                method, path, body, ..
+            } = &request;
+            if method == "POST" {
+                let mut file = File::options().create(true).append(true).open(&posts);
+                let post = json!({ "path": path, "body": body });
+                writeln!(file.as_mut().unwrap(), "{post}").unwrap();
+            }
+            let (status, answer) = sessions.answer(method, path, body);
+            reply(stream, status, &answer);
         } else if request.path == "/api/session/active" {
             reply(stream, 200, &json!({ "data": [] }));
         } else if request.path == "/api/session/ses_1/interrupt" {
             reply(stream, 200, &json!({}));
-        } else if let Some(body) = offer(&request.path, &config, &fault) {
-            reply(stream, 200, &body);
         } else {
             reply(stream, 404, &json!({"error": "not found"}));
         }

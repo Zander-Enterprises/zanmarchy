@@ -1,10 +1,11 @@
 # Rook and the cloud model
 
 The plan (issue 253) is to let Rook use one cloud model, DeepSeek, through the
-Vercel AI Gateway. **Nothing in Rook uses it yet:** no command, screen, setting,
-entry in the model picker or engine reaches the code in
-`rook/app/src-tauri/src/cloud/` or the start of OpenCode for it
-(`runtime/opencode/cloud.rs`). Only tests call them. Since database version 12
+Vercel AI Gateway. **Nothing in Rook uses it yet:** no chat, command, screen,
+setting or entry in the model picker reaches the code in
+`rook/app/src-tauri/src/cloud/`, the start of OpenCode for it
+(`runtime/opencode/cloud.rs`) or [its engine](#the-cloud-engine). Only tests
+call them. Since database version 12
 the store can keep your yes for a project folder and mark which chats and
 messages are cloud (`store/cloud.rs`), and the chat can ask you for that yes and
 take it back ([The yes](#the-yes)). **No command or screen reaches that yet:**
@@ -156,7 +157,7 @@ It uses the same launch folders, password, sandbox and checks as a local start
 - Ollama and ComfyUI are not asked and no graphics card room is looked for. The
   start takes the `Turn` only so that one start at a time replaces the server.
 - It gives a `CloudLaunch`, a type of its own. Nothing that takes a local
-  `Launch` takes it, and no chat or engine takes it yet.
+  `Launch` takes it; only the cloud engine does.
 - With a `CloudLaunch` the runtime can send the server the requests it may send
   a local one, check it again, interrupt a session and discard it. A check that
   finds the server not as Rook set it stops it; a replaced folder or a late
@@ -167,6 +168,46 @@ start stops a cloud one; a request made earlier never replaces the server of a
 later one. The relay is closed with its server: when Rook replaces or stops it,
 when its check fails, when Rook exits, and within moments of OpenCode ending by
 itself. If the relay can't start, OpenCode is not started.
+
+## The cloud engine
+
+`engines/opencode/cloud.rs` is the engine for the cloud model. It runs the same
+session as the [local adapter](rook-engines.md#opencode), over a server that
+takes no turn of the graphics card. No chat uses it yet.
+
+- Its one tool is `read`. A write or a command that the model asks for all the
+  same is refused without a card.
+- Reads are stricter than in a local chat; see below.
+- The server is checked again before each follow-up and after a card, and a
+  folder put in the place of the chat's gets no yes.
+- A follow-up longer than the 128,000 of the context is not sent.
+- Stop ends the request to the gateway in Rook's own relay, then asks OpenCode
+  to stop, so the paid request ends also if OpenCode does nothing.
+
+### Reads for the cloud
+
+The engine says where it sends what it reads, not the chat, and one that says
+nothing counts as the cloud (`Engine::kind`, `policy/mod.rs`).
+
+- **Never read, no card:** a file that a local chat asks about by its name (keys,
+  `.env` files, databases, shell histories and more, `policy/sign_ins.rs`), by
+  the name as written or where it leads, and a file with a second name. This
+  also holds for an `AGENTS.md` that comes along with a read, and for the
+  project's rules that Rook puts before a first message.
+- **Nor a list of passwords,** such as `passwords.csv`, `password.txt` or a
+  password manager's export (`PASSWORD_LISTS`), and their copies. A local chat
+  treats these as ordinary files, as before.
+- **Every other read gets a card, each time.** A cloud chat is not offered the
+  mode that reads without asking, and a mode picked before counts for nothing.
+- Nothing is written or searched. The deny list and the chat's folder hold as
+  in a local chat. All of it is judged again at the yes.
+- **What this does not do:** the list is of names and is not complete, and
+  nothing looks into a file, so a password kept in a file with another name (a
+  key called `github_rsa`, a copy of a whole `.ssh` folder under a new name)
+  goes once you approve it. A program that swaps a file between your yes and the
+  engine's read wins, as in a local chat. A card for a folder sends
+  the names in it, also of files that are never read. Notes go by their own yes,
+  whatever they were made from.
 
 ## What a first real request has to prove
 

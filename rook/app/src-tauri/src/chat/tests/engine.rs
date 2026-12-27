@@ -274,6 +274,13 @@ impl Engine for Actor {
         &TOOLS
     }
 
+    fn kind(&self) -> EngineKind {
+        match self.0.lock().is_cloud {
+            true => EngineKind::Cloud,
+            false => EngineKind::Local,
+        }
+    }
+
     /// It never asks whether it is still wanted, as if it couldn't be ended.
     fn start(
         &mut self,

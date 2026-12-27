@@ -119,6 +119,8 @@ open, since a project has its own, and get a card:
   `.npmrc`, `.yarnrc.yml`, `.bundle/config`, `.cargo/config.toml` and everything
   in `.aws`), and the engines' settings (`ENGINE_SETTINGS`), wherever they turn
   up,
+- copies of the sign-in files and folders that are refused everywhere
+  (`HOME_AND_COPIES`), such as `.netrc~` or `.git-credentials.save`,
 - everything below a folder named `secrets` or `.secrets`, and `secrets.json`,
   `.yaml`, `.yml` and `.toml`,
 - of package and build tools: `.yarnrc`, `gradle.properties`, Maven's

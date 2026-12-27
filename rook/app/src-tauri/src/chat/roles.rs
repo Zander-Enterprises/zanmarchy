@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use super::prompt::{LEAST_HISTORY, Repeated, with_history};
 use super::view::{ChatError, ErrorKind};
 use super::{Chats, Job};
+use crate::engines::Conversation;
 use crate::policy::Policy;
 use crate::store::notes::Note;
 use crate::store::{Store, StoreError};
@@ -24,14 +25,15 @@ pub(super) fn words(store: &Store, role: Role) -> Result<String, StoreError> {
 const AROUND_RULES: usize = 2 * 1024;
 
 /// The first message of a new conversation: the rules, the `notes`, what was said
-/// before and the question. `longest` is the most the engine takes, if it says. With it,
-/// what the owner is told once it is sent, if the project's rules aren't in it.
+/// before and the question. `conversation` is the one that gets it. With it, what the
+/// owner is told once it is sent, if the project's rules aren't in it.
 pub(super) fn first_prompt(
     job: &Job,
     notes: &[Note],
     policy: &Policy,
-    longest: Option<usize>,
+    conversation: &Conversation,
 ) -> (Repeated, Option<String>) {
+    let longest = conversation.longest_first_prompt();
     let context = job.chosen.max_message;
     // A model with more room gets longer rules. The history gives way to them.
     let most = context.max(LEAST_HISTORY) / 4 * 3;
@@ -41,6 +43,7 @@ pub(super) fn first_prompt(
     let bible = match job.project.is_some() {
         true => Bible::read(
             policy,
+            conversation.engine_kind(),
             &job.real_folder,
             limit.saturating_sub(job.words.len()),
         ),

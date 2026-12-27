@@ -381,6 +381,7 @@ fn a_pass(desk: &Desk) -> Pass {
     let session = Session {
         folder: desk.scratch.project(),
         mode: Mode::AskAlways,
+        engine: crate::memory::EngineKind::Local,
     };
     let input = json!({ "path": "note.txt" });
     let call = Call::read(&TOOLS, "read", input).unwrap();

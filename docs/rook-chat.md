@@ -672,6 +672,8 @@ asks for another.
   kept asks. The one constant is `NEW_CHAT_MODE` in `chat/mode.rs`.
 - **It changes only between answers.** While one is written, `chat_set_mode` is
   `busy`, so no open card or running answer changes its mode.
+- **A cloud chat always asks.** `read_in_folder` is `refused` there and
+  `can_read_unasked` is false; see [Reads for the cloud](rook-cloud.md#reads-for-the-cloud).
 - **A chat in the home folder, or in a folder that holds it, always asks.** There
   `read_in_folder` is `refused`: everything the owner has would be one question
   away from a chat.
