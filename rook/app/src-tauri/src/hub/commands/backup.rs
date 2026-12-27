@@ -41,9 +41,16 @@ pub enum Question {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Answered {
-    Started { requested_at: Time },
-    Blocked { blocked: Blocked },
-    Expired,
+    Started {
+        requested_at: Time,
+    },
+    Blocked {
+        blocked: Blocked,
+    },
+    /// The yes came after Rook's time to answer: nothing was sent.
+    TooLate,
+    /// The server no longer counted the yes, for a reason it doesn't give.
+    NotCounted,
     Unknown,
 }
 
@@ -105,9 +112,13 @@ pub async fn hub_back_up(
     let (asked, files) = {
         let (connects, files) = hub.files()?;
         let (action, seen) = backing_up(*connects, &drive);
-        hub.confirmations
-            .check(Some(&confirmation), files.switch(), &action, &seen)
-            .map_err(refusal)?;
+        let checked = hub
+            .confirmations
+            .check(Some(&confirmation), files.switch(), &action, &seen);
+        if checked == Err(Refused::Expired) {
+            return Ok(Answered::TooLate);
+        }
+        checked.map_err(refusal)?;
         // Only the newest question holds what a yes sends.
         let asked = hub
             .backup
@@ -134,7 +145,7 @@ pub async fn hub_back_up(
     Ok(match confirmed {
         Confirmed::Started(requested_at) => Answered::Started { requested_at },
         Confirmed::Blocked(blocked) => Answered::Blocked { blocked },
-        Confirmed::Expired => Answered::Expired,
+        Confirmed::NotCounted => Answered::NotCounted,
         Confirmed::Unknown => Answered::Unknown,
     })
 }

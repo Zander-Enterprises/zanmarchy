@@ -2,7 +2,9 @@
 //! samples served by a stand-in on loopback. Only inside the wall.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tauri::WebviewWindow;
@@ -14,6 +16,7 @@ use super::super::super::config::Files;
 use super::super::super::config::tests::{Home, TOKEN};
 use super::super::tests::app_with;
 use super::*;
+use crate::confirm::Confirmations;
 use crate::tests::call;
 
 /// The made-up confirmation of the samples.
@@ -60,9 +63,15 @@ fn server(replies: Replies) -> (Stand, Arc<Mutex<Replies>>) {
 }
 
 fn rook(replies: Replies) -> Rook {
+    rook_with(replies, |_| {})
+}
+
+/// `set` changes the hub before Rook takes it.
+fn rook_with(replies: Replies, set: impl FnOnce(&mut Hub)) -> Rook {
     let home = Home::new();
     let mut hub = Hub::new(home.0.var(&[]));
     hub.curl = plain;
+    set(&mut hub);
     let (app, window) = app_with(&home, hub);
     let (stand, replies) = server(replies);
     let connect = json!({ "address": stand.address, "token": TOKEN });
@@ -260,7 +269,7 @@ fn a_yes_says_only_what_the_answer_shows() {
         ),
         (
             sample("backup-confirm-invalid", 409),
-            Ok(json!({ "kind": "expired" })),
+            Ok(json!({ "kind": "not_counted" })),
         ),
         (
             sample("unauthorized", 401),
@@ -288,6 +297,34 @@ fn a_yes_says_only_what_the_answer_shows() {
         // Sent once, never again by itself.
         assert_eq!(rook.sent(), before + 1, "case {at}");
     }
+}
+
+#[test]
+fn a_yes_after_the_time_to_answer_sends_nothing() {
+    let rook = rook_with(started(), |hub| {
+        hub.confirmations = Confirmations::with_time(Duration::ZERO);
+    });
+    let token = rook.token();
+    let late = rook.yes("backup-a", &token);
+    assert_eq!(late, Ok(json!({ "kind": "too_late" })));
+    assert_eq!(rook.sent(), 0);
+}
+
+static DEAD: AtomicBool = AtomicBool::new(false);
+
+/// The stand-in's curl, until `DEAD` makes the sending thread die.
+fn dying() -> Curl {
+    assert!(!DEAD.load(Ordering::SeqCst), "made to die by the test");
+    plain()
+}
+
+#[test]
+fn a_sending_thread_that_dies_is_unknown() {
+    let rook = rook_with(started(), |hub| hub.curl = dying);
+    let token = rook.token();
+    DEAD.store(true, Ordering::SeqCst);
+    let lost = rook.yes("backup-a", &token);
+    assert_eq!(lost, Ok(json!({ "kind": "unknown" })));
 }
 
 /// The step itself, for what no stand-in server can do.

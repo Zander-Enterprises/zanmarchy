@@ -13,6 +13,14 @@ export const BLOCKED: Record<Blocked, string> = {
   too_soon: "A backup was asked for less than 5 minutes ago.",
 };
 
+/** A yes that counted for nothing, and gets a new question. */
+export type Uncounted = "too_late" | "not_counted";
+
+export const UNCOUNTED: Record<Uncounted, string> = {
+  too_late: "your yes came too late",
+  not_counted: "the server no longer counted your yes",
+};
+
 /** `2026-05-30T02:30:00Z` as `2026-05-30 02:30 UTC`. */
 export function utcWords(time: string | null): string {
   return time === null ? "none recorded" : `${time.slice(0, 10)} ${time.slice(11, 16)} UTC`;
@@ -31,8 +39,9 @@ export function outcomeWords(outcome: Outcome, name: string, drive: string, driv
       return `${name}: ${progressWords(outcome.requested_at, drive, drives)}`;
     case "blocked":
       return `${name}: nothing started. ${BLOCKED[outcome.blocked]}`;
-    case "expired":
-      return `${name}: nothing started, because your yes came too late.`;
+    case "too_late":
+    case "not_counted":
+      return `${name}: nothing started: ${UNCOUNTED[outcome.kind]}.`;
     case "failed":
       return `${name}: nothing started. ${outcome.reason}`;
     case "unknown":

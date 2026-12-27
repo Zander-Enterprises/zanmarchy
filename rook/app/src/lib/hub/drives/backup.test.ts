@@ -145,17 +145,40 @@ test("a refused yes says why nothing started", async () => {
   expect(told()).toBe("Backup A: nothing started. The server refused the API token.");
 });
 
-test("a yes that came too late gets a new question, and is not sent again", async () => {
-  const backend = await open({ kind: "expired" });
+test.each([
+  ["too_late", "your yes came too late"],
+  ["not_counted", "the server no longer counted your yes"],
+])("a %s yes gets a new question, and is not sent again", async (kind, why) => {
+  const backend = await open({ kind });
   await askFor();
   await sayYes();
   expect(backend.count("hub_ask_backup")).toBe(2);
   expect(backend.count("hub_back_up")).toBe(1);
-  expect(textIn(dialog())).toContain("Your last yes came too late, so nothing started.");
+  expect(textIn(dialog())).toContain(`Nothing started: ${why}. This is a new question.`);
   expect(document.activeElement).toBe(button("Cancel", dialog()!));
   await use("Cancel", dialog()!);
-  expect(told()).toBe("Backup A: nothing started, because your yes came too late.");
+  expect(told()).toBe(`Backup A: nothing started: ${why}.`);
   expect(backend.count("hub_back_up")).toBe(1);
+});
+
+test("nothing is asked anew once the page is left", async () => {
+  const backend = await open();
+  const sent = later<unknown>();
+  backend.replies.hub_back_up = () => sent.promise;
+  await askFor();
+  await sayYes();
+  await leave();
+  sent.resolve({ kind: "not_counted" });
+  await settle();
+  expect(backend.count("hub_ask_backup")).toBe(1);
+});
+
+test("a held Enter does nothing on the button", async () => {
+  const backend = await open();
+  asks().focus();
+  press("Enter", { repeat: true });
+  await settle();
+  expect(backend.count("hub_ask_backup")).toBe(0);
 });
 
 test.each([

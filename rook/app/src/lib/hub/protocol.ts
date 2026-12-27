@@ -219,7 +219,9 @@ export type BackupQuestion =
 export type BackedUp =
   | { kind: "started"; requested_at: string }
   | { kind: "blocked"; blocked: Blocked }
-  /** The yes came too late to count. */
-  | { kind: "expired" }
+  /** The yes came after Rook's time to answer: nothing was sent. */
+  | { kind: "too_late" }
+  /** The server no longer counted the yes, for a reason it doesn't give. */
+  | { kind: "not_counted" }
   /** The request may have arrived; no answer says what came of it. */
   | { kind: "unknown" };

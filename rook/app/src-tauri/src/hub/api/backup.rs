@@ -14,8 +14,8 @@ pub enum Confirmed {
     /// The server took the request at this time, by its clock.
     Started(Time),
     Blocked(Blocked),
-    /// The confirmation no longer counted: nothing started.
-    Expired,
+    /// The server no longer counted the confirmation: nothing started.
+    NotCounted,
     /// The request may have arrived, and no answer says what came of it.
     Unknown,
 }
@@ -56,7 +56,7 @@ impl Api<'_> {
             }
             Ok(Step::Took(_)) => Confirmed::Unknown,
             Ok(Step::Blocked(why)) => Confirmed::Blocked(why),
-            Ok(Step::ConfirmationInvalid) => Confirmed::Expired,
+            Ok(Step::ConfirmationInvalid) => Confirmed::NotCounted,
             // Turned away at the door, or never sent.
             Err(
                 error @ (ApiError::TokenRefused

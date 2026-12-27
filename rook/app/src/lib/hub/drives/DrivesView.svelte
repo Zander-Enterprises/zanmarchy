@@ -15,18 +15,25 @@
   import { Figures } from "../reading.svelte";
   import StatusWord from "../StatusWord.svelte";
   import type { BackedUp, BackupDrive, BackupQuestion, Drives } from "../protocol";
-  import { BLOCKED, outcomeWords, utcWords, type Outcome } from "./backup";
+  import { BLOCKED, outcomeWords, UNCOUNTED, utcWords, type Outcome, type Uncounted } from "./backup";
   import { backupDetails, backupStatus, mainDetails, mainStatus, summaryOf, type Detail } from "./words";
 
   type Card = Extract<BackupQuestion, { kind: "question" }>;
 
   const id = $props.id();
   const figures = new Figures<Drives>("hub_drives");
-  onMount(() => figures.start());
+  let isGone = false;
+  onMount(() => {
+    const stop = figures.start();
+    return () => {
+      isGone = true;
+      stop();
+    };
+  });
 
   /** While it asks or sends, no other backup is started. */
   let running = $state<"" | "ask" | "send">("");
-  let question = $state.raw<(Card & { drive: string; isLate: boolean }) | null>(null);
+  let question = $state.raw<(Card & { drive: string; again?: Uncounted }) | null>(null);
   /** What the newest question or yes led to. */
   let told = $state.raw<{ drive: string; name: string; outcome: Outcome } | null>(null);
   let toldLine = $state<HTMLElement>();
@@ -46,16 +53,16 @@
     toldLine?.focus();
   }
 
-  async function ask(drive: string, name: string, isLate = false) {
+  async function ask(drive: string, name: string, again?: Uncounted) {
     if (running) return;
     running = "ask";
-    if (!isLate) told = null;
+    if (!again) told = null;
     let outcome: Outcome;
     try {
       const reply = await invoke<BackupQuestion>("hub_ask_backup", { drive });
       running = "";
       if (reply.kind === "question") {
-        question = { ...reply, drive, isLate };
+        question = { ...reply, drive, again };
         return;
       }
       outcome = reply;
@@ -86,9 +93,10 @@
     }
     running = "";
     told = { drive, name, outcome };
-    // A late yes counts for nothing: a new question, which needs a new yes.
-    if (outcome.kind === "expired") return ask(drive, name, true);
-    await lookAgain();
+    // An uncounted yes gets a new question, which needs a new yes. Not once the
+    // page is gone: asking would cancel a newer page's question.
+    if (outcome.kind !== "too_late" && outcome.kind !== "not_counted") return lookAgain();
+    if (!isGone) await ask(drive, name, outcome.kind);
   }
 </script>
 
@@ -149,7 +157,7 @@
 
   {#if question}
     <Question title="Back up to {visible(question.name)} now?" yes="Back up now" byEnter={false} onanswer={answer}>
-      {#if question.isLate}<p>Your last yes came too late, so nothing started.</p>{/if}
+      {#if question.again}<p>Nothing started: {UNCOUNTED[question.again]}. This is a new question.</p>{/if}
       <p>
         Your server starts copying to {visible(question.name)} now. Last good copy: {utcWords(question.last_good_at)}.
       </p>

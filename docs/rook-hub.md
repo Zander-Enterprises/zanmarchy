@@ -269,6 +269,8 @@ The page says what it knows:
 | running, done, failed | a later reading of the drives shows it |
 | Rook doesn't know | the answer to a yes was lost or unreadable, or the server took the request and later shows no copy and no new run |
 
-The server gives a yes one minute. A later one gets a new question, which needs a
-new yes. What a yes led to is shown while the page stays open; after leaving it,
+The server gives a yes one minute, and Rook's own token lasts five. A yes that
+either no longer counts starts nothing and gets a new question, which needs a new
+yes. Rook says the yes came too late only when its own time ran out; the server
+gives no reason, so then Rook says it no longer counted the yes. What a yes led to is shown while the page stays open; after leaving it,
 the drive's card shows only what the server says.

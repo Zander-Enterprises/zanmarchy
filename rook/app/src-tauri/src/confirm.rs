@@ -138,7 +138,7 @@ impl Confirmations {
         Confirmations::default()
     }
 
-    fn with_time(time_to_answer: Duration) -> Confirmations {
+    pub(crate) fn with_time(time_to_answer: Duration) -> Confirmations {
         Confirmations {
             pending: Mutex::new(HashMap::new()),
             time_to_answer,
