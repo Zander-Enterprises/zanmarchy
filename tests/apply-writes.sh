@@ -570,3 +570,37 @@ sandboxed --size 500000 --tmpfs "$h" env -i HOME="$h" PATH="$work/bin:/usr/bin" 
   cd "$HOME" && find .config .local/state/zanmarchy/backups | sort | xargs' bash "$REPO" >"$work/out" 2>/dev/null
 check "a full disk: nothing changes, and the space is given back" \
   "Nothing was changed. exit 1 .config .config/keep .local/state/zanmarchy/backups" "$(tail -n3 "$work/out" | xargs)"
+
+# --- a later chmod counts as an edit: the undo keeps the file and says so
+clear_home
+mkrepo
+printf 'v1\n' >"$work/repo/files/f"; git -C "$work/repo" add -A
+manifest base "own | files/f | ~/.config/m/f | 0644 | copy | all" "own | files/a | ~/.config/m/new | 0644 | copy | all"
+ap apply --profile laptop
+printf 'v2\n' >"$work/repo/files/f"; git -C "$work/repo" add -A
+ap apply --profile laptop
+chmod 0600 "$h/.config/m/f"
+undo "$(newest)"
+check "undo: an updated file with a new mode is kept and named" "1 600 v2 1" \
+  "$rc $(stat -c %a "$h/.config/m/f") $(<"$h/.config/m/f") $(grep -c '^kept  ~/.config/m/f: its mode was changed' <<<"$out")"
+clear_home
+ap apply --profile laptop
+chmod 0600 "$h/.config/m/new"
+undo "$(newest)"
+check "undo: a created file with a new mode is not removed" "1 600 1" \
+  "$rc $(stat -c %a "$h/.config/m/new") $(grep -c '^kept  ~/.config/m/new: its mode was changed' <<<"$out")"
+clear_home
+ap apply --profile laptop
+sed -i 's/\t0644\t/\t-\t/' "$(newest)/actions"
+undo "$(newest)"
+check "undo: a record without a mode keeps the file and says why" "1 present 2" \
+  "$rc $([[ -e $h/.config/m/new ]] && echo present) $(grep -c 'the record holds no mode for it' <<<"$out")"
+# A single linked file that was adopted, then made private: the link does not come back.
+clear_home
+mkdir -p "$h/dotfiles" "$h/.config/m"; cp "$work/repo/files/f" "$h/dotfiles/f"; chmod 0644 "$h/dotfiles/f"
+ln -s "$h/dotfiles/f" "$h/.config/m/f"
+ap apply --profile laptop --replace-links
+chmod 0600 "$h/.config/m/f"
+undo "$(newest)"
+check "undo: a real copy with a new mode stays in place of its link" "1 600 regular file" \
+  "$rc $(stat -c %a "$h/.config/m/f") $(stat -c %F "$h/.config/m/f")"
