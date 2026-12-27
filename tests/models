@@ -638,32 +638,32 @@ queue
 ollama_refused "a cloud model" "cloud model refused"
 check "cloud is not pulled" "" "$(pulls)"
 
-# Free space: 2, 3 and 1 GiB listed, each may run 1 GiB over, and 1 GiB stays free.
+# Free space: 2, 3 and 1 GiB listed, each may run 1 GiB over, and 10 GiB stays free.
 gib=1048576
 fresh
-echo $((6 * gib)) >"$home/free"
+echo $((15 * gib)) >"$home/free"
 queue
 check "full disk" 1 "$rc"
-has "full disk is named" "not enough free space on /images: 7 GiB needed, 6 GiB free; nothing was downloaded" "$(<"$work/err")"
+has "full disk is named" "not enough free space on /images: 16 GiB needed, 15 GiB free; nothing was downloaded" "$(<"$work/err")"
 check "full disk: nothing starts" "" "$(requests)$(pulls)$(files)"
-echo $((7 * gib)) >"$home/free"
+echo $((16 * gib)) >"$home/free"
 queue
 check "two disks with enough each" 0 "$rc"
-# Two mount points that fit one by one (4 and 7 GiB) but not together (10).
+# Two mount points that fit one by one (13 and 16 GiB) but not together (19).
 for case in one-disk no-device; do
   fresh
-  echo $((9 * gib)) >"$home/free"
+  echo $((18 * gib)) >"$home/free"
   touch "$home/$case"
   queue
-  has "$case needs the sum" "10 GiB needed, 9 GiB free" "$(<"$work/err")"
+  has "$case needs the sum" "19 GiB needed, 18 GiB free" "$(<"$work/err")"
   check "$case: nothing starts" "" "$(requests)$(pulls)"
 done
-echo $((20 * gib)) >"$home/free-images"
+echo $((30 * gib)) >"$home/free-images"
 queue
-has "unnamed disks count the smallest free space" "10 GiB needed, 9 GiB free" "$(<"$work/err")"
+has "unnamed disks count the smallest free space" "19 GiB needed, 18 GiB free" "$(<"$work/err")"
 fresh
 mkdir -p "$home/images/unet"
-echo $((3 * gib)) >"$home/free-unet"
+echo $((13 * gib)) >"$home/free-unet"
 queue
 has "a subfolder's own disk is measured" "not enough free space on /unet" "$(<"$work/err")"
 fresh
@@ -674,7 +674,7 @@ check "unreadable free space: nothing starts" "" "$(requests)$(pulls)"
 fresh
 mkdir -p "${large%/*}"
 truncate -s 1G "$large.part"
-echo $((6 * gib)) >"$home/free"
+echo $((15 * gib)) >"$home/free"
 queue
 has "bytes already here need no room" "/large 1073741824;" "$(requests)"
 

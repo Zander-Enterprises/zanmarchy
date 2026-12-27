@@ -5,7 +5,7 @@
 # download_gib is an estimate: each download may run this far over it.
 ZM_MODEL_SPARE_GIB=1
 # This much stays free on a disk even if every download on it runs that far.
-ZM_MODEL_RESERVE_GIB=1
+ZM_MODEL_RESERVE_GIB=10
 
 # Always the local daemon, so a remote OLLAMA_HOST never receives a pull.
 zm_ollama() { OLLAMA_HOST=127.0.0.1:11434 ollama "$@"; }

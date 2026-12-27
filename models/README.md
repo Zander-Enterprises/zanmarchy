@@ -21,7 +21,7 @@ Ollama models. It never uses sudo and never removes a model.
 - Refused: a cloud model, a source with no pin, a fit that is unknown (set
   `ZANMARCHY_GPU_MIB`), an address that is not https (loopback http serves the tests).
 - Before anything starts, every disk must have room for all its downloads, each
-  counted as its listed size plus 1 GiB, with 1 GiB more left free. Otherwise
+  counted as its listed size plus 1 GiB, with 10 GiB more left free. Otherwise
   nothing is downloaded. Disks are told apart by the device `df` names, so btrfs
   subvolumes count once; if any source is not under `/dev/`, everything counts
   as one disk with the smallest free space. An Ollama pull has no size limit of
