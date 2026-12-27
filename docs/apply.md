@@ -281,8 +281,9 @@ These cases have no fully safe outcome:
 - **A file of yours that appears under apply's own waiting name**,
   `.<name>.zanmarchy-<kind>`, right after apply looked there is not overwritten, but it is
   removed when apply cleans up.
-- **A change of only a file's mode**, such as `chmod -x`, doesn't count as an edit: the next
-  apply puts the mode back. In the Hyprland folder it does count.
+- **A change of only a file's mode**, such as `chmod -x`, doesn't stop `apply`: the next
+  apply puts the mode back. `verify`, `rollback` and the undo script count it as an edit, and
+  so does apply in the Hyprland folder.
 - **A cut while apply replaces its own command** can leave library files of two versions in
   `~/.local/lib/zanmarchy/`, and the installed command would load both. Run `apply` from the
   checkout then. A check that they are one version has to come before the second release.
@@ -298,8 +299,7 @@ These cases have no fully safe outcome:
   can't see one in another file, or one that builds the name.
 - **A power cut** is only imitated in the tests, by killing apply. That the disk keeps the
   order relies on `sync`.
-- **`verify` doesn't compare modes**, because the journal holds none, and doesn't say when
-  Omarchy changed the commands `editor.bash` replaces (#22).
+- **`verify` doesn't say** when Omarchy changed the commands `editor.bash` replaces (#22).
 - **After apply takes the marked line out** of `hyprland.lua`, the journal keeps the older
   hash, so `verify` calls the file changed.
 - **`rollback` can't see every lost line.** The record has no checksum. A line without a
@@ -333,16 +333,24 @@ usual rules decide each file in it. From then on, edits in `~/dotfiles` no longe
 
 **`verify`** compares each file in the journal with its recorded hash, and writes nothing. It
 prints each that differs, as `missing`, `changed`, `not-a-file` (a link, or something else, is
-in its place or above it) or `unreadable`, and each run of apply or of an undo that was cut
-short. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
+in its place or above it), `unreadable`, `mode` (the content is the same, the mode is not the
+one apply gave it) or `no-mode` (no record holds a mode, so a `chmod` can't be ruled out), and
+each run of apply or of an undo that was cut short. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
 told then. `verify --json`'s `data` is `files`, each with `destination` and `status`
 (`unchanged` or one of the above), and `unfinished`, the runs' names.
 
 **`rollback`** undoes the newest run that isn't undone, by running that run's
 [`restore.sh`](#undo-by-hand), and then notes it in the journal as a `# rollback <run>` line.
-Run it again to undo the run before. A file edited since is named and kept, the rest goes
-back, and it exits 1. Cut short, it is finished by running it again. It never stops, disables
-or changes login-guard.
+A file edited since, or with a new mode, is named and kept, the rest goes back, and it exits 1.
+Cut short, it is finished by running it again. Once it has printed `Undone`, also with files
+kept, running it again undoes the apply *before*. It never stops, disables or changes
+login-guard.
+
+When a link into `~/dotfiles` comes back, the real folder is kept beside it as
+`<name>.zanmarchy-<run>`. Edits and new modes made in that folder are in it, not behind the link.
+
+A run made by a version that didn't compare modes has an older `restore.sh`. `rollback`
+refuses such a run while a file it wrote has another mode.
 
 Before anything is written it checks the run, and refuses, changing nothing, when:
 

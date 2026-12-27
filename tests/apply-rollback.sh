@@ -133,52 +133,121 @@ check "the next rollback undoes the run before, and still keeps the edit" "1 min
 # --- records and backups that can't be trusted: refuse, and change nothing
 printf 'v1\n' >"$work/repo/files/f"; printf 'run\n' >"$work/repo/files/x"; printf -- '-- init 1\n' >"$work/repo/files/init.lua"
 git -C "$work/repo" add -A
-# refuses NAME DAMAGE: after DAMAGE to a home with two runs, rollback changes nothing.
+# refuses NAME REASON DAMAGE: after DAMAGE to the home $base, rollback gives that reason and
+# changes nothing.
+base=second
 refuses() {
-  rm -rf "${h:?}"; cp -a "$work/second" "$h"
+  rm -rf "${h:?}"; cp -a "$work/$base" "$h"
   run=$(newest)
-  eval "$2"
+  eval "$3"
   local before; before=$(whole)
   rb
-  check "rollback refuses $1" "1 1 same" "$rc $(grep -c 'Nothing was changed' <<<"$out") $(same "$before")"
+  check "rollback refuses $1" "1 reason same" \
+    "$rc $([[ $out == *"can't be rolled back: "*"$2"*'Nothing was changed'* ]] && echo reason || echo "$out") $(same "$before")"
 }
 # row KIND: the record's first line of that kind, edited by the sed expression.
 row() { sed -i "0,/^$1\t/{/^$1\t/$2}" "$run/actions"; }
-refuses "a missing record" 'rm "$run/actions"'
-refuses "a record with another header" 'sed -i 1s/1/2/ "$run/actions"'
-refuses "a record of another run" 'sed -i "2s/^# run /# run x/" "$run/actions"'
-refuses "a half-written record" 'truncate -s -5 "$run/actions"'
-refuses "a record that lost a line" 'sed -i "/\t~\/.local\/bin\/x$/d" "$run/actions"'
-refuses "a destination with .." 'row update "s|~/.*|~/.config/../../out|"'
-refuses "a destination outside HOME" 'row update "s|~/.*|/etc/x|"'
-refuses "a destination on the never-manage list" 'row update "s|~/.*|~/.ssh/config|"'
-refuses "a destination in the private folder" 'row update "s|~/.*|~/.config/zanmarchy/values|"'
-refuses "a line with a field too many" 'row update "s|\$|\textra|"'
-refuses "an unknown kind of step" 'row update "s|^update|delete|"'
-refuses "a hash that is none" 'row update "s|^update\t[0-9a-f]*|update\tabc|"'
-refuses "a mode that is none" 'sed -i "s|\t0755\t|\t4755\t|" "$run/actions"'
-refuses "a missing restore.sh" 'rm "$run/restore.sh"'
-refuses "a restore.sh cut short" 'sed -i "\$d" "$run/restore.sh"'
-refuses "a restore.sh that does not parse" 'sed -i "3a if" "$run/restore.sh"'
-refuses "a swap.sh cut short" 'sed -i "/^zm_clean_staged()/,\$d" "$run/swap.sh"'
-refuses "a linked restore.sh" 'mv "$run/restore.sh" "$run/real" && ln -s real "$run/restore.sh"'
-refuses "a missing backup" 'rm "$run/files/.config/p/f"'
-refuses "a damaged backup" 'echo x >>"$run/files/.config/p/f"'
-refuses "a linked backup" 'mv "$run/files/.config/p" "$run/aside" && ln -s ../../aside "$run/files/.config/p"'
-refuses "a missing files folder" 'rm -r "${run:?}/files"'
-refuses "a backup the record does not name" 'echo x >"$run/files/stray"'
-refuses "a missing folder listing" 'rm "$run/folder.old"'
-refuses "a damaged folder listing" 'echo x >>"$run/folder.new"'
-refuses "a missing backup of a file in the folder" 'rm "$run/files/.config/hypr/zanmarchy/init.lua"'
-refuses "a missing journal" 'rm "$state/journal"'
-refuses "a damaged journal" 'echo garbage >>"$state/journal"'
-refuses "a journal that lost its earlier runs" 'sed -i "2,/^# run ${run##*/} /{/^# run ${run##*/} /!d}" "$state/journal"'
-refuses "a missing journal.before" 'rm "$run/journal.before"'
-refuses "a half-written journal.before" 'sed -i "\$d" "$run/journal.before"'
-refuses "a journal naming what the record does not" 'printf "%064d  -  ~/.config/other\n" 0 >>"$state/journal"'
-refuses "a newer run whose record is gone" 'mv "$run" "$state/gone"'
-refuses "a newer run folder without a record, taking no older one instead" 'mkdir "$state/backups/99990101T000000Z"'
-refuses "a run that is a link" 'mv "$run" "$state/moved" && ln -s ../moved "$run"'
+# moved DEST BACKUP: the record, the journals and the backup all name DEST in place of
+# ~/.config/p/f, so only the check of the path itself can notice.
+moved() {
+  sed -i "s|\t~/.config/p/f\$|\t$1|" "$run/actions"
+  sed -i "s|  ~/.config/p/f\$|  $1|" "$state/journal" "$run/journal.before"
+  mkdir -p "$(dirname "$run/files/$2")" && mv "$run/files/.config/p/f" "$run/files/$2"
+}
+untrusted="a line that can't be trusted"
+refuses "a missing record" "actions is missing" 'rm "$run/actions"'
+refuses "a record with another header" "is not a record apply understands" 'sed -i 1s/1/2/ "$run/actions"'
+refuses "a record of another run" "is not a record apply understands" 'sed -i "2s/^# run /# run x/" "$run/actions"'
+refuses "a half-written record" "the record is half written" 'truncate -s -5 "$run/actions"'
+refuses "a record that lost a line" "there is a backup of ~/.local/bin/x" 'sed -i "/\t~\/.local\/bin\/x$/d" "$run/actions"'
+refuses "a destination with .." "$untrusted" 'moved "~/.config/../../out" .config/../../out'
+refuses "a destination outside HOME" "$untrusted" 'moved /etc/x etc/x'
+refuses "a destination on the never-manage list" "$untrusted" 'moved "~/.ssh/config" .ssh/config'
+refuses "a destination in the private folder" "$untrusted" 'moved "~/.config/zanmarchy/values" .config/zanmarchy/values'
+refuses "a line with an empty field" "$untrusted" 'row update "s|\t|\t\t|"'
+refuses "an unknown kind of step" "$untrusted" 'row update "s|^update|delete|"'
+refuses "a hash that is none" "$untrusted" 'row update "s|^update\t[0-9a-f]*|update\tabc|"'
+refuses "a mode that is none" "$untrusted" 'sed -i "s|\t0755\t|\t4755\t|" "$run/actions"'
+refuses "a missing restore.sh" "restore.sh is missing" 'rm "$run/restore.sh"'
+refuses "a restore.sh cut short" "restore.sh or swap.sh is damaged" 'sed -i "\$d" "$run/restore.sh"'
+refuses "a restore.sh that does not parse" "restore.sh or swap.sh is damaged" 'sed -i "3a if" "$run/restore.sh"'
+refuses "a swap.sh cut short" "restore.sh or swap.sh is damaged" 'sed -i "/^zm_clean_staged()/,\$d" "$run/swap.sh"'
+refuses "a linked restore.sh" "restore.sh is missing or not a plain file" 'mv "$run/restore.sh" "$run/real" && ln -s real "$run/restore.sh"'
+refuses "a missing backup" "the backup of ~/.config/p/f is" 'rm "$run/files/.config/p/f"'
+refuses "a damaged backup" "the backup of ~/.config/p/f is" 'echo x >>"$run/files/.config/p/f"'
+refuses "a linked backup" "the backup of ~/.config/p/f is" 'mv "$run/files/.config/p" "$run/aside" && ln -s ../../aside "$run/files/.config/p"'
+refuses "a linked files folder" "files/ is a link" 'mv "$run/files" "$run/aside" && ln -s aside "$run/files"'
+refuses "a backup the record does not name" "there is a backup of ~/stray" 'echo x >"$run/files/stray"'
+refuses "a missing folder listing" "folder.old is missing" 'rm "$run/folder.old"'
+refuses "a damaged folder listing" "folder.new is missing" 'echo x >>"$run/folder.new"'
+refuses "a folder listing that leads out" "folder.old leads out of the folder" \
+  'was=$(sha "$run/folder.old"); printf "%064d\t644\t../out\n" 0 >>"$run/folder.old"; sed -i "s|\t$was\t|\t$(sha "$run/folder.old")\t|" "$run/actions"'
+refuses "a missing backup of a file in the folder" "the backup of ~/.config/hypr/zanmarchy/init.lua" 'rm "$run/files/.config/hypr/zanmarchy/init.lua"'
+refuses "a folder that was private only earlier" "the backup of ~/.config/hypr/zanmarchy/init.lua" \
+  'sed -i -e "s|  private  ~/.config/hypr/zanmarchy\$|  -  ~/.config/hypr/zanmarchy|" -e "1a $(printf %064d 0)  private  ~/.config/hypr/zanmarchy" "$state/journal" "$run/journal.before"; cp "$h/.config/hypr/zanmarchy/r.lua" "$run/files/.config/hypr/zanmarchy/r.lua"; runs=("$state"/backups/*); rm "${runs[0]}/folder.new" "$run/files/.config/hypr/zanmarchy/init.lua"'
+refuses "a private folder whose list is gone" "folder.private is missing" 'runs=("$state"/backups/*); rm "${runs[0]}/folder.private"'
+refuses "a missing journal" "the journal is missing" 'rm "$state/journal"'
+refuses "a damaged journal" "not understood" 'echo garbage >>"$state/journal"'
+refuses "a journal that lost its earlier runs" "journal.before is missing or damaged" 'sed -i "2,/^# run ${run##*/} /{/^# run ${run##*/} /!d}" "$state/journal"'
+refuses "a missing journal.before" "journal.before is missing or damaged" \
+  'cp "$h/.config/hypr/zanmarchy/r.lua" "$run/files/.config/hypr/zanmarchy/r.lua"; rm "$run/journal.before"'
+refuses "a half-written journal.before" "journal.before is missing or damaged" 'sed -i "\$d" "$run/journal.before"'
+refuses "a damaged journal.before of a run cut short" "journal.before is missing or damaged" \
+  'cp "$run/journal.before" "$state/journal"; rm "$run/done"; sed -i "\$d" "$run/journal.before"'
+refuses "a journal naming what the record does not" "and the record does not" 'printf "%064d  -  ~/.config/other\n" 0 >>"$state/journal"'
+refuses "a newer run whose record is gone" "the record of the newer run" 'mv "$run" "$state/gone"'
+refuses "a newer run folder without a record, taking no older one instead" "actions is missing" 'mkdir "$state/backups/99990101T000000Z"'
+refuses "a run that is a link" "it is not a folder" 'mv "$run" "$state/moved" && ln -s ../moved "$run"'
+# A restore.sh from before modes counted.
+refuses "a new mode that an old restore.sh would undo" "too old to keep it" 'sed -i "/zm_mode_was/d" "$run/restore.sh"; chmod 0600 "$h/.config/p/f"'
+base=first
+refuses "a damaged listing of a folder apply created" "folder.new is missing" 'echo x >>"$run/folder.new"'
+refuses "a first run whose journal is gone" "the journal is missing" 'rm "$state/journal"'
+
+# Apply runs, and so does rollback, only in the user's own home folder.
+rm -rf "${h:?}"; cp -a "$work/first" "$h"
+before=$(whole)
+ap HOME="$fake/tmp" rollback
+check "rollback: another HOME is refused" "1 1 same" "$rc $(grep -c "but this user's home folder is" <<<"$out") $(same "$before")"
+
+# A new mode counts as the owner's change.
+chmod 0600 "$h/.config/p/f"
+ap verify
+check "verify: a new mode is named" "1 1" "$rc $(grep -cxF 'mode        ~/.config/p/f' <<<"$out")"
+rb
+check "rollback: a file with a new mode is kept and named" "1 600 1" \
+  "$rc $(stat -c %a "$h/.config/p/f") $(grep -c '^kept  ~/.config/p/f: its mode was changed' <<<"$out")"
+rm -rf "${h:?}"; cp -a "$work/first" "$h"
+sed -i 's/\t0644\t/\t-\t/' "$(newest)/actions"
+ap verify
+check "verify: a file whose record holds no mode says so" "1 1" "$rc $(grep -c '^no-mode     ~/.config/p/f  (no record' <<<"$out")"
+rm -rf "${h:?}"; cp -a "$work/first" "$h"
+mv "$h/.config/deep" "$h/.config/aside" && ln -s aside "$h/.config/deep"
+ap verify
+check "verify: a link above a file" "1 1" "$rc $(grep -cxF 'not-a-file  ~/.config/deep/er/b' <<<"$out")"
+rm -rf "${h:?}"; cp -a "$work/first" "$h"
+rm "$state/journal" "$(newest)/done"
+ap verify
+check "verify: a first apply cut before its journal is named" "1 1" "$rc $(grep -c "Cut short: the run" <<<"$out")"
+
+# A reader that goes away must not stop the undo.
+rm -rf "${h:?}"; cp -a "$work/first" "$h"
+run=$(newest) line=()
+zm_line ZANMARCHY_REPO="$work/repo" rollback
+"${line[@]}" 2>&1 | true
+check "rollback: a closed pipe does not stop it" present "$([[ -e $run/restored ]] && echo present || echo absent)"
+
+# An apply that stopped partway: some steps were never taken.
+rm -rf "${h:?}"; cp -a "$work/first" "$h"
+start=$(tree "$h")
+printf 'v2\n' >"$work/repo/files/f"; printf 'run2\n' >"$work/repo/files/x"; git -C "$work/repo" add -A
+printf '#!/bin/bash\n[[ $* != */bin/x ]] || exit 1\nexec /usr/bin/mv "$@"\n' >"$work/bin/mv"; chmod +x "$work/bin/mv"
+ap apply --profile laptop
+rm "$work/bin/mv"
+check "rollback tests: the apply stopped with f in place and x not" "1 v2 run" "$rc $(cat "$h/.config/p/f" "$h/.local/bin/x" | xargs)"
+rb
+check "rollback: a partly done apply is undone" "0 same" "$rc $([[ $(tree "$h") == "$start" ]] && echo same || echo changed)"
+printf 'v1\n' >"$work/repo/files/f"; printf 'run\n' >"$work/repo/files/x"; git -C "$work/repo" add -A
 
 rm -rf "${h:?}"; cp -a "$work/second" "$h"
 before=$(whole)
@@ -234,6 +303,12 @@ check "rollback: the link into the dotfiles is back" "0 ../dotfiles/p" "$rc $(re
 check "... the tree is as it was, beside the real folder that is kept" "$start" \
   "$(tree "$h" | grep -vF ".zanmarchy-${run##*/}")"
 check "... and the dotfiles were not touched" "$dots" "$(tree "$h/dotfiles")"
+ap apply --profile laptop --replace-links
+run=$(newest)
+printf 'mine\n' >>"$h/.config/p/own"
+rb
+check "rollback: an edit in a folder that was a link is in the saved folder" "0 own mine own" \
+  "$rc $(cat "$h/.config/p.zanmarchy-${run##*/}/own" | xargs) $(cat "$h/.config/p/own")"
 
 rm -rf "${h:?}" "${work:?}/first" "${work:?}/second"
 mkdir "$h"

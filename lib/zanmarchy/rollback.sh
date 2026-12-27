@@ -19,6 +19,20 @@ zm_recorded_dest() {
 
 # --- verify. Reads only.
 
+# Sets ZM_MODE, the mode of each journaled file, from the records of the runs not undone.
+# The journal holds none.
+zm_recorded_modes() {
+  local run kind new mode dest
+  declare -gA ZM_MODE=()
+  for run in "$(zm_state_dir)"/backups/*; do
+    [[ $run != *.partial && -f $run/actions && ! -e $run/restored ]] || continue
+    while IFS=$'\t' read -r kind _ new mode _ dest; do
+      [[ $kind == @(adopt|create|update|line) && -n $dest && $mode == 0* && ${ZM_JOURNAL[$dest]:-} == "$new" ]] &&
+        ZM_MODE[$dest]=$mode
+    done <"$run/actions"
+  done
+}
+
 # Sets ZM_STATUS for one journaled path.
 zm_verify_file() {
   local dest=$1 home got
@@ -29,8 +43,12 @@ zm_verify_file() {
   else
     got=$(zm_hash "$home" 2>/dev/null)
     if [[ -z $got ]]; then ZM_STATUS=unreadable
-    elif [[ $got == "${ZM_JOURNAL[$dest]}" ]]; then ZM_STATUS=unchanged
-    else ZM_STATUS=changed; fi
+    elif [[ $got != "${ZM_JOURNAL[$dest]}" ]]; then ZM_STATUS=changed
+    # The folder's hash holds its files' modes.
+    elif [[ $dest == "$ZM_FOLDER" ]]; then ZM_STATUS=unchanged
+    elif [[ -z ${ZM_MODE[$dest]:-} ]]; then ZM_STATUS=no-mode
+    elif zm_mode_was "$home" "${ZM_MODE[$dest]}"; then ZM_STATUS=unchanged
+    else ZM_STATUS=mode; fi
   fi
 }
 
@@ -52,8 +70,12 @@ zm_verify_command() {
   (($# == 0)) || { ZM_USAGE="verify takes no arguments"; return 2; }
   zm_need_never_list || { zm_refuse verify "$json" "verify|$ZM_PROBLEM"; return 1; }
   zm_load_journal || { zm_refuse verify "$json" "journal|$ZM_JOURNAL_ERROR"; return 1; }
-  [[ -f $(zm_state_dir)/journal ]] ||
-    { zm_refuse verify "$json" "journal|there is no journal: apply has written nothing here, or its journal is gone"; return 1; }
+  zm_unfinished_runs
+  [[ -f $(zm_state_dir)/journal ]] || {
+    zm_refuse verify "$json" "journal|there is no journal: apply has written nothing here, or its journal is gone${ZM_UNFINISHED:+. Cut short: the run ${ZM_UNFINISHED[*]}}"
+    return 1
+  }
+  zm_recorded_modes
 
   while IFS= read -r dest; do
     [[ -n $dest ]] || continue
@@ -64,10 +86,11 @@ zm_verify_command() {
     [[ $ZM_STATUS != unchanged ]] || continue
     differ=$((differ + 1))
     errors+=("$ZM_STATUS|$dest")
-    text+=$(printf '%-11s %s' "$ZM_STATUS" "$dest")$'\n'
+    text+=$(printf '%-11s %s' "$ZM_STATUS" "$dest")
+    [[ $ZM_STATUS != no-mode ]] || text+="  (no record holds its mode, so a later chmod can't be ruled out)"
+    text+=$'\n'
   done < <(printf '%s\n' "${!ZM_JOURNAL[@]}" | LC_ALL=C sort)
 
-  zm_unfinished_runs
   for id in "${ZM_UNFINISHED[@]}"; do
     runs+="${runs:+,}$(zm_json_str "$id")"
     errors+=("unfinished|the run $id was cut short")
@@ -135,7 +158,8 @@ zm_saved_copy() {
 # zm_saved_folder HASH: every file of the old folder has its copy, the private ones apart.
 zm_saved_folder() {
   local hash mode path private=''
-  if grep -qF -- "  private  $ZM_FOLDER" "$ZM_RUN/journal.before" 2>/dev/null; then
+  # The folder's last line counts, as when apply reads the journal.
+  if [[ $(grep -F -- "  $ZM_FOLDER" "$ZM_RUN/journal.before" 2>/dev/null | tail -n1) == *"  private  "* ]]; then
     private=$(zm_private_paths "$1" "$(<"$ZM_RUN/folder.old")") || { zm_problem "folder.private is missing"; return; }
   fi
   while IFS=$'\t' read -r hash mode path; do
@@ -155,6 +179,17 @@ zm_check_saved() {
   esac
 }
 
+# A restore.sh from before modes counted would undo a later chmod without a word.
+# zm_check_mode KIND NEW MODE DEST
+zm_check_mode() {
+  local home
+  home=$(zm_home_path "$4")
+  [[ $1 == @(create|update|line|unline) && $3 != dir && -f $home ]] || return 0
+  grep -q zm_mode_was "$ZM_RUN/restore.sh" && return
+  [[ $(zm_hash "$home") != "$2" ]] || zm_mode_was "$home" "$3" ||
+    zm_problem "the mode of $4 is not the recorded one ($3), and this run's restore.sh is too old to keep it"
+}
+
 # Every line of the record, and what it needs. Sets ZM_ROW_NEW, the new hash by path.
 zm_check_rows() {
   local row tabs kind old new mode flag dest
@@ -164,7 +199,7 @@ zm_check_rows() {
     IFS=$'\t' read -r kind old new mode flag dest <<<"$row"
     ((${#tabs} == 5)) && zm_row_is_sound "$kind" "$old" "$new" "$mode" "$flag" && zm_recorded_dest "$dest" ||
       { zm_problem "the record has a line that can't be trusted: ${dest:-$row}"; return; }
-    zm_check_saved "$kind" "$mode" "$flag" "$old" "$new" "$dest" || return
+    zm_check_saved "$kind" "$mode" "$flag" "$old" "$new" "$dest" && zm_check_mode "$kind" "$new" "$mode" "$dest" || return
     ZM_ROW_NEW[$dest]=$new
   done < <(tail -n +3 -- "$ZM_RUN/actions")
 }
@@ -172,7 +207,7 @@ zm_check_rows() {
 # A backup that no line names means lines were lost.
 zm_check_backup_extras() {
   local file dest
-  [[ -d $ZM_RUN/files && ! -L $ZM_RUN/files ]] || { zm_problem "the backup folder files/ is missing"; return; }
+  [[ ! -L $ZM_RUN/files ]] || { zm_problem "the backup folder files/ is a link"; return; }
   while IFS= read -r -d '' file; do
     dest='~/'${file#"$ZM_RUN/files/"}
     [[ -n ${ZM_ROW_NEW[$dest]:-} || ($dest == "$ZM_FOLDER"/* && -n ${ZM_ROW_NEW[$ZM_FOLDER]:-}) ]] ||
@@ -191,6 +226,9 @@ zm_check_journal() {
   while read -r _ _ id _; do
     [[ ! $id > ${ZM_RUN##*/} ]] || { zm_problem "the record of the newer run $id is missing"; return; }
   done < <(grep '^# run ' <<<"$journal")
+  # A finished run that wrote files left a journal.
+  [[ -f $ZM_STATE/journal || ! -e $ZM_RUN/done || -e $ZM_RUN/undoing ]] ||
+    ! grep -qE $'^(adopt|create|update|line)\t' "$ZM_RUN/actions" || { zm_problem "the journal is missing"; return; }
   # A run that was cut short may not be in the journal yet.
   if ! grep -qxF -- "$ZM_RUN_INFO" <<<"$journal"; then
     [[ $journal == "$before" ]] || zm_problem "the journal or journal.before is missing or damaged"
@@ -239,6 +277,7 @@ zm_rollback_command() {
 
   # restore.sh takes the lock itself, and looks again for a newer run.
   exec {ZM_LOCK}>&-
+  trap '' PIPE # a closed pipe must not stop the undo halfway
   if ((json)); then
     out=$(bash "$run/restore.sh" 2>&1)
   else
