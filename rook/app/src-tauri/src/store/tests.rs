@@ -2,7 +2,9 @@
 //! folder and never reads the real HOME or XDG variables.
 
 use super::changes::{COPIES_LIMIT, ChangeId, ChangeState, OldVersion, Planned};
+use super::notes::NoteId;
 use super::*;
+use crate::memory::NoteText;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -1114,4 +1116,161 @@ fn an_old_hash_of_the_wrong_length_makes_its_change_unreadable() {
         .unwrap();
 
     assert!(read(&store).is_err());
+}
+
+fn note(words: &str) -> NoteText {
+    NoteText::new(words).unwrap()
+}
+
+fn file_holds(scratch: &Scratch, marker: &str) -> bool {
+    private_files(&scratch.db()).iter().any(|path| {
+        let bytes = fs::read(path).unwrap_or_default();
+        bytes.windows(marker.len()).any(|w| w == marker.as_bytes())
+    })
+}
+
+#[test]
+fn a_note_keeps_all_it_has_over_a_restart() {
+    let scratch = Scratch::new("note");
+    let mut store = scratch.open();
+    let chat = store.create_session(&project("a"), "a chat").unwrap();
+    let everywhere = store.add_note(&note("typed"), None, None).unwrap();
+    let folder = project("a");
+    let saved = store
+        .add_note(&note("from a chat"), Some(folder.path()), Some(chat))
+        .unwrap();
+    drop(store);
+
+    let notes = scratch.open().notes().unwrap();
+    let find = |id| notes.iter().find(|note| note.id == id).unwrap();
+    let typed = find(everywhere);
+    assert_eq!(typed.text.0, "typed");
+    assert_eq!((&typed.project, typed.chat), (&None, None));
+    assert!(!typed.cloud && !typed.chat_gone);
+    assert!(typed.created_ms > 0 && typed.created_ms == typed.updated_ms);
+    let saved = find(saved);
+    assert_eq!(saved.project.as_deref(), Some(folder.path()));
+    assert_eq!(saved.chat, Some(chat));
+    assert!(!saved.chat_gone);
+    assert!(!format!("{notes:?}").contains("typed"));
+}
+
+#[test]
+fn a_note_outlives_its_chat_and_says_that_the_chat_is_gone() {
+    let scratch = Scratch::new("note-chat");
+    let mut store = scratch.open();
+    let chat = store.create_session(&project("a"), "a").unwrap();
+    store.add_note(&note("kept"), None, Some(chat)).unwrap();
+    assert!(!store.notes().unwrap()[0].chat_gone);
+
+    assert!(store.delete_session(chat).unwrap());
+    let notes = store.notes().unwrap();
+    assert_eq!(notes[0].text.0, "kept");
+    assert_eq!((notes[0].chat, notes[0].chat_gone), (Some(chat), true));
+}
+
+#[test]
+fn a_note_for_a_folder_that_is_not_plain_is_refused() {
+    let scratch = Scratch::new("note-folder");
+    let mut store = scratch.open();
+    let result = store.add_note(&note("x"), Some(Path::new("relative")), None);
+    assert!(matches!(result, Err(StoreError::BadFolder(_))));
+    assert!(store.notes().unwrap().is_empty());
+}
+
+#[test]
+fn a_deleted_or_replaced_note_is_gone_from_the_file() {
+    let scratch = Scratch::new("note-delete");
+    let mut store = scratch.open();
+    let first = "private-first-words-91c2";
+    let second = "private-second-words-44be";
+    let id = store.add_note(&note(first), None, None).unwrap();
+    let kept = store
+        .add_note(&note("stays-here-5d1a"), None, None)
+        .unwrap();
+    assert!(file_holds(&scratch, first));
+
+    assert!(store.edit_note(id, &note(second)).unwrap());
+    assert!(!file_holds(&scratch, first), "the old text is still there");
+    assert!(store.delete_note(id).unwrap());
+    assert!(!file_holds(&scratch, second), "the deleted text is there");
+    assert!(file_holds(&scratch, "stays-here-5d1a"));
+    assert!(!store.delete_note(id).unwrap());
+    let ids: Vec<_> = store.notes().unwrap().iter().map(|note| note.id).collect();
+    assert_eq!(ids, [kept]);
+    let next = store.add_note(&note("new"), None, None).unwrap();
+    assert!(next > kept, "a deleted note's number was given out again");
+}
+
+#[test]
+fn only_a_new_text_is_for_local_models_again() {
+    let scratch = Scratch::new("note-edit");
+    let mut store = scratch.open();
+    let id = store.add_note(&note("one"), None, None).unwrap();
+    let other = store.add_note(&note("other"), None, None).unwrap();
+    assert!(store.set_note_cloud(id, true, "one").unwrap());
+    assert!(store.set_note_cloud(other, true, "other").unwrap());
+    let read = |store: &Store, id| {
+        let notes = store.notes().unwrap();
+        notes.into_iter().find(|note| note.id == id).unwrap()
+    };
+    // Long ago, to see whether an edit moves it.
+    let age = "UPDATE notes SET updated_ms = 1";
+    store.conn.execute(age, []).unwrap();
+
+    assert!(store.edit_note(id, &note("  one ")).unwrap());
+    let same = read(&store, id);
+    assert!(same.cloud);
+    assert_eq!(same.updated_ms, 1);
+
+    assert!(store.edit_note(id, &note("two")).unwrap());
+    let new = read(&store, id);
+    assert!(!new.cloud);
+    assert!(new.updated_ms > 1);
+    assert_eq!(new.text.0, "two");
+    assert!(read(&store, other).cloud, "another note was touched");
+    assert!(!store.edit_note(NoteId(999), &note("x")).unwrap());
+}
+
+#[test]
+fn a_yes_to_the_cloud_is_only_for_the_text_the_owner_saw() {
+    let scratch = Scratch::new("note-cloud");
+    let mut store = scratch.open();
+    let id = store.add_note(&note("now"), None, None).unwrap();
+    let cloud = |store: &Store| store.notes().unwrap()[0].cloud;
+
+    assert!(!store.set_note_cloud(id, true, "before").unwrap());
+    assert!(!cloud(&store));
+    assert!(!store.set_note_cloud(NoteId(999), true, "now").unwrap());
+    assert!(store.set_note_cloud(id, true, "now").unwrap());
+    assert!(cloud(&store));
+    // Taking it back needs no matching text.
+    assert!(store.set_note_cloud(id, false, "before").unwrap());
+    assert!(!cloud(&store));
+}
+
+/// Version 6 is the store of the Rook from before memory.
+#[test]
+fn a_version_6_store_keeps_its_rows_and_gets_notes() {
+    let scratch = Scratch::new("version6");
+    let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..6]).unwrap();
+    assert_eq!(old.schema_version().unwrap(), 6);
+    let chat = old.create_session(&project("a"), "old chat").unwrap();
+    old.add_message(chat, Role::User, "old words", None)
+        .unwrap();
+    old.set_chosen_model(Some("m")).unwrap();
+    let before = (old.sessions().unwrap(), old.messages(chat).unwrap());
+    drop(old);
+
+    let mut store = scratch.open();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
+    let after = (store.sessions().unwrap(), store.messages(chat).unwrap());
+    assert_eq!(after, before);
+    assert_eq!(store.chosen_model().unwrap().as_deref(), Some("m"));
+    assert!(store.notes().unwrap().is_empty());
+    store.add_note(&note("new"), None, Some(chat)).unwrap();
+    assert_eq!(store.notes().unwrap().len(), 1);
 }

@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -21,6 +22,8 @@ pub struct Prefs {
     pub notify: bool,
     /// In percent, one of `text_size::STEPS`.
     pub text_size: u16,
+    /// Whether chats may use and make notes. See `memory`.
+    pub memory: bool,
 }
 
 impl Default for Prefs {
@@ -28,6 +31,7 @@ impl Default for Prefs {
         Prefs {
             notify: true,
             text_size: NORMAL,
+            memory: true,
         }
     }
 }
@@ -63,16 +67,22 @@ impl Store {
     }
 
     /// A missing or damaged file, or a link, gives the defaults, and so does
-    /// each value in it that makes no sense.
+    /// each value in it that makes no sense. Memory alone fails to off.
     fn load(&self) -> Prefs {
-        let value = self.file.as_deref().and_then(read).unwrap_or(Value::Null);
+        let saved = self.file.as_deref().map_or(Saved::Nothing, read);
         let usual = Prefs::default();
+        let memory = saved.memory(usual.memory);
+        let value = match saved {
+            Saved::Settings(value) => value,
+            Saved::Nothing | Saved::Broken => Value::Null,
+        };
         Prefs {
             notify: value["notify"].as_bool().unwrap_or(usual.notify),
             text_size: value["text_size"]
                 .as_u64()
                 .and_then(|stored| STEPS.into_iter().find(|step| u64::from(*step) == stored))
                 .unwrap_or(usual.text_size),
+            memory,
         }
     }
 
@@ -80,7 +90,12 @@ impl Store {
     fn save(&self, prefs: Prefs) -> Result<(), String> {
         let path = self.file.as_deref().ok_or("there is no data folder")?;
         let real = file::prepare(path).map_err(|error| error.to_string())?;
-        let text = json!({ "notify": prefs.notify, "text_size": prefs.text_size }).to_string();
+        let text = json!({
+            "notify": prefs.notify,
+            "text_size": prefs.text_size,
+            "memory": prefs.memory,
+        })
+        .to_string();
         file::replace(&real, text.as_bytes()).map_err(|error| error.to_string())
     }
 
@@ -89,10 +104,39 @@ impl Store {
     }
 }
 
-fn read(path: &Path) -> Option<Value> {
-    let is_plain = fs::symlink_metadata(path).is_ok_and(|found| found.is_file());
-    let text = is_plain.then(|| fs::read_to_string(path).ok()).flatten()?;
-    serde_json::from_str(&text).ok()
+/// What is where the settings file belongs.
+enum Saved {
+    Nothing,
+    /// Something Rook can't read as settings: a link, say, or damaged text.
+    Broken,
+    Settings(Value),
+}
+
+impl Saved {
+    /// The owner may have turned memory off in a file that can't be read now, so
+    /// only no file, or a sound one that doesn't name it, gives the usual.
+    fn memory(&self, usual: bool) -> bool {
+        match self {
+            Saved::Nothing => usual,
+            Saved::Broken => false,
+            Saved::Settings(value) => value
+                .get("memory")
+                .map_or(usual, |saved| saved.as_bool().unwrap_or(false)),
+        }
+    }
+}
+
+fn read(path: &Path) -> Saved {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Saved::Nothing,
+        Ok(found) if found.is_file() => {}
+        _ => return Saved::Broken,
+    }
+    let text = fs::read_to_string(path).ok();
+    let value = text.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    value
+        .filter(Value::is_object)
+        .map_or(Saved::Broken, Saved::Settings)
 }
 
 /// Where the file lives. `var` reads one environment variable.
@@ -149,19 +193,69 @@ mod tests {
     }
 
     #[test]
+    fn memory_is_on_until_it_is_turned_off_and_stays_off() {
+        let scratch = Scratch::new();
+        let file = scratch.root.join("settings.json");
+        let store = Store::new(Some(file.clone()));
+        assert!(store.now().memory);
+        store.change(|prefs| prefs.memory = false).unwrap();
+        assert!(!Store::new(Some(file)).now().memory);
+    }
+
+    #[test]
     fn a_broken_file_or_a_link_gives_the_defaults() {
         let scratch = Scratch::new();
         let file = scratch.root.join("settings.json");
-        for broken in ["", "{", "[false]", r#"{"notify":"false"}"#] {
+        let memory_off = Prefs {
+            memory: false,
+            ..Prefs::default()
+        };
+        for broken in ["", "{", "[false]", "true"] {
             fs::write(&file, broken).unwrap();
             let store = Store::new(Some(file.clone()));
-            assert_eq!(store.now(), Prefs::default(), "{broken}");
+            assert_eq!(store.now(), memory_off, "{broken}");
         }
+        fs::write(&file, r#"{"notify":"false"}"#).unwrap();
+        assert_eq!(Store::new(Some(file.clone())).now(), Prefs::default());
         let other = scratch.root.join("other.json");
         fs::write(&other, r#"{"notify":false}"#).unwrap();
         let link = scratch.root.join("link.json");
         symlink(&other, &link).unwrap();
         assert!(Store::new(Some(link)).now().notify);
+    }
+
+    #[test]
+    fn memory_is_on_only_with_no_file_or_a_sound_one_that_says_no_other() {
+        let scratch = Scratch::new();
+        let file = scratch.root.join("settings.json");
+        let memory = |path: &Path| Store::new(Some(path.to_path_buf())).now().memory;
+        assert!(memory(&file), "no file");
+        for (text, is_on) in [
+            ("{}", true),
+            (r#"{"notify":false}"#, true),
+            (r#"{"memory":true}"#, true),
+            (r#"{"memory":false}"#, false),
+            (r#"{"memory":"true"}"#, false),
+            (r#"{"memory":1}"#, false),
+            (r#"{"memory":null}"#, false),
+            (r#"{"memory":true"#, false),
+        ] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(memory(&file), is_on, "{text}");
+        }
+        // Not text, so it can't be read.
+        fs::write(&file, b"{\"memory\":true}\xff").unwrap();
+        assert!(!memory(&file));
+        // It can't even be looked at: a file stands where a folder should.
+        assert!(!memory(&file.join("settings.json")));
+        fs::write(&file, r#"{"memory":true}"#).unwrap();
+        let link = scratch.root.join("link.json");
+        symlink(&file, &link).unwrap();
+        assert!(!memory(&link), "a link to a sound file");
+        let dangling = scratch.root.join("dangling.json");
+        symlink(scratch.root.join("nowhere"), &dangling).unwrap();
+        assert!(!memory(&dangling), "a link to nothing");
+        assert!(!memory(&scratch.root), "a folder");
     }
 
     #[test]

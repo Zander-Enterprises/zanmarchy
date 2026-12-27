@@ -123,6 +123,13 @@
     "allow-notices-set",
     "allow-text-size",
     "allow-text-size-change",
-    "allow-doctor-check"
+    "allow-doctor-check",
+    "allow-memory-list",
+    "allow-memory-add",
+    "allow-memory-edit",
+    "allow-memory-delete",
+    "allow-memory-set-cloud",
+    "allow-memory-reach",
+    "allow-memory-set-on"
   ]
 }

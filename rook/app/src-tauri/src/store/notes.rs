@@ -1,0 +1,131 @@
+//! Memory's notes (#211): short texts that are Rook's own, kept for whichever
+//! engine answers. See docs/rook-memory.md.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Row, params};
+
+use super::{Folder, SessionId, Store, StoreError, now_ms};
+use crate::chat::view::Private;
+use crate::memory::NoteText;
+
+/// A note's number. A deleted note's number is never given out again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoteId(pub i64);
+
+/// One note. `Debug` doesn't show its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub id: NoteId,
+    pub text: Private<String>,
+    /// The project folder it belongs to; none for everywhere.
+    pub project: Option<PathBuf>,
+    /// The chat it came from; none if the owner typed it.
+    pub chat: Option<SessionId>,
+    /// That chat has been deleted since.
+    pub chat_gone: bool,
+    /// Whether cloud engines may get it.
+    pub cloud: bool,
+    /// Milliseconds since 1970.
+    pub created_ms: i64,
+    /// When its text was last changed, in milliseconds since 1970.
+    pub updated_ms: i64,
+}
+
+impl Note {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
+        let project: Option<Vec<u8>> = row.get("project")?;
+        Ok(Note {
+            id: NoteId(row.get("id")?),
+            text: Private(row.get("text")?),
+            project: project.map(|bytes| PathBuf::from(OsString::from_vec(bytes))),
+            chat: row.get::<_, Option<i64>>("session_id")?.map(SessionId),
+            chat_gone: row.get("chat_gone")?,
+            cloud: row.get("cloud")?,
+            created_ms: row.get("created_ms")?,
+            updated_ms: row.get("updated_ms")?,
+        })
+    }
+}
+
+impl Store {
+    /// Saves a note, for local models only. `project` is stored as a chat's
+    /// project folder is; none means everywhere.
+    pub fn add_note(
+        &mut self,
+        text: &NoteText,
+        project: Option<&Path>,
+        chat: Option<SessionId>,
+    ) -> Result<NoteId, StoreError> {
+        if let Some(path) = project {
+            Folder::Project(path.to_path_buf()).check()?;
+        }
+        let now = now_ms();
+        self.conn.execute(
+            "INSERT INTO notes (text, project, session_id, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![
+                text.as_str(),
+                project.map(|path| path.as_os_str().as_bytes()),
+                chat.map(|id| id.0),
+                now
+            ],
+        )?;
+        Ok(NoteId(self.conn.last_insert_rowid()))
+    }
+
+    /// Every note, the one changed last first.
+    pub fn notes(&self) -> Result<Vec<Note>, StoreError> {
+        // A chat's number is never given out again, so a missing one is gone.
+        let mut statement = self.conn.prepare(
+            "SELECT id, text, project, session_id, cloud, created_ms, updated_ms,
+                 session_id IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.id = notes.session_id)
+                     AS chat_gone
+             FROM notes ORDER BY updated_ms DESC, id DESC",
+        )?;
+        let rows = statement.query_map([], Note::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Changes a note's text. A new text is for local models only again; the
+    /// same text changes nothing. Returns false if there was no such note.
+    pub fn edit_note(&mut self, id: NoteId, text: &NoteText) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE notes SET
+                 cloud = CASE WHEN text = ?2 THEN cloud ELSE 0 END,
+                 updated_ms = CASE WHEN text = ?2 THEN updated_ms ELSE ?3 END,
+                 text = ?2
+             WHERE id = ?1",
+            params![id.0, text.as_str(), now_ms()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Allows a note for cloud engines, or takes that back. A yes is for the
+    /// text `seen`: if the note reads otherwise by now, nothing is allowed.
+    /// Returns false for that, or if there was no such note.
+    pub fn set_note_cloud(
+        &mut self,
+        id: NoteId,
+        allowed: bool,
+        seen: &str,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE notes SET cloud = ?2 WHERE id = ?1 AND (?2 = 0 OR text = ?3)",
+            params![id.0, allowed, seen],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Deletes a note; `secure_delete` overwrites its text in the file.
+    /// Returns false if there was no such note.
+    pub fn delete_note(&mut self, id: NoteId) -> Result<bool, StoreError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM notes WHERE id = ?1", [id.0])?;
+        Ok(deleted > 0)
+    }
+}

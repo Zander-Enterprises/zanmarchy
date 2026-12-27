@@ -32,5 +32,6 @@ export const sections: Section[] = [
   { id: "drives", label: "Drives", icon: "storage", view: () => import("../hub/drives/DrivesView.svelte") },
   { id: "server", label: "Server", icon: "models", view: () => import("../hub/server/ServerView.svelte") },
   { id: "doctor", label: "Doctor", icon: "security", view: () => import("../doctor/Doctor.svelte") },
+  { id: "memory", label: "Memory", icon: "storage", view: () => import("../memory/Memory.svelte") },
   { id: "settings", label: "Settings", icon: "settings", view: () => import("../settings/Settings.svelte") },
 ];

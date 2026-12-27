@@ -71,6 +71,17 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE changes ADD COLUMN file_inode INTEGER;
     ALTER TABLE changes ADD COLUMN undo_temp BLOB;
     ALTER TABLE changes ADD COLUMN undo_inode INTEGER;",
+    // 7: memory's notes (#211). No project means everywhere. `session_id`
+    // references nothing on purpose: a note outlives its chat.
+    "CREATE TABLE notes (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        text       TEXT    NOT NULL,
+        project    BLOB,
+        session_id INTEGER,
+        cloud      INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1)),
+        created_ms INTEGER NOT NULL,
+        updated_ms INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// Runs each migration the store has not had, one transaction per

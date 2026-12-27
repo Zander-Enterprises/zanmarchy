@@ -16,6 +16,7 @@ pub mod git;
 mod group_signal;
 pub mod hub;
 pub mod instance;
+pub mod memory;
 pub mod notices;
 pub mod policy;
 pub mod prefs;
@@ -60,6 +61,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(prefs::plugin())
         .plugin(notices::plugin())
         .plugin(text_size::plugin())
+        .plugin(memory::app::plugin())
         // Each command also needs allow-<name> in capabilities/default.json.
         .invoke_handler(tauri::generate_handler![
             version::app_version,
@@ -181,6 +183,13 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             text_size::text_size,
             text_size::text_size_change,
             doctor::doctor_check,
+            memory::app::memory_list,
+            memory::app::memory_add,
+            memory::app::memory_edit,
+            memory::app::memory_delete,
+            memory::app::memory_set_cloud,
+            memory::app::memory_reach,
+            memory::app::memory_set_on,
             //
         ])
 }
@@ -299,6 +308,26 @@ mod tests {
         }
         let nothing = call(&window, "chat_stop", json!({ "session": 1, "answer": 1 }));
         assert_eq!(nothing, Ok(json!(false)));
+    }
+
+    // Each call has an argument that doesn't fit, so none opens the owner's notes.
+    #[test]
+    fn the_window_can_call_memory() {
+        let app = super::register(mock_builder())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        // Not memory_list or memory_reach: neither has an argument that must be there.
+        for command in [
+            "memory_add",
+            "memory_edit",
+            "memory_delete",
+            "memory_set_cloud",
+            "memory_set_on",
+        ] {
+            let error = call(&window, command, json!({ "id": "x" })).unwrap_err();
+            assert!(error.to_string().contains("invalid args"), "{error}");
+        }
     }
 
     // Not git_look and git_ask_forgejo: they would run the owner's own `git`
