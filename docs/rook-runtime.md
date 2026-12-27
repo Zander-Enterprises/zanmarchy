@@ -372,7 +372,8 @@ Not measured on a real Ollama: the whole of this. See "Tested".
 ## OpenCode
 
 `Runtime::opencode(model, least, start)` in `runtime/opencode.rs` is the only
-way to start OpenCode; `start` is the engine layer's `Start`, whose folder is what
+way the app starts OpenCode (the start for the cloud model, which nothing calls
+yet, is in [rook-cloud.md](rook-cloud.md)); `start` is the engine layer's `Start`, whose folder is what
 OpenCode may see. It returns a handle that holds the `Turn`, so take a new one for
 each request and drop it when the request is done. `opencode_again` gives a
 later handle to the same start, after the same checks. It never starts OpenCode:

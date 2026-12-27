@@ -630,9 +630,33 @@ fn the_end_of_the_relay_ends_curl_and_the_port() {
     let _silent = send(&relay, b"POST ");
     let ending = Instant::now();
     drop(relay);
-    assert!(ending.elapsed() < SOON);
+    // Rook closes a relay on its main thread when it exits.
+    assert!(ending.elapsed() < Duration::from_secs(1));
     left.recv_timeout(SOON).unwrap();
     assert!(TcpStream::connect(address).is_err());
+}
+
+/// A request that waits for the permission or the keyring can't be stopped.
+#[test]
+fn the_end_of_the_relay_waits_only_so_long_for_a_request_that_hangs() {
+    let stand = answering(whole(200, "{}"));
+    let waiting = Arc::new(AtomicBool::new(false));
+    let asked = Arc::clone(&waiting);
+    let mut upstream = upstream(at(&stand.address));
+    upstream.may_send = Box::new(move || {
+        asked.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_secs(8));
+        false
+    });
+    let relay = Relay::start_within(upstream, BOUNDS).unwrap();
+    let address = relay.address().socket();
+    let _stream = send(&relay, &request(&relay, &asking(true).to_string()));
+    until(|| waiting.load(Ordering::SeqCst));
+    let ending = Instant::now();
+    drop(relay);
+    assert!(ending.elapsed() < Duration::from_secs(3));
+    assert!(TcpStream::connect(address).is_err());
+    assert!(stand.seen.lock().unwrap().is_empty());
 }
 
 /// The answer to one request, which must be refused once and never repeated.

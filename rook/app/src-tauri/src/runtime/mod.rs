@@ -329,6 +329,8 @@ pub struct Runtime {
     ollama_started: Condvar,
     /// The OpenCode server Rook started last.
     opencode: Mutex<Option<opencode::Launched>>,
+    /// The same for a server for the cloud model. One of the two runs at a time.
+    cloud: Mutex<Option<opencode::CloudLaunched>>,
     /// How many requests for OpenCode there have been, which orders them.
     opencode_requests: AtomicU64,
     /// The context found for each model, also kept in Rook's data folder.
@@ -341,6 +343,9 @@ pub struct Runtime {
     /// one to wait.
     #[cfg(test)]
     pub(crate) waited: std::sync::atomic::AtomicUsize,
+    /// Keeps the watch over a cloud relay from starting, for a test.
+    #[cfg(test)]
+    pub(crate) no_watch: AtomicBool,
 }
 
 impl Runtime {
@@ -353,12 +358,15 @@ impl Runtime {
             ollama_start: Mutex::new(OllamaStart::Idle),
             ollama_started: Condvar::new(),
             opencode: Mutex::new(None),
+            cloud: Mutex::new(None),
             opencode_requests: AtomicU64::new(0),
             contexts: Mutex::default(),
             measured: Mutex::default(),
             taken: Arc::default(),
             #[cfg(test)]
             waited: Default::default(),
+            #[cfg(test)]
+            no_watch: Default::default(),
         }
     }
 

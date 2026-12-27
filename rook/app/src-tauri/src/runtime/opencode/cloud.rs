@@ -1,0 +1,219 @@
+//! A server of OpenCode for the cloud model, which it reaches through a relay
+//! of its own. Nothing in Rook starts one yet: see docs/rook-cloud.md.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::cloud::client::MODEL;
+use crate::cloud::relay::{Relay, RelayAddress, Upstream};
+
+/// The name in OpenCode of the one provider, which is the relay.
+const PROVIDER: &str = "rook-cloud";
+/// The tokens OpenCode plans with. They are not the model's measured figures.
+const CONTEXT: u32 = 128_000;
+const OUTPUT: u32 = 8_192;
+
+/// One start of OpenCode for the cloud model. It is not a `Launch`, so nothing
+/// that expects a model on this PC takes it.
+#[derive(Clone)]
+pub struct CloudLaunch {
+    client: Client,
+    relay: RelayAddress,
+    /// The session's folder.
+    folder: PathBuf,
+}
+
+/// The cloud server Rook started last, with what ends with it.
+pub(in crate::runtime) struct CloudLaunched {
+    launch: CloudLaunch,
+    /// `None` once OpenCode has ended.
+    relay: Option<Relay>,
+    folder: LaunchFolder,
+    latest_request: u64,
+}
+
+impl CloudLaunched {
+    pub(super) fn latest_request(&self) -> u64 {
+        self.latest_request
+    }
+}
+
+impl CloudLaunch {
+    /// The model as OpenCode's API names it.
+    pub fn model(&self) -> Value {
+        json!({ "providerID": PROVIDER, "id": MODEL })
+    }
+
+    /// Whether both are the same start. The password is new for each one.
+    fn is(&self, other: &str) -> bool {
+        self.client.authorization == other
+    }
+
+    fn offer(&self) -> Offer<'static> {
+        Offer {
+            provider: PROVIDER,
+            model: MODEL,
+            base_url: self.relay.base_url(),
+        }
+    }
+}
+
+/// Rook's config for a server whose one provider is `relay`. The token is the
+/// relay's own, never the gateway key.
+fn config(relay: RelayAddress, token: &str) -> Value {
+    let provider = json!({
+        "name": "DeepSeek through Rook",
+        "package": PACKAGE,
+        "settings": { "baseURL": relay.base_url(), "apiKey": token },
+        "models": { MODEL: model_entry(CONTEXT, OUTPUT) },
+    });
+    config_with(PROVIDER, MODEL, provider)
+}
+
+impl Runtime {
+    /// Starts OpenCode for the cloud model in the sandbox around the folder of
+    /// `start`, with a relay that sends what `upstream` allows. The relay lives
+    /// as long as that server. Like `opencode`, it stops the server that ran,
+    /// and it gives up once `ended` says so.
+    pub fn opencode_cloud(
+        self: &Arc<Self>,
+        upstream: Upstream,
+        start: &Start,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<CloudLaunch, RuntimeError> {
+        let request = self.next_request();
+        self.opencode_cloud_through(Relay::start(upstream), request, start, ended)
+    }
+
+    /// The same for the request numbered `request`, with the relay as its start
+    /// came out. Every way out without a server drops the relay.
+    pub(super) fn opencode_cloud_through(
+        self: &Arc<Self>,
+        relay: io::Result<Relay>,
+        request: u64,
+        start: &Start,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<CloudLaunch, RuntimeError> {
+        let relay =
+            relay.map_err(|e| RuntimeError::Start(format!("no relay for the cloud model: {e}")))?;
+        self.refuse_if_overtaken(request)?;
+        let (address, token) = (relay.address(), relay.token().to_string());
+        let port = address.socket().port();
+        let server = self.prepare_server(&config(address, &token), port, start, ended)?;
+        let launch = CloudLaunch {
+            client: Client::new(server.program.addr, &server.password),
+            relay: address,
+            folder: start.folder().to_path_buf(),
+        };
+        // Only so that one start at a time replaces the server: this one uses
+        // no graphics card.
+        let _turn = self.turn_unless(ended)?;
+        self.refuse_if_overtaken(request)?;
+        let started = self.run_server(server, &[&token], |folder| {
+            *lock(&self.cloud) = Some(CloudLaunched {
+                launch: launch.clone(),
+                relay: Some(relay),
+                folder,
+                latest_request: request,
+            });
+        });
+        started
+            .and_then(|()| self.check_cloud(&launch))
+            .and_then(|()| self.watch_cloud(&launch))
+            .map_err(|error| {
+                self.stop_opencode();
+                match error {
+                    // Nothing here was ever meant to be local.
+                    RuntimeError::NotLocal(why) => RuntimeError::Start(why),
+                    error => error,
+                }
+            })?;
+        Ok(launch)
+    }
+
+    /// The checks of `wait_until_checked`, for the cloud model's one provider.
+    fn check_cloud(&self, launch: &CloudLaunch) -> Result<(), RuntimeError> {
+        let limit = self.config.opencode_check_limit;
+        let current = || self.is_current_cloud(launch);
+        let get = |path: &str| self.send_to(&launch.client, &current, ("GET", path), None, limit);
+        let offer = launch.offer();
+        self.wait_until_settled(|| {
+            check_version(&get("/api/info")?)?;
+            offer.check(get)
+        })?;
+        self.wait_until_settled(|| offer.check_in_folder(&launch.folder, get))
+            .map_err(|error| refused_folder(&launch.folder, error))
+    }
+
+    fn is_current_cloud(&self, launch: &CloudLaunch) -> bool {
+        let launched = lock(&self.cloud);
+        launched
+            .as_ref()
+            .is_some_and(|l| l.launch.is(&launch.client.authorization))
+    }
+
+    /// Whether the server of `launch` still runs.
+    pub fn cloud_opencode_runs(&self, launch: &CloudLaunch) -> Result<(), RuntimeError> {
+        if self.is_current_cloud(launch) && self.children.is_running(Name::OpenCode) {
+            return Ok(());
+        }
+        Err(gone())
+    }
+
+    /// Closes the relay soon after its OpenCode ends by itself. Rook's own
+    /// stops close it at once, in `forget_cloud`.
+    fn watch_cloud(self: &Arc<Self>, launch: &CloudLaunch) -> Result<(), RuntimeError> {
+        let runtime: Weak<Runtime> = Arc::downgrade(self);
+        let authorization = launch.client.authorization.clone();
+        let watch = move || {
+            while runtime
+                .upgrade()
+                .is_some_and(|runtime| runtime.keep_relay(&authorization))
+            {
+                std::thread::sleep(TICK);
+            }
+        };
+        let thread = std::thread::Builder::new().name("cloud-watch".into());
+        // A stack that no system can give, so that a test sees the refusal.
+        #[cfg(test)]
+        let thread = match self.no_watch.load(Ordering::SeqCst) {
+            true => thread.stack_size(1 << 60),
+            false => thread,
+        };
+        thread
+            .spawn(watch)
+            .map(drop)
+            .map_err(|e| RuntimeError::Start(format!("no watch over the relay: {e}")))
+    }
+
+    /// False once there is nothing left to watch of the start with
+    /// `authorization`. Closes its relay if its OpenCode has ended.
+    fn keep_relay(&self, authorization: &str) -> bool {
+        let mut launched = lock(&self.cloud);
+        let Some(launched) = launched.as_mut().filter(|l| l.launch.is(authorization)) else {
+            return false;
+        };
+        if self.children.is_running(Name::OpenCode) {
+            return true;
+        }
+        // Closed under the lock, so that a stop that comes meanwhile returns
+        // only once the relay is closed.
+        launched.relay = None;
+        false
+    }
+
+    /// The part of `forget_opencode` for a cloud server: closes its relay, also
+    /// if OpenCode did not end. False if its folder stays. On Rook's exit this
+    /// is the main thread: closing the relay waits two seconds at most.
+    pub(super) fn forget_cloud(&self, ended: bool, wait: Duration) -> bool {
+        let Some(launched) = lock(&self.cloud).take() else {
+            return true;
+        };
+        drop(launched.relay);
+        launched.folder.let_go(ended, wait)
+    }
+}

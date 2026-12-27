@@ -25,6 +25,10 @@ use crate::sandbox::{Need, Network, SandboxedStart, Shown};
 use crate::store::file;
 
 mod cleanup;
+mod cloud;
+
+pub use cloud::CloudLaunch;
+pub(super) use cloud::CloudLaunched;
 
 /// OpenCode's fixed port on loopback.
 pub const PORT: u16 = 4096;
@@ -214,27 +218,9 @@ impl Launch {
     /// nothing else. Each request may take `limit`. Returns the version.
     fn check(&self, runtime: &Runtime, limit: Duration) -> Result<String, RuntimeError> {
         let get = |path: &str| runtime.send_to_server(self, "GET", path, None, limit);
-        let info = get("/api/info")?;
-        let version = info["version"].as_str().unwrap_or_default();
-        let known = KNOWN_VERSIONS.map(|(known, _)| known);
-        if !known.contains(&version) {
-            return Err(RuntimeError::Start(format!(
-                "OpenCode {version:?} has no recorded pass of Rook's token gate, the test that \
-                 it can't read your sign-ins; Rook needs version {}",
-                known.join(" or ")
-            )));
-        }
-        self.check_offer(get)?;
-        Ok(version.to_string())
-    }
-
-    /// The one rule for what OpenCode may offer, whichever folder it answers for.
-    fn check_offer(
-        &self,
-        get: impl Fn(&str) -> Result<Value, RuntimeError>,
-    ) -> Result<(), RuntimeError> {
-        self.setup.check_provider(&get("/api/provider")?)?;
-        self.setup.check_model(&get("/api/model")?)
+        let version = check_version(&get("/api/info")?)?;
+        self.setup.offer().check(get)?;
+        Ok(version)
     }
 
     /// OpenCode keeps settings for each folder, so the session's is asked about
@@ -242,19 +228,23 @@ impl Launch {
     /// session goes on only in its own start, so a change of either, or a new
     /// server, is checked again. See docs/rook-runtime.md.
     fn check_session_folder(&self, runtime: &Runtime, limit: Duration) -> Result<(), RuntimeError> {
-        let folder = &self.setup.folder;
-        let encoded = percent_encoded(folder.as_os_str().as_bytes());
-        let query = format!("?location[directory]={encoded}");
-        self.check_offer(|path| {
-            let path = format!("{path}{query}");
-            let answer = runtime.send_to_server(self, "GET", &path, None, limit)?;
-            // One that passed over the question would answer for its own folder.
-            if answer["location"]["directory"].as_str().map(Path::new) != Some(folder) {
-                return Err(RuntimeError::Protocol("another folder".into()));
-            }
-            Ok(answer)
-        })
+        let get = |path: &str| runtime.send_to_server(self, "GET", path, None, limit);
+        self.setup.offer().check_in_folder(&self.setup.folder, get)
     }
+}
+
+/// The version `/api/info` names, if it is one Rook uses.
+fn check_version(info: &Value) -> Result<String, RuntimeError> {
+    let version = info["version"].as_str().unwrap_or_default();
+    let known = KNOWN_VERSIONS.map(|(known, _)| known);
+    if !known.contains(&version) {
+        return Err(RuntimeError::Start(format!(
+            "OpenCode {version:?} has no recorded pass of Rook's token gate, the test that \
+             it can't read your sign-ins; Rook needs version {}",
+            known.join(" or ")
+        )));
+    }
+    Ok(version.to_string())
 }
 
 /// Names the folder by its name only. Of the error, only what Rook worded about
@@ -329,78 +319,131 @@ impl Setup {
         format!("http://{}/v1", self.ollama)
     }
 
-    /// Rook's whole OpenCode config. It is the global config file because the
-    /// earliest file's policies win: no later one can allow another provider.
     fn config(&self) -> Value {
-        let rule = |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
-        let deny = |action: &str| rule(action, "deny");
-        let ask = |action: &str| rule(action, "ask");
-        json!({
-            "update": "disable",
-            "share": "disabled",
-            "automations": false,
-            // Snapshots run git over the whole folder. A formatter or a
-            // language server is a program that would start without asking.
-            "snapshots": false,
-            "formatter": false,
-            "lsp": false,
-            // Why only `read` stays is in docs/rook-engines.md. One of the
-            // plugins removed here also changes a call's input after Rook has
-            // seen it. `opencode.tools` can remove worktrees. The last one
-            // reads `AGENTS.md` files at the start, through links too.
-            "plugins": [
-                "-opencode.tool.*",
-                "opencode.tool.read",
-                "-opencode.tools",
-                "-opencode.tools.*",
-                "-opencode.config.instruction",
-            ],
-            "model": format!("{PROVIDER}/{}", self.model),
-            "providers": { PROVIDER: {
-                "name": "Ollama on this PC",
-                "package": PACKAGE,
-                "settings": { "baseURL": self.base_url() },
-                "models": { self.model.as_str(): {
-                    "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
-                    // Room for the answer, inside the context.
-                    "limit": { "context": self.context, "output": self.context / 4 },
-                }},
-            }},
-            "policies": [
-                deny("provider.use"),
-                { "action": "provider.use", "resource": PROVIDER, "effect": "allow" },
-                deny("websearch.use"),
-                // Drops the skills it finds in the owner's `~/.agents`.
-                deny("skill.use"),
-                deny("experimental.server.pair"),
-                // An approval counts once: none is saved, and a saved one is
-                // ignored.
-                deny("experimental.permission.save"),
-                // A command could read the server's password (#34). A session's
-                // own permissions can't lift a policy.
-                { "action": "tool.use", "resource": "shell:*", "effect": "deny" },
-            ],
-            // The last match wins, so all that isn't named here is off. A path
-            // outside the session's folder and its Git worktree asks as
-            // "external_directory" first.
-            "permissions": [
-                deny("*"),
-                ask("read"),
-                ask("external_directory"),
-            ],
-            // These rules come after the agents' own and would loosen them.
-            "agents": {
-                "title": { "permissions": [deny("*")] },
-                "summary": { "permissions": [deny("*")] },
-            },
+        let provider = json!({
+            "name": "Ollama on this PC",
+            "package": PACKAGE,
+            "settings": { "baseURL": self.base_url() },
+            // Room for the answer, inside the context.
+            "models": { self.model.as_str(): model_entry(self.context, self.context / 4) },
+        });
+        config_with(PROVIDER, &self.model, provider)
+    }
+
+    fn offer(&self) -> Offer<'_> {
+        Offer {
+            provider: PROVIDER,
+            model: &self.model,
+            base_url: self.base_url(),
+        }
+    }
+}
+
+/// How the config describes the one model.
+fn model_entry(context: u32, output: u32) -> Value {
+    json!({
+        "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+        "limit": { "context": context, "output": output },
+    })
+}
+
+/// Rook's whole OpenCode config, with `entry` as its one provider, `provider`.
+/// It is the global config file because the earliest file's policies win: no
+/// later one can allow another provider.
+fn config_with(provider: &str, model: &str, entry: Value) -> Value {
+    let rule =
+        |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
+    let deny = |action: &str| rule(action, "deny");
+    let ask = |action: &str| rule(action, "ask");
+    json!({
+        "update": "disable",
+        "share": "disabled",
+        "automations": false,
+        // Snapshots run git over the whole folder. A formatter or a
+        // language server is a program that would start without asking.
+        "snapshots": false,
+        "formatter": false,
+        "lsp": false,
+        // Why only `read` stays is in docs/rook-engines.md. One of the
+        // plugins removed here also changes a call's input after Rook has
+        // seen it. `opencode.tools` can remove worktrees. The last one
+        // reads `AGENTS.md` files at the start, through links too.
+        "plugins": [
+            "-opencode.tool.*",
+            "opencode.tool.read",
+            "-opencode.tools",
+            "-opencode.tools.*",
+            "-opencode.config.instruction",
+        ],
+        "model": format!("{provider}/{model}"),
+        "providers": { provider: entry },
+        "policies": [
+            deny("provider.use"),
+            { "action": "provider.use", "resource": provider, "effect": "allow" },
+            deny("websearch.use"),
+            // Drops the skills it finds in the owner's `~/.agents`.
+            deny("skill.use"),
+            deny("experimental.server.pair"),
+            // An approval counts once: none is saved, and a saved one is
+            // ignored.
+            deny("experimental.permission.save"),
+            // A command could read the server's password (#34). A session's
+            // own permissions can't lift a policy.
+            { "action": "tool.use", "resource": "shell:*", "effect": "deny" },
+        ],
+        // The last match wins, so all that isn't named here is off. A path
+        // outside the session's folder and its Git worktree asks as
+        // "external_directory" first.
+        "permissions": [
+            deny("*"),
+            ask("read"),
+            ask("external_directory"),
+        ],
+        // These rules come after the agents' own and would loosen them.
+        "agents": {
+            "title": { "permissions": [deny("*")] },
+            "summary": { "permissions": [deny("*")] },
+        },
+    })
+}
+
+/// The one provider and model that a start's server may offer.
+struct Offer<'a> {
+    provider: &'static str,
+    model: &'a str,
+    base_url: String,
+}
+
+impl Offer<'_> {
+    /// The one rule for what OpenCode may offer, whichever folder it answers for.
+    fn check(&self, get: impl Fn(&str) -> Result<Value, RuntimeError>) -> Result<(), RuntimeError> {
+        self.check_provider(&get("/api/provider")?)?;
+        self.check_model(&get("/api/model")?)
+    }
+
+    /// The same for the settings OpenCode has for `folder`.
+    fn check_in_folder(
+        &self,
+        folder: &Path,
+        get: impl Fn(&str) -> Result<Value, RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        let encoded = percent_encoded(folder.as_os_str().as_bytes());
+        let query = format!("?location[directory]={encoded}");
+        self.check(|path| {
+            let answer = get(&format!("{path}{query}"))?;
+            // One that passed over the question would answer for its own folder.
+            if answer["location"]["directory"].as_str().map(Path::new) != Some(folder) {
+                return Err(RuntimeError::Protocol("another folder".into()));
+            }
+            Ok(answer)
         })
     }
 
     fn check_provider(&self, answer: &Value) -> Result<(), RuntimeError> {
         let provider = the_only(answer, "provider")?;
-        let expected = provider["id"] == PROVIDER
+        let expected = provider["id"] == self.provider
             && provider["package"] == PACKAGE
-            && provider["settings"]["baseURL"] == self.base_url();
+            && provider["settings"]["baseURL"] == self.base_url;
         if !expected {
             return Err(not_rooks("provider", provider));
         }
@@ -412,11 +455,11 @@ impl Setup {
     fn check_model(&self, answer: &Value) -> Result<(), RuntimeError> {
         let model = the_only(answer, "model")?;
         let unset_or = |value: &Value, expected: &str| value.is_null() || value == expected;
-        let expected = model["id"] == self.model.as_str()
-            && model["providerID"] == PROVIDER
-            && unset_or(&model["modelID"], &self.model)
+        let expected = model["id"] == self.model
+            && model["providerID"] == self.provider
+            && unset_or(&model["modelID"], self.model)
             && unset_or(&model["package"], PACKAGE)
-            && unset_or(&model["settings"]["baseURL"], &self.base_url());
+            && unset_or(&model["settings"]["baseURL"], &self.base_url);
         if !expected {
             return Err(not_rooks("model", model));
         }
@@ -646,9 +689,12 @@ impl Runtime {
 
     /// The newer request may end what the older one does, never the reverse.
     fn refuse_if_overtaken(&self, request: u64) -> Result<(), RuntimeError> {
-        let later = lock(&self.opencode)
+        // There is one server at a time, for a local model or the cloud one.
+        let local = lock(&self.opencode).as_ref().map(|l| l.latest_request);
+        let cloud = lock(&self.cloud)
             .as_ref()
-            .is_some_and(|l| l.latest_request > request);
+            .map(CloudLaunched::latest_request);
+        let later = local.max(cloud).is_some_and(|latest| latest > request);
         if later && self.children.is_running(Name::OpenCode) {
             return Err(overtaken());
         }
@@ -755,8 +801,7 @@ impl Runtime {
     }
 
     /// Sends a request with the password of `launch`, and only to its own
-    /// server. That is checked once the connection stands, so nothing of an
-    /// older start, an interrupt either, reaches the server that replaced it.
+    /// server.
     fn send_to_server(
         &self,
         launch: &Launch,
@@ -765,9 +810,24 @@ impl Runtime {
         body: Option<&Value>,
         limit: Duration,
     ) -> Result<Value, RuntimeError> {
-        let addr = launch.client.addr;
+        let current = || self.is_current(launch);
+        self.send_to(&launch.client, &current, (method, path), body, limit)
+    }
+
+    /// Sends a request with `client`, if its start is still `current`. That is
+    /// checked once the connection stands, so nothing of an older start, an
+    /// interrupt either, reaches the server that replaced it.
+    fn send_to(
+        &self,
+        client: &Client,
+        current: &dyn Fn() -> bool,
+        (method, path): (&str, &str),
+        body: Option<&Value>,
+        limit: Duration,
+    ) -> Result<Value, RuntimeError> {
+        let addr = client.addr;
         let check_server = || {
-            if !self.is_current(launch) {
+            if !current() {
                 return Err(gone());
             }
             if !self.children.listens(Name::OpenCode, addr) {
@@ -776,7 +836,7 @@ impl Runtime {
             Ok(())
         };
         let login = http::Login {
-            header: &launch.client.authorization,
+            header: &client.authorization,
             check_server: &check_server,
         };
         http::json_as(addr, Some(login), method, path, body, limit)
@@ -857,6 +917,28 @@ impl Runtime {
         start: &Start,
         ended: &dyn Fn() -> bool,
     ) -> Result<Ready, RuntimeError> {
+        let port = setup.ollama.addr().port();
+        let server = self.prepare_server(&setup.config(), port, start, ended)?;
+        Ok(Ready {
+            launch: Launch {
+                setup,
+                client: Client::new(server.program.addr, &server.password),
+                root: server.root.clone(),
+                shown: server.sandbox.shown().clone(),
+            },
+            server,
+        })
+    }
+
+    /// The part of `prepare_opencode` that any model's start has: a new launch
+    /// folder with `config`, and a sandbox that reaches `port` alone.
+    fn prepare_server(
+        &self,
+        config: &Value,
+        port: u16,
+        start: &Start,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<Prepared, RuntimeError> {
         refuse_system_config(&self.config.opencode_system_config)?;
         let data = self.config.data.as_deref().ok_or_else(|| {
             RuntimeError::Start("neither XDG_DATA_HOME nor HOME names a folder".into())
@@ -864,25 +946,19 @@ impl Runtime {
         // 256 bits, new for each launch.
         let password = random_hex::<32>()
             .map_err(|e| RuntimeError::Start(format!("no password for OpenCode: {e}")))?;
-        let folder = LaunchFolder::new(data, &setup.config())?;
+        let folder = LaunchFolder::new(data, config)?;
         let mut program = self.config.opencode.clone();
         prepare(&mut program, &folder, &password);
-        let own = folder.root.clone();
+        let root = folder.root.clone();
         // Deletes the folder again if what follows fails.
         let folder = Unused(Some(folder));
-        let sandbox = sandboxed(&program, &own, setup.ollama, start, ended);
+        let sandbox = sandboxed(&program, &root, port, start, ended);
         if ended() {
             return Err(RuntimeError::TurnNotWanted);
         }
-        let sandbox = sandbox?;
-        Ok(Ready {
-            launch: Launch {
-                setup,
-                client: Client::new(program.addr, &password),
-                root: own,
-                shown: sandbox.shown().clone(),
-            },
-            sandbox,
+        Ok(Prepared {
+            sandbox: sandbox?,
+            root,
             folder,
             program,
             password,
@@ -890,7 +966,28 @@ impl Runtime {
     }
 
     /// Replaces the OpenCode that runs, if any, by the one that is `ready`.
-    fn launch_opencode(&self, mut ready: Ready, request: u64) -> Result<Launch, RuntimeError> {
+    fn launch_opencode(&self, ready: Ready, request: u64) -> Result<Launch, RuntimeError> {
+        let launch = ready.launch;
+        self.run_server(ready.server, &[], |folder| {
+            *lock(&self.opencode) = Some(Launched {
+                launch: launch.clone(),
+                version: None,
+                folder,
+                latest_request: request,
+            });
+        })?;
+        Ok(launch)
+    }
+
+    /// Stops the server that runs and starts the prepared one. `keep` notes it
+    /// first, with its folder. No error quotes its password or one of
+    /// `secrets`.
+    fn run_server(
+        &self,
+        mut server: Prepared,
+        secrets: &[&str],
+        keep: impl FnOnce(LaunchFolder),
+    ) -> Result<(), RuntimeError> {
         refuse_system_config(&self.config.opencode_system_config)?;
         self.stop_opencode();
         // What earlier starts left goes now. The new folder is locked, so it
@@ -900,20 +997,14 @@ impl Runtime {
                 say_kept(&failed);
             }
         }
-        let folder = ready.folder.0.take().expect("it is taken only here");
-        let launch = ready.launch;
-        *lock(&self.opencode) = Some(Launched {
-            launch: launch.clone(),
-            version: None,
-            folder,
-            latest_request: request,
-        });
-        let (addr, ready_within) = (ready.program.addr, ready.program.ready_within);
+        keep(server.folder.0.take().expect("it is taken only here"));
+        let (addr, ready_within) = (server.program.addr, server.program.ready_within);
         let started =
             self.children
-                .start_sandboxed(Name::OpenCode, &ready.sandbox, addr, ready_within);
-        match started.map_err(|error| worded(hide(error, &ready.password)))? {
-            Started::Now | Started::Already => Ok(launch),
+                .start_sandboxed(Name::OpenCode, &server.sandbox, addr, ready_within);
+        let secrets = secrets.iter().copied().chain([server.password.as_str()]);
+        match started.map_err(|error| worded(secrets.fold(error, hide)))? {
+            Started::Now | Started::Already => Ok(()),
             Started::NotRooks => Err(foreign_server(addr)),
         }
     }
@@ -930,15 +1021,12 @@ impl Runtime {
     /// stays, locked until Rook exits: OpenCode must not run on without its
     /// config. False if it stays.
     pub(super) fn forget_opencode(&self, ended: bool, wait: Duration) -> bool {
+        // At most one of the two is there.
+        let cloud = self.forget_cloud(ended, wait);
         let Some(launched) = lock(&self.opencode).take() else {
-            return true;
+            return cloud;
         };
-        if !ended {
-            // Never closed, so the lock ends with Rook's process.
-            std::mem::forget(launched.folder.lock);
-            return false;
-        }
-        launched.folder.remove(wait)
+        launched.folder.let_go(ended, wait) && cloud
     }
 
     /// The checks of a new server, before anything is sent to it: the whole one,
@@ -1068,6 +1156,17 @@ impl LaunchFolder {
         let _ = self.lock.unlock();
     }
 
+    /// Removes the folder once its OpenCode has `ended`; else keeps it, locked.
+    /// False if it stays. `wait` is as for `remove`.
+    fn let_go(self, ended: bool, wait: Duration) -> bool {
+        if !ended {
+            // Never closed, so the lock ends with Rook's process.
+            std::mem::forget(self.lock);
+            return false;
+        }
+        self.remove(wait)
+    }
+
     /// Deletes the folder and all that OpenCode wrote there, chat copies
     /// included. Call it only once OpenCode has ended. If it fails, the folder
     /// stays, the next launch tries again, and this is false. `wait` is for a
@@ -1104,6 +1203,13 @@ impl Drop for Unused {
 /// A start of OpenCode with all made ready for it.
 struct Ready {
     launch: Launch,
+    server: Prepared,
+}
+
+/// A server with all made ready for it, whatever its model is.
+struct Prepared {
+    /// The launch folder's path.
+    root: PathBuf,
     folder: Unused,
     program: Program,
     password: String,
@@ -1138,12 +1244,12 @@ fn prepare(program: &mut Program, folder: &LaunchFolder, password: &str) {
 /// `program` in the read sandbox around the folder of `start`, which shows, of
 /// Rook's own, only the launch's folder `own`, with its config and its mark
 /// read-only: without the mark no cleanup would delete the folder. It reaches
-/// no port but Ollama's and listens on none but its own. OpenCode never runs
-/// without this.
+/// no port but `port`, the model's: Ollama's or a relay's. It listens on none
+/// but its own. OpenCode never runs without this.
 fn sandboxed(
     program: &Program,
     own: &Path,
-    ollama: Loopback,
+    port: u16,
     start: &Start,
     ended: &dyn Fn() -> bool,
 ) -> Result<SandboxedStart, RuntimeError> {
@@ -1158,7 +1264,7 @@ fn sandboxed(
         own_read_only: vec![own.join(CONFIG_DIR), own.join(cleanup::MARK)],
         work_in: program.dir.clone(),
         network: Network::Ports {
-            tcp: vec![ollama.addr().port()],
+            tcp: vec![port],
             udp: Vec::new(),
             listen: vec![program.addr.addr().port()],
         },

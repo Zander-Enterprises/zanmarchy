@@ -12,6 +12,8 @@ mod relay_opencode_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]
+pub(crate) mod testing;
+#[cfg(test)]
 mod tests;
 
 use std::process::{Child, ExitStatus};

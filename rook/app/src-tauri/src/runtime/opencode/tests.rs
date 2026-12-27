@@ -15,6 +15,7 @@ use crate::runtime::locality::Endpoint;
 use crate::runtime::proc::with_descendants;
 use crate::runtime::testing::{self, FakeOllama, free_port, is_gone, wait_gone};
 
+mod cloud;
 mod confined;
 mod folders;
 mod room;
@@ -24,9 +25,6 @@ pub(crate) const CHAT: &str = "qwen3.5:4b-q4_K_M";
 const OTHER: &str = "qwen3.5:9b-q4_K_M";
 pub(crate) const CLOUD: &str = "tiny:latest";
 pub(crate) const CONTEXT: u32 = 16_384;
-/// How long the "late" stand-in takes for one answer.
-const LATE: Duration = Duration::from_secs(3);
-
 /// Has OpenCode start with the kept variables that `var` reads, and keep its
 /// launch folders in the data folder they name, as Rook does.
 pub(crate) fn live_in(config: &mut Config, var: impl Fn(&str) -> Option<OsString>) {
@@ -298,7 +296,13 @@ fn fake_opencode() {
         if path == "/api/provider" {
             provider_lists += 1;
             if fault == "late" && provider_lists == 2 {
-                std::thread::sleep(LATE);
+                // Late until the test says so. A minute at most, so that a
+                // Rook that waits on fails the test and doesn't hang it.
+                let answer = Path::new(&env["HOME"]).join("project/answer");
+                let began = Instant::now();
+                while !answer.exists() && began.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
         }
         // A list asked for a folder has that folder's own settings.
@@ -749,17 +753,16 @@ fn a_conversation_goes_on_only_in_an_opencode_that_still_passes() {
 #[test]
 fn an_opencode_that_only_answers_late_runs_on() {
     crate::test_wall::require();
-    // Its second provider list takes longer than Rook waits, but is over
-    // before the wait after that is.
-    let bench = Bench::with("late", |config| {
-        config.opencode_check_limit = LATE - Duration::from_secs(1);
-    });
+    // Its second provider list comes only once the test has seen Rook give up,
+    // after as long as Rook really waits.
+    let bench = Bench::new("late");
     let opencode = bench.opencode(CHAT, CONTEXT).ok().unwrap();
     let launch = opencode.launch().clone();
     drop(opencode);
     let error = bench.runtime.opencode_again(&launch).err().unwrap();
     assert!(matches!(error, RuntimeError::TimedOut(_)), "{error:?}");
     assert!(bench.is_running());
+    fs::write(bench.home.join("project/answer"), "").unwrap();
     assert!(bench.runtime.opencode_again(&launch).is_ok());
 }
 

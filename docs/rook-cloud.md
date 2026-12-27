@@ -1,8 +1,10 @@
 # Rook and the cloud model
 
 The plan (issue 253) is to let Rook use one cloud model, DeepSeek, through the
-Vercel AI Gateway. **Nothing in Rook uses it yet:** no command, screen or engine
-calls the code in `rook/app/src-tauri/src/cloud/`. There is no permission per
+Vercel AI Gateway. **Nothing in Rook uses it yet:** no command, screen, setting,
+entry in the model picker or engine reaches the code in
+`rook/app/src-tauri/src/cloud/` or the start of OpenCode for it
+(`runtime/opencode/cloud.rs`). Only tests call them. There is no permission per
 project yet, and it comes before this is turned on.
 
 **Spending:** the owner decided that the limit is the one set at Vercel for the
@@ -38,8 +40,7 @@ gateway, so how it really answers is known only from its documentation.
 OpenCode runs in a sandbox and must never see the key. So `cloud/relay.rs` is a
 small server that OpenCode talks to instead: it listens on 127.0.0.1, on a port
 the system picks, for one launch of OpenCode, and sends each request through the
-client above. **Nothing starts it yet**, and OpenCode's config and sandbox still
-know only Ollama.
+client above. Only the start of OpenCode below uses it.
 
 **Who may ask.** Only `POST /v1/chat/completions` with the relay's own Host, its
 own token (256 random bits, new for each relay) as the bearer, a JSON content
@@ -81,6 +82,36 @@ would summarize the conversation by another paid request.
 The relay is not a local model: it is its own type, and it answers nothing that
 could describe one, so the locality check never counts it as local.
 
+## OpenCode for the cloud model
+
+`Runtime::opencode_cloud(upstream, start, ended)` starts OpenCode for the cloud
+model. The caller gives all the relay sends with, `may_send` included; there is
+no default. **Who may answer yes is the owner's open question.**
+
+It uses the same launch folders, password, sandbox and checks as a local start
+([rook-runtime.md](rook-runtime.md#opencode)), with these differences:
+
+- Its config has one provider, `rook-cloud`, which is the relay's address, and
+  one model, `deepseek/deepseek-v4.1-flash-1214`. It holds the relay's token for
+  this launch, never the gateway key. Policies, permissions and plugins are those
+  of a local start.
+- OpenCode plans with 128,000 tokens of context and 8,192 of answer. These are
+  not the model's measured figures.
+- The sandbox lets it connect to the relay's port alone, not to Ollama's. As for
+  a local start, a port counts at any address
+  ([rook-engines.md](rook-engines.md#the-sandbox)): an internet server on that
+  same port could be reached by a program that is out to do so.
+- Ollama and ComfyUI are not asked and no graphics card room is looked for. The
+  start takes the `Turn` only so that one start at a time replaces the server.
+- It gives a `CloudLaunch`, a type of its own. Nothing that takes a local
+  `Launch` takes it, and no chat or engine takes it yet.
+
+Rook still runs one OpenCode server. A cloud start stops a local one, and a local
+start stops a cloud one; a request made earlier never replaces the server of a
+later one. The relay is closed with its server: when Rook replaces or stops it,
+when its check fails, when Rook exits, and within moments of OpenCode ending by
+itself. If the relay can't start, OpenCode is not started.
+
 ## What a first real request has to prove
 
 The gateway was only ever a stand-in. The installed OpenCode was run against
@@ -92,7 +123,9 @@ that again after an update of OpenCode:
 tests/walled cargo test --manifest-path rook/app/Cargo.toml -p rook --lib cloud::relay_opencode -- --ignored
 ```
 
-That OpenCode was set up by the test, not by Rook. It made a request of its own
+That OpenCode was set up by the test, not by Rook. The real one has never run
+with Rook's config for the cloud model or in Rook's sandbox for it; those are
+tested with a stand-in alone. It made a request of its own
 for a title, so one message with one tool call was three paid requests. Before
 the cloud model is relied on:
 

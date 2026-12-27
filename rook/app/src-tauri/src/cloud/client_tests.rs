@@ -28,9 +28,9 @@ fn key() -> Key {
 // --- The stand-in gateway
 
 /// The head and body of each request.
-type Seen = Arc<Mutex<Vec<(String, String)>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
-pub(super) struct Stand {
+pub(crate) struct Stand {
     pub address: String,
     pub seen: Seen,
 }
