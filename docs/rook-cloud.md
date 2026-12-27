@@ -48,7 +48,17 @@ A conversation that a local engine holds is never continued by a cloud one. A
 question that was asked on this PC is not retried in the cloud: you send it
 again. The project's rules, your words for the chat role, notes you allowed for
 the cloud and the new question still go. Local chats take all earlier messages,
-as before.
+as before. When local messages were left out this way, the answer says so in one
+line: "Earlier messages written on this PC were not sent to the cloud."
+
+## What the window shows
+
+- Every cloud answer is named "Cloud: DeepSeek Flash", also while it is written
+  and when it failed or stopped. The name goes by the message's own cloud mark.
+- A cloud chat has a line by the composer: "Cloud: text leaves this PC". A screen
+  reader reads it with the text box.
+- The card for a read in a cloud answer says that allowing sends the file to
+  DeepSeek.
 
 ## One request
 

@@ -75,6 +75,8 @@ export class Conversation {
   /** Whether memory is on for all chats, and whether this one has it off (#211). */
   memoryOn = $state(false);
   memoryOff = $state(false);
+  /** Whether what is sent next goes to the cloud model (#253). */
+  cloud = $state(false);
   /** The chat whose mode or memory is being changed: nothing goes out before that is saved. */
   #changing = $state<number | null>(null);
   /** What is being done to the model, in words; empty when nothing is. */
@@ -373,6 +375,7 @@ export class Conversation {
     this.chosenModel = null;
     this.memoryOn = false;
     this.memoryOff = false;
+    this.cloud = false;
   }
 
   #listen(): Promise<UnlistenFn> {
@@ -449,6 +452,7 @@ export class Conversation {
     this.chosenModel = view.chosen_model;
     this.memoryOn = view.memory_on;
     this.memoryOff = view.memory_off;
+    this.cloud = view.cloud ?? false;
     this.opening = false;
     if (this.running) {
       this.#keepRefused(this.running.id, view.refused);

@@ -1453,9 +1453,15 @@ fn the_json_is_as_documented() {
         problem: None,
         notes: NotesUsed::default(),
         remembered: None,
+        cloud: false,
         created_ms: 5,
         thinking_since_ms: None,
     };
+    let in_cloud = Message {
+        cloud: true,
+        ..message.clone()
+    };
+    assert_eq!(serde_json::to_value(in_cloud).unwrap()["cloud"], true);
     let message_json = json!({
         "id": 7, "role": "assistant", "text": "hi", "state": "interrupted",
         "engine": "e", "model": null, "problem": null, "created_ms": 5,
@@ -1685,6 +1691,7 @@ fn the_json_is_as_documented() {
         chosen_model: Some("c:2".into()),
         memory_on: true,
         memory_off: false,
+        cloud: false,
     };
     let expected = json!({
         "session": 1, "seq": 2,

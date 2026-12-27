@@ -21,6 +21,8 @@ export interface Message {
   notes?: NotesUsed;
   /** What became of the owner's asking to have something remembered. */
   remembered?: Remembered;
+  /** Asked in the cloud, or answered there. Left out otherwise. */
+  cloud?: boolean;
   created_ms: number;
   /** Since when the model has been thinking, while it does. */
   thinking_since_ms?: number;
@@ -262,6 +264,8 @@ export interface ChatView {
   memory_on: boolean;
   /** Whether the owner turned it off for this one. */
   memory_off: boolean;
+  /** What is sent next goes to the cloud model. Left out otherwise. */
+  cloud?: boolean;
 }
 
 /** The part of a rejected command the owner reads. */

@@ -52,6 +52,7 @@ interface Message {
   notes?: NotesUsed;        // the notes an answer got; left out without any
   // of the owner's: the note its "remember" made, or why none (rook-memory.md)
   remembered?: { saved: number } | { refused: string };
+  cloud?: true;             // asked or answered in the cloud; left out otherwise
   created_ms: number;
   thinking_since_ms?: number; // while the model thinks: since when
 }
@@ -126,6 +127,7 @@ interface ChatView {
   chosen_model: string | null;  // for every chat
   memory_on: boolean;       // whether memory is on for all chats
   memory_off: boolean;      // whether the owner turned it off for this one
+  cloud?: true;             // what is sent next goes to the cloud model
 }
 
 interface ChangedFile {

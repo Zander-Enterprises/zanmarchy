@@ -4,6 +4,7 @@
 use super::*;
 use crate::chat::folders::project_of_chat;
 use crate::chat::prompt::LEAST_HISTORY;
+use crate::chat::view::LEFT_LOCAL;
 use crate::memory::NoteText;
 use crate::policy::Refusal;
 use crate::store::cloud::identity;
@@ -138,8 +139,10 @@ fn what_was_said_here_takes_no_room_in_a_cloud_prompt() {
     let prompt = prompt_of(&room, answer);
     assert!(prompt.contains("cloud-old"), "{prompt}");
     assert!(!prompt.contains(MARK), "{prompt}");
-    // Nothing of what may go was cut, so nothing says so.
-    assert_eq!(room.saved(id).last().unwrap().problem, None);
+    // Nothing of what may go was cut, so nothing says so. That the local turn
+    // was left out is said.
+    let problem = room.saved(id).pop().unwrap().problem;
+    assert_eq!(problem.as_deref(), Some(LEFT_LOCAL));
 }
 
 #[test]
@@ -413,6 +416,57 @@ fn a_model_chosen_for_all_chats_leaves_a_cloud_chat_in_the_cloud() {
     let log = room.stage.log();
     assert_eq!(log.prompts[0].1, CLOUD);
     assert!(log.asked_models.is_empty());
+}
+
+/// The line under the newest answer of chat `id`.
+fn note_of(room: &Room, id: i64) -> Option<String> {
+    room.saved(id).pop().unwrap().problem
+}
+
+#[test]
+fn a_cloud_answer_says_when_what_was_said_here_was_left_out() {
+    let room = Room::new("cloud-left-out");
+    let chats = room.chats();
+    let id = room.session();
+    says(&room, &chats, id, "here", "answered here");
+    assert_eq!(note_of(&room, id), None, "a local answer");
+    goes_to_the_cloud(&room, id);
+    says(&room, &chats, id, "one", "answer one");
+    assert_eq!(note_of(&room, id).as_deref(), Some(LEFT_LOCAL));
+    // The conversation that goes on was given nothing again.
+    says(&room, &chats, id, "two", "answer two");
+    assert_eq!(note_of(&room, id), None, "a follow-up");
+
+    // Also under an answer that failed, after the reason.
+    chats.pin_model(id, None).unwrap();
+    says(&room, &chats, id, "here again", "answered");
+    goes_to_the_cloud(&room, id);
+    room.stage.plays([Does::Say("part"), Does::Crash]);
+    let answer = chats.send(id, "four".into()).unwrap();
+    let (state, _, why) = room.end_of(answer);
+    assert_eq!(state, State::Failed);
+    assert!(
+        why.contains("crashed") && why.ends_with(LEFT_LOCAL),
+        "{why}"
+    );
+
+    // The window hears which messages are cloud ones, and what the chat is.
+    let view = chats.open(Some(id)).unwrap();
+    assert!(view.cloud);
+    let marks: Vec<_> = view.messages.iter().map(|m| m.cloud).collect();
+    assert_eq!(marks[..4], [false, false, true, true]);
+    chats.pin_model(id, None).unwrap();
+    assert!(!chats.open(Some(id)).unwrap().cloud);
+}
+
+#[test]
+fn a_chat_of_the_cloud_alone_says_nothing_was_left_out() {
+    let room = Room::new("cloud-nothing-left");
+    let chats = room.chats();
+    let id = room.session();
+    goes_to_the_cloud(&room, id);
+    says(&room, &chats, id, "one", "answer one");
+    assert_eq!(note_of(&room, id), None);
 }
 
 /// The engine is picked before the lock under which the message is saved.
