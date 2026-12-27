@@ -103,11 +103,11 @@ pub const MIGRATIONS: &[&str] = &[
         CHECK (memory_off IN (0, 1));",
     // 12: the cloud model (#253): the folders the owner allowed, each as the
     // one that was there then, and which chats and messages are cloud. All
-    // from before are local.
+    // from before are local. No device number: btrfs can change it at a mount.
     "CREATE TABLE cloud_allowed (
         path       BLOB    PRIMARY KEY,
-        device     INTEGER NOT NULL,
         inode      INTEGER NOT NULL,
+        born_ns    INTEGER NOT NULL,
         allowed_ms INTEGER NOT NULL
     ) STRICT;
     ALTER TABLE sessions ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1));

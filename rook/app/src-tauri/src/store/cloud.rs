@@ -6,6 +6,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, params};
 
@@ -15,11 +16,11 @@ impl Store {
     /// Records the owner's yes for the folder that is at `path` now.
     pub fn allow_cloud(&mut self, path: &Path) -> Result<(), StoreError> {
         Folder::Project(path.to_path_buf()).check()?;
-        let (device, inode) = identity(path)?;
+        let (inode, born_ns) = identity(path)?;
         self.conn.execute(
-            "INSERT OR REPLACE INTO cloud_allowed (path, device, inode, allowed_ms)
+            "INSERT OR REPLACE INTO cloud_allowed (path, inode, born_ns, allowed_ms)
              VALUES (?1, ?2, ?3, ?4)",
-            params![path.as_os_str().as_bytes(), device, inode, now_ms()],
+            params![path.as_os_str().as_bytes(), inode, born_ns, now_ms()],
         )?;
         Ok(())
     }
@@ -30,7 +31,7 @@ impl Store {
         let allowed = self
             .conn
             .query_row(
-                "SELECT device, inode FROM cloud_allowed WHERE path = ?1",
+                "SELECT inode, born_ns FROM cloud_allowed WHERE path = ?1",
                 [path.as_os_str().as_bytes()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -42,12 +43,13 @@ impl Store {
     }
 
     /// Removes the yes for `path`, whether or not the folder is still there.
-    pub fn withdraw_cloud(&mut self, path: &Path) -> Result<(), StoreError> {
-        self.conn.execute(
+    /// Returns false if none was kept under that very path.
+    pub fn withdraw_cloud(&mut self, path: &Path) -> Result<bool, StoreError> {
+        let removed = self.conn.execute(
             "DELETE FROM cloud_allowed WHERE path = ?1",
             [path.as_os_str().as_bytes()],
         )?;
-        Ok(())
+        Ok(removed > 0)
     }
 
     /// Makes a session a cloud chat, or a local one again. Messages added from
@@ -62,8 +64,8 @@ impl Store {
     }
 }
 
-/// The device and inode of the folder at `path`. A link or a file there is not
-/// a folder.
+/// The inode and birth time of the folder at `path`. A link or a file there is
+/// not a folder.
 fn identity(path: &Path) -> Result<(i64, i64), StoreError> {
     let failed = |source| StoreError::Io {
         path: path.to_path_buf(),
@@ -73,14 +75,26 @@ fn identity(path: &Path) -> Result<(i64, i64), StoreError> {
     if !found.is_dir() {
         return Err(failed(io::ErrorKind::NotADirectory.into()));
     }
+    let born = born_ns(found.created()).map_err(failed)?;
     // SQLite has no unsigned numbers; the bits are kept as they are.
-    Ok((found.dev() as i64, found.ino() as i64))
+    Ok((found.ino() as i64, born))
+}
+
+/// A birth time as nanoseconds since 1970. Without one a new folder that got an
+/// old inode could pass for the old folder, so there is no identity.
+fn born_ns(created: io::Result<SystemTime>) -> io::Result<i64> {
+    let since = created?
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    i64::try_from(since.as_nanos()).map_err(io::Error::other)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use super::*;
     use crate::policy::testing::Scratch;
@@ -105,7 +119,9 @@ mod tests {
     #[test]
     fn a_yes_is_for_one_project_and_is_kept_until_withdrawn() {
         let scratch = Scratch::new("cloudyes");
-        let (app, other) = (scratch.project(), scratch.home().join("other"));
+        // A name that is not UTF-8 is kept as it is.
+        let other = scratch.home().join(OsStr::from_bytes(b"other\xff"));
+        let app = scratch.project();
         scratch.dir(&other);
         let mut store = open(&scratch);
         assert!(!allowed(&store, &app));
@@ -121,7 +137,8 @@ mod tests {
         let mut store = open(&scratch);
         assert!(allowed(&store, &app));
         store.allow_cloud(&other).unwrap();
-        store.withdraw_cloud(&app).unwrap();
+        assert!(store.withdraw_cloud(&app).unwrap());
+        assert!(!store.withdraw_cloud(&app).unwrap());
         assert!(!allowed(&store, &app));
         assert!(allowed(&store, &other));
         drop(store);
@@ -148,17 +165,49 @@ mod tests {
     }
 
     #[test]
-    fn another_device_or_another_inode_is_not_allowed() {
+    fn another_inode_or_another_birth_time_is_not_allowed() {
         let scratch = Scratch::new("cloudidentity");
         let app = scratch.project();
         let mut store = open(&scratch);
-        for column in ["device", "inode"] {
+        for column in ["inode", "born_ns"] {
             store.allow_cloud(&app).unwrap();
             assert!(allowed(&store, &app));
             let change = format!("UPDATE cloud_allowed SET {column} = {column} + 1");
             store.conn.execute(&change, []).unwrap();
             assert!(!allowed(&store, &app), "{column}");
         }
+    }
+
+    /// The device number can change when a drive is mounted again.
+    #[test]
+    fn the_record_holds_no_device_number() {
+        let scratch = Scratch::new("cloudcolumns");
+        let store = open(&scratch);
+        let sql = "SELECT group_concat(name, ' ') FROM pragma_table_info('cloud_allowed')";
+        let columns: String = store.conn.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(columns, "path inode born_ns allowed_ms");
+    }
+
+    #[test]
+    fn a_folder_with_no_usable_birth_time_is_not_allowed() {
+        let missing = born_ns(Err(io::ErrorKind::Unsupported.into()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(born_ns(Ok(UNIX_EPOCH - Duration::from_secs(1))).is_err());
+        // Past what the store's numbers hold, in the year 2262.
+        assert!(born_ns(Ok(UNIX_EPOCH + Duration::from_secs(10_000_000_000))).is_err());
+        assert_eq!(
+            born_ns(Ok(UNIX_EPOCH + Duration::from_nanos(7))).unwrap(),
+            7
+        );
+
+        // The kernel's own folders have no birth time.
+        let scratch = Scratch::new("cloudunborn");
+        let refused = open(&scratch).allow_cloud(Path::new("/proc/sys"));
+        assert!(
+            matches!(&refused, Err(StoreError::Io { source, .. })
+                if source.kind() == io::ErrorKind::Unsupported),
+            "{refused:?}"
+        );
     }
 
     #[test]
@@ -199,7 +248,7 @@ mod tests {
         let linked = store.cloud_allowed(&app);
         assert!(matches!(linked, Err(StoreError::Io { .. })), "{linked:?}");
 
-        store.withdraw_cloud(&app).unwrap();
+        assert!(store.withdraw_cloud(&app).unwrap());
         assert!(!allowed(&store, &app));
     }
 

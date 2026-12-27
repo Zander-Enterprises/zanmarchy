@@ -9,6 +9,12 @@ the store can keep your yes for a project folder and mark which chats and
 messages are cloud (`store/cloud.rs`), but **nothing uses that yet either:**
 nothing asks you, records a yes or makes a chat cloud.
 
+A yes is for a path and for the folder that was there: its inode number (the
+filesystem's number for it) and its birth time. A folder without a birth time
+gets none. A folder deleted and made again, or copied there, is not allowed.
+This **can't** tell that a btrfs snapshot or rollback put the folder back, that
+its contents changed, or that a disk cloned block for block is mounted there.
+
 **Spending:** the owner decided that the limit is the one set at Vercel for the
 gateway. Rook keeps no limit, ledger or cost count of its own. When Vercel
 answers that the limit is reached or that the credit is used up, Rook says so.
