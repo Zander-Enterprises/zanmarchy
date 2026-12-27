@@ -39,6 +39,7 @@ use crate::confirm::Confirmations;
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::git::run::Git;
+use crate::memory::EngineKind;
 use crate::policy::{Action, Mode, Policy, Refusal};
 use crate::store::notes::{Note, NoteId};
 use crate::store::{
@@ -208,6 +209,8 @@ struct Kept {
     session: SessionId,
     answer: MessageId,
     engine: &'static str,
+    /// It holds what was said, so it goes on only for an engine of this kind.
+    kind: EngineKind,
     model: String,
     real_folder: PathBuf,
     /// The words for its role that it began with.
@@ -494,10 +497,20 @@ impl Inner {
         let is_retry = text.is_none();
         let question = match text {
             Some(text) => text,
-            None => prompt::take_unanswered(&mut said).ok_or(ChatError::new(
-                ErrorKind::NothingToRetry,
-                "the last answer is complete, so there is nothing to retry",
-            ))?,
+            None => {
+                let asked = prompt::take_unanswered(&mut said).ok_or(ChatError::new(
+                    ErrorKind::NothingToRetry,
+                    "the last answer is complete, so there is nothing to retry",
+                ))?;
+                if !prompt::may_go(&asked, chosen.kind) {
+                    return Err(ChatError::new(
+                        ErrorKind::Refused,
+                        "this question was asked on this PC, so Rook did not send it to the \
+                         cloud. To ask the cloud, send it again",
+                    ));
+                }
+                asked.content
+            }
         };
         // Of a retry too: the model may be another one now.
         if question.len() > chosen.max_message {
@@ -511,6 +524,9 @@ impl Inner {
             Folder::Project(path) => Some(folders::project_of_folder(path)),
             Folder::Home(_) => None,
         };
+        let after = said.last().map(|last| last.id).filter(|_| !is_retry);
+        // All that goes before the question is from here on only what may go.
+        said.retain(|message| prompt::may_go(message, chosen.kind));
         // Only of the owner's new words: a retry has none.
         let own_note = asked
             .as_mut()
@@ -522,7 +538,7 @@ impl Inner {
             real_folder,
             project,
             own_note,
-            after: said.last().map(|last| last.id).filter(|_| !is_retry),
+            after,
             said,
             words,
             question,
@@ -701,6 +717,7 @@ impl Inner {
                 session: id,
                 answer: job.answer,
                 engine: job.chosen.engine.name(),
+                kind: job.chosen.kind,
                 model: job.chosen.model,
                 real_folder: job.real_folder,
                 words: job.words,
@@ -874,6 +891,7 @@ impl Inner {
         drop(now);
         let fits = job.after == Some(kept.answer)
             && job.chosen.engine.name() == kept.engine
+            && job.chosen.kind == kept.kind
             && job.chosen.model == kept.model
             && job.real_folder == kept.real_folder
             && job.words == kept.words
