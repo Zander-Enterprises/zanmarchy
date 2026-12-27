@@ -19,6 +19,7 @@
     "allow-chat-pin-model",
     "allow-session-list",
     "allow-project-list",
+    "allow-project-choose",
     "allow-session-new",
     "allow-worktree-start",
     "allow-session-relink",

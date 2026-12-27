@@ -18,6 +18,7 @@ pub mod changes;
 mod error;
 pub mod file;
 pub mod notes;
+pub mod projects;
 pub mod schema;
 pub mod search;
 #[cfg(test)]

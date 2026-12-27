@@ -1,7 +1,9 @@
 //! The sessions with their folders: the list, a new session, and the relink of
 //! one whose folder has gone. A session works in Home, in a project (a folder
-//! directly in `~/Documents/Projects`) or in a worktree of one. The window only
-//! names a choice, and everything about it is checked here.
+//! directly in `~/Documents/Projects`, or one in the home folder that the owner
+//! chose with the system's folder chooser) or in a worktree of a project of the
+//! projects folder. The window only names a choice, by names or a number and
+//! never by a path, and everything about it is checked here.
 
 use std::collections::HashMap;
 use std::fs;
@@ -16,7 +18,8 @@ use super::{Chats, Inner};
 use crate::git::repos::common_dir;
 use crate::git::run::Git;
 use crate::git::worktrees;
-use crate::policy::{self, shared_by_worktree};
+use crate::policy::{self, Policy, shared_by_worktree};
+use crate::store::projects::ProjectId;
 use crate::store::{Folder, SessionId};
 
 /// Where the projects are, in the home folder.
@@ -36,6 +39,10 @@ pub enum FolderPick {
     /// The name of a folder directly in `~/Documents/Projects`.
     Project {
         name: String,
+    },
+    /// The number of a folder the owner chose with the system's folder chooser.
+    Picked {
+        project: i64,
     },
     /// A project's worktree that is there.
     Worktree {
@@ -57,6 +64,21 @@ pub(crate) const WORKTREES: &str = ".rook-worktrees";
 pub struct Worktree {
     pub project: String,
     pub name: String,
+}
+
+/// What a folder from the system's folder chooser is: what `FolderPick` names
+/// it by, and for a chosen one its real path, to show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Chosen {
+    /// It is a folder directly in `~/Documents/Projects`, a project already.
+    Project {
+        name: String,
+    },
+    Picked {
+        project: i64,
+        path: String,
+    },
 }
 
 /// What a session does now.
@@ -94,6 +116,9 @@ pub struct Projects {
     /// How many links, folders that can't be read and folders with a name that
     /// can't be shown there are. Hidden folders and files don't count.
     pub left_out: usize,
+    /// The folders the owner chose elsewhere that are still there, each
+    /// `Chosen::Picked`, the one chosen first first.
+    pub picked: Vec<Chosen>,
 }
 
 impl Chats {
@@ -162,11 +187,54 @@ impl Chats {
             }
         }
         names.sort_by_key(|name| (name.to_lowercase(), name.clone()));
+        let chosen = self.inner.lock().store(&self.inner.desk)?.projects()?;
+        // Looking at the folders may be slow, so without the lock.
+        let picked = chosen
+            .into_iter()
+            .filter(|(_, path)| is_real_folder(path))
+            .map(|(id, path)| Chosen::Picked {
+                project: id.0,
+                path: path.display().to_string(),
+            })
+            .collect();
         Ok(Projects {
             path: path.display().to_string(),
             real: real.display().to_string(),
             names,
             left_out,
+            picked,
+        })
+    }
+
+    /// Makes the folder the owner chose with the system's folder chooser a
+    /// project, if a session may work there, and says what to name it by.
+    /// `picked` comes from that chooser, never from the window.
+    pub fn add_project(&self, picked: &Path) -> Result<Chosen, ChatError> {
+        let inner = &self.inner;
+        let policy = inner.policy()?;
+        // A folder a session may be bound to at all, by the policy's own rule.
+        let real = policy
+            .session_folder(picked)
+            .map_err(|why| ChatError::new(ErrorKind::Refused, why.for_owner()))?;
+        // A folder directly in the projects folder is a project by its name,
+        // also where that folder is a link to a place outside the home folder.
+        if let Ok((_, projects)) = inner.projects_folder()
+            && real.parent() == Some(projects.as_path())
+            && let Some(name) = real.file_name().and_then(|name| name.to_str())
+            && check_name(name).is_ok()
+        {
+            let name = name.to_string();
+            return Ok(Chosen::Project { name });
+        }
+        may_be_chosen(&policy, &real)?;
+        let mut now = inner.lock();
+        if now.closing {
+            return Err(ChatError::new(ErrorKind::Closing, "Rook is closing"));
+        }
+        let id = now.store(&inner.desk)?.add_project(&real)?;
+        Ok(Chosen::Picked {
+            project: id.0,
+            path: real.display().to_string(),
         })
     }
 
@@ -178,6 +246,7 @@ impl Chats {
         let folder = match pick {
             FolderPick::Home => self.inner.home()?,
             FolderPick::Project { name } => self.inner.project(name)?,
+            FolderPick::Picked { project } => self.inner.picked(ProjectId(*project))?,
             FolderPick::Worktree { project, name } => self.inner.worktree(project, name)?,
             FolderPick::NewWorktree { project, task } => {
                 return self.create_in_new_worktree(project, task);
@@ -358,8 +427,17 @@ impl Inner {
         let mut view = FolderView::of(folder, problem.map(|problem| problem.message));
         if let Folder::Project(path) = folder {
             view.worktree = worktree_of(path);
+            view.picked = self.chosen_number(path);
         }
         view
+    }
+
+    /// The number of the chosen project that is exactly `path`. None too if the
+    /// store can't be read: what needs the store says so itself.
+    fn chosen_number(&self, path: &Path) -> Option<i64> {
+        let mut now = self.lock();
+        let store = now.store(&self.desk).ok()?;
+        store.project_at(path).ok()?.map(|id| id.0)
     }
 
     /// Git, and the home folder it needs for a worktree.
@@ -379,14 +457,32 @@ impl Inner {
 
     /// Refuses a folder that isn't the one the session is bound to: `real`, its
     /// real path, must be today's home folder, or the project of that very name in
-    /// the projects folder. One that was replaced by a link is neither, also if
-    /// the link leads to another project.
+    /// the projects folder, or a folder the owner chose. One that was replaced by
+    /// a link is none of them, also if the link leads to another project. It
+    /// takes the lock for a moment, so call it without.
     pub(super) fn check_place(&self, folder: &Folder, real: &Path) -> Result<(), ChatError> {
         let path = match folder {
             Folder::Home(old) => return self.check_home(old, real),
             Folder::Project(path) => path,
         };
-        check_project(self.home()?.path(), path, real)
+        let is_chosen = self.lock().store(&self.desk)?.is_project(path)?;
+        check_folder(&self.policy()?, path, real, is_chosen)
+    }
+
+    /// The policy for today's home folder.
+    fn policy(&self) -> Result<Policy, ChatError> {
+        Policy::new(&self.desk.var)
+            .map_err(|why| ChatError::new(ErrorKind::Refused, why.for_owner()))
+    }
+
+    /// The chosen project with this number, if a session can work there.
+    fn picked(&self, id: ProjectId) -> Result<Folder, ChatError> {
+        let path = self.lock().store(&self.desk)?.project(id)?;
+        let Some(path) = path else {
+            let message = "that folder is not one of your projects, or not any more";
+            return Err(ChatError::new(ErrorKind::FolderMissing, message));
+        };
+        self.opened(path)
     }
 
     /// Refuses a Home session from when the home folder was another one.
@@ -470,12 +566,51 @@ pub(crate) fn folder_label(path: &Path) -> String {
     }
 }
 
+/// Refuses the session folder `path`, whose real path is `real`, unless it is
+/// one a project session may work in: a folder the owner chose (`is_chosen`:
+/// the store has exactly `path`), by `check_chosen`, or else one of the
+/// projects folder, by `check_project`. A folder with a worktree's shape is
+/// never taken as a chosen one, so the rule that a worktree and its project name
+/// each other can't be passed by. The chat and the editor ask this.
+pub(crate) fn check_folder(
+    policy: &Policy,
+    path: &Path,
+    real: &Path,
+    is_chosen: bool,
+) -> Result<(), ChatError> {
+    if is_chosen && worktree_of(path).is_none() {
+        return check_chosen(policy, path, real);
+    }
+    check_project(policy.home(), path, real)
+}
+
+/// Refuses the chosen folder `path` unless it leads to itself and may still be
+/// chosen. It is kept by its real path, so a link put in its place leads
+/// elsewhere. What may be chosen is asked again at every use: the home folder
+/// can move, and the store is no proof that the rules held.
+fn check_chosen(policy: &Policy, path: &Path, real: &Path) -> Result<(), ChatError> {
+    if real != path {
+        return Err(leads_elsewhere(real, path));
+    }
+    may_be_chosen(policy, real)
+}
+
+fn leads_elsewhere(real: &Path, wanted: &Path) -> ChatError {
+    let message = format!(
+        "this project's folder leads to {} and not to {}, so it is not used",
+        real.display(),
+        wanted.display()
+    );
+    ChatError::new(ErrorKind::Refused, message)
+}
+
 /// Refuses the project folder `path` unless `real`, its real path, is the project
 /// of that very name in the projects folder of `home`, or a worktree of that
 /// name and project which shares that project's Git directory. No link may be
-/// on the way. The editor asks this too.
+/// on the way. A project goes by its name only if `path` is the one of that name
+/// in the projects folder: a folder of the same name kept elsewhere does not.
 pub(crate) fn check_project(home: &Path, path: &Path, real: &Path) -> Result<(), ChatError> {
-    let (_, projects) = projects_folder(home)?;
+    let (named, projects) = projects_folder(home)?;
     let worktree = worktree_of(path);
     let expected = match &worktree {
         Some(it) => projects.join(WORKTREES).join(&it.project).join(&it.name),
@@ -483,21 +618,33 @@ pub(crate) fn check_project(home: &Path, path: &Path, real: &Path) -> Result<(),
             let name = path.file_name().unwrap_or_default();
             check_name(&name.to_string_lossy())
                 .map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
+            if path != named.join(name) {
+                return Err(not_a_project(path, real));
+            }
             projects.join(name)
         }
     };
     if real != expected {
-        let message = format!(
-            "this project's folder leads to {} and not to {}, so it is not used",
-            real.display(),
-            expected.display()
-        );
-        return Err(ChatError::new(ErrorKind::Refused, message));
+        return Err(leads_elsewhere(real, &expected));
     }
     match worktree {
         Some(it) => check_shared(&projects.join(it.project), real),
         None => Ok(()),
     }
+}
+
+/// Why a folder kept outside the projects folder, which the owner did not
+/// choose, is not used.
+fn not_a_project(path: &Path, real: &Path) -> ChatError {
+    if real != path {
+        return leads_elsewhere(real, path);
+    }
+    let message = format!(
+        "{} is not in your projects folder and you did not choose it as a project, so it \
+         is not used",
+        path.display()
+    );
+    ChatError::new(ErrorKind::Refused, message)
 }
 
 /// Refuses `worktree` unless it and `project` name each other: see
@@ -513,6 +660,33 @@ fn check_shared(project: &Path, worktree: &Path) -> Result<(), ChatError> {
         project.display()
     );
     Err(ChatError::new(ErrorKind::Refused, message))
+}
+
+/// Refuses `real`, a real path, as a chosen project unless it is in the home
+/// folder and not the home folder itself or one that holds it, with no hidden
+/// folder and no name that can't be shown on the way to it.
+fn may_be_chosen(policy: &Policy, real: &Path) -> Result<(), ChatError> {
+    let refused = |why: String| ChatError::new(ErrorKind::Refused, why);
+    if policy.holds_home(real) {
+        return Err(refused(format!(
+            "{} is your home folder or holds it. Start a Home session to work there",
+            real.display()
+        )));
+    }
+    let home = policy.home();
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let Ok(inside) = real.strip_prefix(&home) else {
+        return Err(refused(format!(
+            "{} is not in your home folder, so it can't be a project",
+            real.display()
+        )));
+    };
+    for part in inside.components() {
+        // A name that isn't UTF-8 has U+FFFD in it here, which is refused.
+        check_name(&part.as_os_str().to_string_lossy())
+            .map_err(|why| refused(format!("{} can't be a project: {why}", real.display())))?;
+    }
+    Ok(())
 }
 
 /// `~/Documents/Projects` as named, and its real path. It may be a link, but

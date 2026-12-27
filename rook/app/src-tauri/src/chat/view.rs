@@ -487,6 +487,10 @@ pub struct FolderView {
     /// Why a folder that is there can't be used. Left out for any other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The number of the chosen project it is, to start another session there.
+    /// Left out for Home and for a folder in the projects folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<i64>,
     /// Only for a chat in a worktree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
@@ -503,6 +507,7 @@ impl FolderView {
             path: folder.path().display().to_string(),
             missing: problem.is_some() || !folder.path().is_dir(),
             problem,
+            picked: None,
             worktree: None,
         }
     }

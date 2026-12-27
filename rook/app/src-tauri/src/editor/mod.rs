@@ -22,7 +22,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::chat::folders::check_project;
+use crate::chat::folders::check_folder;
 use crate::git::run::Git;
 use crate::policy::{EditorFolder, EditorTarget, EditorVerdict, Policy, Refusal, plain};
 use crate::store::{Folder, Session, SessionId, Store, StoreError};
@@ -162,16 +162,23 @@ impl Editor {
         Ok(OpenAnswer::Text { text, stamp })
     }
 
-    /// One session from the store, opening the store the first time it is
-    /// needed.
-    fn session(&self, id: SessionId) -> Result<Session, String> {
+    /// Reads from the store, opening it the first time it is needed.
+    fn read_store<T>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, StoreError>,
+    ) -> Result<T, String> {
         let mut slot = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
             let opened = (self.desk.open_store)().map_err(|error| error.to_string())?;
             *slot = Some(opened);
         }
         let store = slot.as_ref().expect("the store was just opened");
-        let session = store.session(id).map_err(|error| error.to_string())?;
+        read(store).map_err(|error| error.to_string())
+    }
+
+    /// One session from the store.
+    fn session(&self, id: SessionId) -> Result<Session, String> {
+        let session = self.read_store(|store| store.session(id))?;
         session.ok_or_else(|| format!("there is no conversation with number {}", id.0))
     }
 
@@ -198,8 +205,8 @@ impl Editor {
                     .into(),
             );
         }
-        let home = (self.desk.var)("HOME").ok_or("Rook can't tell where your home folder is")?;
-        check_project(Path::new(&home), path, &real).map_err(|error| error.message)?;
+        let is_chosen = self.read_store(|store| store.is_project(path))?;
+        check_folder(policy, path, &real, is_chosen).map_err(|error| error.message)?;
         Ok(real)
     }
 }

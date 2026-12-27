@@ -48,6 +48,7 @@ fn projects() -> Result<Projects, String> {
         real: "/home/user/Documents/Projects".into(),
         names: vec!["alpha".into(), "beta".into()],
         left_out: 0,
+        picked: Vec::new(),
     })
 }
 

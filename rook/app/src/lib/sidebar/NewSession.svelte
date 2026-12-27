@@ -5,7 +5,7 @@
   import { type FolderPick, type Projects, reasonOf, type WorktreeStart } from "../chat/protocol";
   import { visible } from "../chat/text";
   import { atEnter, isForInputMethod } from "../git/focus";
-  import ProjectSelect, { HOME, NONE } from "./ProjectSelect.svelte";
+  import ProjectSelect, { HOME, NONE, pickedOf, pickedValue } from "./ProjectSelect.svelte";
   import type { Sessions } from "./sessions.svelte";
 
   interface Props {
@@ -36,12 +36,15 @@
   let fromProblem = $state("");
   let field = $state<HTMLInputElement>();
 
-  const project = $derived(chosen === HOME || chosen === NONE ? "" : chosen);
+  /** A folder the owner chose elsewhere, if that is what the list has. No worktree is made of one. */
+  const picked = $derived(pickedOf(chosen));
+  const project = $derived(chosen === HOME || chosen === NONE || picked ? "" : chosen);
   const worktreeOf = $derived(isNewWorktree ? project : "");
   /** What Start would ask for; null while it can't start. */
   const pick = $derived.by((): FolderPick | null => {
     if (chosen === NONE) return null;
     if (chosen === HOME) return { kind: "home" };
+    if (picked) return picked;
     if (!isNewWorktree) return { kind: "project", name: chosen };
     const words = task.trim();
     return words && from ? { kind: "new_worktree", project: chosen, task: words } : null;
@@ -69,7 +72,8 @@
     try {
       const found = await sessions.projects();
       // Never Home in place of a project that has gone.
-      if (chosen !== HOME && chosen !== NONE && !found.names.includes(chosen)) chosen = NONE;
+      const offered = [...found.names, ...found.picked.map((folder) => pickedValue(folder.project))];
+      if (chosen !== HOME && chosen !== NONE && !offered.includes(chosen)) chosen = NONE;
       projects = found;
       problem = "";
     } catch (error) {
@@ -104,15 +108,19 @@
     opener?.querySelector("button")?.focus();
   }
 
-  async function start() {
-    const asked = pick;
-    if (!asked || isStarting) return;
+  /**
+   * Shows the session that `starting` gives, with `words` for its text box. With null
+   * none was started and the form stays.
+   */
+  async function begin(starting: () => Promise<number | null>, words: string) {
+    if (isStarting) return;
     isStarting = true;
     failed = "";
     try {
-      const session = await sessions.start(asked);
+      const session = await starting();
+      if (session === null) return;
       isOpen = false;
-      onstart(session, asked.kind === "new_worktree" ? asked.task : "");
+      onstart(session, words);
     } catch (error) {
       failed = reasonOf(error);
       await look();
@@ -120,6 +128,18 @@
     } finally {
       isStarting = false;
     }
+  }
+
+  /** In what the form has. */
+  function start() {
+    const asked = pick;
+    if (!asked) return;
+    void begin(() => sessions.start(asked), asked.kind === "new_worktree" ? asked.task : "");
+  }
+
+  /** In a folder from the system's folder chooser, which becomes a project. */
+  function chooseFolder() {
+    void begin(() => sessions.startChosen(), "");
   }
 
   function pressed(event: KeyboardEvent) {
@@ -133,9 +153,14 @@
   <!-- Escape comes here from the controls inside. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div class="form" role="group" aria-label="New session" onkeydown={pressed}>
-    <ProjectSelect bind:this={select} bind:chosen label="Folder" {projects} {problem} offersHome />
+    <ProjectSelect bind:this={select} bind:chosen label="Folder" {projects} {problem} offersHome offersPicked />
     {#if chosen === HOME}
       <p id={placeId}>Broad access: a Home session works in your whole home folder.</p>
+    {:else if picked && projects}
+      <!-- No choice of a worktree here: one is made only of a project of the projects folder. -->
+      <p id={placeId}>
+        Works in {visible(projects.picked.find((folder) => pickedValue(folder.project) === chosen)?.path ?? "")}.
+      </p>
     {:else if chosen !== NONE && projects}
       <fieldset>
         <legend>Where it works</legend>
@@ -186,6 +211,8 @@
         describedBy={chosen === NONE ? undefined : placeId}
         onclick={start}>Start session</Button
       >
+      <!-- The system's own folder chooser. The folder picked there becomes a project. -->
+      <Button disabled={isStarting} onclick={chooseFolder}>Choose a folder…</Button>
       <Button form="ghost" onclick={close}>Cancel</Button>
     </div>
   </div>

@@ -714,6 +714,7 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 |---|---|---|
 | `session_list` | none | a `SessionView[]`, the one used last first |
 | `project_list` | none | a `Projects` |
+| `project_choose` | none | a `Chosen`, or `null` if the owner closed the system's folder chooser. It takes no path: Rust opens the chooser and reads the folder from it |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `worktree_start` | `project: string` | `{ branch, title }`: what a new worktree would start from and that commit's title, or why there can be none |
 | `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
@@ -737,20 +738,56 @@ interface Projects {
   real: string;             // where that is really: another path if it is a link
   names: string[];
   left_out: number;         // entries that aren't offered
+  picked: PickedProject[];  // the folders the owner chose elsewhere that are still there
 }
+interface PickedProject { kind: "picked"; project: number; path: string } // path: to show only
+type Chosen = { kind: "project"; name: string } | PickedProject;
 type FolderPick =
   | { kind: "home" }
   | { kind: "project"; name: string }
+  | { kind: "picked"; project: number }                      // a folder chosen elsewhere
   | { kind: "worktree"; project: string; name: string }      // one that is there
   | { kind: "new_worktree"; project: string; task: string }; // makes one
 ```
 
-The `folder` of a chat in a worktree has `worktree: { project, name }` too.
+The `folder` of a chat in a worktree has `worktree: { project, name }` too, and that of
+a chat in a chosen project `picked: number`, so that the window can start another
+session there by that number.
 
 - **What is offered:** real folders directly in `~/Documents/Projects` that can be
   read. Links, also to another project, and names with characters nobody would see
-  are left out and counted. Hidden folders and files are left out silently. There is
-  no free choice of a folder. The choice is checked again when the session starts.
+  are left out and counted. Hidden folders and files are left out silently. The
+  choice is checked again when the session starts.
+- **A folder elsewhere becomes a project when the owner chooses it** with the
+  system's own folder chooser: "Choose a folder…" in "New session", or the folder
+  under the composer, which starts a new chat there and leaves the open chat's
+  folder as it is. The chooser is opened from Rust (`project_choose`, with
+  `tauri-plugin-dialog`), so the window never names a path: it names a chosen folder
+  by its number in the store's `projects` table. The window has no permission of the
+  plugin's own.
+- **What can be chosen** (`Inner::choosable` in `chat/folders.rs`): a folder a
+  session may be bound to by the policy's own rule (`Policy::session_folder`), inside
+  the home folder, that is not the home folder and does not hold it, with no hidden
+  folder and no name that can't be shown on the way to it. Anything else is refused
+  with the reason and nothing is kept. A folder directly in `~/Documents/Projects`
+  is a project already, so it is answered by its name and not kept.
+- **A chosen folder is kept by its real path.** A session in it works only while the
+  path leads to itself (`check_project`): a link put in its place is refused, also if
+  it leads to another chosen project, or to the folder of the same name in the
+  projects folder. Only a folder kept as `~/Documents/Projects/<name>` goes by its
+  name. A project session whose folder is neither in the projects folder nor chosen
+  can't be used.
+- **What may be chosen is asked again at every use**, not only when the folder is
+  chosen: the home folder can move, and a row in the store is no proof that the rules
+  held. So a row written by hand for a folder outside the home folder starts nothing.
+- **One chooser at a time.** While one is open, `project_choose` answers `busy`. A
+  chooser that can't be opened is an error, not a closed chooser.
+- **The plugin replaces `window.alert` and `window.confirm`** in the page with calls
+  the window has no permission for, so both do nothing. Rook's page uses neither.
+- **Not done yet for a chosen folder:** more than one folder for a project, a relink
+  to a chosen folder, forgetting a chosen folder, and the Git page's list of
+  repositories, the Team page and Memory's choice of a project, which still offer
+  only the folders in `~/Documents/Projects`.
 - **`~/Documents/Projects` may itself be a link**, for example to another disk, but
   not to Home or a folder above it.
 - **Home must be asked for by name.** A project that can't be used is an error, never

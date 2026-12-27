@@ -11,7 +11,9 @@ Tab goes through the sidebar (the button that folds it, Find, then Chat, Editor,
 the groups, or the pages of the group that is open, then Notifications and Settings), the
 bar about a waiting permission if there is one, and the page. On the chat page that is the
 header's buttons (Sessions, Git, Files), the conversation, Approvals if there are any, the
-composer's text box, the composer's tools and the status line. While the sessions panel is
+composer's text box, the composer's tools and the status line, where the chat's folder is
+a button: it opens the system's folder chooser and starts a new chat in the folder picked
+there, and never gives the open chat another folder. While the sessions panel is
 open, only it can be reached: Close sessions, New session, the search box, the list of
 sessions as one stop, and Show more sessions if there are more. While something is searched
 for, each result and Show all chats stand in place of the list and Show more.
@@ -119,7 +121,9 @@ press or the focus anywhere else closes it too.
 - **Deleting a chat:** to Cancel. Cancel and Escape lead back to the Delete button,
   and a delete to the session that took the chat's place in the list.
 - **New session:** to the folder choice. Cancel and Escape lead back to the button in the panel,
-  and Start session to the text box once the session is open.
+  and Start session to the text box once the session is open. So does "Choose a folder…"
+  once a folder was picked in the system's chooser; if the chooser is closed, or the
+  folder can't be a project, the form stays and says why.
 - **New session in a folder of the list:** to the text box once the session is open.
   If none was started, focus stays.
 - **Relink…:** to the folder choice of the form that takes the notice's place, and back to it if the relink fails. Relinking,

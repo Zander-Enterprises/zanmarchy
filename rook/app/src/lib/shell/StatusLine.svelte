@@ -11,18 +11,31 @@
   interface Props {
     folder: SessionFolder | null;
     status?: Snippet;
+    /** The folder was pressed, to choose another one. With it the folder is a button. */
+    onfolder?: () => void;
   }
 
-  let { folder, status }: Props = $props();
+  let { folder, status, onfolder }: Props = $props();
 
   // The design sets the path in the code font.
   const notice = $derived(folderNoticeParts(folder));
 </script>
 
+{#snippet where()}
+  <Icon name="folder" />{#if notice.path}<code>{notice.path}</code>{/if}<span>{notice.rest}</span>
+{/snippet}
+
 <footer aria-label="Status">
-  <p data-folder-notice={folder?.kind ?? "none"}
-    ><Icon name="folder" />{#if notice.path}<code>{notice.path}</code>{/if}<span>{notice.rest}</span></p
-  >
+  <p data-folder-notice={folder?.kind ?? "none"}>
+    {#if onfolder}
+      <!-- The folder of this chat never changes: another folder is another chat. -->
+      <button type="button" title="Choose another folder, for a new chat there" onclick={onfolder}
+        >{@render where()}</button
+      >
+    {:else}
+      {@render where()}
+    {/if}
+  </p>
   {@render status?.()}
 </footer>
 
@@ -37,14 +50,24 @@
     color: var(--secondary);
     font-size: var(--xs);
   }
-  p {
+  p,
+  button {
     display: flex;
     align-items: center;
     gap: var(--b);
     min-width: 0;
   }
+  button {
+    padding: var(--a) var(--b);
+    border-radius: var(--r);
+    cursor: pointer;
+    transition: background var(--ease);
+  }
+  button:hover {
+    background: var(--hover);
+  }
   /* The design's icons stay white beside grey text. */
-  p > :global(svg) {
+  p :global(svg) {
     color: var(--primary);
   }
 </style>

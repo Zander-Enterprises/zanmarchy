@@ -6,6 +6,8 @@ import { listen } from "@tauri-apps/api/event";
 import {
   CHAT_EVENT,
   type ChatEvent,
+  type Chosen,
+  type Folder,
   type FolderPick,
   type Projects,
   reasonOf,
@@ -87,6 +89,21 @@ export class Sessions {
   }
 
   /**
+   * Opens the system's folder chooser. What the owner picks there becomes a project;
+   * null if it was closed. The backend reads the folder from the chooser itself.
+   */
+  choose(): Promise<Chosen | null> {
+    return invoke<Chosen | null>("project_choose");
+  }
+
+  /** Has the owner choose a folder and starts a session there. Null if the chooser was closed. */
+  async startChosen(): Promise<number | null> {
+    const folder = await this.choose();
+    if (folder === null) return null;
+    return this.start(folder.kind === "picked" ? { kind: "picked", project: folder.project } : folder);
+  }
+
+  /**
    * Starts a session in exactly this folder and returns its ID. It can be one that
    * nothing was done with yet, so the backend is told which ones hold unsent text.
    */
@@ -130,16 +147,24 @@ export interface Group {
   entries: SessionView[];
 }
 
-/** What starts another session in the folder of this one. */
-function pickOf({ kind, path, worktree }: SessionView["folder"]): Group["pick"] {
+/**
+ * What starts another session in the folder of this one: a worktree by its project and
+ * name, a chosen project by its number, one in the projects folder by its name.
+ */
+export function pickOf({ kind, path, worktree, picked }: Folder): Group["pick"] {
   if (kind === "home") return { kind };
   if (worktree) return { kind: "worktree", ...worktree };
+  if (picked !== undefined) return { kind: "picked", project: picked };
   return { kind, name: path.slice(path.lastIndexOf("/") + 1) };
 }
 
-/** The project a folder belongs to; "" for Home, which no project's name is. */
+/**
+ * The project a folder belongs to; "" for Home, which no project's name is. A chosen
+ * folder is its own, under a key with a slash, which no project's name has either.
+ */
 function projectOf(pick: Group["pick"]): string {
   if (pick.kind === "home") return "";
+  if (pick.kind === "picked") return `/picked/${pick.project}`;
   return pick.kind === "worktree" ? pick.project : pick.name;
 }
 

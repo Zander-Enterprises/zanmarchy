@@ -2,12 +2,15 @@
 //! The commands only pass on, off the main thread.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::plugin::TauriPlugin;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
-use super::folders::{FolderPick, Projects, SessionView};
+use tauri_plugin_dialog::DialogExt;
+
+use super::folders::{Chosen, FolderPick, Projects, SessionView};
 use super::search::SearchView;
 use super::undo::UndoQuestion;
 use super::view::{ChatError, ChatView, ErrorKind};
@@ -234,6 +237,65 @@ pub async fn session_list(chats: State<'_, Arc<Chats>>) -> Result<Vec<SessionVie
 #[tauri::command]
 pub async fn project_list(chats: State<'_, Arc<Chats>>) -> Result<Projects, ChatError> {
     off_main(chats, Chats::projects).await
+}
+
+/// Whether the system's folder chooser is open. One at a time: each one keeps
+/// a thread waiting, and the window could ask for many.
+static CHOOSING: AtomicBool = AtomicBool::new(false);
+
+/// Says that the chooser is closed again, however `project_choose` ends.
+struct Chooser;
+
+impl Chooser {
+    /// None while another one is open.
+    fn open() -> Option<Chooser> {
+        // Made only for the one that opens it: one made and dropped for a
+        // refused call would say that the open one has closed.
+        if CHOOSING.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        Some(Chooser)
+    }
+}
+
+impl Drop for Chooser {
+    fn drop(&mut self) {
+        CHOOSING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Opens the system's folder chooser and makes what the owner picks a project
+/// (`Chats::add_project`). Nothing, if the owner closed it. The path comes from
+/// the chooser and never from the window, which is why this takes none.
+#[tauri::command]
+pub async fn project_choose<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    chats: State<'_, Arc<Chats>>,
+) -> Result<Option<Chosen>, ChatError> {
+    let Some(chooser) = Chooser::open() else {
+        let message = "the folder chooser is open already";
+        return Err(ChatError::new(ErrorKind::Busy, message));
+    };
+    let (told, picked) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a project folder")
+        .pick_folder(move |folder| drop(told.send(folder)));
+    off_main(chats, move |chats| {
+        // Held until the owner has answered, or the chooser failed.
+        let _chooser = chooser;
+        // Nothing at all is sent if the chooser could not be opened.
+        let Ok(folder) = picked.recv() else {
+            let message = "the system's folder chooser could not be opened";
+            return Err(ChatError::new(ErrorKind::Internal, message));
+        };
+        let Some(folder) = folder else {
+            return Ok(None);
+        };
+        let path = folder.into_path().map_err(|_| mistake())?;
+        chats.add_project(&path).map(Some)
+    })
+    .await
 }
 
 /// `Chats::worktree_start`.
@@ -469,6 +531,21 @@ mod tests {
         }
     }
 
+    /// No other test opens a chooser, so the flag is this test's alone.
+    #[test]
+    fn only_one_folder_chooser_is_open_at_a_time() {
+        let first = Chooser::open();
+        assert!(first.is_some());
+        assert!(Chooser::open().is_none());
+        // A refused one must not mark the open one as closed.
+        assert!(Chooser::open().is_none());
+        drop(first);
+        let again = Chooser::open();
+        assert!(again.is_some());
+        drop(again);
+        assert!(Chooser::open().is_some());
+    }
+
     /// The commands for sessions and their folders, with the window's names for
     /// everything, as docs/rook-chat.md has them.
     #[test]
@@ -494,7 +571,9 @@ mod tests {
         let projects = room.home().join("Documents/Projects");
         assert_eq!(
             call(&window, "project_list", json!({})),
-            Ok(json!({ "path": projects, "real": projects, "names": ["app"], "left_out": 0 }))
+            Ok(json!({
+                "path": projects, "real": projects, "names": ["app"], "left_out": 0, "picked": [],
+            }))
         );
         let relink = json!({ "session": moved, "from": gone, "name": "app" });
         assert_eq!(call(&window, "session_relink", relink), Ok(Value::Null));

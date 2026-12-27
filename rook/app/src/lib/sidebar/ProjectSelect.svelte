@@ -6,6 +6,17 @@
   /** Values for what is no project. No folder's name has a slash. */
   export const HOME = "/home";
   export const NONE = "/none";
+
+  const PICKED = "/picked/";
+
+  /** The value for a folder the owner chose elsewhere, by its number. */
+  export const pickedValue = (project: number) => `${PICKED}${project}`;
+
+  /** What starts a session in the chosen folder of this value; undefined for any other value. */
+  export function pickedOf(value: string): { kind: "picked"; project: number } | undefined {
+    if (!value.startsWith(PICKED)) return undefined;
+    return { kind: "picked", project: Number(value.slice(PICKED.length)) };
+  }
 </script>
 
 <script lang="ts">
@@ -20,9 +31,11 @@
     problem: string;
     chosen: string;
     offersHome?: boolean;
+    /** Also the folders the owner chose elsewhere, by their paths. */
+    offersPicked?: boolean;
   }
 
-  let { label, projects, problem, chosen = $bindable(), offersHome = false }: Props = $props();
+  let { label, projects, problem, chosen = $bindable(), offersHome = false, offersPicked = false }: Props = $props();
 
   const notesId = $props.id();
   const hasNotes = $derived(projects === null || projects.names.length === 0 || projects.left_out > 0);
@@ -50,6 +63,11 @@
     {#each projects?.names ?? [] as name (name)}
       <option value={name}>{name}</option>
     {/each}
+    {#if offersPicked}
+      {#each projects?.picked ?? [] as folder (folder.project)}
+        <option value={pickedValue(folder.project)}>{visible(folder.path)}</option>
+      {/each}
+    {/if}
   </select>
 </label>
 {#if hasNotes}

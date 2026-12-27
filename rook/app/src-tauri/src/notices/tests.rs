@@ -126,6 +126,7 @@ fn it_names_the_project_and_nothing_of_the_chat() {
             path: path.into(),
             missing: false,
             problem: None,
+            picked: None,
             worktree: None,
         },
         doing: Doing::Nothing,

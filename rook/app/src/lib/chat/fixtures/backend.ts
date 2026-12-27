@@ -124,7 +124,7 @@ export class Backend {
     chat_pin_model: () => null,
     session_list: () => [],
     session_kept_files: () => [],
-    project_list: () => ({ path: PROJECTS, real: PROJECTS, names: [], left_out: 0 }),
+    project_list: () => ({ path: PROJECTS, real: PROJECTS, names: [], left_out: 0, picked: [] }),
   };
   /** The commands about sessions and folders but the two that only look. */
   changes: { command: string; args: Record<string, unknown> }[] = [];

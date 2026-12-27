@@ -66,6 +66,8 @@
     composerTools?: Snippet;
     composerActions?: Snippet<[ChatPlace]>;
     status?: Snippet;
+    /** The folder under the composer was pressed, to choose another one. */
+    onfolder?: () => void;
     /** "Editor" was chosen while the open chat has no files to show. */
     onnoeditor?: () => void;
     /** Opens the chat's files; the chat page's header has a button for it then. */
@@ -101,6 +103,7 @@
     composerTools,
     composerActions,
     status,
+    onfolder,
     onnoeditor,
     onfiles,
     filesUnsaved = false,
@@ -319,7 +322,7 @@
               actions={composerActions}
             />
           </div>
-          <StatusLine {folder} {status} />
+          <StatusLine {folder} {status} {onfolder} />
         </div>
       </div>
     </main>

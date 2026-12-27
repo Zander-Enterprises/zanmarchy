@@ -157,6 +157,8 @@ export interface Folder {
   missing: boolean;
   /** Why a folder that is there can't be used. */
   problem?: string;
+  /** The number of the chosen project it is; none for Home and the projects folder's own. */
+  picked?: number;
   /** Set for a chat in a worktree of a project. */
   worktree?: { project: string; name: string };
 }
@@ -206,12 +208,27 @@ export interface Projects {
   names: string[];
   /** How many links and unusable folders are there besides. */
   left_out: number;
+  /** The folders the owner chose elsewhere that are still there. */
+  picked: PickedProject[];
 }
 
-/** What `session_new` takes. */
+/** A folder the owner chose with the system's folder chooser, by its number. */
+export interface PickedProject {
+  kind: "picked";
+  project: number;
+  /** Its real path, to show. The backend never takes it back. */
+  path: string;
+}
+
+/** What `project_choose` gives: how `session_new` is told of the chosen folder. */
+export type Chosen = { kind: "project"; name: string } | PickedProject;
+
+/** What `session_new` takes. Never a path: names in the projects folder, or a number. */
 export type FolderPick =
   | { kind: "home" }
   | { kind: "project"; name: string }
+  /** A folder the owner chose elsewhere. */
+  | { kind: "picked"; project: number }
   /** A worktree that is there. */
   | { kind: "worktree"; project: string; name: string }
   /** Makes one, named after the task. */

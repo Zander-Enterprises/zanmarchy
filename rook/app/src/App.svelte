@@ -13,6 +13,7 @@
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
   import { reasonOf, type SessionView } from "./lib/chat/protocol";
+  import { visible } from "./lib/chat/text";
   import { ASKED, hintFor, opened } from "./lib/chat/words";
   import { filesOf, forgetFiles, setFolder, unsavedOf } from "./lib/editor/files.svelte";
   import { chatHolding, OPEN_FROM_GIT, type OpenFromGit } from "./lib/editor/fromGit";
@@ -44,6 +45,28 @@
   });
 
   const toTextBox = () => shell?.focusComposer();
+
+  /** Why no chat was started in a folder from the system's folder chooser. */
+  let folderProblem = $state("");
+
+  /** The system's folder chooser is open, for the folder under the composer. */
+  let isChoosing = false;
+
+  /** The folder under the composer was pressed: another folder is another chat. */
+  async function chooseFolder() {
+    // A second press while the chooser is open would start a second chat.
+    if (isChoosing) return;
+    isChoosing = true;
+    folderProblem = "";
+    try {
+      const session = await all.startChosen();
+      if (session !== null) await startSession(session);
+    } catch (error) {
+      folderProblem = reasonOf(error);
+    } finally {
+      isChoosing = false;
+    }
+  }
 
   /** A chat that is not on the screen and waits at a card. */
   const asking = $derived(
@@ -321,6 +344,7 @@
   drafted={drafts.sessions().some((session) => drafts.has(session))}
   heading={title === "New session" ? "" : title}
   onnoeditor={() => shell?.showSessions(true)}
+  onfolder={chooseFolder}
   news={conversation.news}
   folder={conversation.folder}
   sessionTitle={title}
@@ -371,6 +395,11 @@
     <SendControls {conversation} {place} draft={drafts.text} {send} {toTextBox} />
   {/snippet}
   {#snippet status()}
+    {#if folderProblem}
+      <p class="failed" role="alert">
+        <span aria-hidden="true">{"! "}</span>No chat was started there: {visible(folderProblem)}
+      </p>
+    {/if}
     {#await version then number}
       <p>Rook version {number}</p>
     {:catch error}

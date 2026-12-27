@@ -66,6 +66,9 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(runtime::machines::app::plugin())
         .plugin(text_size::plugin())
         .plugin(memory::app::plugin())
+        // The system's folder chooser, for `project_choose`. The window gets no
+        // permission of the plugin's own.
+        .plugin(tauri_plugin_dialog::init())
         // Each command also needs allow-<name> in capabilities/default.json.
         .invoke_handler(tauri::generate_handler![
             version::app_version,
@@ -82,6 +85,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::chat_pin_model,
             chat::app::session_list,
             chat::app::project_list,
+            chat::app::project_choose,
             chat::app::session_new,
             chat::app::worktree_start,
             chat::app::session_relink,

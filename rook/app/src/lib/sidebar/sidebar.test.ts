@@ -20,7 +20,7 @@ import {
   viewOf,
   worktree,
 } from "../chat/fixtures/backend";
-import type { ChatView, SessionView } from "../chat/protocol";
+import type { ChatView, PickedProject, SessionView } from "../chat/protocol";
 import { groupsOf, Sessions } from "./sessions.svelte";
 import { whenOf } from "./when";
 
@@ -103,7 +103,13 @@ function heldClock(): (ms: number) => void {
   return (ms) => (now += ms);
 }
 
-const projects = (names: string[], left_out = 0) => ({ path: PROJECTS, real: PROJECTS, names, left_out });
+const projects = (names: string[], left_out = 0, picked: PickedProject[] = []) => ({
+  path: PROJECTS,
+  real: PROJECTS,
+  names,
+  left_out,
+  picked,
+});
 
 /** The folders in the list, from top to bottom, and the button with this name. */
 const heads = () => [...document.querySelectorAll<HTMLButtonElement>("[aria-label=Sessions] [aria-expanded]")];

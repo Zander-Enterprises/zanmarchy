@@ -2,6 +2,7 @@
 //! Nothing here starts a process.
 
 mod cards;
+mod chosen;
 mod delete;
 pub mod engine;
 mod folders;
@@ -1627,6 +1628,7 @@ fn the_json_is_as_documented() {
             path: "/h".into(),
             missing: false,
             problem: None,
+            picked: None,
             worktree: None,
         },
         messages: vec![message],

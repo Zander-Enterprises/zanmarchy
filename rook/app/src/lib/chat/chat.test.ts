@@ -446,7 +446,9 @@ test("a command that waits for permission is shown, and can only be refused or s
   expect(articles()[1]?.textContent).toContain("a secret file");
   const labels = [...document.querySelectorAll("main button")].map((b) => b.textContent);
   // The header's Sessions and Git, the answer's Copy, then the card's and the composer's.
-  expect(labels).toEqual(["Sessions", "Git", "Copy","Refuse", "No model installed", "Stop", "Send"]);
+  // The last one is the folder under the composer, which leads to another chat.
+  const folder = expect.stringContaining("Home · Broad access");
+  expect(labels).toEqual(["Sessions", "Git", "Copy", "Refuse", "No model installed", "Stop", "Send", folder]);
 });
 
 test("a missing folder leaves the history readable and turns sending off", async () => {
@@ -636,6 +638,8 @@ test("every control of the chat is a button, a text box or the conversation itse
     "TEXTAREA",
     "No model installed",
     "Send",
+    // The folder under the composer, which leads to another chat.
+    expect.stringContaining("Home · Broad access"),
   ]);
   expect($("[aria-label=Messages]")?.getAttribute("tabindex")).toBe("0");
 });

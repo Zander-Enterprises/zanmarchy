@@ -90,6 +90,14 @@ pub const MIGRATIONS: &[&str] = &[
     // note's number, never its text, or why none was made.
     "ALTER TABLE messages ADD COLUMN memory_note INTEGER;
     ALTER TABLE messages ADD COLUMN memory_refused TEXT;",
+    // 10: the folders the owner chose as projects with the system's folder
+    // chooser. A project session's `folder_path` is such a `path`, or a folder
+    // directly in `~/Documents/Projects`, which needs no row here.
+    "CREATE TABLE projects (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        path     BLOB    NOT NULL UNIQUE,
+        added_ms INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// Runs each migration the store has not had, one transaction per
