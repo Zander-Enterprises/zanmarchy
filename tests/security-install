@@ -461,13 +461,43 @@ for bad in 'false' 'echo "$UNSET"; exit 3' 'CONF_DIR=/tmp/x' 'STATE_DIR=/tmp/x' 
 done
 ok "a failing or odd machine file stops it before any change"
 
-for bad in 'touch /tmp/ran' 'STATUS_REPO=$(touch /tmp/ran)' 'STATUS_REPO=git@github.com:a/b; touch /tmp/ran' \
-  'CONF_DIR=/tmp/x' 'STATE_DIR=/tmp/x' 'STATUS_REPO=https://example.com/x' 'STATUS_REPO="git@github.com:a/b'; do
+# Every line here must be refused, and never run, by the installer and by the
+# installed scripts alike. Each is written with printf's %b.
+long=$(printf '%*s' 100000 '')
+bad_lines=('touch /tmp/ran' 'STATUS_REPO=$(touch /tmp/ran)' 'STATUS_REPO="$(touch /tmp/ran)"'
+  'STATUS_REPO=`touch /tmp/ran`' 'STATUS_REPO=git@github.com:a/b; touch /tmp/ran'
+  'CONF_DIR=/tmp/x' 'STATE_DIR=/tmp/x' 'STATUS_REPO=https://example.com/x'
+  'STATUS_REPO="git@github.com:a/b' "STATUS_REPO='git@github.com:a/b'" 'STATUS_REPO=""git@github.com:a/b""'
+  '\f#; touch /tmp/ran' '\v#; touch /tmp/ran' '\r' '# Windows\r' 'STATUS_REPO=\r' '#\0; touch /tmp/ran'
+  '\0touch /tmp/ran' '# bell\a' '# delete\0177' '\0342\0200\0203#; touch /tmp/ran'
+  "${long// /x}; touch /tmp/ran" "${long}touch /tmp/ran")
+# A locale in which more characters count as space.
+export LC_ALL=C.UTF-8
+for bad in "${bad_lines[@]}"; do
   reset
-  echo "$bad" >"$tree/rook/security/local.conf"
-  refused "local.conf $bad" 'local.conf may only hold' y
-  [[ ! -e /tmp/ran ]] || fail "local.conf ran: $bad"
+  printf '%b\n' "$bad" >"$tree/rook/security/local.conf"
+  refused "local.conf ${bad:0:60}" 'local.conf' y
+  [[ ! -e /tmp/ran ]] || fail "the installer ran: ${bad:0:60}"
 done
+reset
+printf '#\tmine\n \t\n# caf\xc3\xa9\n#%s\nSTATUS_REPO=\n' "$long" >"$tree/rook/security/local.conf"
+installed
+for bad in "${bad_lines[@]}"; do
+  printf '%b\n' "$bad" >"$dest/rook/security/local.conf"
+  for script in security-report security-audit; do
+    rm -f /tmp/ran
+    rc=0
+    "$dest/rook/security/bin/$script" >/tmp/out 2>&1 || rc=$?
+    ((rc == 3)) || fail "$script took ${bad:0:60}: $rc"
+    said 'local.conf'
+    [[ ! -e /tmp/ran ]] || fail "$script ran: ${bad:0:60}"
+  done
+done
+printf '# mine\nSTATUS_REPO="git@github.com:someone/wall.git"\n' >"$dest/rook/security/local.conf"
+[[ $(bash -c 'SECURITY_DIR=$1; source "$1/lib/settings.sh"; load_settings; echo "$STATUS_REPO"' \
+  bash "$dest/rook/security") == git@github.com:someone/wall.git ]] || fail "installed scripts missed STATUS_REPO"
+unset LC_ALL
+ok "no local.conf line runs, in the installer or the installed scripts"
 reset
 mkdir "$tree/rook/security/local.conf"
 refused "local.conf a folder" 'local.conf is not a plain file' y

@@ -61,8 +61,9 @@ The installer stops, before changing anything, if:
 - an installed file or folder is a link or can be changed by others, the
   deploy key is half there, or another user is recorded as the owner;
 - `STATUS_REPO` is not a `git@github.com:owner/repo.git` address;
-- `local.conf` holds anything but comments and `STATUS_REPO=`. The installer
-  reads it as data and never runs it.
+- `local.conf` holds anything but comments and `STATUS_REPO=`, or a control
+  character such as a Windows line ending. Every script, the installed root
+  ones too, reads this file as data and never runs it.
 
 The installer runs from your checkout and trusts it: its scripts and
 `baseline.conf` run as root before the question.

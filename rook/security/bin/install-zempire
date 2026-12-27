@@ -46,7 +46,6 @@ DEST=/usr/local/lib/zempire
 PREVIOUS=$DEST.previous
 PUBLIC_DIR=/var/lib/zempire-public
 INSTALLED_SIGNERS=$DEST/rook/security/machines/allowed_signers
-REPO_ADDRESS='^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 
 # Shared settings only. Your machine file is not run until you have said yes.
 source "$SECURITY_DIR/lib/settings.sh"
@@ -126,21 +125,14 @@ check_checkout() {
     refuse "$found is in the checkout. Move your private files to $private (rook/security/README.md)"
 }
 
-# local.conf is git-ignored, so no review sees it: read it as data, never run it.
-# The copy checked here is the one installed, where the root audit does source it.
-read_local_conf() {
-  local conf=$SECURITY_DIR/local.conf line value
-  [[ -e $conf ]] || return 0
-  [[ -f $conf ]] || refuse "$conf is not a plain file"
-  cp "$conf" "$work/local.conf"
-  while IFS= read -r line || [[ -n $line ]]; do
-    [[ ! $line =~ ^[[:space:]]*(#.*)?$ ]] || continue
-    value=${line#STATUS_REPO=}
-    [[ $value != \"*\" ]] || value=${value:1:-1}
-    [[ $line == STATUS_REPO=* && (-z $value || $value =~ $REPO_ADDRESS) ]] ||
-      refuse "$conf may only hold comments and STATUS_REPO=git@github.com:owner/repo.git. Put other settings in your machine file"
-    STATUS_REPO=$value
-  done <"$work/local.conf"
+# The copy of local.conf checked here is the one installed.
+check_local_conf() {
+  local conf=$SECURITY_DIR/local.conf
+  if [[ -f $conf ]]; then
+    cp "$conf" "$work/local.conf"
+    conf=$work/local.conf
+  fi
+  read_local_conf "$conf" || refuse "$SECURITY_DIR/local.conf can't be used (see above)"
 }
 
 # Only the owner may read or change the file or folder at this path.
@@ -352,7 +344,7 @@ trap 'exit 143' TERM HUP
 check_commands
 check_installed
 check_checkout
-read_local_conf
+check_local_conf
 read_private_files
 
 # As root in your checkout, git must neither run its configured monitor nor rewrite its index.
