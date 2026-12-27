@@ -46,7 +46,63 @@ only when both hold:
    running, timed out, unexpected answer).
 
 The HTTP client in `runtime/http.rs` takes only a `Loopback`, a type that can't
-hold any other address, as a second layer.
+hold any other address, as a second layer. The one way past it is a `Link` to a
+machine of the owner's: see "Your other machines".
+
+## Your other machines
+
+A PC with more memory runs larger models, so Rook can use one more machine of the
+owner's (P-D34). So far it only looks: the owner chooses a machine on the Team
+page, and Rook shows the version of its Ollama and the models a chat could use.
+Chats and jobs don't use them yet. The code is in `runtime/machines/`.
+
+**Whose machine it is, Tailscale says.** Tailscale is the private network between
+the owner's machines. Rook runs `tailscale status --json` on this PC and uses a
+machine only if all of this holds (`tailnet.rs`):
+
+- it is signed in as the same user as this PC. A machine with a tag belongs to
+  the network and not to a person, so it doesn't count, and a PC that has a tag
+  itself finds no machine;
+- it is online, and its sign-in hasn't run out;
+- Tailscale has a network device of its own on this PC (`TUN`). In its
+  "userspace" mode it has none, and a connection to such an address would leave
+  by the ordinary network, where another machine may have that address;
+- its address is in one of the ranges Tailscale gives out: the shared one of
+  RFC 6598, or `fd7a:115c:a1e0::/48`. It comes from this same answer. A name is
+  never looked up, so nobody can lead it elsewhere.
+
+**The way there** is a `Link` (`link.rs`): a port on this PC's loopback, open only
+while it is needed, that passes each connection on to port 11434 of the machine.
+It asks Tailscale again for every new connection; one that is open already goes
+on until it ends. While a link is open, any program on this PC can use it. That is
+seconds now. A link that stays open for a chat needs a token first, as the cloud
+relay has ([rook-cloud.md](rook-cloud.md)).
+
+The rule stands in one place, so Rook's Ollama client, and later the sandbox
+around OpenCode, need no way off this PC of their own. Rejected: letting
+`runtime/http.rs` connect to other addresses, as then each caller would have to
+ask first.
+
+What answers behind a link is **not on this PC**, though its port is. So the
+Ollama behind it stays inside `runtime/machines.rs`, and `locality::check` is used
+there only to leave out cloud models. It must never decide that a chat, a note or
+the security AI may go there.
+
+**When it contacts the machine.** Only when the owner presses "Check its models".
+Opening the page and choosing a machine ask only the Tailscale on this PC. A look
+that takes over a minute is given up. The choice, Tailscale's ID and the name, is
+a row in Rook's settings.
+
+**Owner step on that machine.** Ollama has no password, so it must not listen on
+that machine's other networks. Leave it on loopback, and let Tailscale pass the
+port on inside the private network only:
+
+```bash
+tailscale serve --bg --tcp 11434 tcp://localhost:11434
+```
+
+Whoever may reach that machine in the Tailscale network can then use its Ollama.
+Neither this command nor a real second machine was tried yet.
 
 ## Which model
 
@@ -722,7 +778,13 @@ children are stand-in servers (the test program itself). The tests cover:
 - a child that was reaped elsewhere or leads no group of its own never
   signalled, and not waited for;
 - the omarchy-models parser on its fixture and each unit state, other shapes
-  refused, and `detect` with a stand-in that answers, fails or hangs.
+  refused, and `detect` with a stand-in that answers, fails or hangs;
+- another machine's Ollama asked through a stand-in Tailscale; a machine that is
+  offline, expired, another user's, tagged, unknown or without an address of
+  Tailscale's never connected to, also by a link that is open; Tailscale asked
+  again for each connection; nothing contacted by listing and choosing; a closed
+  link leaving no port and no connection; Tailscale missing, silent, hanging,
+  signed out, in userspace mode or not understood.
 
 These were each broken on purpose to check that a test then fails: the refusal
 of a signal, the recovery from a poisoned lock, the exit event, the

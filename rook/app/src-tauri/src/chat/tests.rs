@@ -94,7 +94,7 @@ impl Room {
         }
     }
 
-    fn chats(&self) -> Chats {
+    pub fn chats(&self) -> Chats {
         Chats::new(self.desk()).unwrap()
     }
 

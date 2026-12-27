@@ -4,6 +4,7 @@
 
 use super::view::{ChatError, ErrorKind};
 use super::{Chats, Desk, Now};
+use crate::runtime::machines::ChosenMachine;
 use crate::store::SessionId;
 
 impl Now {
@@ -54,5 +55,21 @@ impl Chats {
             return Err(ChatError::no_session(id));
         }
         Ok(())
+    }
+
+    /// The other machine the owner lets Rook use. None before the first choice,
+    /// or if what is saved can't be read any more.
+    pub(crate) fn machine(&self) -> Result<Option<ChosenMachine>, ChatError> {
+        let inner = &self.inner;
+        let saved = inner.lock().store(&inner.desk)?.machine()?;
+        Ok(saved.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    pub(crate) fn set_machine(&self, machine: Option<&ChosenMachine>) -> Result<(), ChatError> {
+        let text = machine.map(serde_json::to_string).transpose();
+        let text = text.map_err(|error| ChatError::new(ErrorKind::Internal, error.to_string()))?;
+        let inner = &self.inner;
+        let mut now = inner.lock();
+        Ok(now.store(&inner.desk)?.set_machine(text.as_deref())?)
     }
 }

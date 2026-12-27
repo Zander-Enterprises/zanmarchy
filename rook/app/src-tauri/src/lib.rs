@@ -63,6 +63,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(prefs::plugin())
         .plugin(notices::plugin())
         .plugin(team::app::plugin())
+        .plugin(runtime::machines::app::plugin())
         .plugin(text_size::plugin())
         .plugin(memory::app::plugin())
         // Each command also needs allow-<name> in capabilities/default.json.
@@ -190,6 +191,9 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             team::app::job_start,
             team::app::job_pause,
             team::app::job_stop,
+            runtime::machines::app::machines_look,
+            runtime::machines::app::machine_choose,
+            runtime::machines::app::machine_ask,
             notices::notices_on,
             notices::notices_set,
             text_size::text_size,

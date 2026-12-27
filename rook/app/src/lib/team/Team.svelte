@@ -7,6 +7,7 @@
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Spinner from "../components/Spinner.svelte";
   import Job from "./Job.svelte";
+  import Machines from "./Machines.svelte";
   import type { Role } from "./protocol";
   import RoleWords from "./RoleWords.svelte";
 
@@ -32,6 +33,7 @@
 <div class="page">
   <h1>Team</h1>
   <Job />
+  <Machines />
   <p>
     In a project, every role starts with the whole AGENTS.md at the top of its folder. If Rook can't give a model that
     file, it says so under the answer. Where your words here disagree with it, AGENTS.md wins. A change here counts from

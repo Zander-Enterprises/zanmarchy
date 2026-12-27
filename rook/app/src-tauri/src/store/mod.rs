@@ -266,6 +266,8 @@ const SESSION_COLUMNS: &str =
 const CHOSEN_MODEL: &str = "chosen_model";
 /// The settings row with the models of the last job, as JSON.
 const TEAM_MODELS: &str = "team_models";
+/// The settings row with the other machine the owner chose, as JSON.
+const MACHINE: &str = "machine";
 
 /// The settings row that holds the owner's words for a role.
 fn words_key(role: team::Role) -> String {
@@ -481,6 +483,15 @@ impl Store {
 
     pub fn set_team_models(&mut self, models: &str) -> Result<(), StoreError> {
         self.set_setting(TEAM_MODELS, Some(models))
+    }
+
+    /// The other machine the owner chose, as it was saved.
+    pub fn machine(&self) -> Result<Option<String>, StoreError> {
+        self.setting(MACHINE)
+    }
+
+    pub fn set_machine(&mut self, machine: Option<&str>) -> Result<(), StoreError> {
+        self.set_setting(MACHINE, machine)
     }
 
     /// The owner's own words for a role, if they wrote any.

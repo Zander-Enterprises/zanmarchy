@@ -114,6 +114,13 @@ Rook can reach one (AT5, AT11).
 No real model has done a job yet. The tests use stand-in models with the real Git,
 the real rules and the real writer.
 
+## Another machine of yours
+
+On the Team page you can choose a second computer, such as a mini PC with more
+memory, and look at the models its Ollama has. Jobs don't use them yet. Which
+machines count as yours, and what you do once on that machine, is in
+[rook-runtime.md](rook-runtime.md#your-other-machines).
+
 ## The project's rules
 
 They are the `AGENTS.md` at the top of the session's folder. A chat in Home gets

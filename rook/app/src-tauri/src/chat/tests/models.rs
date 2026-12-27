@@ -2,6 +2,7 @@
 
 use super::engine::Does;
 use super::*;
+use crate::runtime::machines::ChosenMachine;
 
 /// A complete answer that says which model gave it.
 fn complete(text: &'static str) -> [Does; 2] {
@@ -180,4 +181,21 @@ fn a_pinned_or_chosen_model_that_is_gone_sends_nothing() {
         assert!(error.message.contains("gone:latest"), "{error}");
         assert!(room.saved(id).is_empty());
     }
+}
+
+#[test]
+fn the_chosen_machine_is_kept_until_the_owner_takes_it_back() {
+    let room = Room::new("machine");
+    let chats = room.chats();
+    assert_eq!(chats.machine().unwrap(), None);
+    let chosen = ChosenMachine {
+        id: "n1".into(),
+        name: "box".into(),
+    };
+    chats.set_machine(Some(&chosen)).unwrap();
+    drop(chats);
+    let chats = room.chats();
+    assert_eq!(chats.machine().unwrap(), Some(chosen));
+    chats.set_machine(None).unwrap();
+    assert_eq!(chats.machine().unwrap(), None);
 }

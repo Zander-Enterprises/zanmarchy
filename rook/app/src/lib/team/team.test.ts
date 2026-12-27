@@ -29,13 +29,14 @@ const CODER: Role = {
   words: null,
 };
 
-/** The answers to what the page asks for the team's job, which has tests of its own. */
+/** The answers to what the page asks for the job and the machines, which have tests of their own. */
 const JOBLESS: Record<string, unknown> = {
   "plugin:event|listen": 1,
   "plugin:event|unlisten": null,
   job_look: { job: null, models: null },
   project_list: { path: "/p", real: "/p", names: [], left_out: 0 },
   model_list: [],
+  machines_look: { machines: [], chosen: null, problem: null },
 };
 
 /** Shows the page over a backend that keeps the words it is given. */

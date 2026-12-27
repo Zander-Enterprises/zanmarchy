@@ -7,6 +7,7 @@ pub mod comfyui;
 mod context;
 mod http;
 pub mod locality;
+pub mod machines;
 mod memory;
 mod namespace;
 pub mod ollama;

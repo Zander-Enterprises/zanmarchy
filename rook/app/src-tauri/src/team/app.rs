@@ -87,7 +87,7 @@ pub struct TeamView {
     models: Option<Models>,
 }
 
-async fn off_main<T: Send + 'static>(
+pub(crate) async fn off_main<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Problem> + Send + 'static,
 ) -> Result<T, Problem> {
     let done = tauri::async_runtime::spawn_blocking(work).await;
