@@ -1627,7 +1627,7 @@ None of them changes anything.
 - **From a Home chat**, the page opens on no repository. The one used last is offered
   as a button and is not chosen.
 - **From the page**, "Chat about this repository" opens the chat used last in its folder,
-  or starts one there, by the same ways as the sidebar. A repository that is not directly
+  or starts one there, by the same ways as the sessions panel. A repository that is not directly
   in the projects folder has no chat. A model can change files but not commit them.
 
 **The warning.** A model counts as at work if an answer is being written or waits at a

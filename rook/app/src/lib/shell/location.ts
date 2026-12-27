@@ -13,8 +13,8 @@ export type Location = { kind: "session" } | { kind: "section"; id: string } | {
  */
 export type SessionFolder = { kind: "home" } | { kind: "project"; path: string };
 
-/** Where the chat is: the whole page, the tray beside another page, or nowhere in sight. */
-export type ChatPlace = "page" | "tray" | "hidden";
+/** Where the chat is: on its page, or out of sight while another page is open. */
+export type ChatPlace = "page" | "hidden";
 
 /** The section a location names, if it is in the list. */
 export function findSection(location: Location, list: readonly Section[]): Section | undefined {
@@ -30,16 +30,12 @@ export function sameLocation(a: Location, b: Location): boolean {
 
 /**
  * The breadcrumb, from the outside in; the last item is the page. `section` is
- * the open section, already found with findSection; without one it is the session.
+ * the open section, already found with findSection; without one it is the chat.
  */
-export function breadcrumb(
-  section: Section | undefined,
-  folder: SessionFolder | null,
-  sessionTitle: string,
-): string[] {
-  if (section) return [section.label];
-  if (folder === null) return [sessionTitle];
-  return [folderLabel(folder), sessionTitle];
+export function breadcrumb(section: Section | undefined, folder: SessionFolder | null): string[] {
+  if (section) return section.group ? [section.group, section.label] : [section.label];
+  if (folder === null) return ["Chat"];
+  return [folderLabel(folder), "Chat"];
 }
 
 /** A session's folder as it is named on the screen. */

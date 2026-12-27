@@ -1,16 +1,17 @@
 <!--
-  Send and Stop, in the composer, on the chat page and in the tray. Stop stands beside Send and
+  Send and Stop, in the composer, on the chat page. Stop stands beside Send and
   never takes its place, so a double click on Send can't stop the answer.
 -->
 <script lang="ts">
   import Button from "../components/Button.svelte";
+  import Icon from "../components/Icon.svelte";
   import type { ChatPlace } from "../shell/location";
   import { unheard } from "../shell/unheard.svelte";
   import type { Conversation } from "./conversation.svelte";
 
   interface Props {
     conversation: Conversation;
-    /** Where the chat is. Out of sight, the strip says the news in its place. */
+    /** Where the chat is. Out of sight, the shell says the news in its place. */
     place?: ChatPlace;
     draft: string;
     send: () => void;
@@ -49,7 +50,11 @@
 {#if conversation.running}
   <span bind:this={stop} title="Stop the answer (Ctrl+Shift+S)"><Button onclick={pressStop}>Stop</Button></span>
 {/if}
-<Button form="primary" disabled={!canSend} onclick={pressSend}>Send</Button>
+<span title="Send (Enter)"
+  ><Button form="primary" square disabled={!canSend} onclick={pressSend}
+    ><Icon name="send" /><span class="sr-only">Send</span></Button
+  ></span
+>
 
 <style>
   p {

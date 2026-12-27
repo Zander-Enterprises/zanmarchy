@@ -200,7 +200,7 @@
     <p tabindex="-1" bind:this={stateLine} aria-describedby={idsOf(!hasForm && isUnencrypted && `${id}-http`)}>
       {#if !status.connected}
         No server is connected. Connecting saves your server's address, and its API token if you enter one, on this PC.
-        Rook can't show your server's apps yet.
+        The apps you then add here open from Web apps.
       {:else if status.address}
         Connected to {status.address}. {status.token_set ? "An API token is saved." : "No API token is saved."}
       {:else}

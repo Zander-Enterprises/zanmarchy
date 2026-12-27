@@ -869,6 +869,8 @@ const callbacks = [];
 window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(callback) - 1, invoke: async (command, args) => {
   if (command === "plugin:event|listen" && args.event === "rook://git-closing") window.askToClose = callbacks[args.handler];
   if (command === "git_is_pushing") return true;
+  if (command === "notices_on") return true;
+  if (command === "text_size") return 100;
   // "?hub-off" has no server connected.
   const figures = ${JSON.stringify(figures)};
   if (location.search === "?hub" && figures[command]) return figures[command];
@@ -1231,7 +1233,6 @@ async function editorShots() {
   const editor = (name, width, height, more = {}, hash = "") =>
     shot(`editor-${name}`, `/?editor${hash}`, width, height, { click: "Files", ...more });
   await editor("1440-tree", 1440, 900, { press: files });
-  await editor("1440-full", 1440, 900, { ...typed, after: ["Close chat tray"] });
   await editor("1440-unsaved", 1440, 900, typed);
   await editor("1440-changed", 1440, 900, { ...typed, keys: ["save"] }, "#changed");
   const compare = { ...typed, keys: ["save"], after: ["Compare"] };
@@ -1241,8 +1242,6 @@ async function editorShots() {
   await editor("1000-empty", 1000, 700);
   await editor("1000-refused", 1000, 700, { press: [inTree("src")], focus: "deploy.key" });
   await editor("1000-not-opened", 1000, 700, { press: [inTree("Cargo.toml")] });
-  // The tray is open here, and the page is 690 wide beside it.
-  await editor("tray", 1440, 900, typed);
   await editor("690", 690, 700, typed);
   await editor("690-changed", 690, 700, { ...typed, keys: ["save"] }, "#changed");
   await editor("690-compare", 690, 700, compare, "#changed");
@@ -1259,25 +1258,48 @@ try {
   await shot("app-1440-focus-sidebar", "/", 1440, 900, { tabs: 3 });
   await shot("answer-1440", "/?answer", 1440, 900, { top: 0 });
   await shot("answer-1440-end", "/?answer", 1440, 900);
-  await shot("answer-tray", "/?answer", 1440, 900, { click: "Git", press: [".strip .toggle button"] });
   await shot("answer-600", "/?answer", 600, 900, { top: 0 });
   await shot("answer-600-end", "/?answer", 600, 900);
   await shot("answer-waiting", "/?waiting", 1000, 700);
-  // Past New session, the search box, the list, Chat, Git, Settings, the conversation and Ask again.
+  // Into the text box, by Tab.
   await shot("app-1440-focus-composer", "/", 1440, 900, { tabs: 9 });
-  // A chat's Delete button, reached by key, and the question it asks.
+  // The chats' panel: a chat's buttons, the search and the questions.
+  const chats = "Sessions";
   for (const width of [1280, 600]) {
-    await shot(`app-${width}-delete-button`, "/", width, 700, { tabs: 3, keys: ["ArrowRight"] });
-    await shot(`app-${width}-delete-question`, "/", width, 700, { press: ["[aria-label='Delete chat: Rename the module']"] });
-    await shot(`app-${width}-search`, "/", width, 700, { find: "build" });
-    await shot(`app-${width}-rename`, "/", width, 700, { press: ["[aria-label='Rename chat: Rename the module']"] });
+    const remove = ["[aria-label='Delete chat: Rename the module']"];
+    await shot(`app-${width}-delete-question`, "/", width, 700, { click: chats, press: remove });
+    await shot(`app-${width}-search`, "/", width, 700, { click: chats, find: "build" });
+    const rename = ["[aria-label='Rename chat: Rename the module']"];
+    await shot(`app-${width}-rename`, "/", width, 700, { click: chats, press: rename });
   }
-  await shot("app-1000-new-session", "/", 1000, 700, { click: "New session" });
-  await shot("app-1000-relink", "/?missing", 1000, 700, { click: "Relink…" });
-  await shot("app-600-relink", "/?missing", 600, 700, { click: "Relink…" });
-  await shot("app-1000-relink-chosen", "/?missing", 1000, 700, { click: "Relink…", choose: "app" });
-  await shot("app-600-relink-chosen", "/?missing", 600, 700, { click: "Relink…", choose: "app" });
-  await shot("app-1000-relink-short", "/?missing", 1000, 500, { click: "Relink…" });
+  await shot("app-1000-new-session", "/", 1000, 700, { click: [chats, "New session"] });
+  const relink = { click: [chats, "Relink…"] };
+  await shot("app-1000-relink", "/?missing", 1000, 700, relink);
+  await shot("app-600-relink", "/?missing", 600, 700, relink);
+  await shot("app-1000-relink-chosen", "/?missing", 1000, 700, { ...relink, choose: "app" });
+  await shot("app-600-relink-chosen", "/?missing", 600, 700, { ...relink, choose: "app" });
+  await shot("app-1000-relink-short", "/?missing", 1000, 500, relink);
+  // The frame, in the design's sizes and at 700 px with the largest text (a 350 px page).
+  const frame = [
+    ["chat", "/?answer", {}],
+    ["sessions", "/", { click: chats }],
+    ["this-pc", "/", { click: "This PC" }],
+    ["systems", "/?hub", { click: "Systems" }],
+    ["systems-drives", "/?hub", { click: ["Systems", "Drives"] }],
+    ["hub", "/?hub", { click: "Hub" }],
+    ["notifications", "/", { click: "Notifications" }],
+    ["settings-appearance", "/", { click: "Settings" }],
+    ["settings-accounts", "/", { click: ["Settings", "Accounts"] }],
+    ["banner", "/?permission", { click: "Git" }],
+  ];
+  for (const [name, path, more] of frame) {
+    await shot(`frame-1280-${name}`, path, 1280, 800, more);
+    await shot(`frame-700-${name}`, path, 700, 800, more);
+  }
+  await shot("frame-1280-folded", "/", 1280, 800, { press: ["[aria-label='Collapse sidebar']"] });
+  await shot("frame-largest-chat", "/?answer", 350, 400);
+  await shot("frame-largest-sessions", "/", 350, 400, { click: chats });
+  await shot("frame-largest-banner", "/?permission", 350, 400, { click: "Git" });
   for (const state of ["streaming", "permission", "missing"]) await shot(`app-1000-${state}`, `/?${state}`, 1000, 700);
   // Waited for, so that "Allow this once" is on. The cards in a short and in a narrow window too.
   await shot("app-1000-refused-outside", "/?refused-outside", 1000, 700);
@@ -1360,7 +1382,7 @@ try {
   await shot("app-1000-long-top", "/?long", 1000, 700, { top: 0 });
   await shot("app-1000-long-middle", "/?long", 1000, 700, { top: 900 });
   // The Git page at the sizes it is judged at.
-  // At 916 the page is 690 wide, as it is at 1440 with the chat tray open beside it.
+  // At 916 the page is about 700 wide.
   for (const [width, height] of [[1440, 900], [1000, 700], [916, 900]]) {
     const git = (name, state, more) => shot(`git-${width}-${name}`, `/?${state}`, width, height, more);
     const chosen = { click: "Git", press: ['[aria-label="Changed files"] li:nth-child(3) button', "[data-line]"] };
@@ -1377,10 +1399,6 @@ try {
   await shot("git-low-merge-foot", "/?git-unfinished", 1000, 600, { click: "Git", end: ".git" });
   await shot("git-low-pull-refused", "/?git-behind", 1000, 600, { click: ["Git", "Pull 3 commits from Forgejo"] });
   await shot("git-low-origin", "/?git-origin", 1000, 600, { click: "Git" });
-  // With the chat tray open beside the page.
-  const tray = [".strip .toggle button"];
-  await shot("git-tray", "/?git", 1440, 900, { click: "Git", press: tray });
-  await shot("git-tray-diverged", "/?git-diverged", 1440, 900, { click: "Git", press: tray });
   // The popovers that open near an edge.
   const about = "[aria-label='About this repository'] button";
   await shot("git-info-repository", "/?git", 1000, 700, { click: "Git", press: [about] });
@@ -1444,10 +1462,10 @@ try {
   await shot("app-1000-git-changes-elsewhere", "/?git-elsewhere", 1000, 900, { click: "Git", press: stage, top: 1100 });
   await shot("app-1000-git-commit-failed", "/?git", 1000, 900, { click: "Git", commit: "Counts the tide", top: 700 });
   // The first commit is a merge. No page after the first can be read.
-  await shot("app-1000-hub-drives", "/?hub", 1000, 900, { click: "Drives" });
-  await shot("app-600-hub-drives", "/?hub", 600, 900, { click: "Drives" });
-  await shot("app-1000-hub-server", "/?hub", 1000, 700, { click: "Server" });
-  await shot("app-600-hub-off", "/?hub-off", 600, 700, { click: "Drives" });
+  await shot("app-1000-hub-drives", "/?hub", 1000, 900, { click: ["Systems", "Drives"] });
+  await shot("app-600-hub-drives", "/?hub", 600, 900, { click: ["Systems", "Drives"] });
+  await shot("app-1000-hub-server", "/?hub", 1000, 700, { click: "Systems" });
+  await shot("app-600-hub-off", "/?hub-off", 600, 700, { click: ["Systems", "Drives"] });
   const inHistory = { click: ["Git", "History"] };
   const merge = "[aria-label^=Commits] li button";
   const diff = [merge, "[aria-label^='Files of'] li button"];
@@ -1528,11 +1546,11 @@ try {
   }
   // The Storage page: before a scan, while it runs, done, partly done and failed.
   const press = "Measure folders";
-  const inStorage = { click: ["Storage", press] };
+  const inStorage = { click: ["This PC", "Storage", press] };
   for (const width of [1280, 700]) {
-    await shot(`storage-${width}-start`, "/", width, 800, { click: "Storage" });
+    await shot(`storage-${width}-start`, "/", width, 800, { click: ["This PC", "Storage"] });
     await shot(`storage-${width}-done`, "/", width, 800, inStorage);
-    await shot(`storage-${width}-list`, "/", width, 800, { click: ["Storage", press, "List"] });
+    await shot(`storage-${width}-list`, "/", width, 800, { click: ["This PC", "Storage", press, "List"] });
     await shot(`storage-${width}-partial`, "/?disk-part", width, 800, inStorage);
   }
   await shot("storage-1280-measuring", "/?disk-slow", 1280, 800, inStorage);

@@ -127,6 +127,22 @@ checked state by state). The frame numbers differ from the prompt's:
 | 45–49 System | v42, v55, v56 (setup), v43 (Doctor), v44 (notifications), v45 and v60 (states), v46 (quick ask) |
 | Shell sizes | the 960 layout below 1050 px wide; the collapsed sidebar (`.rail`) |
 
+## The window's second design
+
+On 2026-12-26 the owner chose a newer interface design, also made with ChatGPT, for the
+window itself: the sidebar, the chat page, Settings, Git, the editor and Storage. It is not
+in this folder, because its sample pictures show the owner's own machines. The built pages
+follow its layout, and keep the tokens, icons and fonts of this folder. Where the two
+differ, the newer one counts:
+
+- The sidebar holds pages, in the groups This PC, Systems, Hub and Settings, and folds to
+  icons. The chats have moved from it to a panel that "Sessions" opens.
+- The chat is a page of its own, and not a tray beside the others.
+
+What the newer design shows but Rook can't do yet was left out instead of drawn as a
+sample: a terminal, updates, security, pausing, a list of past notifications, and the
+load of the processor and the memory.
+
 ## Gaps
 
 One thing the prompt asked for that the handoff does not give:

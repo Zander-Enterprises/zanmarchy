@@ -61,7 +61,8 @@
 
   async function open(): Promise<void> {
     const at = host?.getBoundingClientRect();
-    position = at ? `left: ${at.left}px; bottom: ${window.innerHeight - at.top}px` : "";
+    // From the right: the button stands at the end of the composer.
+    position = at ? `right: ${window.innerWidth - at.right}px; bottom: ${window.innerHeight - at.top}px` : "";
     isOpen = true;
     await tick();
     focusList();
@@ -91,7 +92,7 @@
   function keys(event: KeyboardEvent): void {
     if (!isOpen) return;
     if (event.key === "Escape") {
-      // Used here, so that the chat tray stays open.
+      // Used here, so that nothing around it acts on it too.
       event.preventDefault();
       void close();
       return;

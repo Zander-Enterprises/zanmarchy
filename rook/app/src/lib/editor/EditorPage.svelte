@@ -249,7 +249,8 @@
     if (key === "s") {
       event.preventDefault();
       if (!event.repeat) void save();
-    } else if (isInside && key === "p") {
+    } else if (key === "p" && !page?.closest("[inert]")) {
+      // Also from the sidebar, but not while something lies over the page.
       event.preventDefault();
       if (!event.repeat) findByName();
     } else if (isInside && key === "f") {
@@ -406,7 +407,7 @@
     min-height: 0;
     background: var(--canvas);
   }
-  /* Its line meets the tray's. */
+  /* As high as the bar over the other pages. */
   .head {
     display: flex;
     flex: none;

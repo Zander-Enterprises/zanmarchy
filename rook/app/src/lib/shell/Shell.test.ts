@@ -1,5 +1,5 @@
-// Component tests for the shell: each region, section switching, the folder
-// notice and the places later views fill.
+// Component tests for the shell: each region, the sidebar and its groups, the
+// chats' panel, the folder notice and the places later views fill.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
@@ -28,17 +28,15 @@ const styleRule = (file: string, selector: string) => {
   return source.slice(source.lastIndexOf(`\n  ${selector} {`)).split("}")[0];
 };
 
-test("a short window leaves room for the chats in the sidebar", () => {
-  expect(styleRule("Sidebar.svelte", "section")).toContain("min-height: calc(var(--hit) * 4);");
-});
-
-test("a page's own layers stay under the chat tray", () => {
-  expect(styleRule("Shell.svelte", ".sectioned > .content")).toContain("isolation: isolate;");
+test("a short window scrolls the pages and keeps the foot of the sidebar", () => {
+  expect(styleRule("Sidebar.svelte", ".pages")).toContain("overflow-y: auto;");
 });
 
 afterEach(async () => {
   if (shell) await unmount(shell);
   shell = undefined;
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
 });
 
 function show(props: Record<string, unknown> = {}) {
@@ -47,16 +45,16 @@ function show(props: Record<string, unknown> = {}) {
 }
 
 const text = (html: string) => createRawSnippet(() => ({ render: () => `<p>${html}</p>` }));
-const $ = (selector: string) => document.querySelector(selector);
-const crumbs = () => [...document.querySelectorAll("nav[aria-label=Breadcrumb] li")].map((li) => li.textContent);
+const $ = <E extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<E>(selector);
+const all = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+const crumbs = () => all("nav[aria-label=Breadcrumb] li").map((li) => li.textContent);
 // The page's content: a section's view, or else the conversation.
 const content = () => $("main section.content");
-const tray = () => $("[role=region][aria-label='Chat tray']");
-const toggle = () => $("button[aria-label='Chat tray']") as HTMLButtonElement;
-const navButton = (label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>("nav[aria-label=Sections] button")].find(
-    (button) => button.textContent === label,
-  );
+const navButtons = () => all("nav[aria-label=Sections] button") as HTMLButtonElement[];
+const navButton = (label: string) => navButtons().find((button) => button.textContent === label);
+const navLabels = () => navButtons().map((button) => button.textContent);
+const chatsPanel = () => $("[role=dialog]")?.parentElement;
+const banner = () => $("[aria-label='Waiting for your permission']");
 
 function choose(label: string) {
   const button = navButton(label);
@@ -64,6 +62,15 @@ function choose(label: string) {
   button.click();
   flushSync();
 }
+
+function press(key: string, at: EventTarget = document.activeElement ?? document.body, more: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more });
+  at.dispatchEvent(event);
+  flushSync();
+  return event;
+}
+
+const settled = () => new Promise((done) => setTimeout(done));
 
 test("the sync control's focus ring is drawn inside it", () => {
   expect(styleRule("../git/sync/SyncControl.svelte", "section:focus-visible")).toContain(
@@ -78,7 +85,106 @@ test("renders each region", () => {
   expect(content()).not.toBeNull();
   expect($("section[aria-label=Composer] textarea")).not.toBeNull();
   expect($("footer[aria-label=Status] [data-folder-notice]")).not.toBeNull();
-  expect(crumbs()).toEqual(["New session"]);
+  expect(crumbs()).toEqual(["Chat"]);
+});
+
+test("the sidebar has the design's order, with the pages of a group in its own list", () => {
+  show();
+  expect(navLabels()).toEqual(["Chat", "Editor", "Git", "This PC", "Systems", "Hub", "Notifications", "Settings"]);
+});
+
+test.each([
+  ["This PC", ["Overview", "Apps", "Models", "Storage"]],
+  ["Systems", ["Server", "Drives"]],
+  ["Hub", ["Web apps"]],
+  ["Settings", ["Appearance", "Accounts", "Team", "Memory"]],
+])("%s opens its first page and its list, with a way back", async (group, pages) => {
+  show();
+  choose(group);
+  await settled();
+  flushSync();
+  expect(crumbs()).toEqual([group, pages[0]!]);
+  const back = $("button[aria-label='Back to all pages']");
+  expect(back?.textContent?.trim()).toBe(group);
+  const inGroup = navButtons()
+    .filter((button) => button !== back)
+    .map((button) => button.textContent);
+  expect(inGroup).toEqual([...pages, "Notifications", "Settings"]);
+  expect(document.activeElement).toBe(navButton(pages[0]!));
+
+  back?.click();
+  await settled();
+  flushSync();
+  expect(navButton("Chat")).toBeDefined();
+  expect(document.activeElement).toBe(navButton(group));
+  // The page stays; only the list changed.
+  expect(crumbs()).toEqual([group, pages[0]]);
+});
+
+test("Escape in a group's list leads back", async () => {
+  show();
+  choose("Systems");
+  await settled();
+  expect(press("Escape").defaultPrevented).toBe(true);
+  await settled();
+  expect(document.activeElement).toBe(navButton("Systems"));
+});
+
+test("F finds a page, Enter opens the first one and Escape gives up", async () => {
+  show();
+  const find = () => $<HTMLInputElement>("input[aria-label='Find a page']") as HTMLInputElement;
+  const type = (value: string) => {
+    find().value = value;
+    find().dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  };
+  expect(press("f", document.body).defaultPrevented).toBe(true);
+  await settled();
+  expect(document.activeElement).toBe(find());
+  type("mod");
+  expect(navLabels()).toEqual(["Models"]);
+  press("Enter");
+  await settled();
+  flushSync();
+  expect(crumbs()).toEqual(["This PC", "Models"]);
+  expect(find().value).toBe("");
+
+  press("f", document.body);
+  await settled();
+  type("nothing like it");
+  expect($("nav[aria-label=Sections] [role=status]")?.textContent).toBe("No page found");
+  press("Escape");
+  expect(find().value).toBe("");
+});
+
+test("F typed into a box is a letter, and with Ctrl it is not Find", () => {
+  show();
+  const box = $("textarea") as HTMLElement;
+  box.focus();
+  expect(press("f", box).defaultPrevented).toBe(false);
+  expect(press("f", document.body, { ctrlKey: true }).defaultPrevented).toBe(false);
+});
+
+test("folded to icons, every line keeps its name", () => {
+  show();
+  $("button[aria-label='Collapse sidebar']")?.click();
+  flushSync();
+  expect($("aside")?.classList.contains("compact")).toBe(true);
+  expect(navLabels()).toEqual(["Chat", "Editor", "Git", "This PC", "Systems", "Hub", "Notifications", "Settings"]);
+  for (const button of navButtons()) expect(button.title).toBe(button.textContent);
+  expect($("button[aria-label='Find a page']")).not.toBeNull();
+  expect($("button[aria-label='Expand sidebar']")).not.toBeNull();
+});
+
+test("a window that becomes narrow folds the sidebar by itself", () => {
+  show();
+  expect($("aside")?.classList.contains("compact")).toBe(false);
+  // What tokens.css sets in a narrow window; the test window loads no styles.
+  document.documentElement.style.setProperty("--navigation-folds", "1");
+  window.dispatchEvent(new Event("resize"));
+  flushSync();
+  expect($("aside")?.classList.contains("compact")).toBe(true);
+  document.documentElement.style.removeProperty("--navigation-folds");
 });
 
 test("choosing a section switches the content and the breadcrumb", async () => {
@@ -99,14 +205,12 @@ test("choosing a section switches the content and the breadcrumb", async () => {
   expect(content()?.textContent).not.toContain("Test section view");
 
   choose("Chat");
-  expect(crumbs()).toEqual(["New session"]);
+  expect(crumbs()).toEqual(["Chat"]);
   expect(content()?.textContent).toContain("The chat view");
 });
 
 test("one entry added to the navigation list adds a section", async () => {
   show({ sections: [...sections, testSection] });
-  const labels = [...document.querySelectorAll("nav[aria-label=Sections] button")].map((b) => b.textContent);
-  expect(labels).toEqual(["Chat", ...sections.map((s) => s.label), "Test section"]);
   choose("Test section");
   await vi.waitFor(() => expect(content()?.textContent).toContain("Test section view"));
 });
@@ -116,51 +220,91 @@ test("Server is not drawn like Models", () => {
   expect(iconOf("server")).not.toBe(iconOf("models"));
 });
 
-test("the folder notice stays in every location", async () => {
+test("the chat's parts are out of sight on another page, and its title heads its own", async () => {
   const home: SessionFolder = { kind: "home" };
-  show({ sections: [testSection], folder: home, sessionTitle: "Fix sleep" });
-  const notice = () => $("footer[aria-label=Status] [data-folder-notice]")?.textContent;
-  expect(notice()).toBe("~/ · Home · Broad access");
-  expect(crumbs()).toEqual(["Home", "Fix sleep"]);
+  show({ sections: [testSection], folder: home, sessionTitle: "Fix sleep", heading: "Fix sleep" });
+  expect($("footer[aria-label=Status] [data-folder-notice]")?.textContent).toBe("~/ · Home · Broad access");
+  expect(crumbs()).toEqual(["Home", "Chat"]);
+  expect($("main .pane h1")?.textContent).toBe("Fix sleep");
   choose("Test section");
   await vi.waitFor(() => expect(content()?.textContent).toContain("Test section view"));
-  // Not under the page, but in the tray, where a card is answered.
-  expect($("main > .pane > .dock footer")).toBeNull();
-  toggle().click();
-  flushSync();
-  expect(tray()?.querySelector(".tray-head [data-folder-notice]")?.textContent).toBe("~/ · Home · Broad access");
+  expect($("main .pane")?.classList.contains("hidden")).toBe(true);
 });
 
 test("shows a project session's folder", () => {
   show({ folder: { kind: "project", path: "~/Documents/Projects/Moonseed" } });
   expect($("[data-folder-notice=project]")?.textContent).toBe("~/Documents/Projects/Moonseed · Project folder");
-  expect(crumbs()).toEqual(["Moonseed", "New session"]);
+  expect(crumbs()).toEqual(["Moonseed", "Chat"]);
 });
 
-test("puts each later view in its place", async () => {
+test("puts each later view in its place", () => {
   show({
-    sections: [testSection],
     sessions: text("Sessions and folder picker"),
     chat: text("Chat view"),
     approvals: text("Approval card"),
     composerTools: text("Model picker"),
     status: text("Local only"),
   });
-  expect($("aside[aria-label=Workspace] section[aria-label=Sessions]")?.textContent).toContain(
-    "Sessions and folder picker",
-  );
+  expect($("[role=dialog] section[aria-label=Sessions]")?.textContent).toContain("Sessions and folder picker");
   expect(content()?.textContent).toContain("Chat view");
+  expect($("section[aria-label=Approvals]")?.textContent).toContain("Approval card");
   expect($("section[aria-label=Composer]")?.textContent).toContain("Model picker");
   expect($("footer[aria-label=Status]")?.textContent).toContain("Local only");
+});
 
-  // Outside the chat, approval cards are in the tray.
-  choose("Test section");
-  await vi.waitFor(() => expect(content()?.textContent).toContain("Test section view"));
-  expect(content()?.textContent).not.toContain("Approval card");
-  toggle().click();
+test("the chats' panel opens by its button, holds the rest still and closes by Escape", async () => {
+  show({ sessions: text("Sessions and folder picker") });
+  expect(chatsPanel()?.hidden).toBe(true);
+  const opener = all("main header button").find((button) => button.textContent === "Sessions") as HTMLElement;
+  opener.focus();
+  opener.click();
+  await settled();
   flushSync();
-  expect(tray()?.querySelector("section[aria-label=Approvals]")?.textContent).toContain("Approval card");
-  expect(tray()?.querySelector("section[aria-label=Composer]")?.textContent).toContain("Model picker");
+  expect(chatsPanel()?.hidden).toBe(false);
+  expect($(".behind")?.hasAttribute("inert")).toBe(true);
+  press("Escape", $("[role=dialog]") as HTMLElement);
+  await settled();
+  expect(chatsPanel()?.hidden).toBe(true);
+  expect($(".behind")?.hasAttribute("inert")).toBe(false);
+  expect(document.activeElement).toBe(opener);
+});
+
+test("a waiting card is said over every other page, and its button only shows the chat", async () => {
+  show({ sections: [testSection], sessionTitle: "Fix sleep", waiting: true });
+  // Its own page shows the card itself.
+  expect(banner()).toBeNull();
+  choose("Test section");
+  expect(banner()?.textContent).toContain("Rook waits for your permission in “Fix sleep”.");
+  expect(navButton("Chat")).toBeDefined();
+  expect(all("[aria-label='Waiting for your permission'] button").map((b) => b.textContent)).toEqual([
+    "Open the chat",
+  ]);
+  (banner()?.querySelector("button") as HTMLElement).click();
+  await settled();
+  flushSync();
+  expect(crumbs()).toEqual(["Chat"]);
+  expect(banner()).toBeNull();
+  expect(document.activeElement).toBe($("textarea"));
+});
+
+test("a card waiting in another chat is said on the chat page too", () => {
+  const open = vi.fn();
+  show({ waitingElsewhere: { title: "Other chat", open } });
+  expect(banner()?.textContent).toContain("in the chat “Other chat”");
+  (banner()?.querySelector("button") as HTMLElement).click();
+  expect(open).toHaveBeenCalledOnce();
+});
+
+test.each([
+  ["an answer", { answering: true }, "answering", "Rook is answering."],
+  ["a draft", { drafted: true }, "draft", "Text in the chat was not sent."],
+  ["a card before an answer", { waiting: true, answering: true }, "waiting", "waits for your permission"],
+])("Chat is marked for %s", (_, props, mark, says) => {
+  show({ sections: [testSection], ...props });
+  choose("Test section");
+  const chat = navButton("Chat") as HTMLElement;
+  expect(chat.dataset.mark).toBe(mark);
+  expect(document.getElementById(chat.getAttribute("aria-describedby")!)?.textContent).toContain(says);
 });
 
 test("leaves out the regions of views that are not there yet", () => {
@@ -168,9 +312,6 @@ test("leaves out the regions of views that are not there yet", () => {
   expect($("section[aria-label=Sessions]")).toBeNull();
   expect($("section[aria-label=Approvals]")).toBeNull();
   expect(content()?.children.length).toBe(0);
-  // The chat page has no tray and no button for one.
-  expect(tray()).toBeNull();
-  expect(toggle()).toBeNull();
 });
 
 test("the composer takes text and has no send button", () => {
@@ -197,15 +338,18 @@ test("everything is reachable by keyboard", () => {
   show({ sections: [testSection, otherSection] });
   // Only native controls, in document order: no click handlers on plain
   // elements and no tabindex that reorders or removes them.
-  const controls = [...document.querySelectorAll("button, textarea")];
-  expect(controls.map((c) => c.textContent || c.tagName)).toEqual([
+  const controls = all("button, input, textarea") as HTMLButtonElement[];
+  expect(controls.map((c) => c.getAttribute("aria-label") || c.textContent || c.tagName)).toEqual([
+    "Collapse sidebar",
+    "Find a page",
     "Chat",
+    "Editor",
     "Test section",
     "Other section",
     "TEXTAREA",
   ]);
   expect(document.querySelectorAll("[tabindex]").length).toBe(0);
-  expect(controls.every((c) => !(c as HTMLButtonElement).disabled)).toBe(true);
+  expect(controls.every((c) => !c.disabled)).toBe(true);
   for (const button of document.querySelectorAll("button")) expect(button.type).toBe("button");
 });
 
@@ -215,10 +359,9 @@ test("a section that does not load says so and leaves the rest of the shell", as
   choose("Broken");
   await vi.waitFor(() => expect(content()?.querySelector("[role=alert]")?.textContent).toContain("gone"));
   expect(crumbs()).toEqual(["Broken"]);
-  toggle().click();
-  flushSync();
-  expect(tray()?.querySelector("[data-folder-notice=home]")).not.toBeNull();
-  expect(tray()?.querySelector("section[aria-label=Composer] textarea")).not.toBeNull();
+  choose("Chat");
+  expect($("[data-folder-notice=home]")).not.toBeNull();
+  expect($("section[aria-label=Composer] textarea")).not.toBeNull();
 });
 
 test("a section that failed to load is tried again when opened again", async () => {
@@ -258,7 +401,7 @@ test("try again loads a section that failed", async () => {
 
 test("a location whose section is gone falls back to the session", () => {
   show({ sections: [testSection], location: { kind: "section", id: "removed" }, chat: text("Chat view") });
-  expect(crumbs()).toEqual(["New session"]);
+  expect(crumbs()).toEqual(["Chat"]);
   expect(content()?.textContent).toContain("Chat view");
   expect(navButton("Chat")?.getAttribute("aria-current")).toBe("page");
 });
@@ -282,7 +425,7 @@ test("a section that does not load has the page's heading", async () => {
   await vi.waitFor(() => expect(content()?.querySelector("h1")?.textContent).toContain("Broken did not load"));
 });
 
-test("the composer's hint describes the text box in both of its places", async () => {
+test("the composer's hint describes the text box on and off its page", async () => {
   show({ sections: [testSection], composerHint: "Nothing is sent." });
   const described = () => {
     const id = $("section[aria-label=Composer] textarea")?.getAttribute("aria-describedby");

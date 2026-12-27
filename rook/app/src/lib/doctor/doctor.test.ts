@@ -40,8 +40,8 @@ async function show(backend: DoctorBackend) {
   await settle();
 }
 
-test("Doctor is a section of the sidebar, with a known icon", () => {
-  expect(sections.find((section) => section.id === "doctor")).toMatchObject({ label: "Doctor", icon: "security" });
+test("Overview is a line under This PC, with a known icon", () => {
+  expect(sections.find((section) => section.id === "doctor")).toMatchObject({ label: "Overview", icon: "chart", group: "This PC" });
 });
 
 // The tests have no layout, so the rule itself is read: beside a long state, a
@@ -134,7 +134,7 @@ test("with everything missing the page still names every program and next step",
   await show(backend);
 
   expect(rows()).toHaveLength(9);
-  expect($("h1")?.textContent).toBe("Doctor");
+  expect($("h1")?.textContent).toBe("Overview");
   for (const check of missingChecks()) {
     const line = row(check.program);
     expect(line.textContent).toContain(PROGRAMS[check.program].name);
@@ -180,7 +180,7 @@ test("a whole check that fails still opens the page and says so", async () => {
   shown = mount(Doctor, { target: document.body, props: {} });
   await vi.waitFor(() => expect($("[role=alert]")).not.toBeNull());
   await settle();
-  expect($("h1")?.textContent).toBe("Doctor");
+  expect($("h1")?.textContent).toBe("Overview");
   expect($("[role=alert]")?.textContent).toContain("The check did not finish");
   expect($("[role=alert]")?.textContent).toContain("the whole check broke");
 

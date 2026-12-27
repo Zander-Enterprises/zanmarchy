@@ -27,21 +27,23 @@ test("a section list with a bad id, a reused id or an empty label has problems",
 });
 
 test("the breadcrumb of a section is its label", () => {
-  expect(breadcrumb(doctor, null, "x")).toEqual(["Doctor"]);
+  expect(breadcrumb(doctor, null)).toEqual(["Doctor"]);
+  expect(breadcrumb({ ...doctor, group: "This PC" }, null)).toEqual(["This PC", "Doctor"]);
 });
 
 test("the breadcrumb of a session starts with its folder", () => {
-  expect(breadcrumb(undefined, { kind: "home" }, "Fix sleep")).toEqual(["Home", "Fix sleep"]);
-  expect(
-    breadcrumb(undefined, { kind: "project", path: "~/Documents/Projects/Moonseed/" }, "A"),
-  ).toEqual(["Moonseed", "A"]);
-  expect(breadcrumb(undefined, null, "New session")).toEqual(["New session"]);
+  expect(breadcrumb(undefined, { kind: "home" })).toEqual(["Home", "Chat"]);
+  expect(breadcrumb(undefined, { kind: "project", path: "~/Documents/Projects/Moonseed/" })).toEqual([
+    "Moonseed",
+    "Chat",
+  ]);
+  expect(breadcrumb(undefined, null)).toEqual(["Chat"]);
 });
 
 test("a path with characters nobody would see has them written out", () => {
   const folder = { kind: "project", path: "/home/user/Documents/Projects/a\u202eb" } as const;
   expect(folderNotice(folder)).toContain("Projects/a\\u{202e}b");
-  expect(breadcrumb(undefined, folder, "t")).toEqual(["a\\u{202e}b", "t"]);
+  expect(breadcrumb(undefined, folder)).toEqual(["a\\u{202e}b", "Chat"]);
 });
 
 test("the folder notice says a Home session has broad access", () => {

@@ -70,9 +70,8 @@ function write(into: HTMLTextAreaElement, text: string) {
   flushSync();
 }
 
-test("Team has its line in the sidebar, before Settings", () => {
-  const labels = sections.map((section) => section.label);
-  expect(labels[labels.indexOf("Team") - 1]).toBe("Models");
+test("Team has its line in the sidebar, under Settings", () => {
+  expect(sections.find((section) => section.label === "Team")?.group).toBe("Settings");
 });
 
 test("each role shows what it is told, in order, and Rook's words", async () => {

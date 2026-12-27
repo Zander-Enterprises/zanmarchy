@@ -22,7 +22,25 @@ export const icons = {
   server: "M3 3H21V10H3Z M3 14H21V21H3Z M7 6V7M7 17V18",
 } as const;
 
-export type IconName = keyof typeof icons;
+/** The frame's own drawings, on the same grid; the older handoff has no files for them. */
+export const frameIcons = {
+  editor: "M3 4H21V20H3Z M10 9L7 12 10 15M14 9L17 12 14 15",
+  find: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
+  panel: "M3 4H21V20H3ZM9 4V20",
+  next: "M9 6L15 12 9 18",
+  back: "M15 6L9 12 15 18",
+  pc: "M4 5H20V17H4ZM2 20H22",
+  systems: "M3 4H21V10H3ZM3 14H21V20H3ZM7 7H8M7 17H8",
+  hub: "M3 7H17V21H3ZM7 3H21V17",
+  bell: "M4 17H20L18 14V9A6 6 0 0 0 6 9V14ZM10 20Q12 23 14 20",
+  chart: "M3 20H21M6 17V11M12 17V5M18 17V9",
+  person: "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21Q5 14 12 14Q19 14 20 21",
+  moon: "M20 14A8 8 0 1 1 10 4Q9 14 20 14Z",
+  bookmark: "M6 3H18V21L12 16 6 21Z",
+  send: "M12 20V5M5 12L12 5 19 12",
+} as const;
+
+export type IconName = keyof typeof icons | keyof typeof frameIcons;
 
 /** The icons an app of the hub may have, by the names apps.json uses. */
 export const appIcons: Record<HubIcon, string> = {

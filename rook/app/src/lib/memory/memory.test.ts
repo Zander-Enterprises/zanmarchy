@@ -92,10 +92,9 @@ async function tickBox(box: HTMLInputElement) {
 
 const cloudBox = (at: number) => row(at).querySelector("input[type=checkbox]") as HTMLInputElement;
 
-test("Memory has its line in the sidebar, before Settings", () => {
-  const ids = sections.map((section) => section.id);
-  expect(sections.find((section) => section.id === "memory")).toMatchObject({ label: "Memory", icon: "storage" });
-  expect(ids.slice(-2)).toEqual(["memory", "settings"]);
+test("Memory has its line in Settings", () => {
+  const memory = sections.find((section) => section.id === "memory");
+  expect(memory).toMatchObject({ label: "Memory", icon: "bookmark", group: "Settings" });
 });
 
 test("shows each note with its place and source, and says that chats use them", async () => {

@@ -50,21 +50,23 @@ async function connect(address: string, token = "", label = "Connect") {
 const unavailable = (...labels: string[]) =>
   labels.map((label) => button(label).getAttribute("aria-disabled") === "true");
 
-test("Settings is the sidebar's last section and holds Connect a server", async () => {
+test("Accounts is in Settings and holds Connect a server", async () => {
   new HubBackend();
-  expect(sections[sections.length - 1]).toMatchObject({ id: "settings", label: "Settings", icon: "settings" });
+  expect(sections.find((section) => section.id === "settings")).toMatchObject({ label: "Accounts", group: "Settings" });
   show(Shell);
   flushSync();
-  const item = all("nav[aria-label=Sections] button").find((one) => textIn(one) === "Settings");
-  item?.click();
-  await vi.waitFor(() => expect(textIn($("main h1"))).toBe("Settings"));
+  const item = (label: string) => all("nav[aria-label=Sections] button").find((one) => textIn(one) === label);
+  item("Settings")?.click();
+  await vi.waitFor(() => expect(item("Accounts")).toBeDefined());
+  item("Accounts")?.click();
+  await vi.waitFor(() => expect(textIn($("main h1"))).toBe("Accounts"));
   expect(textIn($("main h2"))).toBe("Connect a server");
 });
 
 test("off, it says what connecting does and only asks how the setting stands", async () => {
   const backend = await open();
   expect(textIn(stateLine())).toContain("No server is connected. Connecting saves your server's address");
-  expect(textIn(stateLine())).toContain("Rook can't show your server's apps yet.");
+  expect(textIn(stateLine())).toContain("The apps you then add here open from Web apps.");
   expect(stateLine().hasAttribute("aria-describedby")).toBe(false);
   expect(addressField().type).toBe("text");
   expect(addressField().value).toBe("");

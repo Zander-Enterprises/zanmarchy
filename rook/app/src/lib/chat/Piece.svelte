@@ -209,7 +209,7 @@
     text-align: start;
     vertical-align: top;
   }
-  /* Words and names are not broken to fit a narrow tray: the table scrolls instead. */
+  /* Words and names are not broken to fit a narrow window: the table scrolls instead. */
   th,
   td,
   td .address {

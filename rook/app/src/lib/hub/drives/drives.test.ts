@@ -217,17 +217,19 @@ test("no server connected offers the connect settings", async () => {
   window.removeEventListener(OPEN_SETTINGS, listener);
 });
 
-test("Open Settings brings the Settings page with Connect a server", async () => {
+test("Open Settings brings the Accounts page with Connect a server", async () => {
   new HubBackend(OFF);
   show(Shell);
   flushSync();
-  const nav = all("nav[aria-label=Sections] button").find((one) => textIn(one) === "Drives");
-  nav?.click();
+  const item = (label: string) => all("nav[aria-label=Sections] button").find((one) => textIn(one) === label);
+  item("Systems")?.click();
+  await vi.waitFor(() => expect(item("Drives")).toBeDefined());
+  item("Drives")?.click();
   await vi.waitFor(() => expect(page()).toContain("No server connected"));
   await use("Open Settings");
-  await vi.waitFor(() => expect(textIn($("main h1"))).toBe("Settings"));
+  await vi.waitFor(() => expect(textIn($("main h1"))).toBe("Accounts"));
   expect(page()).toContain("Connect a server");
-  expect(textIn(document.activeElement)).toBe("Settings");
+  expect(textIn(document.activeElement)).toBe("Accounts");
 });
 
 test("figures older than two minutes are cleared and the page says why", async () => {

@@ -7,13 +7,14 @@ screens; it gives each component one line of keys in `rook/design/Rook.html`
 
 ## Focus order
 
-Tab goes through the sidebar (New session, the search box, the list of sessions as
-one stop, Show more sessions if there are more, then Chat and each section; while
-something is searched for, each result and Show all chats in place of the list and
-Show more), the content, Approvals if there are any, the composer's text box, the
-composer's tools and the status line. On a section's page the content is that
-page, then the open tray (Full page, Close, the conversation, Approvals, the text
-box and tools), then the chat button in the strip at the window's right edge.
+Tab goes through the sidebar (the button that folds it, Find, then Chat, Editor, Git and
+the groups, or the pages of the group that is open, then Notifications and Settings), the
+bar about a waiting permission if there is one, and the page. On the chat page that is the
+header's buttons (Sessions, Git, Files), the conversation, Approvals if there are any, the
+composer's text box, the composer's tools and the status line. While the sessions panel is
+open, only it can be reached: Close sessions, New session, the search box, the list of
+sessions as one stop, and Show more sessions if there are more. While something is searched
+for, each result and Show all chats stand in place of the list and Show more.
 Shift+Tab goes back. This is document
 order. The logo and the breadcrumb are not controls. The conversation sets
 `tabindex` to 0, so that the arrow keys, Page Up and Page Down can scroll it. In
@@ -35,8 +36,11 @@ press or the focus anywhere else closes it too.
 | Surface | Keys |
 |---|---|
 | Sidebar item, button | Enter or Space activates |
-| Chat tray | Ctrl+J opens and closes it from every section's page, and opening puts the focus in the text box. On the chat page Ctrl+J only goes to the text box. Ctrl+J held down toggles once, and in an open dialog does nothing. The chat button in the strip opens and closes it too. Escape in the tray closes it and gives the focus back to what had it, or else to the chat button; an Escape the relink form has used stays with the form. At a card, Escape closes the tray and answers nothing. |
-| The chat, from anywhere in the window | Ctrl+N is "New session": it opens the choice of the folder with the focus in it, and starts nothing by itself. Ctrl+Shift+S stops the answer being written in the chat on the screen, also on another page with the tray closed. Alt+PageDown opens the chat below the open one in the list and Alt+PageUp the one above, also in a folder that is closed, and past either end does nothing; while something is searched for, they still walk the whole list. A chat opens as at a click on it, unsent text and all; the focus stays, or goes to the text box if it was in a card or what had it went away. None of them does anything while a dialog is open. While a card waits in the chat on the screen, only Ctrl+Shift+S is off; the others answer nothing, and the card waits in its chat. While a chat is being opened, Alt+PageUp and Alt+PageDown do nothing. A key held down acts once. None of them sends a message or answers a card. The tooltips of "New session", Stop and the chats in the list name them |
+| Sidebar | F, wherever it isn't a letter to type, goes to Find, and unfolds a folded sidebar until the search is over. Typing there narrows the pages, Enter opens the first one, and Escape empties the box, then leaves it. Enter or Space on a group (This PC, Systems, Hub, Settings) opens its first page and shows its pages; the group's name on top, or Escape, leads back to the whole list. The button beside the logo folds the sidebar to icons. In a narrow window it folds by itself |
+| Going to the chat | Ctrl+J goes to the chat page's text box from every page, and closes the sessions panel. In an open dialog it does nothing |
+| Sessions panel | Ctrl+K opens it from every page with the focus in its search box; so does "Sessions" in the chat's header. "Editor" opens it too, while the open chat has no project folder. Escape and Close sessions close it and give the focus back. Escape in a field or a question inside is theirs first |
+| Bar about a permission | On another page than the chat's, or when another chat waits. Its button only shows that chat. It answers nothing |
+| The chat, from anywhere in the window | Ctrl+N is "New session": it opens the sessions panel and in it the choice of the folder with the focus in it, and starts nothing by itself. Ctrl+Shift+S stops the answer being written in the chat on the screen, also on another page. Alt+PageDown opens the chat below the open one in the list and Alt+PageUp the one above, also in a folder that is closed, and past either end does nothing; while something is searched for, they still walk the whole list. A chat opens as at a click on it, unsent text and all; the focus stays, or goes to the text box if it was in a card or what had it went away. None of them does anything while a dialog is open. While a card waits in the chat on the screen, only Ctrl+Shift+S is off; the others answer nothing, and the card waits in its chat. While a chat is being opened, Alt+PageUp and Alt+PageDown do nothing. A key held down acts once. None of them sends a message or answers a card. The tooltips of "New session", Stop and the chats in the list name them |
 | A link in an answer | A button, so a stop for Tab; Enter, Space or a click asks "Open this link?" with the whole address. The question starts on Cancel, and Cancel and Escape open nothing. Enter never says yes, also on "Open in the browser": Space or a click does. Enter held down and the second click of a double click do nothing. An address that is refused is said to be refused, in the question |
 | Composer | Enter sends, Shift+Enter makes a new line. Enter that ends an input method's word doesn't send, and Enter held down sends once. While nothing can be sent, Enter does nothing and the text stays; the hint under the box, read out with it, says why. After text from `rook --ask` came, Enter doesn't send until you press Send or empty the box, and Send does nothing for the first second. Both do nothing for a second after another session came on the screen, if the box holds text or you were typing; if you type on, until you pause for a second. |
 | List of sessions | Up and Down move by one through the folders, their "New session in …" buttons and the sessions, Home and End to the first and last one shown. Enter or Space opens a session, starts one, or hides and shows a folder's sessions. Right goes from a session to its "Delete chat: …" button and Left back; Up and Down pass those buttons by. Enter or Space on one asks. The button (×) is seen on the open chat, and on a row under the pointer or with the focus, so that choosing a chat doesn't hit it. F2 renames the chat; its ✎ button, seen where × is, does the same for the mouse |
@@ -56,7 +60,7 @@ press or the focus anywhere else closes it too.
 | Apps, in Settings | Buttons: Enter held down and the second click of a double click do nothing. In the form, Enter in a field or on an icon does what its button does, once however long it is held. The icons are radio buttons: one stop for Tab, and the arrow keys choose. Escape in the form is Cancel, unless a save is running. The question before a removal is as the one before a disconnect |
 | Changed files | One stop for Tab. Up and Down move between files, Home and End to the first and last one shown, Left to the file's box, which stages or unstages it, and Right back. Enter or Space opens the file, or stages or unstages it. A right click, Shift+F10 or the Context Menu key opens a file's discard menu; Up and Down move in it, Escape closes it and gives the focus back. Enter held down and the second click of a double click do nothing, on every button of the Changes view |
 | Stashes | "Put changes aside…" opens a name field; Enter in it or the button puts the changes aside, Cancel closes it. A stash opens and closes by its button, and each of its files is a button. Restore and Delete are buttons; Delete asks first |
-| This app, in Settings | The notification switch is a checkbox: Space turns it on or off. Smaller, Larger and Normal size are buttons |
+| Notifications, and Appearance in Settings | The notification switch is a checkbox: Space turns it on or off. Smaller, Larger and Normal size are buttons |
 | Anywhere | Ctrl with plus or equals makes everything larger, with minus smaller, with 0 normal, on the number pad too. It works with the focus in a text box or the editor, and with a dialog open |
 | The open file | It scrolls by itself: a stop for Tab, with the arrow keys, Page Up and Page Down |
 | Lines of a diff | One stop for Tab on each side, "Not staged" and "Staged". Up, Down, Home and End move between the changed lines, a click, Space or Enter marks one or takes the mark away, Shift with Up or Down marks this one and the next. S stages or unstages the marked lines, or the one with the focus if none is marked |
@@ -69,25 +73,26 @@ press or the focus anywhere else closes it too.
 | Last commit | Amend and Undo are buttons. Amend opens a form with the old message and puts the focus in its title; Ctrl+Enter there asks, if "Amend commit" is on, and "Keep the commit" closes the form and puts the focus on Amend, or on the section if Amend is off by then. Both ask before doing anything, and Enter on a new question means Cancel |
 | Approval card | Shift+Tab from the text box leads into it from its end: first to Refuse, then to Allow this once, then to what the call asks for, which the arrow keys scroll. The buttons stand in the same order on screen, Refuse last. Enter or Space presses the button with the focus. A new card takes no focus, so a key pressed while it appears answers nothing, and Allow this once is off for its first second. Enter held down and the second click of a double click do nothing. Escape does nothing: it neither allows nor refuses |
 | Card for a change | Its buttons are Review changes and Refuse. A change with no lines to review, because nothing would change or Rook can't show it, has only Refuse. Review changes is off for the first second. The yes, Create the file or Change the file, is only in the review, below the last line. To say yes with the keyboard: press Review changes, which puts the focus on the lines, scroll to their end, wait a second, then Tab to the button and press Space. Enter never says yes. The button is off until all of it has been in view for a second, and goes off again when it leaves the view or the window takes the focus back, changes size, or is hidden or shown; if it had the focus then, the lines take it. In the review, Shift+Tab from the text box leads to Refuse, then to the yes (or to Show more lines, while not all lines are shown), then to the lines, then to Back, then to the summary. The lines are one stop, which the arrow keys, Page Up and Page Down scroll. Enter on them does nothing |
-| Editor: open by name | With the focus on the editor's page, Ctrl+P opens a box over the page with the focus in its text field. Typing parts of a name, split by spaces, narrows the list; Up and Down choose, Enter opens the file and puts the focus in it, and Escape closes the box and gives the focus back. Enter held down opens nothing |
 | Editor: search in the file | With the focus on the editor's page, Ctrl+F opens a row above the text with the focus in its field, filled with the selection if that is on one line. Enter goes to the next place and Shift+Enter to the previous one, round the end of the file; the count is said. Escape closes the row and gives the focus back to the text |
 | Editor: outline | For a Rust file, under the file tree. One stop for Tab; Up, Down, Home and End move, Enter goes to the item in the text, Escape goes back to the text |
+| Editor: open by name | On the editor's page, also with the focus in the sidebar, Ctrl+P opens a box over the page with the focus in its text field. Typing parts of a name, split by spaces, narrows the list; Up and Down choose, Enter opens the file and puts the focus in it, and Escape closes the box and gives the focus back. Enter held down opens nothing |
 | Commits in the history, and the files of a commit | One stop for Tab each. Up, Down, Home and End move between the rows shown, and Enter or Space opens one. Down on the last commit loads older ones and goes on. The message of a commit and the lines of an opened file only scroll, like the open file above |
-| Escape | In the chat tray: closes it (above). In the folder choice of a new session or a relink, the Git page's repository list, branch menu, a file's discard menu, the questions about Git (a discard and a stash deletion among them), the one about deleting a chat, the one before a disconnect and the one before removing an app: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. In the form that adds or changes a hub app it is Cancel, unless a save is running. Elsewhere it does nothing |
+| Escape | In the sessions panel and the sidebar: as above. In the folder choice of a new session or a relink, the Git page's repository list, branch menu, a file's discard menu, the questions about Git (a discard and a stash deletion among them), the one about deleting a chat, the one before a disconnect and the one before removing an app: closes it and changes nothing. In the clone dialog it closes it; while a clone runs it stops the clone, and the dialog stays to say how that ended. In a diff it takes away the marks. In the form that adds or changes a hub app it is Cancel, unless a save is running. Elsewhere it does nothing |
 
 ## Where focus goes
 
-- **Opening a section or Chat:** focus stays on the sidebar item.
+- **Opening a page from the sidebar:** focus stays on its item. Opening a group leads to the item of the page that opened, and going back to the group.
 - **Files, in a chat's header:** to the tree, or to the open file if there is one.
   "‹ Chat" leads to the text box. Closing a tab, and answering a question of the editor,
   leads to the open file, or else to the tree. Closing a tab that is not shown brings
   it to the screen before it asks.
-- **Opening the chat tray:** to the text box, never to a card's button. Allow this once,
-  Review changes and the yes to a change wait their second again, as they do whenever the
-  chat moves between the page and the tray. A card opens no tray by itself.
-- **Text from `rook --ask` on a section's page:** opens the tray; focus stays where it was.
-- **Full page, in the tray:** to the text box on the chat page. Sending from the tray stays
-  on the section's page.
+- **Going to the chat with Ctrl+J or the bar:** to the text box, never to a card's button.
+  Allow this once, Review changes and the yes to a change wait their second again, as they
+  do whenever the chat comes back on the screen. A card opens no page by itself.
+- **Text from `rook --ask` on another page:** the page and the focus stay. Chat is marked
+  and the text is said.
+- **Choosing or starting a chat in the sessions panel:** the panel closes, and focus goes to
+  the text box. If "Editor" opened the panel, the chat's files open, if it has any.
 - **Try again on a section that did not load:** the button goes away, so focus
   moves to the current section in the sidebar. This is the handoff's rule for an
   opener that disappears.
@@ -105,10 +110,9 @@ press or the focus anywhere else closes it too.
 - **Refuse and Allow this once, and a card that goes away or is replaced while it
   has the focus:** to the text box. So no press meant for one card reaches the
   next.
-- **Opening a session from the list:** focus stays on it.
 - **Deleting a chat:** to Cancel. Cancel and Escape lead back to the Delete button,
   and a delete to the session that took the chat's place in the list.
-- **New session:** to the folder choice. Cancel and Escape lead back to the button,
+- **New session:** to the folder choice. Cancel and Escape lead back to the button in the panel,
   and Start session to the text box once the session is open.
 - **New session in a folder of the list:** to the text box once the session is open.
   If none was started, focus stays.
@@ -180,11 +184,11 @@ press or the focus anywhere else closes it too.
 ## What a screen reader is told
 
 That an answer begins, waits for a permission or has ended, and how, and that
-`rook --ask` added text. While the tray is closed, the chat button is described, and
-it is said, that Rook is answering or waits for a permission; the button shows a dot
-for the first and a "!" for the second. The rest of the above, such as how an answer
-ended or that a chat was deleted, is said there too while the tray is closed, and not
-again when it opens. The sentence that says which reads ask first, when it
+`rook --ask` added text. On another page, the sidebar's Chat is described, and
+it is said, that Rook is answering or waits for a permission; Chat is marked for both,
+and for text that was not sent. The rest of the above, such as how an answer
+ended or that a chat was deleted, is said there too, and not
+again when the chat opens. The sentence that says which reads ask first, when it
 changes; the mode's button is read with it. An approval card is a group named by what it asks, in the
 region "Approvals"; Refuse is read with that name, and Allow this once with what a
 yes does. Review changes is read with how many lines would be added and removed, what they
@@ -239,8 +243,7 @@ it does and that the saved one can't be used are read with the address field.
 - The loading ring turns once a second and stands still under reduced motion.
   The text beside it says what is loading.
 
-- The chat tray slides in a short way over `--ease`, so not under reduced motion. At 1200px
-  and wider it stands beside the page; narrower, it lies over it.
+- The sessions panel appears and goes at once.
 
 ## Not specified yet
 

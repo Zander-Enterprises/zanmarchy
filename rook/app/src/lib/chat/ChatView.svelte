@@ -116,7 +116,7 @@
     });
   });
 
-  // Moved between the page and the tray, or back into sight: the same place in the conversation
+  // Back into sight: the same place in the conversation
   // as before, before the scroll event of the new size can be taken for the reader's.
   $effect(() => {
     void place;

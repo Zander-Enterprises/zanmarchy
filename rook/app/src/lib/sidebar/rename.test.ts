@@ -73,7 +73,7 @@ test("F2 opens the name, Enter keeps it and the focus goes back to the chat", as
   await vi.waitFor(() => expect(row(SESSION)?.textContent).toContain("Forest"));
   await vi.waitFor(() => expect(document.activeElement).toBe(row(SESSION)));
   expect(renames).toEqual([{ session: SESSION, name: "Forest" }]);
-  expect($("main header")?.textContent).toContain("Forest");
+  expect($("main .pane h1")?.textContent).toContain("Forest");
 });
 
 test("a chat without a name of its own starts with the name that is shown", async () => {

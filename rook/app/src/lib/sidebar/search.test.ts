@@ -18,7 +18,7 @@ const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>
 const field = () => $<HTMLInputElement>("input[type=search]") as HTMLInputElement;
 const hits = () => [...document.querySelectorAll<HTMLButtonElement>("[data-found]")];
 const said = () => $("section[aria-label=Sessions] [role=status]")?.textContent;
-const listIsHidden = () => $("[data-session]")?.closest("[hidden]") !== null;
+const listIsHidden = () => $("[data-session]")?.closest("section [hidden]") !== null;
 
 const hit = (session: number, more: Partial<FoundChat> = {}): FoundChat => ({
   session,

@@ -2,7 +2,8 @@
 
 One page names every program Rook drives, what Rook needs it for, how it stands
 and one next step. The backend is `rook/app/src-tauri/src/doctor/`, the page is
-`rook/app/src/lib/doctor/Doctor.svelte`.
+`rook/app/src/lib/doctor/Doctor.svelte`. In the window it is called "Overview", under
+"This PC" in the sidebar.
 
 ## Where each state comes from
 

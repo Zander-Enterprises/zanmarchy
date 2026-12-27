@@ -25,8 +25,11 @@ const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>
 const box = () => $<HTMLTextAreaElement>("textarea") as HTMLTextAreaElement;
 const area = () => $("main section.content") as HTMLElement;
 const articles = () => [...document.querySelectorAll("article")];
+// Not one in the closed sessions panel, which nobody can press.
 const button = (label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(label));
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent?.startsWith(label) && !b.closest("[hidden]"),
+  );
 const hint = () => document.getElementById(box().getAttribute("aria-describedby") ?? "")?.textContent;
 // Beside Stop and Send; the chat's mode has a status of its own.
 const news = () => $("section[aria-label=Composer] .actions [role=status]")?.textContent;
@@ -442,8 +445,8 @@ test("a command that waits for permission is shown, and can only be refused or s
   expect(articles()[1]?.textContent).toContain("Waiting for your permission.");
   expect(articles()[1]?.textContent).toContain("a secret file");
   const labels = [...document.querySelectorAll("main button")].map((b) => b.textContent);
-  // The header's Git, the answer's Copy, then the card's and the composer's.
-  expect(labels).toEqual(["Git", "Copy","Refuse", "No model installed", "Stop", "Send"]);
+  // The header's Sessions and Git, the answer's Copy, then the card's and the composer's.
+  expect(labels).toEqual(["Sessions", "Git", "Copy","Refuse", "No model installed", "Stop", "Send"]);
 });
 
 test("a missing folder leaves the history readable and turns sending off", async () => {
@@ -625,6 +628,7 @@ test("every control of the chat is a button, a text box or the conversation itse
   await show({ messages: half({ state: "stopped" }) });
   const reachable = [...document.querySelectorAll<HTMLElement>("main button, main textarea, main [tabindex]")];
   expect(reachable.map((control) => control.getAttribute("aria-label") ?? (control.textContent || control.tagName))).toEqual([
+    "Sessions",
     "Git",
     "Messages",
     "Copy the answer",

@@ -705,7 +705,9 @@ asks for another.
 ## Sessions and folders
 
 A session works in Home or in one project (#68). The code is in `chat/folders.rs`
-and `rook/app/src/lib/sidebar/`.
+and `rook/app/src/lib/sidebar/`. The list of the chats, their search and "New session"
+are in a panel that "Sessions" in the chat's header and Ctrl+K open
+(`lib/shell/SessionsDialog.svelte`).
 
 | Command | Arguments | Answer |
 |---|---|---|
@@ -913,15 +915,15 @@ desktop lets Rook take the focus on a click is also untried.
 
 Ctrl with plus, minus or 0 makes everything in Rook larger, smaller or normal,
 also with the focus in the text box or the editor and on the number pad.
-Settings shows the size with the same three choices. The steps are 80, 90, 100,
+Appearance, in Settings, shows the size with the same three choices. The steps are 80, 90, 100,
 110, 125, 150, 175 and 200 percent (`text_size.rs`). It is the web view's own
 zoom, so the window's layout sees a smaller window as it grows, and the narrow
 and short layouts in `tokens.css` take over by themselves. The size is kept over
 a restart, with the notification switch.
 
 **At 200 percent** a window of 1000 by 700 has the room of 500 by 350. The
-narrow and short layouts apply, but none is narrower than that: the sidebar stays
-226 wide, which leaves 274 for the chat, and the height is below what a card was
+narrow and short layouts apply, but none is narrower than that: the sidebar folds
+to icons, 58 wide, which leaves 442 for the chat, and the height is below what a card was
 laid out for (500). Use a larger window at the large sizes. This follows from the
 sizes in `tokens.css`; no size was looked at in a real window, and neither was
 the zoom itself or the keys in WebKit.

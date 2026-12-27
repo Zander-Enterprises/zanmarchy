@@ -49,7 +49,7 @@
 </script>
 
 <div class="page">
-  <h1>Doctor</h1>
+  <h1>Overview</h1>
   <p class="lead">Each program Rook relies on, what Rook needs it for, and what to do if it is missing.</p>
 
   {#if unread}

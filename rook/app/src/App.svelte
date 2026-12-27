@@ -36,8 +36,6 @@
   let shell = $state<ReturnType<typeof Shell>>();
   let newSession = $state<ReturnType<typeof NewSession>>();
   let list = $state<ReturnType<typeof SessionList>>();
-  // Kept while Rook runs, whichever page is shown.
-  let isTrayOpen = $state(false);
 
   const entry = $derived(all.find(conversation.session));
   const title = $derived.by(() => {
@@ -46,6 +44,26 @@
   });
 
   const toTextBox = () => shell?.focusComposer();
+
+  /** A chat that is not on the screen and waits at a card. */
+  const asking = $derived(
+    all.list.find((other) => other.doing === "asking" && other.session !== conversation.session),
+  );
+
+  async function openAsking(session: number) {
+    await openSession(session);
+    await tick();
+    toTextBox();
+  }
+
+  /** After a chat was chosen in the dialog, which is closed by now. */
+  async function afterChoice(session: number, forEditor: boolean) {
+    await tick();
+    // Not if the owner has gone elsewhere meanwhile.
+    if (location.kind !== "session" || conversation.session !== session) return;
+    if (forEditor && filesPlace?.session === session) openFiles();
+    else toTextBox();
+  }
 
   /** The chat on the screen, if it works in a project folder that is there. */
   const filesPlace = $derived(
@@ -64,9 +82,6 @@
 
   function openFiles() {
     if (filesPlace === null) return;
-    // The chat stands beside the files, unless the tray would lie over them (tokens.css).
-    const tray = getComputedStyle(document.documentElement).getPropertyValue("--tray-position");
-    if (tray.trim() === "static") isTrayOpen = true;
     location = { kind: "files", session: filesPlace.session };
   }
 
@@ -129,24 +144,19 @@
     if (location.kind === "files" && location.session !== conversation.session) location = { kind: "session" };
   });
 
+  // On another page this moves nothing: Chat in the sidebar is marked and the text is said.
   onMount(() =>
-    receiveAsks(async (texts) => {
+    receiveAsks((texts) => {
       drafts.add(texts);
-      // On another page the box is in the tray. It opens without taking the focus, and is
-      // there before the news, so that a screen reader is told.
-      if (location.kind !== "session") {
-        isTrayOpen = true;
-        await tick();
-      }
       conversation.news = ASKED;
     }),
   );
 
   onMount(() => receiveClicks(openClicked));
 
-  /** A clicked notification: as a click on the chat in the list, unless a dialog is open. */
+  /** A clicked notification: as a click on the chat in the list, unless a question is open. */
   async function openClicked(session: number) {
-    if (document.querySelector("dialog[open]")) return;
+    if (asksSomething()) return;
     // So that Enter presses nothing that had the focus, such as a card's Allow.
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && !canEdit(focused)) focused.blur();
@@ -169,6 +179,9 @@
     untrack(() => void all.refresh());
   });
 
+  /** An open question, which keeps the keys. The chats' own panel is no such thing. */
+  const asksSomething = () => document.querySelector("dialog[open]") !== null;
+
   function pressEnter() {
     if (!drafts.hasAsked) void send();
   }
@@ -185,13 +198,21 @@
 
   /** Shows a session. The unsent text of the one before stays with that one. */
   async function openSession(session: number) {
+    const choice = shell?.closeSessions();
     location = { kind: "session" };
-    if (session === conversation.session && !conversation.opening && conversation.openProblem === "") return;
-    await conversation.open(session);
-    if (conversation.session === session) conversation.news = opened(title, conversation);
+    const isThere = session === conversation.session && !conversation.opening && conversation.openProblem === "";
+    if (!isThere) {
+      await conversation.open(session);
+      if (conversation.session === session) conversation.news = opened(title, conversation);
+    }
+    if (choice) await afterChoice(session, choice.forEditor);
   }
 
   async function startSession(session: number) {
+    // Closed first, so that only what the owner does from here on moves the focus.
+    const choice = shell?.closeSessions();
+    // By then the panel has given the focus back, which is no move of the owner's.
+    await tick();
     const before = document.activeElement;
     // An unused one that was taken again is in the list already, further down.
     void all.refresh();
@@ -206,7 +227,9 @@
     // Not before: until then the box belongs to the session before. The owner may
     // have moved the focus since; the button that had it may be gone.
     const now = document.activeElement;
-    if (now === before || now === document.body) toTextBox();
+    if (now !== before && now !== document.body) return;
+    if (choice) await afterChoice(session, choice.forEditor);
+    else toTextBox();
   }
 
   /** Nothing of a deleted chat stays in the window. */
@@ -242,12 +265,14 @@
 
   function chatKeys(event: KeyboardEvent) {
     const key = chatKey(event);
-    // A dialog that is open keeps the keys. At a card only Stop is off, as it would end what
-    // the card asks about; the others leave the card waiting in its chat.
-    if (key === null || document.querySelector("dialog[open]")) return;
+    // An open question keeps the keys. At a card only
+    // Stop is off, as it would end what the card asks about; the others leave it waiting.
+    if (key === null || asksSomething()) return;
     if (key === "stop" && conversation.card !== null) return;
     event.preventDefault();
     if (event.repeat) return;
+    if (key === "sessions" || key === "new") shell?.showSessions();
+    if (key === "sessions") return;
     if (key === "new") newSession?.choose();
     else if (key === "stop") void conversation.stop();
     else void openBeside(key === "next" ? 1 : -1);
@@ -283,9 +308,12 @@
   bind:this={shell}
   bind:draft={() => drafts.text, (text) => (drafts.text = text)}
   bind:location
-  bind:trayOpen={isTrayOpen}
-  answering={conversation.running !== undefined}
+  answering={conversation.running !== undefined || all.list.some((other) => other.doing === "answering")}
   waiting={conversation.card !== null}
+  waitingElsewhere={asking && { title: titleOf(asking), open: () => void openAsking(asking.session) }}
+  drafted={drafts.sessions().some((session) => drafts.has(session))}
+  heading={title === "New session" ? "" : title}
+  onnoeditor={() => shell?.showSessions(true)}
   news={conversation.news}
   folder={conversation.folder}
   sessionTitle={title}
@@ -330,10 +358,10 @@
     <SendNotice {conversation} sessions={all} onrelink={relinked} onopen={openSession} {toTextBox} />
   {/snippet}
   {#snippet composerTools()}
-    <ModelPicker {conversation} />
     <ModeControl {conversation} {toTextBox} />
   {/snippet}
   {#snippet composerActions(place)}
+    <ModelPicker {conversation} />
     <SendControls {conversation} {place} draft={drafts.text} {send} {toTextBox} />
   {/snippet}
   {#snippet status()}

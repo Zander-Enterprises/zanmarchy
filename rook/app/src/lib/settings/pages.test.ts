@@ -1,8 +1,9 @@
-// Tests for the app's own block in Settings: what it shows and what it sends.
+// Tests for the Notifications and Appearance pages: what they show and send.
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, unmount, type Component } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
-import Preferences from "./Preferences.svelte";
+import Appearance from "./Appearance.svelte";
+import Notifications from "./Notifications.svelte";
 
 let mounted: Record<string, unknown> | undefined;
 
@@ -18,7 +19,6 @@ function backend(on: boolean, refusal = "") {
   const calls: unknown[] = [];
   mockIPC((command, args) => {
     if (command === "notices_on") return on;
-    if (command === "text_size") return 100;
     calls.push([command, args]);
     on = (args as { on: boolean }).on;
     if (refusal) throw refusal;
@@ -26,16 +26,17 @@ function backend(on: boolean, refusal = "") {
   return calls;
 }
 
+const show = (page: Component) => (mounted = mount(page, { target: document.body }));
 const box = () => document.querySelector("input[type=checkbox]") as HTMLInputElement;
 
-async function show() {
-  mounted = mount(Preferences, { target: document.body });
+async function showSwitch() {
+  show(Notifications);
   await vi.waitFor(() => expect(box().disabled).toBe(false));
 }
 
 test("the switch shows what is kept and sends a change", async () => {
   const calls = backend(true);
-  await show();
+  await showSwitch();
   expect(box().checked).toBe(true);
   box().click();
   flushSync();
@@ -44,17 +45,24 @@ test("the switch shows what is kept and sends a change", async () => {
   expect(document.querySelector("[role=alert]")).toBeNull();
 });
 
+test("a switch that can't be saved says so and shows what holds", async () => {
+  backend(false, "no data folder");
+  await showSwitch();
+  box().click();
+  await vi.waitFor(() => expect(document.querySelector("[role=alert]")?.textContent).toContain("no data folder"));
+  expect(box().checked).toBe(true);
+});
+
 test("the size is shown and its three buttons change it", async () => {
   let percent = 100;
   const changes: unknown[] = [];
   mockIPC((command, args) => {
-    if (command === "notices_on") return true;
     if (command === "text_size") return percent;
     changes.push((args as { change: string }).change);
     percent += 10;
     return percent;
   });
-  await show();
+  show(Appearance);
   const shown = () => document.querySelector("[role=status]")?.textContent;
   await vi.waitFor(() => expect(shown()).toBe("Size of everything: 100 %"));
   const buttons = [...document.querySelectorAll("button")];
@@ -62,12 +70,4 @@ test("the size is shown and its three buttons change it", async () => {
   for (const button of buttons) button.click();
   await vi.waitFor(() => expect(shown()).toBe("Size of everything: 130 %"));
   expect(changes).toEqual(["smaller", "larger", "normal"]);
-});
-
-test("a switch that can't be saved says so and shows what holds", async () => {
-  backend(false, "no data folder");
-  await show();
-  box().click();
-  await vi.waitFor(() => expect(document.querySelector("[role=alert]")?.textContent).toContain("no data folder"));
-  expect(box().checked).toBe(true);
 });

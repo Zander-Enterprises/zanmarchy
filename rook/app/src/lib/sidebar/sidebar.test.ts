@@ -44,7 +44,7 @@ const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith(label));
 const notice = () => $("[data-folder-notice]")?.textContent;
 const news = () => $("section[aria-label=Composer] .actions [role=status]")?.textContent;
-const trail = () => $("main header")?.textContent;
+const heading = () => $("main .pane h1")?.textContent;
 
 /** The app with these sessions, the first of them open. */
 async function show(list: SessionView[], views: Record<number, Partial<ChatView>> = {}): Promise<Backend> {
@@ -139,7 +139,7 @@ test("the list shows each session under its folder, with what it does", async ()
   expect(named("New session in link")).toBeNull();
   expect(rows().map((entry) => entry.getAttribute("aria-current"))).toEqual(["true", null, null, null]);
   expect($("[aria-label=Sessions] b")).toBeNull();
-  expect(trail()).toContain("a\\u{202e}b");
+  expect(heading()).toContain("a\\u{202e}b");
 });
 
 test("Home comes first, then the projects, and their sessions, by last use", async () => {

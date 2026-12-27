@@ -107,20 +107,6 @@
      them and Refuse below are all in sight at 500 px. */
   --review-limit: min(25dvh, 50dvh - 150px);
   --status-height: 38px;
-  /* The strip with the chat button, and the chat tray beside it. The tray is a column of its own
-     beside a page; see below for narrower windows. */
-  --strip: 50px;
-  --tray: min(400px, 100vw - var(--strip));
-  --tray-position: static;
-  --tray-shadow: none;
-}
-
-/* Too narrow to hold a page and the tray side by side, so the tray lies over the page. */
-@media (max-width: 1199px) {
-  :root {
-    --tray-position: fixed;
-    --tray-shadow: var(--shadow);
-  }
 }
 
 /* The Git page: its colours (rook/design/git.css) and the sizes of its bar and panes. */
@@ -159,7 +145,7 @@
   --git-ago: block;
 }
 
-/* The Git page goes by its own width, not the window's: a tray can stand beside it.
+/* The Git page goes by its own width, not the window's: the sidebar takes its part.
    Its root is the container "git", and these are for what is in it. --git-wish is
    the width of the left pane that the owner has dragged to. */
 .git > * {
@@ -293,5 +279,25 @@
 @container storage-block (max-width: 9.5em) or (max-height: 3.6em) {
   .storage-block > * {
     --storage-words: none;
+  }
+}
+
+/* The frame of the newer design: the sidebar with its lists, the chats' panel and the text box. */
+:root {
+  --navigation: clamp(203px, 16vw, 245px);
+  --navigation-rail: 58px;
+  --navigation-item: clamp(32px, 4.3dvh, 38px);
+  --navigation-font: 14px;
+  /* 1 where the sidebar folds to its icons by itself: the component reads it. */
+  --navigation-folds: 0;
+  --session-dialog: min(520px, 100vw - 2 * var(--c));
+  --session-height: 82dvh;
+  /* The text box and what is around it, a little wider than the page. */
+  --composer-width: 1002px;
+}
+
+@media (max-width: 900px) {
+  :root {
+    --navigation-folds: 1;
   }
 }

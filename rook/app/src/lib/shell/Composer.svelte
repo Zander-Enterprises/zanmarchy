@@ -1,7 +1,6 @@
 <!--
-  The text box and the places around it. What sending does belongs to the chat
-  (../chat), which fills `notice` and `actions`; the model picker (#60) goes in
-  `tools`.
+  The text box and the places around it. What stands in them belongs to the chat
+  (../chat): `notice`, `tools` at the start of the row and `actions` at its end.
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
@@ -125,6 +124,7 @@
     gap: var(--b);
   }
   .row {
+    flex-wrap: wrap;
     justify-content: space-between;
   }
   .tools {
@@ -135,8 +135,9 @@
     min-width: 0;
   }
   .actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
     margin-inline-start: auto;
-    /* The tools wrap instead: a squeezed button breaks its word. */
-    flex-shrink: 0;
+    min-width: 0;
   }
 </style>

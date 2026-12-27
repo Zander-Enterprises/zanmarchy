@@ -4,9 +4,9 @@
 
 A chat that works in a project folder has a **Files** button in its header. A Home
 chat and a chat whose folder is gone have none. The button opens the editor
-(`rook/app/src/lib/editor/EditorPage.svelte`) with the chat in the tray beside it;
-in a window under 1200 px the tray would cover the editor, so it stays closed.
-"‹ Chat" and the tray's "Full page" lead back.
+(`rook/app/src/lib/editor/EditorPage.svelte`), and so does "Editor" in the sidebar.
+If the open chat has no files to show, "Editor" asks for a chat that has.
+"‹ Chat" and Ctrl+J lead back.
 
 All logic is in `editor/files.svelte.ts`: tabs, unsaved text, saving, the
 questions and "changed on disk". It outlives the page, so leaving loses nothing.

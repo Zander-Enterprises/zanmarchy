@@ -744,6 +744,21 @@ async function find(at: EventTarget) {
   return event;
 }
 
+test("Ctrl+P also works with the focus beside the page, but not under a panel", async () => {
+  show({ "a.ts": "one" });
+  const beside = document.body.appendChild(document.createElement("button"));
+  const page = $("h1")!.parentElement!;
+  // As the shell does while the sessions panel lies over the page.
+  page.parentElement!.toggleAttribute("inert", true);
+  expect(press("p", { ctrlKey: true }, beside).defaultPrevented).toBe(false);
+  expect(dialog()).toBeNull();
+
+  page.parentElement!.toggleAttribute("inert", false);
+  expect((await find(beside)).defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(box());
+  beside.remove();
+});
+
 test("Ctrl+P opens a file by parts of its name, by keyboard alone", async () => {
   const { backend, session, files } = show({ "a.ts": "one", "src/tide-table.ts": "low", "src/waves.ts": "up" });
   await open("a.ts");
