@@ -14,6 +14,7 @@ mod remember;
 mod rename;
 mod roles;
 mod search;
+mod worktrees;
 mod writes;
 
 use std::fs;
@@ -91,6 +92,10 @@ impl Room {
                 told.1.notify_all();
             }),
             save_every: Duration::ZERO,
+            git: {
+                let home = self.home();
+                Box::new(move || Ok(worktrees::git_of(home.clone())))
+            },
         }
     }
 
@@ -1622,6 +1627,7 @@ fn the_json_is_as_documented() {
             path: "/h".into(),
             missing: false,
             problem: None,
+            worktree: None,
         },
         messages: vec![message],
         card: Some(card),

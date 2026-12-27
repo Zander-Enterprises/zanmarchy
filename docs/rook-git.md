@@ -246,9 +246,11 @@ Pull requests do not go through `git`, so the code that opens or merges one
 ### Which repositories are listed
 
 `repos::list`: the folders directly under `~/Documents/Projects` that are Git
-repositories. Links that lead outside it are skipped. `~/dotfiles` is never
-listed, nor a link to it or a linked worktree of it: the desktop is linked to
-it, and switching a branch there could break login.
+repositories, and the chats' [worktrees](rook-chat.md#a-chat-in-a-worktree-of-its-own)
+of them, shown as `<project> / <name>`. Links that lead outside it are skipped.
+`~/dotfiles` is never listed, nor a link to it or a linked worktree of it, also none
+whose shared Git directory is in it: the desktop is linked to it, and switching a
+branch there could break login.
 
 ### Where a remote leads
 
@@ -311,6 +313,9 @@ counts as no answer. A GitHub host is never accepted as Forgejo's.
 | GitHub only | a remote leads to GitHub, every remote is identified, and Forgejo answered that it has none of that name | no | only through the GitHub remote, after the owner confirmed once |
 | On neither Forgejo nor GitHub | none of the above: only on this PC, or on a third host | no | no |
 | Unknown | Forgejo was never reached or did not answer, or a remote is unidentified | no | no |
+
+For a chat's worktree, "the name of the folder" is its project's: its own is only the
+task's, and by that a project of Forgejo's could pass for one that is only on GitHub.
 
 Forgejo-first wins over the others, so the unusable push address of `github`
 does not make a correct clone "unknown", and it holds while Forgejo is offline.
@@ -1615,7 +1620,7 @@ The code is in `src-tauri/src/git/chats.rs`, `lib/git/frame/chats.ts`,
 | Command | Does |
 |---|---|
 | `git_chat_repository` (`session`) | the ID of the repository that is the folder of this project chat, or why there is none |
-| `git_repository_chat` (`repository`) | `{ session, project }`: the chat used last in its folder, or null, and the folder's name to start one |
+| `git_repository_chat` (`repository`) | `{ session, pick }`: the chat used last in its folder, or null, and the [`FolderPick`](rook-chat.md#sessions-and-folders) to start one |
 | `git_model_works` (`repository`) | whether an answer is being written or waits at a card in its folder, above it or below it |
 
 None of them changes anything.
@@ -1627,8 +1632,9 @@ None of them changes anything.
 - **From a Home chat**, the page opens on no repository. The one used last is offered
   as a button and is not chosen.
 - **From the page**, "Chat about this repository" opens the chat used last in its folder,
-  or starts one there, by the same ways as the sessions panel. A repository that is not directly
-  in the projects folder has no chat. A model can change files but not commit them.
+  or starts one there, by the same ways as the sessions panel. A repository that is neither
+  directly in the projects folder nor a chat's worktree has no chat. A model can change
+  files but not commit them.
 
 **The warning.** A model counts as at work if an answer is being written or waits at a
 card in the same folder, a folder above it or one below it. A Home chat is above every

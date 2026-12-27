@@ -39,7 +39,9 @@ alone starts no new one, and that answer does not list it among its notes.
 
 Its text, when it was made and last changed, the chat it came from (none if it
 was typed), where it belongs (everywhere, or one project folder) and whether
-cloud engines may get it. Notes are in Rook's database, `rook.db`, on this PC.
+cloud engines may get it. Notes are in Rook's database, `rook.db`, on this PC. A chat
+in a [worktree](rook-chat.md#a-chat-in-a-worktree-of-its-own) has its project's notes
+and saves to them.
 
 - A note is **for local models only** until the owner allows it for cloud
   engines (Claude, Codex, DeepSeek). The yes is for the text on the screen: if

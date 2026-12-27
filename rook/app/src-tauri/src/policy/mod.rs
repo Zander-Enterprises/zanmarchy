@@ -37,6 +37,7 @@ pub(crate) use write::{FileOrder, WriteOrder, not_written, said_by_system, with_
 
 use changes::Changes;
 use git_side::GitSide;
+pub(crate) use git_side::shared_by_worktree;
 use paths::{Budget, Found, Id, Lost, Node};
 use secrets::{EngineSettings, Places, Secrets};
 use sign_ins::needs_card_by_name;

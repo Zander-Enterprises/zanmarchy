@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
+use super::folders::Worktree;
 use crate::change::{Change, Form, Kept, Proposal, Unshown};
 use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
@@ -486,6 +487,9 @@ pub struct FolderView {
     /// Why a folder that is there can't be used. Left out for any other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Only for a chat in a worktree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
 }
 
 impl FolderView {
@@ -499,6 +503,7 @@ impl FolderView {
             path: folder.path().display().to_string(),
             missing: problem.is_some() || !folder.path().is_dir(),
             problem,
+            worktree: None,
         }
     }
 }

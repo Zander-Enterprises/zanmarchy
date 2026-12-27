@@ -101,7 +101,7 @@ test.each([
   ["a new one where it has none", null],
 ])("goes to the Git page and back to %s, with the unsent text", async (_, session) => {
   const backend = withGit();
-  backend.replies.git_repository_chat = () => ({ session, project: "Moonseed" });
+  backend.replies.git_repository_chat = () => ({ session, pick: { kind: "project", name: "Moonseed" } });
   backend.replies.session_new = () => 7;
   app = mount(App, { target: document.body });
   await vi.waitFor(() => expect(gitButton()).toBeDefined());

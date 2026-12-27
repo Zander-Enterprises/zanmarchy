@@ -83,10 +83,12 @@ test("offers the repository's chat, says who commits, and says why none opened",
 test("takes the chat of the repository, or starts one in its folder", async () => {
   const backend = new GitBackend(screenOf([MOONSEED]));
   const start = vi.fn(async () => 9);
-  backend.replies.git_repository_chat = () => ({ session: 4, project: "Moonseed" });
+  const pick = { kind: "project", name: "Moonseed" };
+  backend.replies.git_repository_chat = () => ({ session: 4, pick });
   await expect(chatOfRepository(MOONSEED.id, start)).resolves.toEqual({ session: 4, isNew: false });
   expect(start).not.toHaveBeenCalled();
-  backend.replies.git_repository_chat = () => ({ session: null, project: "Moonseed" });
+  const worktree = { kind: "worktree", project: "Moonseed", name: "fix-it" };
+  backend.replies.git_repository_chat = () => ({ session: null, pick: worktree });
   await expect(chatOfRepository(MOONSEED.id, start)).resolves.toEqual({ session: 9, isNew: true });
-  expect(start).toHaveBeenCalledWith({ kind: "project", name: "Moonseed" });
+  expect(start).toHaveBeenCalledWith(worktree);
 });

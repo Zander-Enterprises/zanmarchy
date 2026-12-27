@@ -193,7 +193,8 @@
       {#if conversation.folder?.kind === "home"}
         This is a Home session: it works in your home folder, with broad access to your files.
       {:else}
-        This session works in the project folder {conversation.folder?.path}.
+        This session works in the {conversation.folder?.worktree ? "worktree" : "project folder"}
+        {conversation.folder?.path}.
       {/if}
     </EmptyState>
   {:else if conversation.opening}

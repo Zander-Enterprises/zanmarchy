@@ -689,6 +689,37 @@ fn a_repository_forgejo_has_by_name_is_forgejo_first() {
 }
 
 #[test]
+fn a_chats_worktree_goes_by_its_projects_name_and_not_its_own() {
+    let mut t = Test::reached("rule-worktree");
+    t.remote("origin", HUB);
+    t.s.write("a.txt", "a\n");
+    t.s.commit_all();
+    let worktree = t.s.root.join(".rook-worktrees/repo/fix-bar");
+    let add = Args::new("worktree").opt("add").opt("--quiet");
+    t.s.git.change(&t.s.repo, &add.path(&worktree)).unwrap();
+    t.s.repo = worktree;
+    for (name, kind) in [
+        ("fix-bar", HostKind::GitHubOnly),
+        ("repo", HostKind::ForgejoFirst),
+    ] {
+        t.forgejo_has(&[name]);
+        t.refresh().unwrap();
+        assert_eq!(t.kind(), kind, "{name}");
+    }
+    // A push to GitHub is refused, and no yes of the owner's opens the way.
+    let side = Side::GitHub;
+    let push = || {
+        t.check(Write::Push {
+            side,
+            remote: "origin",
+        })
+    };
+    assert_ne!(push().unwrap_err(), No::NotConfirmed);
+    t.confirm().unwrap_err();
+    assert_ne!(push().unwrap_err(), No::NotConfirmed);
+}
+
+#[test]
 fn github_only_needs_one_confirmation_which_lapses() {
     let mut t = Test::reached("rule-confirm");
     t.remote("origin", HUB);

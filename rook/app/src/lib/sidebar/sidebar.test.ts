@@ -18,9 +18,10 @@ import {
   question,
   SESSION,
   viewOf,
+  worktree,
 } from "../chat/fixtures/backend";
 import type { ChatView, SessionView } from "../chat/protocol";
-import { Sessions } from "./sessions.svelte";
+import { groupsOf, Sessions } from "./sessions.svelte";
 import { whenOf } from "./when";
 
 const OTHER = SESSION + 1;
@@ -1067,4 +1068,211 @@ test("Right leads to a chat's Delete button and Left back; Up and Down pass it b
   press(document.activeElement, "ArrowRight");
   press(document.activeElement, "ArrowUp");
   expect(document.activeElement).toBe(named("New session in Home"));
+});
+
+const form = () => $("[aria-label='New session']");
+const radios = () => [...document.querySelectorAll<HTMLInputElement>("[aria-label='New session'] input[type=radio]")];
+const field = () => $<HTMLInputElement>("[aria-label='New session'] input[type=text]");
+const formText = () => form()?.textContent?.replace(/\s+/g, " ") ?? "";
+
+function write(text: string) {
+  const input = field() as HTMLInputElement;
+  input.value = text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
+/** The form open, with a worktree of `app` chosen. */
+async function newWorktree(start: () => unknown = () => ({ branch: "main", title: "Add the bar" })) {
+  const list = [entryOf(SESSION, { title: "Old" })];
+  const backend = await show(list);
+  const asked: unknown[] = [];
+  backend.replies.project_list = () => projects(["app", "b"]);
+  backend.replies.worktree_start = ({ project }) => (asked.push(project), start());
+  backend.replies.session_new = () => {
+    list.unshift(entryOf(OTHER, { folder: worktree("app", "fix-it") }));
+    return OTHER;
+  };
+  click("New session");
+  await vi.waitFor(() => expect(select().options.length).toBe(3));
+  choose("app");
+  radios()[1]?.click();
+  flushSync();
+  return { backend, list, asked };
+}
+
+const startsFrom = () => vi.waitFor(() => expect(formText()).toContain("Starts from main: Add the bar."));
+
+test("a project offers its own folder, chosen, or a new worktree; Home offers no choice", async () => {
+  const backend = await show([entryOf(SESSION)]);
+  backend.replies.project_list = () => projects(["app"]);
+  backend.replies.session_new = () => OTHER;
+  click("New session");
+  await vi.waitFor(() => expect(select().options.length).toBe(2));
+  expect(radios()).toEqual([]);
+  choose("app");
+  expect(radios().map((radio) => [radio.parentElement?.textContent?.trim(), radio.checked])).toEqual([
+    ["In the project folder", true],
+    ["In a new worktree", false],
+  ]);
+  expect(radios()[0]?.closest("fieldset")?.querySelector("legend")?.textContent).toBe("Where it works");
+  expect(field()).toBeNull();
+  radios()[1]?.click();
+  flushSync();
+  expect(field()?.closest("label")?.textContent?.trim()).toBe("What should be done?");
+  choose("/home");
+  expect([radios().length, field()]).toEqual([0, null]);
+  choose("app");
+  radios()[0]?.click();
+  flushSync();
+  click("Start session");
+  await vi.waitFor(() => expect(backend.changes.length).toBe(1));
+  expect(backend.changes[0]?.args).toEqual({ folder: { kind: "project", name: "app" }, drafts: [] });
+});
+
+test("a new worktree says what it starts from, and starts only with words and a known start", async () => {
+  const start = later<unknown>();
+  await newWorktree(() => start.promise);
+  write("Fix it");
+  expect(button("Start session")?.disabled).toBe(true);
+  start.resolve({ branch: "main", title: "a\u202eb <b>x</b>" });
+  await vi.waitFor(() => expect(button("Start session")?.disabled).toBe(false));
+  expect(formText()).toContain("Starts from main: a\\u{202e}b <b>x</b>.");
+  expect(formText()).toContain("Your uncommitted changes and ignored files, such as .env, are not in it.");
+  expect(form()?.querySelector("b")).toBeNull();
+  expect(described(field())).toContain("Starts from main");
+  expect(described(button("Start session"))).toContain("are not in it");
+  write("  \t ");
+  expect(button("Start session")?.disabled).toBe(true);
+});
+
+test("Enter starts the worktree, and the words wait in the new chat's box, not sent", async () => {
+  const pass = heldClock();
+  const { backend } = await newWorktree();
+  backend.replies.chat_send = () => 2;
+  await startsFrom();
+  write("  Fix it  ");
+  // Such an Enter picks a word of an input method.
+  field()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+  press(field(), "Enter");
+  await vi.waitFor(() => expect(box().value).toBe("Fix it"));
+  expect(backend.changes).toEqual([
+    { command: "session_new", args: { folder: { kind: "new_worktree", project: "app", task: "Fix it" }, drafts: [] } },
+  ]);
+  await vi.waitFor(() => expect(document.activeElement).toBe(box()));
+  await vi.waitFor(() => expect(notice()).toContain("app / fix-it · Worktree"));
+  // A press that was on its way sends nothing.
+  press(box(), "Enter");
+  expect(backend.count("chat_send")).toBe(0);
+  pass(2000);
+  press(box(), "Enter");
+  await vi.waitFor(() => expect(backend.count("chat_send")).toBe(1));
+});
+
+test("Enter and clicks start one worktree only", async () => {
+  const { backend } = await newWorktree();
+  const made = later<number>();
+  backend.replies.session_new = () => made.promise;
+  await startsFrom();
+  write("Fix it");
+  press(field(), "Enter");
+  press(field(), "Enter");
+  click("Start session");
+  click("Start session");
+  expect(backend.changes.length).toBe(1);
+  expect(field()?.readOnly).toBe(true);
+});
+
+test("a worktree that could not be made leaves the words and the choice", async () => {
+  const { backend } = await newWorktree();
+  backend.replies.session_new = () => Promise.reject({ kind: "refused", message: "the branch is taken" });
+  await startsFrom();
+  write("Fix it");
+  press(field(), "Enter");
+  await vi.waitFor(() => expect(form()?.querySelector("[role=alert]")?.textContent).toContain("the branch is taken"));
+  expect([field()?.value, radios()[1]?.checked, select().value]).toEqual(["Fix it", true, "app"]);
+  expect(document.activeElement).toBe(field());
+  expect(box().value).toBe("");
+});
+
+test("why no worktree can be made is said, and the project folder can still be chosen", async () => {
+  const { backend } = await newWorktree(() => Promise.reject({ kind: "refused", message: "It has no commit\u202e." }));
+  await vi.waitFor(() =>
+    expect(form()?.querySelector("[role=alert]")?.textContent).toBe("! It has no commit\\u{202e}."),
+  );
+  write("Fix it");
+  expect(button("Start session")?.disabled).toBe(true);
+  press(field(), "Enter");
+  expect(backend.changes).toEqual([]);
+  radios()[0]?.click();
+  flushSync();
+  expect(button("Start session")?.disabled).toBe(false);
+  expect(form()?.querySelector("[role=alert]")).toBeNull();
+});
+
+test("a late answer about another project is dropped, and the words stay", async () => {
+  const late = later<unknown>();
+  const next = later<unknown>();
+  const answers = [late.promise, next.promise];
+  const { asked } = await newWorktree(() => answers.shift());
+  write("Fix it");
+  choose("b");
+  expect([field()?.value, radios()[1]?.checked]).toEqual(["Fix it", true]);
+  expect(asked).toEqual(["app", "b"]);
+  late.resolve({ branch: "old", title: "Of app" });
+  await new Promise((done) => setTimeout(done));
+  flushSync();
+  expect(formText()).not.toContain("Of app");
+  expect(button("Start session")?.disabled).toBe(true);
+  next.resolve({ branch: "main", title: "Add the bar" });
+  await startsFrom();
+});
+
+test("Escape in the task field closes the form, and the next one is empty", async () => {
+  const { backend } = await newWorktree();
+  write("Fix it");
+  press(field(), "Escape");
+  expect(form()).toBeNull();
+  click("New session");
+  await vi.waitFor(() => expect(select().options.length).toBe(3));
+  choose("app");
+  expect(radios()[0]?.checked).toBe(true);
+  radios()[1]?.click();
+  flushSync();
+  expect(field()?.value).toBe("");
+  expect(backend.changes).toEqual([]);
+});
+
+test("a worktree is a folder of its own after its project, and its button starts there", async () => {
+  const list = [
+    entryOf(1, { folder: worktree("app", "fix-it") }),
+    entryOf(2, { folder: project("b") }),
+    entryOf(3, { folder: project("app") }),
+    entryOf(4, { folder: worktree("app", "more", { missing: true }) }),
+    entryOf(5, { folder: worktree("lone", "task") }),
+    entryOf(6),
+  ];
+  expect(groupsOf(list).map((group) => group.name)).toEqual([
+    "Home",
+    "app",
+    "app / fix-it",
+    "app / more",
+    "b",
+    "lone / task",
+  ]);
+  const backend = await show(list);
+  backend.replies.session_new = () => 1;
+  expect(named("New session in app / more")).toBeNull();
+  named("New session in app / fix-it")?.click();
+  await vi.waitFor(() => expect(backend.changes.length).toBe(1));
+  expect(backend.changes[0]?.args.folder).toEqual({ kind: "worktree", project: "app", name: "fix-it" });
+  expect(news() ?? "").not.toContain("project folder");
+});
+
+test("the owner's words go below a draft that is there, never in its place", () => {
+  const drafts = new Drafts(() => 1);
+  drafts.text = "mine";
+  drafts.give(1, "Fix it");
+  drafts.give(2, "Other");
+  expect([drafts.text, drafts.hasAsked, drafts.has(2)]).toEqual(["mine\n\nFix it", false, true]);
 });

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use super::Chats;
-use super::folders::{TITLE_SOURCE, title};
+use super::folders::{TITLE_SOURCE, folder_label, title};
 use super::view::{ChatError, ErrorKind, FolderView, Private};
 use crate::store::Folder;
 use crate::store::search::Needle;
@@ -39,10 +39,7 @@ pub struct FoundView {
 fn folder_name(folder: &Folder) -> String {
     match folder {
         Folder::Home(_) => "Home".to_string(),
-        Folder::Project(path) => {
-            let name = path.file_name().unwrap_or_default();
-            name.to_string_lossy().into_owned()
-        }
+        Folder::Project(path) => folder_label(path),
     }
 }
 

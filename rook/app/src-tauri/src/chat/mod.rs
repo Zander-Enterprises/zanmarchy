@@ -38,6 +38,7 @@ use crate::change::Change;
 use crate::confirm::Confirmations;
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
+use crate::git::run::Git;
 use crate::policy::{Action, Mode, Policy, Refusal};
 use crate::store::notes::{Note, NoteId};
 use crate::store::{
@@ -76,6 +77,8 @@ pub struct Desk {
     pub var: Box<ReadVar>,
     /// Whether memory is on now.
     pub memory_on: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Git, for a chat's new worktree.
+    pub git: Box<dyn Fn() -> Result<Arc<Git>, String> + Send + Sync>,
     /// Gets every event, one at a time and in order. It may be slow.
     pub tell: Box<dyn Fn(&ChatEvent) + Send + Sync>,
     pub save_every: Duration,
@@ -185,7 +188,7 @@ struct Job {
     folder: PathBuf,
     /// Where that led when the owner asked. The engine works only there.
     real_folder: PathBuf,
-    /// The chat's project folder, whose rules and notes it gets; none for Home.
+    /// The chat's project folder, whose notes it gets; none for Home.
     project: Option<PathBuf>,
     /// The note this question's words just made.
     own_note: Option<NoteId>,
@@ -499,8 +502,9 @@ impl Inner {
         let new = (!is_retry).then_some(question.as_str());
         let (mut asked, answer) = store.begin_answer(id, new)?;
         let answer_id = answer.id;
+        // Whose notes it gets and saves: a worktree shares its project's.
         let project = match &session.folder {
-            Folder::Project(path) => Some(path.clone()),
+            Folder::Project(path) => Some(folders::project_of_folder(path)),
             Folder::Home(_) => None,
         };
         // Only of the owner's new words: a retry has none.

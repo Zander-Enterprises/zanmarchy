@@ -1586,6 +1586,54 @@ fn a_worktrees_git_side_is_closed_where_it_really_is() {
     }
 }
 
+/// A chat in a worktree of Rook's (see docs/rook-chat.md) needs no rule of its
+/// own: the worktree is its folder, and all else is outside.
+#[test]
+fn a_chat_in_a_worktree_changes_that_worktree_and_nothing_else() {
+    let s = Scratch::new("own-worktree");
+    let main = s.project();
+    s.repository(&main, "");
+    s.file(&main.join("main.txt"), "x");
+    let projects = main.parent().unwrap().to_path_buf();
+    let worktree = |name: &str| {
+        let top = projects.join(".rook-worktrees/app").join(name);
+        let own = main.join(".git/worktrees").join(name);
+        s.file(&own.join("commondir"), "../..\n");
+        s.file(&own.join("HEAD"), "ref: refs/heads/rook/x\n");
+        s.file(&own.join("gitdir"), &format!("{}/.git\n", top.display()));
+        s.file(&top.join(".git"), &format!("gitdir: {}\n", own.display()));
+        s.file(&top.join("note.txt"), "x");
+        top
+    };
+    let (one, two) = (worktree("one"), worktree("two"));
+    let policy = s.policy();
+    assert_eq!(policy.session_folder(&one).unwrap(), one);
+    assert!(!refused(&policy, &one, "write", "note.txt"));
+    assert!(!refused(&policy, &one, "write", "new.txt"));
+    assert!(!refused(&policy, &one, "read", "note.txt"));
+    for path in [
+        main.join("main.txt"),
+        main.join(".git/config"),
+        main.join(".git/refs/heads/main"),
+        two.join("note.txt"),
+    ] {
+        let path = path.to_str().unwrap();
+        assert!(refused(&policy, &one, "write", path), "{path}");
+        assert!(refused(&policy, &one, "read", path), "{path}");
+    }
+    // The Git rule holds by itself too.
+    let anywhere = s.policy().asking_outside();
+    for path in [
+        main.join(".git/config"),
+        main.join(".git/refs/heads/HEAD"),
+        main.join(".git/worktrees/one/gitdir"),
+        one.join(".git"),
+    ] {
+        let path = path.to_str().unwrap();
+        assert!(refused(&anywhere, &one, "write", path), "{path}");
+    }
+}
+
 #[test]
 fn a_credential_file_named_in_git_settings_is_closed() {
     let s = Scratch::new("helper");

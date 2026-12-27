@@ -19,7 +19,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ask;
 use crate::chat::Chats;
-use crate::chat::folders::SessionView;
+use crate::chat::folders::{SessionView, folder_label};
 use crate::chat::view::{ChatEvent, State as Answer, What};
 use crate::git::read::plain;
 use crate::prefs::{self, Store};
@@ -78,8 +78,7 @@ fn project_of(sessions: &[SessionView], session: i64) -> Option<String> {
     if found.folder.kind != "project" {
         return None;
     }
-    let name = Path::new(&found.folder.path).file_name()?;
-    Some(name.to_string_lossy().into_owned())
+    Some(folder_label(Path::new(&found.folder.path)))
 }
 
 /// `name` as a notification can hold it: a desktop may read `<b>` and links in

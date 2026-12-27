@@ -269,8 +269,9 @@ fn remove_copy(git: &Git, repo: &Path, copy: &Path) -> Result<(), GitError> {
     change(git, repo, args).map(drop)
 }
 
-/// A change that runs no hook, and the line it answers.
-fn change(git: &Git, copy: &Path, args: Args) -> Result<Vec<u8>, GitError> {
+/// A change that runs no hook, and the line it answers. A chat's worktree is
+/// made with it too.
+pub(super) fn change(git: &Git, copy: &Path, args: Args) -> Result<Vec<u8>, GitError> {
     change_with(git, copy, args, None)
 }
 

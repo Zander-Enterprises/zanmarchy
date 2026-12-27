@@ -26,6 +26,13 @@ export const project = (name: string, more: Partial<Folder> = {}): Folder => ({
   ...more,
 });
 
+export const worktree = (of: string, name: string, more: Partial<Folder> = {}): Folder => ({
+  ...project(of),
+  path: `${PROJECTS}/.rook-worktrees/${of}/${name}`,
+  worktree: { project: of, name },
+  ...more,
+});
+
 /** A session as the list has it: a Home session without a question. */
 export const entryOf = (session: number, more: Partial<SessionView> = {}): SessionView => ({
   session,

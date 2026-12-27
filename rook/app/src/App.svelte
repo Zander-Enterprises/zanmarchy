@@ -18,7 +18,7 @@
   import { chatHolding, OPEN_FROM_GIT, type OpenFromGit } from "./lib/editor/fromGit";
   import { chatOfRepository, GIT_CHAT, openOn, repositoryOfChat, type ChatOfRepository } from "./lib/git/frame/chats";
   import ClosingQuestion from "./lib/git/sync/ClosingQuestion.svelte";
-  import { folderName, type Location } from "./lib/shell/location";
+  import { folderLabel, type Location } from "./lib/shell/location";
   import Shell from "./lib/shell/Shell.svelte";
   import ChatSearch from "./lib/sidebar/ChatSearch.svelte";
   import NewSession from "./lib/sidebar/NewSession.svelte";
@@ -232,6 +232,13 @@
     else toTextBox();
   }
 
+  /** As `startSession`, with the owner's words for it in its box, not sent. */
+  function startWith(session: number, words: string) {
+    // Before it is shown, so that the pause on new text holds Send.
+    if (words) drafts.give(session, words);
+    void startSession(session);
+  }
+
   /** Nothing of a deleted chat stays in the window. */
   async function deleted(entry: SessionView) {
     const wasOpen = conversation.place === entry.session;
@@ -327,13 +334,13 @@
     ? {
         session: location.session,
         folder: conversation.folder?.path ?? "",
-        project: conversation.folder ? folderName(conversation.folder.path) : "",
+        project: conversation.folder ? folderLabel(conversation.folder) : "",
         onback: backToChat,
       }
     : undefined}
 >
   {#snippet sessions()}
-    <NewSession bind:this={newSession} sessions={all} onstart={startSession} />
+    <NewSession bind:this={newSession} sessions={all} onstart={startWith} />
     <ChatSearch sessions={all} open={conversation.session} onopen={openSession}>
       <SessionList
         bind:this={list}

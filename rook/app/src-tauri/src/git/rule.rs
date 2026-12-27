@@ -14,6 +14,7 @@ use super::forgejo::{self, Answer, Failure, Trouble};
 use super::hosts::{self, Address, Host, Remote, Urls, is_github};
 use super::remember::Store;
 use super::run::{Deadline, Git, GitError};
+use crate::chat::folders::project_of_folder;
 
 /// The two hosts the screen switches between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,7 +576,9 @@ impl Rule {
         let folder = repo
             .canonicalize()
             .map_err(|e| GitError::Start(format!("{}: {e}", repo.display())))?;
-        let folder = folder.file_name().unwrap_or_default().to_string_lossy();
+        // A chat's worktree is named after its task, so its project's name counts.
+        let project = project_of_folder(&folder);
+        let folder = project.file_name().unwrap_or_default().to_string_lossy();
         let kind = sort(&folder, remotes, forgejo, answer);
         if kind == HostKind::ForgejoFirst {
             // If saving fails it is still gone from memory, and the next

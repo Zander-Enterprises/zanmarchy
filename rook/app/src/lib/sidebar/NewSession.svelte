@@ -1,16 +1,17 @@
-<!-- Starts a session: a button that opens the choice of its folder. -->
+<!-- Starts a session: a button that opens the choice of its folder, or of a new worktree. -->
 <script lang="ts">
   import { tick } from "svelte";
   import Button from "../components/Button.svelte";
-  import { type Projects, reasonOf } from "../chat/protocol";
+  import { type FolderPick, type Projects, reasonOf, type WorktreeStart } from "../chat/protocol";
   import { visible } from "../chat/text";
+  import { atEnter, isForInputMethod } from "../git/focus";
   import ProjectSelect, { HOME, NONE } from "./ProjectSelect.svelte";
   import type { Sessions } from "./sessions.svelte";
 
   interface Props {
     sessions: Sessions;
-    /** Shows the session that was started. */
-    onstart: (session: number) => void;
+    /** Shows the session that was started; `words` are for its text box. */
+    onstart: (session: number, words: string) => void;
   }
 
   let { sessions, onstart }: Props = $props();
@@ -26,6 +27,43 @@
   let isStarting = $state(false);
   let opener = $state<HTMLElement>();
   let select = $state<ReturnType<typeof ProjectSelect>>();
+  let isNewWorktree = $state(false);
+  /** What the new worktree is for. */
+  let task = $state("");
+  /** What it would start from; null while unknown. */
+  let from = $state.raw<WorktreeStart | null>(null);
+  /** Why none can be made. */
+  let fromProblem = $state("");
+  let field = $state<HTMLInputElement>();
+
+  const project = $derived(chosen === HOME || chosen === NONE ? "" : chosen);
+  const worktreeOf = $derived(isNewWorktree ? project : "");
+  /** What Start would ask for; null while it can't start. */
+  const pick = $derived.by((): FolderPick | null => {
+    if (chosen === NONE) return null;
+    if (chosen === HOME) return { kind: "home" };
+    if (!isNewWorktree) return { kind: "project", name: chosen };
+    const words = task.trim();
+    return words && from ? { kind: "new_worktree", project: chosen, task: words } : null;
+  });
+
+  $effect(() => {
+    const asked = worktreeOf;
+    from = null;
+    fromProblem = "";
+    if (!asked) return;
+    // An answer for a project that is no longer chosen is dropped.
+    let isLate = false;
+    sessions.worktreeStart(asked).then(
+      (found) => {
+        if (!isLate) from = found;
+      },
+      (error) => {
+        if (!isLate) fromProblem = reasonOf(error);
+      },
+    );
+    return () => (isLate = true);
+  });
 
   async function look() {
     try {
@@ -47,6 +85,8 @@
     projects = null;
     problem = "";
     failed = "";
+    isNewWorktree = false;
+    task = "";
     void look();
     await tick();
     select?.focus();
@@ -65,24 +105,25 @@
   }
 
   async function start() {
-    if (chosen === NONE || isStarting) return;
+    const asked = pick;
+    if (!asked || isStarting) return;
     isStarting = true;
     failed = "";
     try {
-      const session = await sessions.start(chosen === HOME ? { kind: "home" } : { kind: "project", name: chosen });
+      const session = await sessions.start(asked);
       isOpen = false;
-      onstart(session);
+      onstart(session, asked.kind === "new_worktree" ? asked.task : "");
     } catch (error) {
       failed = reasonOf(error);
       await look();
-      select?.focus();
+      (field ?? select)?.focus();
     } finally {
       isStarting = false;
     }
   }
 
   function pressed(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (event.key !== "Escape" || event.defaultPrevented || isForInputMethod(event)) return;
     event.preventDefault();
     void close();
   }
@@ -96,8 +137,44 @@
     {#if chosen === HOME}
       <p id={placeId}>Broad access: a Home session works in your whole home folder.</p>
     {:else if chosen !== NONE && projects}
-      <!-- The real path, if the Projects folder is a link. -->
-      <p id={placeId}>Works in {visible(`${projects.real}/${chosen}`)}.</p>
+      <fieldset>
+        <legend>Where it works</legend>
+        <label class="choice">
+          <input type="radio" name="{placeId}-where" value={false} bind:group={isNewWorktree} />
+          In the project folder
+        </label>
+        <label class="choice">
+          <input type="radio" name="{placeId}-where" value={true} bind:group={isNewWorktree} />
+          In a new worktree
+        </label>
+      </fieldset>
+      {#if !isNewWorktree}
+        <!-- The real path, if the Projects folder is a link. -->
+        <p id={placeId}>Works in {visible(`${projects.real}/${chosen}`)}.</p>
+      {:else}
+        <label class="task">
+          <span>What should be done?</span>
+          <input
+            type="text"
+            autocomplete="off"
+            readonly={isStarting}
+            aria-describedby={placeId}
+            bind:this={field}
+            bind:value={task}
+            onkeydown={(event) => atEnter(event, start)}
+          />
+        </label>
+        <div id={placeId}>
+          {#if fromProblem}
+            <p class="failed" role="alert"><span aria-hidden="true">{"! "}</span>{visible(fromProblem)}</p>
+          {:else if from}
+            <p>Starts from {visible(from.branch)}: {visible(from.title)}.</p>
+            <p>Your uncommitted changes and ignored files, such as .env, are not in it.</p>
+          {:else}
+            <p>Looking where it would start…</p>
+          {/if}
+        </div>
+      {/if}
     {/if}
     {#if failed}
       <p class="failed" role="alert"><span aria-hidden="true">{"! "}</span>No session was started: {visible(failed)}</p>
@@ -105,7 +182,7 @@
     <div class="row">
       <Button
         form="primary"
-        disabled={chosen === NONE || isStarting}
+        disabled={!pick || isStarting}
         describedBy={chosen === NONE ? undefined : placeId}
         onclick={start}>Start session</Button
       >
@@ -124,6 +201,28 @@
   .form {
     display: grid;
     gap: var(--b);
+  }
+  fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+  }
+  legend {
+    padding: 0;
+  }
+  .choice {
+    display: flex;
+    align-items: center;
+    gap: var(--a);
+    min-height: var(--hit);
+  }
+  .task {
+    display: grid;
+    gap: var(--a);
+  }
+  input[type="text"] {
+    width: 100%;
   }
   p {
     color: var(--secondary);

@@ -11,7 +11,9 @@ export type Location = { kind: "session" } | { kind: "section"; id: string } | {
  * a project is one folder under ~/Documents/Projects. The conversation store
  * (#14) keeps each session's binding; the shell only shows it.
  */
-export type SessionFolder = { kind: "home" } | { kind: "project"; path: string };
+export type SessionFolder =
+  | { kind: "home" }
+  | { kind: "project"; path: string; worktree?: { project: string; name: string } };
 
 /** Where the chat is: on its page, beside the code, or out of sight. */
 export type ChatPlace = "page" | "beside" | "hidden";
@@ -51,13 +53,16 @@ export function breadcrumb(section: Section | undefined, folder: SessionFolder |
 
 /** A session's folder as it is named on the screen. */
 export function folderLabel(folder: SessionFolder): string {
-  return folder.kind === "home" ? "Home" : folderName(folder.path);
+  if (folder.kind === "home") return "Home";
+  const { worktree } = folder;
+  return worktree ? visible(`${worktree.project} / ${worktree.name}`) : folderName(folder.path);
 }
 
 /** The folder notice in two parts: the path (empty without a folder) and the rest. */
 export function folderNoticeParts(folder: SessionFolder | null): { path: string; rest: string } {
   if (folder === null) return { path: "", rest: "No session folder" };
   if (folder.kind === "home") return { path: "~/", rest: " · Home · Broad access" };
+  if (folder.worktree) return { path: folderLabel(folder), rest: " · Worktree" };
   return { path: visible(folder.path), rest: " · Project folder" };
 }
 

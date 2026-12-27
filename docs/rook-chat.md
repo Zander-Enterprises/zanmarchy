@@ -704,8 +704,9 @@ asks for another.
 
 ## Sessions and folders
 
-A session works in Home or in one project (#68). The code is in `chat/folders.rs`
-and `rook/app/src/lib/sidebar/`. The list of the chats, their search and "New session"
+A session works in Home, in one project (#68), or in a
+[worktree](#a-chat-in-a-worktree-of-its-own) of a project. The code is in
+`chat/folders.rs` and `rook/app/src/lib/sidebar/`. The list of the chats, their search and "New session"
 are in a panel that "Sessions" in the chat's header and Ctrl+K open
 (`lib/shell/SessionsDialog.svelte`).
 
@@ -714,6 +715,7 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 | `session_list` | none | a `SessionView[]`, the one used last first |
 | `project_list` | none | a `Projects` |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
+| `worktree_start` | `project: string` | `{ branch, title }`: what a new worktree would start from and that commit's title, or why there can be none |
 | `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
 | `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
 | `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
@@ -736,8 +738,14 @@ interface Projects {
   names: string[];
   left_out: number;         // entries that aren't offered
 }
-type FolderPick = { kind: "home" } | { kind: "project"; name: string };
+type FolderPick =
+  | { kind: "home" }
+  | { kind: "project"; name: string }
+  | { kind: "worktree"; project: string; name: string }      // one that is there
+  | { kind: "new_worktree"; project: string; task: string }; // makes one
 ```
+
+The `folder` of a chat in a worktree has `worktree: { project, name }` too.
 
 - **What is offered:** real folders directly in `~/Documents/Projects` that can be
   read. Links, also to another project, and names with characters nobody would see
@@ -750,7 +758,8 @@ type FolderPick = { kind: "home" } | { kind: "project"; name: string };
 - **A new session** is the newest one of that folder without messages and pinned
   model, if there is one and it holds no unsent text. So unused ones don't pile up.
 - **The real folder must be exactly the bound one:** the real Projects folder and the
-  session's own name in it. A project that was replaced by a link can't be used, also
+  session's own name in it, or for a worktree its `.rook-worktrees/<project>/<name>`
+  there. A project that was replaced by a link can't be used, also
   if the link leads to another project or to a hidden folder. The reason says where it
   leads.
 - **Another real folder put at the same path is accepted.** Rook knows a project only
@@ -792,10 +801,56 @@ also warns before an action while a chat works in the same folder, above it or b
 see [the Git page and the chats](rook-git.md#the-git-page-and-the-chats-116). Neither
 changes a chat's folder, mode or unsent text.
 
+### A chat in a worktree of its own
+
+A chat in the project folder shares it with the owner and with every other chat
+there. A new chat can get a Git worktree instead: a second working folder of the same
+repository, with a branch of its own. The owner chooses it, never a model. The code is
+in `git/worktrees.rs`.
+
+- **Where:** `~/Documents/Projects/.rook-worktrees/<project>/<name>`. The folder is
+  hidden, so it is not offered as a project. A link or a file in the place of
+  `.rook-worktrees` or `<project>` is refused, never followed.
+- **Name:** from the owner's words for the task: lowercase ASCII letters and digits
+  with `-` between them, at most 40 characters, or `task` if nothing is left. The
+  branch is `rook/<name>`. If the folder or the branch is there, `-2` to `-99` is
+  added. A name like a team job's, `job-<number>`, gets `task-` in front.
+- **Start:** the local default branch: what `origin/HEAD` said when last noted, or
+  without that `main`, else `master`. Without that local branch there is no worktree.
+  Rook runs no fetch. A Git filter in the owner's own settings still runs, and Git
+  LFS may download files that the project's folder doesn't have yet.
+- **Not taken along:** what isn't committed, and ignored files such as `.env` and
+  `node_modules`. Submodules are empty folders in it. It is whole also where the
+  project's checkout is sparse.
+- **Refused:** a project that is no Git repository or has no commit, a partial clone
+  (the checkout would download files), a repository that reaches `~/dotfiles`, and a
+  project with a `:` in its name.
+- **No hook runs,** as in the copies of a team job.
+- **A start that fails** removes the worktree and branch it made, only while nothing
+  was done with them and never by force. What can't be removed stays, and the error
+  names it.
+- **What counts as one:** a folder of that shape, with no link on the way, which
+  shares its Git directory with the project of that name, each naming the other. Any
+  other folder there is not used.
+- **The rules** are those of any project chat: the worktree is the chat's folder. The
+  main checkout, the other worktrees and the shared Git directory are outside it.
+- **Project rules** such as `AGENTS.md` are the worktree's own, as committed.
+- **Notes** are the project's: a worktree chat gets them and saves to them.
+- **It stays when the chat is deleted,** as it may hold work. To remove one, in the
+  project's folder: `git worktree remove ../.rook-worktrees/<project>/<name>`, which
+  refuses while it has changes, then `git branch -d rook/<name>`. **It deletes ignored
+  files, such as a `.env`, without a word**, so save those first.
+- **If Rook ends in the middle of a start,** the worktree and branch may stay without a
+  chat. A finished one is on the Git page, where a chat can be opened in it.
+- **Once it has gone,** its chat can be relinked to a project, like any other.
+
+Not tested: the real engine in a worktree, and a project whose Git filters (such as
+Git LFS) run at a checkout.
+
 ### Searching the chats
 
-The box above the chats searches every chat's title, folder name ("Home" or the
-project's) and messages, questions and answers alike. The code is in
+The box above the chats searches every chat's title, folder name ("Home", the
+project's, or `<project> / <name>` for a worktree) and messages, questions and answers alike. The code is in
 `chat/search.rs`, `store/search.rs` and `lib/sidebar/ChatSearch.svelte`.
 
 ```ts

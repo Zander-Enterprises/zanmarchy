@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::run::{Args, Deadline, Git, Kind};
+use crate::chat::folders::{WORKTREES, check_project};
 
 /// How long remotes may take to name their default branches.
 pub(super) const ASK_LIMIT: Duration = Duration::from_secs(20);
@@ -20,14 +21,13 @@ pub(super) fn projects(home: &Path) -> PathBuf {
     home.join("Documents/Projects")
 }
 
-/// The repositories directly under `~/Documents/Projects`, by their real
-/// paths, sorted. A link that leads outside that folder is skipped, and so is
-/// anything that reaches `~/dotfiles`: the desktop is linked to it, and
-/// switching a branch there could break login.
+/// The repositories directly under `~/Documents/Projects` and the chats'
+/// worktrees of them after those, by their real paths, each sorted. A link that leads outside
+/// that folder is skipped, and so is anything that reaches `~/dotfiles`: the
+/// desktop is linked to it, and switching a branch there could break login.
 pub fn list(home: &Path) -> io::Result<Vec<PathBuf>> {
     let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
     let projects = real(projects(home));
-    let dotfiles = real(home.join("dotfiles"));
     let entries = match fs::read_dir(&projects) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -43,14 +43,40 @@ pub fn list(home: &Path) -> io::Result<Vec<PathBuf>> {
         let Some(git_dir) = git_dir(&path).filter(|_| inside) else {
             continue;
         };
-        let touches_dotfiles = path.starts_with(&dotfiles)
-            || dotfiles.starts_with(&path)
-            || git_dir.starts_with(&dotfiles);
-        if !touches_dotfiles {
+        if !reaches_dotfiles(home, &path, &git_dir) {
             found.insert(path);
         }
     }
-    Ok(found.into_iter().collect())
+    let mut found = Vec::from_iter(found);
+    found.extend(worktrees(home, &projects));
+    Ok(found)
+}
+
+/// Whether the working tree `path` or its Git directory reaches `~/dotfiles`.
+pub(super) fn reaches_dotfiles(home: &Path, path: &Path, git_dir: &Path) -> bool {
+    let dotfiles = home.join("dotfiles");
+    let dotfiles = dotfiles.canonicalize().unwrap_or(dotfiles);
+    path.starts_with(&dotfiles) || dotfiles.starts_with(path) || git_dir.starts_with(&dotfiles)
+}
+
+/// The chats' worktrees: those a chat may work in, by the same rule. What can't
+/// be read is left out, as a link that leads nowhere is.
+fn worktrees(home: &Path, projects: &Path) -> Vec<PathBuf> {
+    let inside = |folder: PathBuf| {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    let usable = |path: &PathBuf| {
+        let Ok(real) = path.canonicalize() else {
+            return false;
+        };
+        let shared = common_dir(&real);
+        check_project(home, path, &real).is_ok()
+            && shared.is_some_and(|shared| !reaches_dotfiles(home, &real, &shared))
+    };
+    let found = inside(projects.join(WORKTREES)).flat_map(inside);
+    let found: BTreeSet<_> = found.filter(usable).collect();
+    found.into_iter().collect()
 }
 
 /// The real Git directory of a working tree: `.git` itself, or the folder a
@@ -70,7 +96,7 @@ pub(super) fn git_dir(repo: &Path) -> Option<PathBuf> {
 }
 
 /// The real Git directory that all working trees of one repository share.
-pub(super) fn common_dir(repo: &Path) -> Option<PathBuf> {
+pub(crate) fn common_dir(repo: &Path) -> Option<PathBuf> {
     let own = git_dir(repo)?;
     match fs::read_to_string(own.join("commondir")) {
         Ok(named) => own.join(named.trim()).canonicalize().ok(),
@@ -222,6 +248,53 @@ mod tests {
         repo_at(&inside);
         assert_eq!(list(&home).unwrap().len(), 1);
         symlink(&inside, home.join("dotfiles")).unwrap();
+        assert_eq!(list(&home).unwrap(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_chats_worktrees_are_listed_by_the_same_rules() {
+        let s = TestRepo::new("repos-worktrees");
+        let home = s.root.join("home");
+        let projects = home.join("Documents/Projects");
+        let app = projects.join("app");
+        fs::create_dir_all(&app).unwrap();
+        s.try_git_in(&app, &["init", "--quiet"]).unwrap();
+        let commit = Args::new("commit")
+            .opt("--quiet")
+            .opt("--allow-empty")
+            .opt("--message=x");
+        s.git.change(&app, &commit).unwrap();
+        let kept = projects.join(".rook-worktrees/app");
+        fs::create_dir_all(&kept).unwrap();
+        let add = |name: &str| {
+            let add = Args::new("worktree")
+                .opt("add")
+                .opt("--quiet")
+                .opt("--detach");
+            s.git.change(&app, &add.path(kept.join(name))).unwrap();
+        };
+        add("one");
+        // None of these is one: a plain folder, a repository of its own, a
+        // borrowed `.git` file and a link.
+        fs::create_dir(kept.join("plain")).unwrap();
+        repo_at(&kept.join("own"));
+        fs::create_dir(kept.join("borrowed")).unwrap();
+        fs::copy(kept.join("one/.git"), kept.join("borrowed/.git")).unwrap();
+        symlink(kept.join("one"), kept.join("alias")).unwrap();
+        let real = |path: &Path| path.canonicalize().unwrap();
+        // Last, so that many of them never cost the projects their time.
+        assert_eq!(list(&home).unwrap(), [real(&app), real(&kept.join("one"))]);
+        // With its history in the dotfiles, neither is listed.
+        let dotfiles = home.join("dotfiles");
+        fs::create_dir(&dotfiles).unwrap();
+        fs::rename(app.join(".git"), dotfiles.join("git")).unwrap();
+        symlink(dotfiles.join("git"), app.join(".git")).unwrap();
+        let own = dotfiles.canonicalize().unwrap().join("git/worktrees/one");
+        fs::write(
+            kept.join("one/.git"),
+            format!("gitdir: {}\n", own.display()),
+        )
+        .unwrap();
         assert_eq!(list(&home).unwrap(), Vec::<PathBuf>::new());
     }
 

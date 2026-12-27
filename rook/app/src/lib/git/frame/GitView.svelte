@@ -267,6 +267,8 @@
     min-height: 0;
     /* Where messages leave the views too little, the whole page scrolls. */
     overflow: clip auto;
+    /* Its layers count only among themselves, so the Sessions panel covers them. */
+    isolation: isolate;
   }
   /* Its lists and notes open over the tabs below. */
   .top {

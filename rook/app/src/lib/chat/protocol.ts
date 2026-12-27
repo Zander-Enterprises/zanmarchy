@@ -157,6 +157,8 @@ export interface Folder {
   missing: boolean;
   /** Why a folder that is there can't be used. */
   problem?: string;
+  /** Set for a chat in a worktree of a project. */
+  worktree?: { project: string; name: string };
 }
 
 /** One model the owner may choose, from one engine (#60). */
@@ -207,7 +209,19 @@ export interface Projects {
 }
 
 /** What `session_new` takes. */
-export type FolderPick ={ kind: "home" } | { kind: "project"; name: string };
+export type FolderPick =
+  | { kind: "home" }
+  | { kind: "project"; name: string }
+  /** A worktree that is there. */
+  | { kind: "worktree"; project: string; name: string }
+  /** Makes one, named after the task. */
+  | { kind: "new_worktree"; project: string; task: string };
+
+/** What a new worktree would start from: a branch and its last commit's title. */
+export interface WorktreeStart {
+  branch: string;
+  title: string;
+}
 
 export interface ChatView {
   session: number;

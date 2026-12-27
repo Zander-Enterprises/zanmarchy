@@ -122,6 +122,12 @@ export class Drafts {
     this.#hold(performance.now() + PAUSE);
   }
 
+  /** Puts the owner's own words below what is in a session's box. */
+  give(session: number, words: string): void {
+    const draft = this.#of(session);
+    this.#put(session, { ...draft, text: addToDraft(draft.text, [words]) });
+  }
+
   /** The owner pressed Send, so has seen what is in the box. */
   see(): void {
     this.#put(this.#place(), { ...this.#here(), hasAsked: false });

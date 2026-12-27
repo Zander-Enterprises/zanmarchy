@@ -67,3 +67,13 @@ test("two locations are the same place only when kind and section match", () => 
   expect([sameLocation(files, session), sameLocation(files, one)]).toEqual([false, false]);
   expect(sameLocation(files, files)).toBe(true);
 });
+
+test("a chat in a worktree is named by its project and the worktree", () => {
+  const folder = {
+    kind: "project",
+    path: "/home/user/Documents/Projects/.rook-worktrees/app/fix\u202e",
+    worktree: { project: "app", name: "fix\u202e" },
+  } as const;
+  expect(folderNotice(folder)).toBe("app / fix\\u{202e} · Worktree");
+  expect(breadcrumb(undefined, folder)).toEqual(["app / fix\\u{202e}", "Chat"]);
+});

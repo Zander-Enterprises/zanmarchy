@@ -126,6 +126,7 @@ fn it_names_the_project_and_nothing_of_the_chat() {
             path: path.into(),
             missing: false,
             problem: None,
+            worktree: None,
         },
         doing: Doing::Nothing,
         used_ms: 0,
@@ -137,6 +138,10 @@ fn it_names_the_project_and_nothing_of_the_chat() {
     assert_eq!(project_of(&sessions, 1).as_deref(), Some("app"));
     assert_eq!(project_of(&sessions, 2), None);
     assert_eq!(project_of(&sessions, 3), None);
+    // A worktree is named by its project too.
+    let kept = "/home/sam/Documents/Projects/.rook-worktrees/app/fix";
+    let worktree = [listed(4, "project", kept)];
+    assert_eq!(project_of(&worktree, 4).as_deref(), Some("app / fix"));
 
     let said = arguments(Notice::Ready, project_of(&sessions, 1).as_deref(), None);
     assert_eq!(

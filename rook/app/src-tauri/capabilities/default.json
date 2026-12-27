@@ -20,6 +20,7 @@
     "allow-session-list",
     "allow-project-list",
     "allow-session-new",
+    "allow-worktree-start",
     "allow-session-relink",
     "allow-session-delete",
     "allow-session-search",

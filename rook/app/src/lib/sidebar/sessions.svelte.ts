@@ -11,6 +11,7 @@ import {
   reasonOf,
   type SearchResult,
   type SessionView,
+  type WorktreeStart,
 } from "../chat/protocol";
 import { visible } from "../chat/text";
 import { folderLabel } from "../shell/location";
@@ -80,6 +81,11 @@ export class Sessions {
     return invoke<Projects>("project_list");
   }
 
+  /** What a new worktree of this project would start from. */
+  worktreeStart(project: string): Promise<WorktreeStart> {
+    return invoke<WorktreeStart>("worktree_start", { project });
+  }
+
   /**
    * Starts a session in exactly this folder and returns its ID. It can be one that
    * nothing was done with yet, so the backend is told which ones hold unsent text.
@@ -114,17 +120,33 @@ export const titleOf = (entry: { title: string }): string =>
 
 /** The sessions of one folder. */
 export interface Group {
-  /** The project's path, or "home". */
+  /** The folder's path, or "home". */
   key: string;
   name: string;
   /** What starts a session there. */
-  pick: FolderPick;
+  pick: Exclude<FolderPick, { kind: "new_worktree" }>;
   /** Whether no session can start there now. */
   missing: boolean;
   entries: SessionView[];
 }
 
-/** The sessions by folder: Home, then the projects. Otherwise the list's order: last use. */
+/** What starts another session in the folder of this one. */
+function pickOf({ kind, path, worktree }: SessionView["folder"]): Group["pick"] {
+  if (kind === "home") return { kind };
+  if (worktree) return { kind: "worktree", ...worktree };
+  return { kind, name: path.slice(path.lastIndexOf("/") + 1) };
+}
+
+/** The project a folder belongs to; "" for Home, which no project's name is. */
+function projectOf(pick: Group["pick"]): string {
+  if (pick.kind === "home") return "";
+  return pick.kind === "worktree" ? pick.project : pick.name;
+}
+
+/**
+ * The sessions by folder: Home, then the projects, each followed by its worktrees.
+ * Otherwise the list's order: last use.
+ */
 export function groupsOf(list: readonly SessionView[]): Group[] {
   const groups = new Map<string, Group>();
   for (const entry of list) {
@@ -132,17 +154,18 @@ export function groupsOf(list: readonly SessionView[]): Group[] {
     const key = kind === "home" ? kind : path;
     let group = groups.get(key);
     if (!group) {
-      const pick: FolderPick = kind === "home" ? { kind } : { kind, name: path.slice(path.lastIndexOf("/") + 1) };
       const name = folderLabel(entry.folder);
       // A new Home session is in today's home folder, also if an old one's is gone.
-      group = { key, name, pick, missing: kind === "project" && missing, entries: [] };
+      group = { key, name, pick: pickOf(entry.folder), missing: kind === "project" && missing, entries: [] };
       groups.set(key, group);
     }
     group.entries.push(entry);
   }
   const all = [...groups.values()];
-  const isHome = (group: Group) => group.pick.kind === "home";
-  return [...all.filter(isHome), ...all.filter((group) => !isHome(group))];
+  const projects = [...new Set(["", ...all.map((group) => projectOf(group.pick))])];
+  const placeOf = (group: Group) => projects.indexOf(projectOf(group.pick));
+  const isWorktree = (group: Group) => Number(group.pick.kind === "worktree");
+  return all.sort((one, other) => placeOf(one) - placeOf(other) || isWorktree(one) - isWorktree(other));
 }
 
 /** What else to know about a session; empty if nothing. */

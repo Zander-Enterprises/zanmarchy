@@ -20,6 +20,7 @@ use super::rule::{HostKind, Look, No, Outlook, Rule, Side, Why};
 use super::run::{Deadline, Git, GitError, redact};
 use super::shared_run::{NoResult, SharedRun};
 use super::trash::Trash;
+use crate::chat::folders::folder_label;
 use crate::store::file::data_home;
 
 /// How long looking at every repository may take. One it leaves no time for is
@@ -389,10 +390,9 @@ fn view(repo: &Path, look: Result<Look, GitError>) -> RepositoryView {
         HostKind::Neither => KindView::ThisPc,
         HostKind::Unknown(_) => KindView::Unknown,
     };
-    let name = repo.file_name().unwrap_or_default().to_string_lossy();
     RepositoryView {
         id: id_of(repo),
-        name: plain(&name, false),
+        name: plain(&folder_label(repo), false),
         path: plain(&repo.to_string_lossy(), false),
         kind,
         // Only this kind is known not to be on Forgejo. The others are listed

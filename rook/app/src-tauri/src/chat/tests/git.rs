@@ -140,7 +140,7 @@ fn a_repositorys_chat_is_the_one_used_last_in_its_folder() {
     room.beside("other");
     let found = |session| RepositoryChat {
         session,
-        project: "app".into(),
+        pick: FolderPick::Project { name: "app".into() },
     };
     // Neither a Home chat nor one of another project is it.
     chats.create(&FolderPick::Home, &[]).unwrap();

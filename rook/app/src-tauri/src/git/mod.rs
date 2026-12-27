@@ -44,3 +44,4 @@ mod test_repo;
 pub mod trash;
 pub mod watch;
 mod works;
+pub mod worktrees;

@@ -24,7 +24,8 @@ export const ended = (state: State) => `Rook's answer has ended. ${STATES[state]
 /** After the owner went to another session, whose title is `title`. */
 export function opened(title: string, conversation: Conversation): string {
   const { folder, running, card } = conversation;
-  const place = folder?.kind === "home" ? "Home, with broad access" : `project folder ${visible(folder?.path ?? "")}`;
+  const what = folder?.worktree ? "worktree" : "project folder";
+  const place = folder?.kind === "home" ? "Home, with broad access" : `${what} ${visible(folder?.path ?? "")}`;
   const missing = folder?.problem ? ` It can't be used: ${visible(folder.problem)}.` : " The folder is missing.";
   const doing = running ? ` ${card ? ASKING : ANSWERING}` : "";
   return `Opened ${title}, in ${place}.${folder?.missing ? missing : ""}${doing}`;

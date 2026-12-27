@@ -310,8 +310,9 @@ outside, and only that such a file can be copied into the folder. It gives no
 such advice for a path that holds the session's folder, such as `..`, or the home
 folder if the session's folder lies in it. For a change it says that the file
 can't be changed here, to open a chat in that project if it is in another one,
-and otherwise to change it by hand: a chat opens only in Home or in a folder
-directly in the projects folder. A path that is private by name gets the message
+and otherwise to change it by hand: a chat opens only in Home, in a folder
+directly in the projects folder, or in a
+[worktree of one](rook-chat.md#a-chat-in-a-worktree-of-its-own). A path that is private by name gets the message
 of the deny list instead. A Home session's folder is the home folder.
 
 **Writing only**:

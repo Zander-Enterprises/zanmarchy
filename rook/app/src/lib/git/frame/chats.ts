@@ -37,7 +37,7 @@ export async function chatOfRepository(
   repository: string,
   start: (folder: FolderPick) => Promise<number>,
 ): Promise<{ session: number; isNew: boolean }> {
-  const found = await invoke<{ session: number | null; project: string }>("git_repository_chat", { repository });
+  const found = await invoke<{ session: number | null; pick: FolderPick }>("git_repository_chat", { repository });
   if (found.session !== null) return { session: found.session, isNew: false };
-  return { session: await start({ kind: "project", name: found.project }), isNew: true };
+  return { session: await start(found.pick), isNew: true };
 }

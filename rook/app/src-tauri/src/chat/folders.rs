@@ -1,18 +1,22 @@
 //! The sessions with their folders: the list, a new session, and the relink of
-//! one whose folder has gone. A session works in Home or in a project: a folder
-//! directly in `~/Documents/Projects`. The window only names a choice, and
-//! everything about it is checked here. Nothing here changes a folder.
+//! one whose folder has gone. A session works in Home, in a project (a folder
+//! directly in `~/Documents/Projects`) or in a worktree of one. The window only
+//! names a choice, and everything about it is checked here.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::view::{ChatError, ErrorKind, FolderView, Private};
 use super::{Chats, Inner};
-use crate::policy;
+use crate::git::repos::common_dir;
+use crate::git::run::Git;
+use crate::git::worktrees;
+use crate::policy::{self, shared_by_worktree};
 use crate::store::{Folder, SessionId};
 
 /// Where the projects are, in the home folder.
@@ -25,7 +29,7 @@ pub(super) const TITLE_SOURCE: u32 = 400;
 
 /// What the owner picked for a new session. Home has to be said, so that a
 /// request with a mistake in it can't get broad access.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FolderPick {
     Home,
@@ -33,6 +37,26 @@ pub enum FolderPick {
     Project {
         name: String,
     },
+    /// A project's worktree that is there.
+    Worktree {
+        project: String,
+        name: String,
+    },
+    /// A worktree to make, named after `task`, the owner's words.
+    NewWorktree {
+        project: String,
+        task: String,
+    },
+}
+
+/// The folder in the projects folder that holds the chats' worktrees.
+pub(crate) const WORKTREES: &str = ".rook-worktrees";
+
+/// The project and name of a worktree's folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Worktree {
+    pub project: String,
+    pub name: String,
 }
 
 /// What a session does now.
@@ -149,24 +173,73 @@ impl Chats {
     /// Starts a session in exactly the picked folder and returns its ID. One there
     /// that nothing was done with is taken again, so that unused ones don't pile
     /// up, but not one of `with_draft`: those hold unsent text in the window.
+    /// A new worktree is made first, and is new to every session.
     pub fn create(&self, pick: &FolderPick, with_draft: &[i64]) -> Result<i64, ChatError> {
         let folder = match pick {
             FolderPick::Home => self.inner.home()?,
             FolderPick::Project { name } => self.inner.project(name)?,
+            FolderPick::Worktree { project, name } => self.inner.worktree(project, name)?,
+            FolderPick::NewWorktree { project, task } => {
+                return self.create_in_new_worktree(project, task);
+            }
         };
         let except: Vec<_> = with_draft.iter().copied().map(SessionId).collect();
+        self.save_session(&folder, Some(&except))
+    }
+
+    /// Saves a new session in `folder`, or takes an unused one again, but never
+    /// one of `except`. With no `except`, it is always a new one.
+    fn save_session(
+        &self,
+        folder: &Folder,
+        except: Option<&[SessionId]>,
+    ) -> Result<i64, ChatError> {
         let mut now = self.inner.lock();
         if now.closing {
             return Err(ChatError::new(ErrorKind::Closing, "Rook is closing"));
         }
         let store = now.store(&self.inner.desk)?;
-        let id = match store.take_unused(&folder, &except)? {
+        let unused = match except {
+            Some(except) => store.take_unused(folder, except)?,
+            None => None,
+        };
+        let id = match unused {
             Some(unused) => unused,
-            None => store.create_session(&folder, "")?,
+            None => store.create_session(folder, "")?,
         };
         // One that is taken again is a new chat too.
         now.forget_mode(id);
         Ok(id.0)
+    }
+
+    /// Makes a worktree and a session in it. Without the session, neither stays.
+    /// Git may take long, so this is not done under the chats' lock.
+    fn create_in_new_worktree(&self, project: &str, task: &str) -> Result<i64, ChatError> {
+        self.inner.project(project)?;
+        let (git, home) = self.inner.git_and_home()?;
+        let (projects, real) = self.inner.projects_folder()?;
+        let made = worktrees::make(&git, &home, &real, project, task)
+            .map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
+        let folder = Folder::Project(projects.join(WORKTREES).join(project).join(&made.name));
+        let saved = self
+            .inner
+            .usable(&folder)
+            .and_then(|_| self.save_session(&folder, None));
+        saved.map_err(|mut error| {
+            if let Err(kept) = made.undo(&git) {
+                error.message = format!("{}. {kept}", error.message);
+            }
+            error
+        })
+    }
+
+    /// What a new worktree of this project would start from.
+    pub fn worktree_start(&self, project: &str) -> Result<worktrees::Start, ChatError> {
+        self.inner.project(project)?;
+        let (git, home) = self.inner.git_and_home()?;
+        let (_, projects) = self.inner.projects_folder()?;
+        worktrees::start(&git, &home, &projects.join(project))
+            .map_err(|why| ChatError::new(ErrorKind::Refused, why))
     }
 
     /// The folder of the project of this name, for a job in it.
@@ -282,7 +355,26 @@ impl Inner {
             (Folder::Home(old), _) => self.check_home(old, old).err(),
             _ => None,
         };
-        FolderView::of(folder, problem.map(|problem| problem.message))
+        let mut view = FolderView::of(folder, problem.map(|problem| problem.message));
+        if let Folder::Project(path) = folder {
+            view.worktree = worktree_of(path);
+        }
+        view
+    }
+
+    /// Git, and the home folder it needs for a worktree.
+    fn git_and_home(&self) -> Result<(Arc<Git>, PathBuf), ChatError> {
+        let git = (self.desk.git)().map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
+        Ok((git, self.home()?.path().to_path_buf()))
+    }
+
+    /// The folder of this worktree, if a session can work there.
+    fn worktree(&self, project: &str, name: &str) -> Result<Folder, ChatError> {
+        for part in [project, name] {
+            check_name(part).map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
+        }
+        let (projects, _) = self.projects_folder()?;
+        self.opened(projects.join(WORKTREES).join(project).join(name))
     }
 
     /// Refuses a folder that isn't the one the session is bound to: `real`, its
@@ -320,7 +412,11 @@ impl Inner {
     fn project(&self, name: &str) -> Result<Folder, ChatError> {
         check_name(name).map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
         let (projects, _) = self.projects_folder()?;
-        let path = projects.join(name);
+        self.opened(projects.join(name))
+    }
+
+    /// The session folder `path`, if it can be opened and used.
+    fn opened(&self, path: PathBuf) -> Result<Folder, ChatError> {
         if !is_real_folder(&path) {
             let message = format!(
                 "{} is not a folder Rook can open, or not any more",
@@ -334,18 +430,87 @@ impl Inner {
     }
 }
 
+/// Which worktree `path` is, going by its shape alone:
+/// `.rook-worktrees/<project>/<name>`. None for any other folder. Whether it
+/// really is one is for `check_project`.
+pub(crate) fn worktree_of(path: &Path) -> Option<Worktree> {
+    let of_project = path.parent()?;
+    if of_project.parent()?.file_name()? != WORKTREES {
+        return None;
+    }
+    let part = |path: &Path| {
+        let name = path.file_name()?.to_str()?;
+        check_name(name).is_ok().then(|| name.to_string())
+    };
+    Some(Worktree {
+        project: part(of_project)?,
+        name: part(path)?,
+    })
+}
+
+/// The project folder that a chat in `path` belongs to, whose notes it shares: a
+/// worktree's project, or else `path` itself.
+pub(crate) fn project_of_folder(path: &Path) -> PathBuf {
+    let worktree = worktree_of(path);
+    match (worktree, path.ancestors().nth(3)) {
+        (Some(worktree), Some(projects)) => projects.join(worktree.project),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// A project chat's folder by name: `<project> / <name>` for a worktree.
+pub(crate) fn folder_label(path: &Path) -> String {
+    match worktree_of(path) {
+        Some(Worktree { project, name }) => format!("{project} / {name}"),
+        None => path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
 /// Refuses the project folder `path` unless `real`, its real path, is the project
-/// of that very name in the projects folder of `home`. The editor asks this too.
+/// of that very name in the projects folder of `home`, or a worktree of that
+/// name and project which shares that project's Git directory. No link may be
+/// on the way. The editor asks this too.
 pub(crate) fn check_project(home: &Path, path: &Path, real: &Path) -> Result<(), ChatError> {
     let (_, projects) = projects_folder(home)?;
-    let expected = projects.join(path.file_name().unwrap_or_default());
-    if real == expected {
+    let worktree = worktree_of(path);
+    let expected = match &worktree {
+        Some(it) => projects.join(WORKTREES).join(&it.project).join(&it.name),
+        None => {
+            let name = path.file_name().unwrap_or_default();
+            check_name(&name.to_string_lossy())
+                .map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
+            projects.join(name)
+        }
+    };
+    if real != expected {
+        let message = format!(
+            "this project's folder leads to {} and not to {}, so it is not used",
+            real.display(),
+            expected.display()
+        );
+        return Err(ChatError::new(ErrorKind::Refused, message));
+    }
+    match worktree {
+        Some(it) => check_shared(&projects.join(it.project), real),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `worktree` unless it and `project` name each other: see
+/// `shared_by_worktree`. It reads a few small files and runs no Git.
+fn check_shared(project: &Path, worktree: &Path) -> Result<(), ChatError> {
+    let shared = shared_by_worktree(worktree).ok().flatten();
+    if is_real_folder(project) && shared.is_some() && shared == common_dir(project) {
         return Ok(());
     }
     let message = format!(
-        "this project's folder leads to {} and not to {}, so it is not used",
-        real.display(),
-        expected.display()
+        "{} is no worktree of {}, or not any more, so it is not used",
+        worktree.display(),
+        project.display()
     );
     Err(ChatError::new(ErrorKind::Refused, message))
 }

@@ -13,6 +13,8 @@ use super::undo::UndoQuestion;
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
 use crate::engines::{Decision, chosen};
+use crate::git::screen;
+use crate::git::worktrees::Start;
 use crate::policy::Mode;
 use crate::prefs;
 use crate::runtime::{ModelEntry, Runtime, RuntimeError};
@@ -60,7 +62,15 @@ fn page_load<R: tauri::Runtime>(app: &impl Manager<R>, event: PageLoadEvent) {
 fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
     let (for_engine, for_events) = (app.clone(), app.clone());
     let for_memory = app.clone();
+    let for_git = app.clone();
     Desk {
+        // The Git page's, so that both wait for each other in a repository.
+        git: Box::new(move || {
+            let tools = for_git.state::<Arc<screen::Desk>>().tools();
+            tools
+                .map(|tools| Arc::clone(&tools.git))
+                .map_err(|problem| problem.message)
+        }),
         open_store: Box::new(Store::open_default),
         engine: Box::new(move |pinned| {
             chosen::for_chat(&for_engine.state::<Arc<Runtime>>(), pinned)
@@ -224,6 +234,15 @@ pub async fn session_list(chats: State<'_, Arc<Chats>>) -> Result<Vec<SessionVie
 #[tauri::command]
 pub async fn project_list(chats: State<'_, Arc<Chats>>) -> Result<Projects, ChatError> {
     off_main(chats, Chats::projects).await
+}
+
+/// `Chats::worktree_start`.
+#[tauri::command]
+pub async fn worktree_start(
+    chats: State<'_, Arc<Chats>>,
+    project: String,
+) -> Result<Start, ChatError> {
+    off_main(chats, move |chats| chats.worktree_start(&project)).await
 }
 
 /// `Chats::create`.
@@ -524,6 +543,23 @@ mod tests {
             assert_eq!(call(&window, "session_delete", delete), Ok(Value::Null));
         }
         assert_eq!(listed(), json!([view(&new, "home", room.home())]));
+    }
+
+    /// `worktree_start`, with the window's names. Its pick for `session_new` is
+    /// read in `chat/tests/worktrees.rs`.
+    #[test]
+    fn the_window_can_ask_what_a_worktree_would_start_from() {
+        let room = Room::new("worktreecommand");
+        let desk = room.desk();
+        let app = mock_builder()
+            .plugin(plugin_with(move |_| desk))
+            .invoke_handler(tauri::generate_handler![crate::chat::app::worktree_start])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = main_window(&app);
+        let asked = call(&window, "worktree_start", json!({ "project": "app" }));
+        let error = asked.unwrap_err().to_string();
+        assert!(error.contains("not a Git repository"), "{error}");
     }
 
     /// Runs an app until its window closes in the middle of an answer.

@@ -10,6 +10,7 @@ use tauri::State;
 
 use super::screen::{Desk, Problem, ProblemKind, id_of, off_main};
 use crate::chat::Chats;
+use crate::chat::folders::{FolderPick, WORKTREES, Worktree, worktree_of};
 use crate::chat::view::ChatError;
 
 /// Where to chat about a repository.
@@ -17,8 +18,8 @@ use crate::chat::view::ChatError;
 pub struct RepositoryChat {
     /// The chat used last in its folder; none if there is none yet.
     pub session: Option<i64>,
-    /// The folder's name among the projects, to start one.
-    pub project: String,
+    /// What to start one with.
+    pub pick: FolderPick,
 }
 
 fn told(error: ChatError) -> Problem {
@@ -42,20 +43,29 @@ pub(crate) fn of_chat(
     Ok(id_of(&folder))
 }
 
-/// The chat for the repository at this real path. A chat works only in a folder
-/// directly in the projects folder.
+/// What starts a chat in this folder: a project directly in the projects folder
+/// at `projects`, or one of the chats' worktrees.
+fn pick_of(projects: &Path, repository: &Path) -> Option<FolderPick> {
+    if repository.parent() == Some(projects) {
+        let name = repository.file_name()?.to_str()?.to_string();
+        return Some(FolderPick::Project { name });
+    }
+    let Worktree { project, name } = worktree_of(repository)?;
+    let kept = projects.join(WORKTREES).join(&project).join(&name);
+    (kept == repository).then_some(FolderPick::Worktree { project, name })
+}
+
+/// The chat for the repository at this real path.
 pub(crate) fn of_repository(chats: &Chats, repository: &Path) -> Result<RepositoryChat, Problem> {
     let projects = chats.projects().map_err(told)?;
-    let name = repository.file_name().and_then(|name| name.to_str());
-    let is_project = repository.parent() == Some(Path::new(&projects.real));
-    let Some(project) = name.filter(|_| is_project) else {
+    let Some(pick) = pick_of(Path::new(&projects.real), repository) else {
         let message = "This repository is not directly in ~/Documents/Projects, \
                        so no chat can work in it";
         return Err(Problem::new(ProblemKind::Refused, message));
     };
     Ok(RepositoryChat {
         session: chats.newest_in(repository).map_err(told)?,
-        project: project.to_string(),
+        pick,
     })
 }
 
