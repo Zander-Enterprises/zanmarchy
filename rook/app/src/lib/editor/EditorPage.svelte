@@ -478,7 +478,7 @@
     min-width: 0;
     min-height: var(--editor-row);
     padding: var(--a) var(--b);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--r);
     background: var(--editor-side);
     color: var(--secondary);

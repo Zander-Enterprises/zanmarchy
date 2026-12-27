@@ -195,15 +195,6 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--b);
   }
-  select {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
   p {
     overflow-wrap: anywhere;
   }

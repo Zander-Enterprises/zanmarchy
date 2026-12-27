@@ -133,15 +133,4 @@
     flex-wrap: wrap;
     gap: var(--b);
   }
-  input,
-  select,
-  textarea {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
 </style>

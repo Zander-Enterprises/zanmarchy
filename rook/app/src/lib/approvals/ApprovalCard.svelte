@@ -273,9 +273,9 @@
   }
   .card {
     padding: var(--c);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--surface);
+    /* As the composer below it: a soft box with no line. */
+    border-radius: var(--lg);
+    background: var(--soft);
     font-size: var(--sm);
     overflow-wrap: anywhere;
   }

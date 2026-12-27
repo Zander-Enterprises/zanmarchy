@@ -318,7 +318,6 @@
   folder={conversation.folder}
   sessionTitle={title}
   composerHint={hintFor(conversation, drafts.hasAsked, drafts.held)}
-  showsWholeDraft={drafts.hasAsked}
   onsend={pressEnter}
   onfiles={filesPlace === null ? undefined : openFiles}
   filesUnsaved={filesPlace !== null && unsavedOf(filesPlace.session)}

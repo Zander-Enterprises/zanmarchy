@@ -1,6 +1,7 @@
 <!--
-  Send and Stop, in the composer, on the chat page. Stop stands beside Send and
-  never takes its place, so a double click on Send can't stop the answer.
+  Send and Stop, in the composer, on the chat page: round buttons with a drawing, whose word is
+  read out and not shown. Stop stands beside Send and never takes its place, so a double click on
+  Send can't stop the answer.
 -->
 <script lang="ts">
   import Button from "../components/Button.svelte";
@@ -48,10 +49,11 @@
 <!-- Said by a screen reader: that an answer begins, waits or ends, not its text. -->
 <p role="status">{news()}</p>
 {#if conversation.running}
-  <span bind:this={stop} title="Stop the answer (Ctrl+Shift+S)"><Button onclick={pressStop}>Stop</Button></span>
+  <span bind:this={stop} title="Stop the answer (Ctrl+Shift+S)"><Button square round onclick={pressStop}><Icon name="stop" /><span class="sr-only">Stop</span></Button></span
+  >
 {/if}
 <span title="Send (Enter)"
-  ><Button form="primary" square disabled={!canSend} onclick={pressSend}
+  ><Button form="primary" square round disabled={!canSend} onclick={pressSend}
     ><Icon name="send" /><span class="sr-only">Send</span></Button
   ></span
 >

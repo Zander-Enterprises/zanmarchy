@@ -47,8 +47,6 @@
     draft?: string;
     /** A note under the text box. */
     composerHint?: string;
-    /** Grows the text box to show all of the draft, up to a limit. */
-    showsWholeDraft?: boolean;
     /** Enter was pressed in the text box to send. */
     onsend?: () => void;
     /** An answer is being written, in any chat. */
@@ -90,7 +88,6 @@
     heading = "",
     draft = $bindable(""),
     composerHint,
-    showsWholeDraft,
     onsend,
     answering = false,
     waiting = false,
@@ -314,7 +311,6 @@
               bind:this={composer}
               bind:draft
               hint={composerHint}
-              showsAll={showsWholeDraft}
               {place}
               {onsend}
               onescape={place === "beside" ? toCode : undefined}

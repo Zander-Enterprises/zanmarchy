@@ -151,15 +151,6 @@
     display: grid;
     gap: var(--a);
   }
-  input {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
   .row {
     display: flex;
     flex-wrap: wrap;

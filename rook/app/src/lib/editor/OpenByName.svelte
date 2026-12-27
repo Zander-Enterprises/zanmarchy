@@ -127,7 +127,7 @@
     max-height: var(--field-limit);
     margin-block: var(--bar-height) auto;
     padding: var(--c);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--lg);
     background: var(--surface);
     color: inherit;
@@ -142,11 +142,7 @@
   }
   input {
     flex: none;
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
+    min-height: 0;
   }
   p {
     color: var(--secondary);

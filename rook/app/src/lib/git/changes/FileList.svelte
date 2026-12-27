@@ -291,15 +291,6 @@
     display: grid;
     padding: var(--a) var(--b);
   }
-  input {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
   ul {
     flex: 1;
     min-height: 0;
@@ -361,7 +352,7 @@
     z-index: var(--popover);
     display: grid;
     padding: var(--a);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--r);
     background: var(--surface);
     box-shadow: var(--shadow);

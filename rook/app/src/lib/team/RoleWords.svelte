@@ -125,17 +125,7 @@
   }
   textarea {
     max-height: var(--field-limit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
     resize: vertical;
-  }
-  textarea[readonly] {
-    border-style: dotted;
-    color: var(--secondary);
   }
   ::placeholder {
     color: var(--secondary);

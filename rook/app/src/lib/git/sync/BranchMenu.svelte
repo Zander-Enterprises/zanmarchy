@@ -257,18 +257,17 @@
     align-items: center;
     gap: var(--b);
   }
-  form button[type="submit"] {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
+  /* As a plain button: a fill and no line. */
   form button[type="submit"] {
     width: fit-content;
+    min-height: var(--hit);
+    padding: var(--a) var(--b);
+    border-radius: var(--r);
+    background: var(--hover);
     cursor: pointer;
+  }
+  form button[type="submit"]:hover {
+    background: var(--edge);
   }
   ul {
     padding: 0;

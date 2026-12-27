@@ -250,7 +250,7 @@
   }
   .filled {
     padding: var(--b);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--r);
   }
   .copied {

@@ -85,7 +85,7 @@
     max-height: var(--session-height);
     overflow: auto;
     padding: var(--d);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--lg);
     background: var(--surface);
     box-shadow: var(--shadow);

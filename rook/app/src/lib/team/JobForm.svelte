@@ -184,13 +184,6 @@
   textarea,
   select {
     width: 100%;
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
   }
   textarea {
     max-height: var(--field-limit);

@@ -134,8 +134,9 @@
     gap: var(--b);
     min-height: var(--hit);
     padding: 0 var(--c);
-    border: var(--outline);
+    /* As a plain button: a fill and no line. */
     border-radius: var(--r);
+    background: var(--hover);
     font-weight: var(--primary-weight);
     list-style: none;
   }
@@ -164,7 +165,7 @@
     margin-top: var(--a);
     overflow-y: auto;
     padding: var(--c);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--r);
     background: var(--surface);
     box-shadow: var(--shadow);

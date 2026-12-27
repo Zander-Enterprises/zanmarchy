@@ -114,11 +114,7 @@
     flex: 1;
     min-width: 0;
     max-width: var(--editor-tab);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
+    min-height: 0;
     font-size: var(--sm);
   }
   p {

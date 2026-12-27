@@ -289,7 +289,7 @@ test("a press on Send right after text from rook --ask came doesn't send it", as
   expect(backend.count("chat_send")).toBe(1);
 });
 
-test("the box only grows while it shows text from rook --ask, and then goes back", async () => {
+test("the box grows with its text, only grows until it is emptied, and then goes back", async () => {
   const pass = heldClock();
   const backend = await show();
   backend.replies.chat_send = () => 2;
@@ -299,7 +299,7 @@ test("the box only grows while it shows text from rook --ask, and then goes back
     get: () => Math.max(box().value.split("\n").length * 20, parseFloat(box().style.height) || 0),
   });
   type("a\nb\nc\nd");
-  expect(box().style.height).toBe("");
+  expect(box().style.height).toBe("80px");
   await ask(backend, "theirs");
   expect(box().style.height).toBe("120px");
   type("a\nb\nc\nd\n\ntheirs\ne");

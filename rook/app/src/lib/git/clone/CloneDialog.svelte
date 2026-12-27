@@ -217,7 +217,7 @@
   dialog {
     width: min(var(--page), 100% - var(--g));
     padding: var(--d);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--lg);
     background: var(--surface);
     color: inherit;
@@ -242,15 +242,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--b);
-  }
-  input {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
   }
   ul {
     max-height: var(--field-limit);

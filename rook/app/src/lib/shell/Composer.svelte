@@ -1,5 +1,6 @@
 <!--
-  The text box and the places around it. What stands in them belongs to the chat
+  The text box and the places around it, as one soft box with no line around it
+  until the text box has the focus. What stands in them belongs to the chat
   (../chat): `notice`, `tools` at the start of the row and `actions` at its end.
 -->
 <script lang="ts">
@@ -12,8 +13,6 @@
     place?: ChatPlace;
     /** What to know before typing; read out with the text box. */
     hint?: string;
-    /** Grows the text box to show all of its text, up to a limit. */
-    showsAll?: boolean;
     /** Enter was pressed to send. Without it, Enter makes a new line. */
     onsend?: () => void;
     /** Escape was pressed in the text box. Without it, Escape is left alone. */
@@ -25,8 +24,7 @@
     actions?: Snippet<[ChatPlace]>;
   }
 
-  let { draft = $bindable(""), place = "page", hint, showsAll = false, onsend, onescape, notice, tools, actions }: Props =
-    $props();
+  let { draft = $bindable(""), place = "page", hint, onsend, onescape, notice, tools, actions }: Props = $props();
 
   const hintId = $props.id();
   let box: HTMLTextAreaElement;
@@ -35,11 +33,13 @@
     box.focus();
   }
 
-  // Runs after the text is in the box. While it shows all, the box only grows:
-  // even a moment of less height moves the chat above and ends its following.
+  // Runs after the text is in the box, which grows to show all of it, up to a
+  // limit. Until it is emptied the box only grows: even a moment of less height
+  // moves the chat above and ends its following.
   $effect(() => {
     void [draft, place];
-    box.style.height = showsAll ? `${box.scrollHeight}px` : "";
+    if (draft === "") box.style.height = "";
+    else if (box.scrollHeight > box.clientHeight) box.style.height = `${box.scrollHeight}px`;
   });
 
   function pressed(event: KeyboardEvent) {
@@ -87,9 +87,16 @@
 <style>
   section {
     padding: var(--b);
+    /* Always there, so that nothing moves when it shows. */
     border: var(--outline);
+    border-color: transparent;
     border-radius: var(--lg);
-    background: var(--surface);
+    background: var(--soft);
+    transition: border-color var(--ease);
+  }
+  /* The focus ring of the text box, drawn around the whole box. */
+  section:has(textarea:focus-visible) {
+    border-color: var(--control);
   }
   label {
     display: block;
@@ -111,14 +118,15 @@
     min-height: var(--field-height);
     max-height: var(--field-limit);
     padding: var(--b);
-    border-radius: var(--r);
+    /* The box around it is the field: it has the fill and the line of the focus. */
+    border: none;
+    background: transparent;
     resize: none;
   }
   textarea::placeholder {
     color: var(--secondary);
     opacity: 1;
   }
-  /* The space above keeps the text box's focus ring off the words. */
   p {
     padding: var(--a) var(--b);
     color: var(--secondary);

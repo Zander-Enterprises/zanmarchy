@@ -210,8 +210,8 @@
     gap: var(--a);
     min-height: var(--hit);
     padding: var(--a) var(--b);
-    border: var(--outline);
     border-radius: var(--r);
+    background: var(--hover);
     cursor: pointer;
   }
 </style>

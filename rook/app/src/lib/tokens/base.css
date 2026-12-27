@@ -33,12 +33,31 @@ code {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-button,
-textarea {
+button {
   font: inherit;
   color: inherit;
   background: transparent;
   border: 0;
+}
+/* Every text field, as the composer: a soft fill, and a line only with the focus.
+   In :where, so that any rule of a component outranks it. */
+:where(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select) {
+  min-height: var(--hit);
+  padding: var(--a) var(--b);
+  /* Always there, so that nothing moves when it shows. */
+  border: var(--outline);
+  border-color: transparent;
+  border-radius: var(--r);
+  background: var(--soft);
+  color: inherit;
+  font: inherit;
+  transition: border-color var(--ease);
+}
+/* A field that can't be changed keeps the dotted line of a control that is off. */
+:where(input, textarea)[readonly] {
+  border-color: var(--control);
+  border-style: dotted;
+  color: var(--secondary);
 }
 /* Read out, but not seen: words that the look of a control already says. */
 .sr-only {
@@ -53,4 +72,12 @@ textarea {
 :focus-visible {
   outline: var(--focus);
   outline-offset: var(--ring-gap);
+}
+/* A text field shows its focus as its line, not as a ring around it. */
+input:not([type="checkbox"], [type="radio"], [type="range"]):focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+  border-color: var(--control);
+  border-style: solid;
 }

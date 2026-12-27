@@ -180,16 +180,6 @@
   .why:empty {
     position: absolute;
   }
-  input,
-  textarea {
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
-  }
   textarea {
     height: var(--field-height);
     max-height: var(--field-limit);

@@ -25,7 +25,8 @@
     display: grid;
     gap: var(--d);
     padding: var(--d);
-    border: var(--focus);
+    /* The one panel that keeps a line: it says that something went wrong. */
+    border: var(--outline);
     border-radius: var(--lg);
     background: var(--surface);
   }

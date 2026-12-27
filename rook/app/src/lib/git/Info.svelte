@@ -94,7 +94,7 @@
     width: max-content;
     max-width: var(--git-popover);
     padding: var(--c);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--r);
     background: var(--surface);
     box-shadow: var(--shadow);

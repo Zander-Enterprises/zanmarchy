@@ -32,7 +32,7 @@
     <!-- A status, so that a screen reader is told when it changes. -->
     <p id="{id}-says" role="status">{says}</p>
     {#if isReading || conversation.canReadUnasked}
-      <Button describedBy="{id}-says" disabled={!conversation.isReady} onclick={change}>
+      <Button round describedBy="{id}-says" disabled={!conversation.isReady} onclick={change}>
         {isReading ? "Always ask" : "Read without asking"}
       </Button>
     {/if}

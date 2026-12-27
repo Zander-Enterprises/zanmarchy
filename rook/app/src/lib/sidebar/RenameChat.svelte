@@ -90,13 +90,6 @@
   }
   input {
     width: 100%;
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--canvas);
-    color: inherit;
-    font: inherit;
   }
   .failed {
     font-size: var(--xs);

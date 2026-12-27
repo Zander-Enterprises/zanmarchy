@@ -168,7 +168,7 @@
   dialog {
     max-width: var(--page);
     padding: var(--d);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--lg);
     background: var(--surface);
     color: inherit;

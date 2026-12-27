@@ -38,6 +38,7 @@ export const frameIcons = {
   moon: "M20 14A8 8 0 1 1 10 4Q9 14 20 14Z",
   bookmark: "M6 3H18V21L12 16 6 21Z",
   send: "M12 20V5M5 12L12 5 19 12",
+  stop: "M8 8H16V16H8Z",
 } as const;
 
 export type IconName = keyof typeof icons | keyof typeof frameIcons;

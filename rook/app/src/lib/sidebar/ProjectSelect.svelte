@@ -81,13 +81,6 @@
   }
   select {
     width: 100%;
-    min-height: var(--hit);
-    padding: var(--a) var(--b);
-    border: var(--outline);
-    border-radius: var(--r);
-    background: var(--surface);
-    color: inherit;
-    font: inherit;
   }
   p {
     color: var(--secondary);

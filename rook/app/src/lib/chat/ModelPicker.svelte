@@ -18,7 +18,8 @@
   let host = $state<HTMLElement>();
   let menu = $state<HTMLElement>();
   let isOpen = $state(false);
-  /** Where the list is: fixed, as the composer's scroll box would cut it off. */
+  /** Where the list is: fixed, as the composer's scroll box would cut it off. It ends where the
+      button ends, which stands at the end of the row. */
   let position = $state("");
   /** The runtime's list, best first; null until it has been read. */
   let models = $state<ModelEntry[] | null>(null);
@@ -117,7 +118,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="model" bind:this={host} onkeydown={keys} onfocusout={(event) => elsewhere(event.relatedTarget)}>
-  <Button expanded={isOpen} onclick={() => void (isOpen ? close() : open())}>
+  <Button round expanded={isOpen} onclick={() => void (isOpen ? close() : open())}>
     {#if conversation.switching}
       <Spinner>{conversation.switching}</Spinner>
     {:else if current !== null}
@@ -196,7 +197,7 @@
     overflow: auto;
     margin-bottom: var(--b);
     padding: var(--b);
-    border: var(--outline);
+    border: var(--line);
     border-radius: var(--lg);
     background: var(--surface);
     box-shadow: var(--shadow);
@@ -218,7 +219,9 @@
     width: 100%;
     min-height: var(--hit);
     padding: var(--a) var(--b);
+    /* Shown only on a model that can't be chosen now. */
     border: var(--outline);
+    border-color: transparent;
     border-radius: var(--r);
     overflow-wrap: anywhere;
     text-align: start;
@@ -232,6 +235,7 @@
     box-shadow: var(--chosen);
   }
   li button[aria-disabled] {
+    border-color: var(--control);
     border-style: dotted;
     color: var(--secondary);
     cursor: not-allowed;
