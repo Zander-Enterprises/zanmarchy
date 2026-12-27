@@ -10,6 +10,7 @@
 
 pub mod app;
 mod claim;
+pub mod cloud;
 mod delete;
 pub mod folders;
 mod ledger;
@@ -54,6 +55,10 @@ use roles::first_prompt;
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
 use view::{Private, ReadFile, Refused, by_answer};
 
+/// Does something to the cloud server, if it works in a folder that this says
+/// yes to.
+type StopCloud = dyn Fn(&dyn Fn(&Path) -> bool) + Send + Sync;
+
 /// The longest answer. A longer one is ended there.
 pub const MAX_ANSWER: usize = 1024 * 1024;
 /// The most refused tool calls in one answer. An engine that goes on is ended.
@@ -81,6 +86,11 @@ pub struct Desk {
     pub memory_on: Box<dyn Fn() -> bool + Send + Sync>,
     /// Git, for a chat's new worktree.
     pub git: Box<dyn Fn() -> Result<Arc<Git>, String> + Send + Sync>,
+    /// Closes the relay of the cloud server, so that nothing more goes out. It
+    /// waits for nothing.
+    pub close_cloud: Box<StopCloud>,
+    /// Ends the OpenCode of the cloud model, with its relay. May wait for it.
+    pub stop_cloud: Box<StopCloud>,
     /// Gets every event, one at a time and in order. It may be slow.
     pub tell: Box<dyn Fn(&ChatEvent) + Send + Sync>,
     pub save_every: Duration,
@@ -97,7 +107,8 @@ struct Inner {
     now: Mutex<Now>,
     /// Told of every change that a waiting thread could wait for.
     changed: Arc<Condvar>,
-    /// The questions about undoing a change that still wait for a yes.
+    /// The questions about undoing a change, or about the cloud, that still
+    /// wait for a yes.
     asked: Confirmations,
 }
 
@@ -146,6 +157,8 @@ struct Writing {
     answer: MessageId,
     /// The real folder the engine works in.
     folder: PathBuf,
+    /// The project of a cloud answer; none for a local one and for Home.
+    cloud_project: Option<PathBuf>,
     engine: &'static str,
     /// The model that writes it, once the engine has said so.
     model: Option<String>,
@@ -355,7 +368,7 @@ impl Chats {
     }
 
     /// Ends the answers that `which` picks, as stopped, because of `why`.
-    fn end_all(&self, mut now: MutexGuard<'_, Now>, which: fn(&Writing) -> bool, why: &str) {
+    fn end_all(&self, mut now: MutexGuard<'_, Now>, which: impl Fn(&Writing) -> bool, why: &str) {
         let writing: Vec<_> = now
             .live
             .iter()
@@ -526,10 +539,8 @@ impl Inner {
         let (mut asked, answer) = store.begin_answer(id, new)?;
         let answer_id = answer.id;
         // Whose notes it gets and saves: a worktree shares its project's.
-        let project = match &session.folder {
-            Folder::Project(path) => Some(folders::project_of_folder(path)),
-            Folder::Home(_) => None,
-        };
+        let project = folders::project_of_chat(&session.folder);
+        let cloud_project = project.clone().filter(|_| answer.cloud);
         let after = said.last().map(|last| last.id).filter(|_| !is_retry);
         // All that goes before the question is from here on only what may go.
         said.retain(|message| prompt::may_go(message, chosen.kind));
@@ -557,6 +568,7 @@ impl Inner {
         live.writing = Some(Writing {
             answer: answer_id,
             folder: job.real_folder.clone(),
+            cloud_project,
             engine,
             model: None,
             text: String::new(),

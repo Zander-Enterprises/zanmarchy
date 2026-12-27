@@ -5,6 +5,7 @@ mod cards;
 mod chat_memory;
 mod chosen;
 mod cloud;
+mod consent;
 mod delete;
 pub mod engine;
 mod folders;
@@ -47,6 +48,17 @@ pub struct Room {
     /// While this is locked, the listener is stuck.
     ears: Arc<Mutex<()>>,
     memory_off: Arc<AtomicBool>,
+    /// The folder a pretend cloud server works in, until it is stopped.
+    cloud_server: Arc<Mutex<Option<PathBuf>>>,
+    /// How many yeses the store held each time its relay was closed.
+    cloud_closed: Arc<Mutex<Vec<i64>>>,
+}
+
+/// How many projects the store at `db` holds a yes for.
+fn yeses(db: &Path) -> i64 {
+    let db = rusqlite::Connection::open(db).unwrap();
+    let count = "SELECT count(*) FROM cloud_allowed";
+    db.query_row(count, [], |row| row.get(0)).unwrap_or(-1)
 }
 
 impl Room {
@@ -57,6 +69,8 @@ impl Room {
             told: Arc::default(),
             ears: Arc::default(),
             memory_off: Arc::default(),
+            cloud_server: Arc::default(),
+            cloud_closed: Arc::default(),
             scratch,
         };
         // The scratch folder removes only what it made itself.
@@ -99,6 +113,25 @@ impl Room {
             git: {
                 let home = self.home();
                 Box::new(move || Ok(worktrees::git_of(home.clone())))
+            },
+            close_cloud: {
+                let (server, closed, db) = (
+                    Arc::clone(&self.cloud_server),
+                    Arc::clone(&self.cloud_closed),
+                    self.db(),
+                );
+                Box::new(move |is_meant| {
+                    let server = server.lock().unwrap();
+                    if server.as_ref().is_some_and(|folder| is_meant(folder)) {
+                        closed.lock().unwrap().push(yeses(&db));
+                    }
+                })
+            },
+            stop_cloud: {
+                let server = Arc::clone(&self.cloud_server);
+                Box::new(move |is_meant| {
+                    server.lock().unwrap().take_if(|folder| is_meant(folder));
+                })
             },
         }
     }

@@ -569,6 +569,15 @@ pub(crate) fn project_of_folder(path: &Path) -> PathBuf {
     }
 }
 
+/// The project of a chat in `folder`, for its notes and its yes to the cloud:
+/// none for Home.
+pub(crate) fn project_of_chat(folder: &Folder) -> Option<PathBuf> {
+    match folder {
+        Folder::Project(path) => Some(project_of_folder(path)),
+        Folder::Home(_) => None,
+    }
+}
+
 /// A project chat's folder by name: `<project> / <name>` for a worktree.
 pub(crate) fn folder_label(path: &Path) -> String {
     match worktree_of(path) {

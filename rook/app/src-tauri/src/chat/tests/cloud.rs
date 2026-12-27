@@ -27,7 +27,7 @@ fn said_before(room: &Room, id: i64, cloud: bool, question: &str, answer: &str, 
 }
 
 /// From here on the chat and the stand-in engine are cloud ones.
-fn goes_to_the_cloud(room: &Room, id: i64) {
+pub(super) fn goes_to_the_cloud(room: &Room, id: i64) {
     let mut store = Store::open(&room.db()).unwrap();
     store.set_session_cloud(SessionId(id), true).unwrap();
     room.stage.runs_in_the_cloud();

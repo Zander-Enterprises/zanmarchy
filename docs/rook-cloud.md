@@ -6,8 +6,9 @@ entry in the model picker or engine reaches the code in
 `rook/app/src-tauri/src/cloud/` or the start of OpenCode for it
 (`runtime/opencode/cloud.rs`). Only tests call them. Since database version 12
 the store can keep your yes for a project folder and mark which chats and
-messages are cloud (`store/cloud.rs`), but **nothing uses that yet either:**
-nothing asks you, records a yes or makes a chat cloud.
+messages are cloud (`store/cloud.rs`), and the chat can ask you for that yes and
+take it back ([The yes](#the-yes)). **No command or screen reaches that yet:**
+nothing can ask you, record a yes or make a chat cloud.
 
 A yes is for a path and for the folder that was there: its inode number (the
 filesystem's number for it) and its birth time. A folder without a birth time
@@ -87,9 +88,9 @@ beside tool calls, and takes `reasoning_details` and `reasoning_opaque` out of
 answers, so that OpenCode does not send them back.
 
 **Permission and the key.** Before each request the relay asks a function it was
-given, `may_send`, and sends nothing when it says no. No such function reads
-the stored yes yet. The key is then read from the keyring for that request
-alone.
+given, `may_send`, and sends nothing when it says no. `Chats::may_send_to_cloud`
+is the answer for a chat (see [The yes](#the-yes)); nothing gives it to a relay
+yet. The key is then read from the keyring for that request alone.
 
 **Ending.** When OpenCode closes the connection, or `stop_answers` or the end of
 the relay stops the turn, curl is ended. The relay never tries again, and tells
@@ -109,11 +110,35 @@ kept.
 The relay is not a local model: it is its own type, and it answers nothing that
 could describe one, so the locality check never counts it as local.
 
+## The yes
+
+Project text goes to the cloud only after the owner's own yes in Rook, once per
+project (`chat/cloud.rs`). No command reaches any of this yet, so nothing in
+Rook can ask for or record one. No command-line flag, setting file or tool of a
+model does either.
+
+- **Asking and allowing** are two calls. `ask_cloud` returns the question with a
+  token that works once, for five minutes; `allow_cloud` records the yes only
+  when that token comes back. The project is the one of the chat in the store,
+  never a path from the window. A worktree counts as its project, and Home is
+  never asked about.
+- **The yes is for the folder** that was there when Rook asked. If another one
+  stands at that path, it is not allowed.
+- **Before each request** `may_send_to_cloud` wants an answer of that chat being
+  written in the cloud, the chat's folder leading where it did when it was asked,
+  and the yes. Anything that can't be read means no.
+- **`withdraw_cloud`** first closes the relay of a cloud server that works in
+  that project, without waiting for the graphics card, so that no request still
+  goes out. Then it removes the yes, ends that project's cloud answers as
+  stopped, and stops that server. A request already at the gateway has been
+  sent; closing ends the rest of its answer. If the yes can't be removed, you
+  are told that the project is still allowed.
+
 ## OpenCode for the cloud model
 
 `Runtime::opencode_cloud(upstream, start, ended)` starts OpenCode for the cloud
 model. The caller gives all the relay sends with, `may_send` included; there is
-no default. **Who may answer yes is the owner's open question.**
+no default.
 
 It uses the same launch folders, password, sandbox and checks as a local start
 ([rook-runtime.md](rook-runtime.md#opencode)), with these differences:

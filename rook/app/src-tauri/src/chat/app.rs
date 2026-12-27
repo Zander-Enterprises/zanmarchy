@@ -66,7 +66,16 @@ fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
     let (for_engine, for_events) = (app.clone(), app.clone());
     let for_memory = app.clone();
     let for_git = app.clone();
+    let (for_cloud, for_relay) = (app.clone(), app.clone());
     Desk {
+        close_cloud: Box::new(move |is_meant| {
+            let runtime = for_relay.state::<Arc<Runtime>>();
+            runtime.close_cloud_relay_where(is_meant);
+        }),
+        stop_cloud: Box::new(move |is_meant| {
+            let runtime = for_cloud.state::<Arc<Runtime>>();
+            runtime.discard_cloud_opencode_where(is_meant);
+        }),
         // The Git page's, so that both wait for each other in a repository.
         git: Box::new(move || {
             let tools = for_git.state::<Arc<screen::Desk>>().tools();

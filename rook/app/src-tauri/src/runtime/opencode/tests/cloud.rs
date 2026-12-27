@@ -93,6 +93,51 @@ fn discarding_a_cloud_server_ends_it_and_its_relay() {
 }
 
 #[test]
+fn only_the_cloud_server_of_the_folder_meant_is_ended() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let runtime = &bench.runtime;
+    runtime.discard_cloud_opencode_where(&|_| panic!("there is no server"));
+    let (cloud, relay) = started(&bench);
+    assert!(cloud.is_ok());
+    let project = bench.home.join("project");
+    runtime.discard_cloud_opencode_where(&|folder| folder != project);
+    assert!(relay.answers());
+    runtime.discard_cloud_opencode_where(&|folder| folder == project);
+    assert!(!relay.answers());
+    assert!(!bench.is_running());
+    assert_eq!(bench.launch_folders(), 0);
+}
+
+/// A local job can hold the turn for long, and a request that waits in the
+/// keyring must not go out meanwhile.
+#[test]
+fn the_relay_is_closed_before_the_turn_is_waited_for() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let (cloud, relay) = started(&bench);
+    assert!(cloud.is_ok());
+    let runtime = &bench.runtime;
+    let turn = runtime.free_turn().unwrap();
+    let waited = runtime.waited.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let discard = scope.spawn(|| runtime.discard_cloud_opencode_where(&|_| true));
+        let began = Instant::now();
+        while runtime.waited.load(Ordering::SeqCst) == waited {
+            assert!(began.elapsed() < SOON, "it never waited for the turn");
+            std::thread::yield_now();
+        }
+        let answers = relay.answers();
+        let runs = bench.is_running();
+        drop(turn);
+        discard.join().unwrap();
+        assert!(!answers, "the relay was still open");
+        assert!(runs, "the server ended without the turn");
+    });
+    assert!(!bench.is_running());
+}
+
+#[test]
 fn a_local_start_leaves_nothing_of_the_cloud_server_to_use() {
     crate::test_wall::require();
     let bench = bench("");
