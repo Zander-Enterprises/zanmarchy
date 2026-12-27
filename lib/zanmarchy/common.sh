@@ -231,6 +231,10 @@ zm_real_source() {
   [[ -f $path ]] || { ZM_SOURCE_PROBLEM="not a file"; return 1; }
 }
 
+# zm_entry_applies PROFILES PROFILE. Never `zm_entry_profiles | grep -q`: grep stops reading at
+# its match, the writer is then killed, and with pipefail the match is lost now and then.
+zm_entry_applies() { [[ $'\n'$(zm_entry_profiles "$1")$'\n' == *$'\n'"$2"$'\n'* ]]; }
+
 # Profiles an entry applies to, one per line.
 zm_entry_profiles() {
   [[ $1 == all ]] && printf '%s\n' "${ZM_PROFILES[@]}" || tr , '\n' <<<"$1"
@@ -246,7 +250,7 @@ zm_check_overlaps() {
     for i in "${!ZM_ENTRIES[@]}"; do
       IFS='|' read -r -a f <<<"${ZM_ENTRIES[i]}"
       where=${f[0]} class=${f[1]} dest=${f[3]} profiles=${f[6]}
-      zm_entry_profiles "$profiles" | grep -qx "$p" || continue
+      zm_entry_applies "$profiles" "$p" || continue
       [[ $class == never ]] && nevers+=("$i")
       if [[ -n ${by_dest[$dest]:-} ]]; then
         j=${by_dest[$dest]}
@@ -267,7 +271,7 @@ zm_check_overlaps() {
     for line in "${ZM_FILES[@]}"; do
       idx=${line%%|*} target=${line#*|}
       IFS='|' read -r -a f <<<"${ZM_ENTRIES[idx]}"
-      zm_entry_profiles "${f[6]}" | grep -qx "$p" || continue
+      zm_entry_applies "${f[6]}" "$p" || continue
       for j in "${nevers[@]}"; do
         IFS='|' read -r -a e <<<"${ZM_ENTRIES[j]}"
         never_dest=${e[3]} never_where=${e[0]}
