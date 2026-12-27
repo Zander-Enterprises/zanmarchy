@@ -863,15 +863,32 @@ Never the question, the answer, a file or a path. The chat's title is left out,
 because it is the start of the question. **A lock screen may show
 notifications**, so anyone who sees the screen can read this.
 
-Rook starts the system's `notify-send`, found in an absolute folder of `PATH`,
-and ends it after five seconds. Without the program there are no notifications
-and no error. A later notification of a chat takes the place of its earlier one.
+Rook starts the system's `notify-send`, found in an absolute folder of `PATH`.
+Without the program there are no notifications and no error. A later
+notification of a chat takes the place of its earlier one.
 
-A click on a notification does nothing: `notify-send` reports a click only while
-it waits for the notification to close, which the time limit rules out. A
-notification that waits stays until the desktop removes it, also after you have
-answered in Rook. It was tried only with a stand-in for `notify-send`, not on a
-desktop.
+**A click** on a notification brings Rook's window forward on the chat it is
+about, as `rook --ask` brings it forward and as a click on the chat in the list
+opens it, so unsent text stays with its chat. It answers no permission card and
+sends nothing, and it takes the focus off any button, so that Enter presses
+nothing by accident. A chat that was deleted meanwhile is not opened, and while a
+dialog is open the chat on the screen stays.
+
+To hear of a click, `notify-send` is given one action (`--action=default=Open`),
+which makes it wait until the notification is clicked or closed. Any program can
+show or close notifications, so all Rook takes from it is that its notification
+was clicked; which chat that was is what Rook itself remembered. Without support
+for actions in the desktop, the notification is shown and a click does nothing.
+
+At most one `notify-send` waits for each chat and eight altogether. A newer
+notification of a chat ends the older one's program, and a ninth ends the oldest,
+whose notification stays but no longer reacts. They all end with Rook, also when
+it crashes.
+
+A notification stays until the desktop removes it, also after you have opened its
+chat or answered in Rook: `notify-send` has no way to close one. All of this was
+tried only with a stand-in for `notify-send`, not on a desktop. Whether the
+desktop lets Rook take the focus on a click is also untried.
 
 ## Text size
 

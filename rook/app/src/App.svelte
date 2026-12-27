@@ -2,6 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount, setContext, tick, untrack } from "svelte";
   import { receiveAsks } from "./ask";
+  import { receiveClicks } from "./clicked";
   import ApprovalCard from "./lib/approvals/ApprovalCard.svelte";
   import ChatView from "./lib/chat/ChatView.svelte";
   import { Conversation } from "./lib/chat/conversation.svelte";
@@ -140,6 +141,17 @@
       conversation.news = ASKED;
     }),
   );
+
+  onMount(() => receiveClicks(openClicked));
+
+  /** A clicked notification: as a click on the chat in the list, unless a dialog is open. */
+  async function openClicked(session: number) {
+    if (document.querySelector("dialog[open]")) return;
+    // So that Enter presses nothing that had the focus, such as a card's Allow.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && !canEdit(focused)) focused.blur();
+    await openSession(session);
+  }
 
   onMount(() => {
     void conversation.open();

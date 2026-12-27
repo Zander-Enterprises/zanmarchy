@@ -121,7 +121,7 @@ fn deliver<R: Runtime>(
 
 /// Shows the window, restores it if minimised and asks for focus. Where the
 /// compositor refuses to hand over focus, the window is still shown.
-fn bring_forward<R: Runtime>(window: &WebviewWindow<R>) {
+pub(crate) fn bring_forward<R: Runtime>(window: &WebviewWindow<R>) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
