@@ -461,6 +461,34 @@ for bad in 'false' 'echo "$UNSET"; exit 3' 'CONF_DIR=/tmp/x' 'STATE_DIR=/tmp/x' 
 done
 ok "a failing or odd machine file stops it before any change"
 
+for bad in 'touch /tmp/ran' 'STATUS_REPO=$(touch /tmp/ran)' 'STATUS_REPO=git@github.com:a/b; touch /tmp/ran' \
+  'CONF_DIR=/tmp/x' 'STATE_DIR=/tmp/x' 'STATUS_REPO=https://example.com/x' 'STATUS_REPO="git@github.com:a/b'; do
+  reset
+  echo "$bad" >"$tree/rook/security/local.conf"
+  refused "local.conf $bad" 'local.conf may only hold' y
+  [[ ! -e /tmp/ran ]] || fail "local.conf ran: $bad"
+done
+reset
+mkdir "$tree/rook/security/local.conf"
+refused "local.conf a folder" 'local.conf is not a plain file' y
+reset
+printf '# mine\n\n  # indented\nSTATUS_REPO="git@github.com:someone/wall.git"' >"$tree/rook/security/local.conf"
+cp "$tree/rook/security/local.conf" /tmp/local.conf
+echo "echo 'touch /tmp/ran' >$tree/rook/security/local.conf" >>"$private/$host.conf"
+installed
+cmp -s "$dest/rook/security/local.conf" /tmp/local.conf || fail "installed an unchecked local.conf"
+said 'Two steps left'
+said '-R someone/wall '
+reset
+echo "echo 'touch /tmp/ran' >$tree/rook/security/local.conf" >>"$private/$host.conf"
+installed
+[[ ! -e $dest/rook/security/local.conf ]] || fail "installed a local.conf that appeared late"
+reset
+echo 'STATUS_REPO=' >"$tree/rook/security/local.conf"
+installed
+said 'Done. Run the first audit now'
+ok "local.conf is read as data, and only the checked file is installed"
+
 reset
 echo 'STATUS_REPO=git@github.com:someone/wall.git' >"$tree/rook/security/local.conf"
 FAKE_CURL=fail refused "no host keys" "couldn't fetch" y

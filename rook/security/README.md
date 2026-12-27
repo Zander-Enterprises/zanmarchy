@@ -60,7 +60,12 @@ The installer stops, before changing anything, if:
   files in `machines/`;
 - an installed file or folder is a link or can be changed by others, the
   deploy key is half there, or another user is recorded as the owner;
-- `STATUS_REPO` is not a `git@github.com:owner/repo.git` address.
+- `STATUS_REPO` is not a `git@github.com:owner/repo.git` address;
+- `local.conf` holds anything but comments and `STATUS_REPO=`. The installer
+  reads it as data and never runs it.
+
+The installer runs from your checkout and trusts it: its scripts and
+`baseline.conf` run as root before the question.
 
 It shows how `allowed_signers` would change and keeps the installed one unless
 you answer yes. If a step fails, or you press Ctrl+C, after the first change,
@@ -83,7 +88,7 @@ journal says why there is no new copy.
 |---|---|
 | `BASELINE.md` | The rules in plain English |
 | `baseline.conf` | The same rules as settings the scripts read |
-| `local.conf` | Your choices for every machine, e.g. `STATUS_REPO` (ignored by git) |
+| `local.conf` | `STATUS_REPO` for every machine (ignored by git) |
 | `machines/_template.conf` | Starting point for a private machine file |
 | `checks/NN-*.sh` | One read-only check per baseline item |
 | `bin/security-audit` | Runs the checks, prints the report |

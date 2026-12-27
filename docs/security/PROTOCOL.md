@@ -239,7 +239,8 @@ may leave the machine.
 The installer copies the machine file and `allowed_signers` from the owner's
 private folder and asks, after showing the diff, before replacing
 `allowed_signers`. The root timer uses installed configuration.
-`local.conf` still reaches it with the checkout's security tree. Only the root
+`local.conf` still reaches it with the checkout's security tree, after the
+installer has checked, without running it, that it only sets `STATUS_REPO`. Only the root
 unit writes the redacted copy, on each run, so the installer never leaves a
 stale one.
 

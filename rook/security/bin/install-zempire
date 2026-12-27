@@ -46,14 +46,12 @@ DEST=/usr/local/lib/zempire
 PREVIOUS=$DEST.previous
 PUBLIC_DIR=/var/lib/zempire-public
 INSTALLED_SIGNERS=$DEST/rook/security/machines/allowed_signers
+REPO_ADDRESS='^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 
 # Shared settings only. Your machine file is not run until you have said yes.
 source "$SECURITY_DIR/lib/settings.sh"
 source "$SECURITY_DIR/lib/safe.sh"
 source "$SECURITY_DIR/baseline.conf"
-if [[ -f $SECURITY_DIR/local.conf ]]; then
-  source "$SECURITY_DIR/local.conf"
-fi
 source "$SECURITY_DIR/lib/wall.sh"
 HOST=$(machine_host) || refuse "this machine has no usable host name"
 
@@ -126,6 +124,23 @@ check_checkout() {
     refuse "$SECURITY_DIR/machines is missing"
   [[ -z $found ]] ||
     refuse "$found is in the checkout. Move your private files to $private (rook/security/README.md)"
+}
+
+# local.conf is git-ignored, so no review sees it: read it as data, never run it.
+# The copy checked here is the one installed, where the root audit does source it.
+read_local_conf() {
+  local conf=$SECURITY_DIR/local.conf line value
+  [[ -e $conf ]] || return 0
+  [[ -f $conf ]] || refuse "$conf is not a plain file"
+  cp "$conf" "$work/local.conf"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ ! $line =~ ^[[:space:]]*(#.*)?$ ]] || continue
+    value=${line#STATUS_REPO=}
+    [[ $value != \"*\" ]] || value=${value:1:-1}
+    [[ $line == STATUS_REPO=* && (-z $value || $value =~ $REPO_ADDRESS) ]] ||
+      refuse "$conf may only hold comments and STATUS_REPO=git@github.com:owner/repo.git. Put other settings in your machine file"
+    STATUS_REPO=$value
+  done <"$work/local.conf"
 }
 
 # Only the owner may read or change the file or folder at this path.
@@ -201,10 +216,10 @@ read_machine_settings() {
   local values conf_dir state_dir
   values=$(bash -eo pipefail -c '
     source "$1"
-    if [[ -f $2 ]]; then source "$2"; fi
+    STATUS_REPO=$2
     source "$3" >&2
     printf "%s\n" "$STATUS_REPO" "$CONF_DIR" "$STATE_DIR"
-  ' settings "$SECURITY_DIR/baseline.conf" "$SECURITY_DIR/local.conf" "$work/$HOST.conf") ||
+  ' settings "$SECURITY_DIR/baseline.conf" "$STATUS_REPO" "$work/$HOST.conf") ||
     refuse "your machine file failed"
   {
     read -r STATUS_REPO
@@ -213,7 +228,7 @@ read_machine_settings() {
   } <<<"$values"
   [[ $conf_dir == "$CONF_DIR" && $state_dir == "$STATE_DIR" ]] ||
     refuse "your machine file moves CONF_DIR or STATE_DIR, which the service doesn't support"
-  [[ -z $STATUS_REPO || $STATUS_REPO =~ ^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+  [[ -z $STATUS_REPO || $STATUS_REPO =~ $REPO_ADDRESS ]] ||
     refuse "STATUS_REPO is not of the form git@github.com:owner/repo.git"
 }
 
@@ -231,6 +246,10 @@ build_copy() {
   # The checkout was checked before the question; a link added since must not be followed.
   [[ -z $(find "$staging" -type l -print -quit) ]] || refuse "a file in the checkout became a link"
   echo "$commit${uncommitted:+-uncommitted}" >"$staging/VERSION"
+  rm -f "$staging/rook/security/local.conf"
+  if [[ -f $work/local.conf ]]; then
+    cp "$work/local.conf" "$staging/rook/security/"
+  fi
   cp "$work/$HOST.conf" "$machines/"
   if [[ -f $work/allowed_signers ]]; then
     cp "$work/allowed_signers" "$machines/"
@@ -333,6 +352,7 @@ trap 'exit 143' TERM HUP
 check_commands
 check_installed
 check_checkout
+read_local_conf
 read_private_files
 
 # As root in your checkout, git must neither run its configured monitor nor rewrite its index.
