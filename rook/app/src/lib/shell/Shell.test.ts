@@ -94,7 +94,7 @@ test("the sidebar has the design's order, with the pages of a group in its own l
 });
 
 test.each([
-  ["This PC", ["Overview", "Apps", "Models", "Storage"]],
+  ["This PC", ["Overview", "Apps", "Models", "Storage", "Security"]],
   ["Systems", ["Server", "Drives"]],
   ["Hub", ["Web apps"]],
   ["Settings", ["Appearance", "Editor look", "Accounts", "Team", "Memory"]],
