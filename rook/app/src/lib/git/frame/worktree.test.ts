@@ -95,7 +95,7 @@ test("removes it after a yes, shows the project and says what stays", async () =
   const backend = await open();
   await ask();
   click("Remove worktree");
-  await vi.waitFor(() => expect(page()).toContain("The worktree is gone."));
+  await vi.waitFor(() => expect(page()).toContain("The worktree “fix” of Moonseed is gone."));
   expect(backend.calls.find((call) => call.command === "git_worktree_remove")?.args).toEqual({
     repository: "id-tree",
     token: "token-1",
@@ -120,6 +120,52 @@ test("asks again when something has changed, and tells a refusal", async () => {
   click("Remove this worktree…");
   await vi.waitFor(() => expect(page()).toContain("1 file has changes"));
   expect(document.querySelector("dialog")).toBeNull();
+});
+
+const OTHER: Repository = { ...MOONSEED, id: "id-other", name: "Other" };
+
+async function choose(name: string) {
+  [...document.querySelectorAll("button")].find((one) => one.textContent?.trim().startsWith("Repository:"))!.click();
+  flushSync();
+  await vi.waitFor(() => expect(document.querySelector("input[type=search]")).not.toBeNull());
+  [...document.querySelectorAll<HTMLButtonElement>("li button")].find((row) => row.textContent === name)!.click();
+  flushSync();
+}
+
+/** A yes whose answer comes after the owner has gone to another repository. */
+async function answeredElsewhere() {
+  const backend = await open();
+  backend.replies.git_look = () => screenOf([MOONSEED, TREE, OTHER], "forgejo");
+  window.dispatchEvent(new FocusEvent("focus"));
+  await vi.waitFor(() => expect(backend.count("git_look")).toBe(3));
+  let answer!: { give: (value: unknown) => void; refuse: (error: unknown) => void };
+  backend.replies.git_worktree_remove = () => new Promise((give, refuse) => (answer = { give, refuse }));
+  await ask();
+  click("Remove worktree");
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  await choose("Other");
+  return { backend, answer };
+}
+
+test("says that a removal failed, though another repository is chosen by then", async () => {
+  const { answer } = await answeredElsewhere();
+  answer.refuse({ kind: "other", message: "Git failed: no room" });
+  await vi.waitFor(() => expect(page()).toContain("Removing the worktree “fix” of Moonseed failed: Git failed: no room"));
+});
+
+test("says that something changed, though another repository is chosen by then", async () => {
+  const { backend, answer } = await answeredElsewhere();
+  answer.refuse({ kind: "ask_again", message: "changed" });
+  await vi.waitFor(() => expect(page()).toContain("so nothing was done"));
+  expect(backend.count("git_worktree_ask_remove")).toBe(1);
+});
+
+test("leaves the owner where they are when a removal ends after a switch", async () => {
+  const { backend, answer } = await answeredElsewhere();
+  backend.replies.git_look = () => screenOf([MOONSEED, OTHER], "forgejo");
+  answer.give({ repository: MOONSEED.id, branch: "rook/fix" });
+  await vi.waitFor(() => expect(page()).toContain("The worktree “fix” of Moonseed is gone."));
+  expect(document.querySelector("[role=status]")?.textContent).toBe("Other on Forgejo");
 });
 
 test("has no yes while the editor holds unsaved text of a file in the worktree", async () => {

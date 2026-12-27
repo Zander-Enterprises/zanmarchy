@@ -48,6 +48,13 @@ export interface AskedToRemove {
   more: number;
 }
 
+/** Which worktree a removal is of: its repository's ID, its project and its name. */
+export interface Worktree {
+  id: string;
+  project: string;
+  name: string;
+}
+
 export interface RemovedWorktree {
   /** The ID of the project's own repository. */
   repository: string;

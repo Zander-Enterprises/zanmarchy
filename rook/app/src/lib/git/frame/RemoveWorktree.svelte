@@ -1,22 +1,28 @@
 <!-- The button and the question that remove a chat's worktree. The branch stays. -->
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { onDestroy } from "svelte";
   import { kindOf, reasonOf } from "../../chat/protocol";
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
   import Spinner from "../../components/Spinner.svelte";
   import { unsavedBelow } from "../../editor/files.svelte";
   import Question from "../Question.svelte";
-  import type { AskedToRemove, RemovedWorktree } from "./protocol";
+  import type { AskedToRemove, RemovedWorktree, Worktree } from "./protocol";
 
   interface Props {
     /** The worktree's repository. */
     repository: string;
     /** The worktree is gone. */
-    onremoved: (removed: RemovedWorktree) => void;
+    onremoved: (worktree: Worktree, removed: RemovedWorktree) => void;
+    /** A yes did not remove it. Said by the page, as this may be gone by then. */
+    onfailed: (worktree: Worktree, why: string) => void;
   }
 
-  let { repository, onremoved }: Props = $props();
+  let { repository, onremoved, onfailed }: Props = $props();
+  /** Another repository has been chosen since. */
+  let isGone = false;
+  onDestroy(() => void (isGone = true));
 
   let asked = $state.raw<(AskedToRemove & { isAgain: boolean }) | null>(null);
   let busy = $state("");
@@ -41,15 +47,24 @@
     asked = null;
     if (!isConfirmed || !question) return;
     busy = "Removing the worktree…";
+    // Read now: the answer may come after this has gone.
+    const worktree = { id: repository, project: question.project, name: question.name };
+    const [removed, notRemoved] = [onremoved, onfailed];
     let isStale = false;
     try {
-      onremoved(await invoke<RemovedWorktree>("git_worktree_remove", { repository, token: question.token }));
+      const answer = await invoke<RemovedWorktree>("git_worktree_remove", {
+        repository: worktree.id,
+        token: question.token,
+      });
+      removed(worktree, answer);
     } catch (error) {
       isStale = kindOf(error) === "ask_again";
-      if (!isStale) failed = reasonOf(error);
+      if (!isStale) notRemoved(worktree, reasonOf(error));
     }
     busy = "";
-    if (isStale) await ask(true);
+    if (!isStale) return;
+    if (!isGone) await ask(true);
+    if (isGone) notRemoved(worktree, "Something has changed since you were asked, so nothing was done.");
   }
 </script>
 

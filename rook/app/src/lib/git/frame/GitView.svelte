@@ -26,7 +26,7 @@
   import HostSwitcher from "./HostSwitcher.svelte";
   import { type Place, places as allPlaces } from "./places";
   import PlaceView from "./PlaceView.svelte";
-  import type { RemovedWorktree } from "./protocol";
+  import type { RemovedWorktree, Worktree } from "./protocol";
   import RemoveWorktree from "./RemoveWorktree.svelte";
   import RepositorySwitcher from "./RepositorySwitcher.svelte";
   import { PROMOTE_PLACE, type PromotePlace } from "./top";
@@ -71,8 +71,8 @@
     if (hasNoFocus()) repositorySwitcher?.focus();
   }
 
-  async function removed(worktree: RemovedWorktree) {
-    await frame.removedWorktree(worktree);
+  async function removed(worktree: Worktree, answer: RemovedWorktree) {
+    await frame.removedWorktree(worktree, answer);
     await tick();
     // The button that was pressed is gone with the worktree.
     if (hasNoFocus()) repositorySwitcher?.focus();
@@ -130,7 +130,11 @@
       {/if}
       {#if repository?.is_worktree}
         {#key repository.id}
-          <RemoveWorktree repository={repository.id} onremoved={removed} />
+          <RemoveWorktree
+            repository={repository.id}
+            onremoved={removed}
+            onfailed={(worktree, why) => void frame.failedToRemove(worktree, why)}
+          />
         {/key}
       {/if}
       <div class="end">
@@ -197,12 +201,18 @@
         <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(frame.askProblem)}</p>
       {/if}
       <!-- There before its words, so that a screen reader is told. -->
-      <p role="status" class={frame.removed?.id === repository?.id && frame.removed ? "" : "sr-only"}>
-        {#if frame.removed && frame.removed.id === repository?.id}
-          The worktree is gone. The branch <bdi>{visible(frame.removed.branch)}</bdi> stays, and its chat can be linked to
-          the project.
+      <p role="status" class={frame.removal && "branch" in frame.removal ? "" : "sr-only"}>
+        {#if frame.removal && "branch" in frame.removal}
+          The worktree “<bdi>{visible(frame.removal.name)}</bdi>” of <bdi>{visible(frame.removal.project)}</bdi> is gone. The
+          branch <bdi>{visible(frame.removal.branch)}</bdi> stays, and its chat can be linked to the project.
         {/if}
       </p>
+      {#if frame.removal && "why" in frame.removal}
+        <p role="alert">
+          <span aria-hidden="true">{"! "}</span>Removing the worktree “<bdi>{visible(frame.removal.name)}</bdi>” of
+          <bdi>{visible(frame.removal.project)}</bdi> failed: <bdi>{visible(frame.removal.why)}</bdi>
+        </p>
+      {/if}
       {#if frame.unsaved}
         <p role="alert">
           <span aria-hidden="true">{"! "}</span>This choice may not come back after a restart: {visible(frame.unsaved)}

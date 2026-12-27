@@ -938,19 +938,24 @@ brings it back.
 ### Removing a chat's worktree
 
 A chat can work in a worktree of its own (`rook-chat.md`). On the Git page, "Remove
-this worktree…" removes its folder. **The branch always stays**, so every commit does.
+this worktree…" removes its folder. **The branch always stays**, so every commit on a
+branch does. A commit made on a detached HEAD and left before is on no branch, and this
+does not keep it.
 `git_worktree_ask_remove` returns the question, and `git_worktree_remove` needs its
 token (`git/worktrees/remove.rs`).
 
 - **The question** names the folder, the branch, its last commit's title, and the
   ignored files and folders that are deleted for good: at most 20 by name, then how
-  many more. A folder that holds only ignored files is named as one.
+  many more. A folder that holds only ignored files is named as one. **A repository
+  inside such a folder goes with it, commits included**, and only the folder is named.
 - **Refused,** at the question and again right before the removal: any other folder
   than a chat's worktree; a chat that answers, waits for a yes or is still ending
   there, a Home chat included; a change being undone in any chat; HEAD on no branch or
   on one with no commit; a merge, rebase, series of patches, cherry-pick, revert or
   bisect under way; changes that are not committed and untracked files; a file marked
-  `--assume-unchanged` or `--skip-worktree`; and a locked worktree.
+  `--assume-unchanged` or `--skip-worktree`; and a locked worktree. A sparse worktree
+  marks the files it leaves out, so bring them back with `git sparse-checkout disable`
+  first.
 - **The token is void** when the branch, its commit or the list of ignored names
   changed. A new content of an ignored file that was named, or a new file in an
   ignored folder that was named, does not ask again.
@@ -958,12 +963,17 @@ token (`git/worktrees/remove.rs`).
   and no change is undone meanwhile. A conversation Rook kept for it is ended first.
 - **Git removes it,** with `git worktree remove` from the project's own checkout, never
   with `--force`, and no hook runs. Rook deletes nothing itself. Git's refusals, such as
-  for submodules, are shown in Git's words. If Git stops halfway, the message says that
-  the folder is still there.
+  for submodules, are shown in Git's words. Git's own last look counts untracked files,
+  whatever `status.showUntrackedFiles` says.
+- **If Git stops halfway,** it may forget the worktree all the same. What it had not
+  deleted is then an ordinary folder that the page no longer offers to remove. The
+  message names it: look in it, and delete it yourself.
 - **The page** has no yes while the editor holds unsaved text of a file in the folder.
-  The backend does not check this.
-- **Not covered:** an ignored file that another program, or Rook's editor, writes into
-  the folder during the removal is deleted.
+  The backend does not check this. What came of a yes is said on the page whichever
+  repository is chosen by then, until another one is chosen.
+- **Not covered:** whatever is written into the folder after Git's last look is lost:
+  edits to tracked files, new files and ignored files, from another program or from
+  Rook's editor.
 
 ### History
 

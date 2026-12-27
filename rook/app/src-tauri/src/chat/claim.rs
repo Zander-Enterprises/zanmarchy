@@ -63,12 +63,14 @@ impl Chats {
             .kept
             .take_if(|kept| kept.real_folder.starts_with(folder));
         drop(now);
-        // Ending a conversation may take a while, so not under the lock.
-        drop(kept);
-        Ok(Claim {
+        // Made first, so that a panic below does not leave the folder claimed.
+        let claim = Claim {
             inner: &self.inner,
             folder: folder.to_path_buf(),
-        })
+        };
+        // Ending a conversation may take a while, so not under the lock.
+        drop(kept);
+        Ok(claim)
     }
 }
 

@@ -96,6 +96,7 @@ struct Script {
     stopped: Vec<usize>,
     go: usize,
     log: Log,
+    panics_at_end: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -195,6 +196,11 @@ impl Stage {
 
     pub fn fails_next_send(&self) {
         self.lock().fails_send = true;
+    }
+
+    /// The next session that is ended panics.
+    pub fn panics_once_ended(&self) {
+        self.lock().panics_at_end = true;
     }
 
     pub fn discards_slowly(&self) {
@@ -486,6 +492,10 @@ impl EngineSession for Acting {
 
 impl Drop for Acting {
     fn drop(&mut self) {
-        self.stage.lock().log.ended += 1;
+        let mut script = self.stage.lock();
+        script.log.ended += 1;
+        let panics = std::mem::take(&mut script.panics_at_end);
+        drop(script);
+        assert!(!panics, "a session that panics as it ends");
     }
 }

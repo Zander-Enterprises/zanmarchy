@@ -8,7 +8,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::super::branch::title_of;
-use super::super::read::{Name, Reader, failed, hex, plain};
+use super::super::read::{Marked, Name, Reader, failed, hex, plain};
 use super::super::run::{Args, Git, GitError, Options};
 use super::super::screen::{Problem, ProblemKind, id_of};
 use crate::chat::Chats;
@@ -123,13 +123,8 @@ fn look(git: &Git, tree: &Tree) -> Result<Facts, Problem> {
             "The branch here has no commit yet, so it would not stay. Commit first.",
         ));
     };
-    if let Some(name) = reader.marked()?.first() {
-        return Err(refused(format!(
-            "Git was told not to look at {}, so changes in it could be lost without a word. Run \
-             `git update-index --no-assume-unchanged --no-skip-worktree` for it in a terminal \
-             first.",
-            name.shown()
-        )));
+    if let Some(marked) = reader.marked()?.first() {
+        return Err(refused(advice(&reader, marked)?));
     }
     if status.total > 0 {
         let files = match status.total {
@@ -146,6 +141,37 @@ fn look(git: &Git, tree: &Tree) -> Result<Facts, Problem> {
         commit,
         ignored: ignored(&reader)?,
     })
+}
+
+/// How to take the mark off a file, for Git to look at it again.
+fn advice(reader: &Reader<'_>, marked: &Marked) -> Result<String, GitError> {
+    // A sparse checkout marks what it leaves out. Without the mark, such a file
+    // would count as deleted.
+    let sparse = reader.settings("^core\\.sparsecheckout$")?;
+    if marked.is_skipped && sparse.last().is_some_and(|(_, on)| on == "true") {
+        return Ok(
+            "Rook can't remove a sparse worktree. Run `git sparse-checkout disable` in it first, \
+             which brings its files back."
+                .into(),
+        );
+    }
+    // `git update-index` takes one mark off at a time.
+    let commands: Vec<&str> = [
+        (
+            marked.is_assumed,
+            "`git update-index --no-assume-unchanged`",
+        ),
+        (marked.is_skipped, "`git update-index --no-skip-worktree`"),
+    ]
+    .into_iter()
+    .filter_map(|(is_set, command)| is_set.then_some(command))
+    .collect();
+    Ok(format!(
+        "Git was told not to look at {}, so changes in it could be lost without a word. Run {} \
+         on it in a terminal first.",
+        marked.name.shown(),
+        commands.join(" and then ")
+    ))
 }
 
 /// The ignored files, and the folders that hold nothing else.
@@ -215,6 +241,19 @@ pub(crate) fn ask(
     })
 }
 
+/// What is there after a removal that failed. Git can forget a worktree that it
+/// deleted only in part.
+fn left_of(tree: &Tree) -> String {
+    let folder = plain(&tree.folder.to_string_lossy(), false);
+    if tree_of(&tree.home, &tree.folder).is_ok() {
+        return format!("The folder {folder} is still there, with all that Git had not deleted");
+    }
+    format!(
+        "What Git had not deleted is still in {folder}, which is no longer a worktree: look in it \
+         and delete it yourself"
+    )
+}
+
 /// Removes the worktree, at the owner's yes to the question with `token`. Git
 /// removes it without `--force`, and Rook deletes nothing itself.
 pub(crate) fn remove(
@@ -231,7 +270,8 @@ pub(crate) fn remove(
     let args = Args::new("worktree")
         .opt("remove")
         .path(&tree.folder)
-        .in_a_jobs_copy();
+        .in_a_jobs_copy()
+        .sees_untracked();
     let options = Options {
         time_limit: REMOVE_LIMIT,
         ..Options::default()
@@ -263,9 +303,8 @@ pub(crate) fn remove(
         // Git can fail after the folder is gone, which is a removal all the same.
         Err(error) if tree.folder.symlink_metadata().is_ok() => {
             return Err(Problem::other(format!(
-                "{error} The folder {} is still there, with all that Git had not deleted, and the \
-                 branch {branch} stays.",
-                plain(&tree.folder.to_string_lossy(), false)
+                "{error} {}, and the branch {branch} stays.",
+                left_of(tree)
             )));
         }
         Err(_) => {}

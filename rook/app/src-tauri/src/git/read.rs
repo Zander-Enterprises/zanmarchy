@@ -66,6 +66,13 @@ impl Serialize for Name {
     }
 }
 
+/// A file Git was told not to look at, and with which of the two marks.
+pub(super) struct Marked {
+    pub(super) name: Name,
+    pub(super) is_assumed: bool,
+    pub(super) is_skipped: bool,
+}
+
 /// How many files each list in a text for the owner names.
 pub(super) const NAMES_SHOWN: usize = 20;
 
@@ -222,13 +229,12 @@ impl<'a> Reader<'a> {
     /// --assume-unchanged` or `--skip-worktree`. Git does not see changes on the
     /// disk in them: no status shows them, and nothing stops before they go.
     pub(super) fn not_looked_at(&self, names: &HashSet<&Name>) -> Result<Vec<Name>, GitError> {
-        let mut found = self.marked()?;
-        found.retain(|name| names.contains(name));
-        Ok(found)
+        let marked = self.marked()?.into_iter().map(|file| file.name);
+        Ok(marked.filter(|name| names.contains(name)).collect())
     }
 
     /// Every file that is marked so.
-    pub(super) fn marked(&self) -> Result<Vec<Name>, GitError> {
+    pub(super) fn marked(&self) -> Result<Vec<Marked>, GitError> {
         let answer = self.read(&Args::new("ls-files").opt("-v").opt("-z"))?;
         let mut found = Vec::new();
         for entry in answer.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
@@ -237,8 +243,14 @@ impl<'a> Reader<'a> {
             let [letter, b' ', name @ ..] = entry else {
                 return Err(odd("ls-files"));
             };
-            if letter.is_ascii_lowercase() || *letter == b'S' {
-                found.push(Name::new(name));
+            let is_assumed = letter.is_ascii_lowercase();
+            let is_skipped = letter.eq_ignore_ascii_case(&b'S');
+            if is_assumed || is_skipped {
+                found.push(Marked {
+                    name: Name::new(name),
+                    is_assumed,
+                    is_skipped,
+                });
             }
         }
         Ok(found)

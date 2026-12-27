@@ -1,6 +1,7 @@
 //! Removing a chat's worktree: what refuses it, what the question holds, and
 //! that no chat starts work in the folder while it goes.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
 
 use super::super::folders::FolderPick;
@@ -314,8 +315,112 @@ fn a_removal_that_stops_halfway_says_what_is_still_there() {
     let problem = case.remove(&asked.token).unwrap_err();
 
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(problem.message.contains("still there"), "{problem:?}");
+    assert!(
+        problem.message.contains("no longer a worktree"),
+        "{problem:?}"
+    );
+    // Git forgets the worktree even so, so it is none to Rook either.
+    assert!(!case.git_folder().exists());
+    assert!(tree_of(&case.room.home(), &case.folder).is_err());
     assert!(closed.join("one").exists() && case.has_branch());
+}
+
+#[test]
+fn a_repository_in_an_ignored_folder_goes_with_it_and_only_the_folder_is_named() {
+    let case = case("rmnested");
+    let nested = case.folder.join("cache/nested");
+    case.room.scratch.dir(&nested);
+    case.room.run(&nested, Args::new("init").opt("--quiet"));
+    let asked = case.ask().unwrap();
+    assert_eq!(asked.ignored, ["cache/"]);
+    case.remove(&asked.token).unwrap();
+    assert!(!nested.exists());
+}
+
+/// Runs the commands that `message` gives, on the marked file.
+fn follow(case: &Case, message: &str) {
+    for command in message.split('`').skip(1).step_by(2) {
+        let mut args = Args::new("update-index");
+        for flag in command.split(' ').skip(2) {
+            args = args.opt(match flag {
+                "--no-assume-unchanged" => "--no-assume-unchanged",
+                "--no-skip-worktree" => "--no-skip-worktree",
+                other => panic!("{other}"),
+            });
+        }
+        case.run(args.opt("note.txt"));
+    }
+}
+
+#[test]
+fn the_advised_command_clears_the_mark_that_was_found() {
+    let marks: [&[&'static str]; 3] = [
+        &["--assume-unchanged"],
+        &["--skip-worktree"],
+        &["--assume-unchanged", "--skip-worktree"],
+    ];
+    for (number, marks) in marks.into_iter().enumerate() {
+        let case = case(&format!("rmadvice{number}"));
+        for mark in marks {
+            case.run(Args::new("update-index").opt(mark).opt("note.txt"));
+        }
+        follow(&case, &case.ask().unwrap_err().message);
+        case.ask().unwrap();
+    }
+}
+
+#[test]
+fn a_sparse_worktree_is_told_how_to_bring_its_files_back() {
+    let case = case("rmsparse");
+    let set = Args::new("sparse-checkout").opt("set").opt("--no-cone");
+    case.run(set.opt("/note.txt"));
+    let problem = case.ask().unwrap_err();
+    assert!(
+        problem.message.contains("git sparse-checkout disable"),
+        "{problem:?}"
+    );
+    assert!(!problem.message.contains("update-index"), "{problem:?}");
+    case.run(Args::new("sparse-checkout").opt("disable"));
+    case.ask().unwrap();
+}
+
+/// A `git` that writes a file in the folder just before it removes it.
+fn git_that_writes_first(case: &Case, late: &Path) -> Arc<Git> {
+    let home = case.room.home();
+    let script = home.join("late-git");
+    let text = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" worktree remove \"*) echo late >'{}' ;; esac\n\
+         exec git \"$@\"\n",
+        late.display()
+    );
+    crate::test_program::write(&script, &text);
+    let env = [
+        ("HOME", home.clone()),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+    ];
+    let env = env.map(|(name, value)| (name.into(), value.into_os_string()));
+    Arc::new(Git::with_env(script, env.to_vec()).unwrap())
+}
+
+#[test]
+fn a_file_that_appears_before_git_runs_is_refused_whatever_the_settings_say() {
+    let settings = [
+        ("status.showUntrackedFiles", "no"),
+        ("core.untrackedCache", "true"),
+    ];
+    for (number, (key, value)) in settings.into_iter().enumerate() {
+        let mut case = case(&format!("rmlate{number}"));
+        case.run(Args::new("config").opt(key).opt(value));
+        // Git's own status, which may fill its cache.
+        case.run(Args::new("add").opt("--all"));
+        let late = case.folder.join("late.txt");
+        case.git = git_that_writes_first(&case, &late);
+        let asked = case.ask().unwrap();
+        let problem = case.remove(&asked.token).unwrap_err();
+        assert!(problem.message.contains("still there"), "{problem:?}");
+        assert!(late.exists(), "{key}");
+    }
 }
 
 #[test]
@@ -481,6 +586,19 @@ fn the_conversation_kept_for_the_folder_is_ended_first_and_no_other() {
         drop(case.chats.claim_folder(&case.folder).unwrap());
         assert_eq!(case.room.stage.log().ended - before, ends, "{chat}");
     }
+}
+
+#[test]
+fn a_conversation_that_panics_as_it_ends_leaves_no_folder_claimed() {
+    let case = case("rmpanic");
+    case.room.stage.plays(complete("yes"));
+    case.room
+        .end_of(case.chats.send(case.id, "go".into()).unwrap());
+    case.room.rests(&case.chats, case.id);
+    case.room.stage.panics_once_ended();
+    let claimed = || drop(case.chats.claim_folder(&case.folder));
+    assert!(std::panic::catch_unwind(AssertUnwindSafe(claimed)).is_err());
+    assert!(case.chats.inner.lock().claimed.is_empty());
 }
 
 #[test]
