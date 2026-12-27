@@ -170,7 +170,7 @@ fn nothing_is_sent_without_the_newest_question_for_that_drive() {
     rook.replies.lock().unwrap().ask = answer(200, &second.to_string());
     assert_eq!(rook.ask("backup-b").unwrap()["kind"], "question");
     let old = rook.yes("backup-a", &first);
-    assert_eq!(old, Err(json!(Refused::Unknown.to_string())));
+    assert_eq!(old, Err(json!(REPLACED)));
     assert_eq!(rook.sent(), 0);
 }
 

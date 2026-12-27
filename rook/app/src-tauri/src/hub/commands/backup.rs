@@ -15,6 +15,8 @@ use crate::confirm::{Action, Dangerous, Refused, State as Seen};
 
 const BACKING_UP: &str = "Back up now starts your server's backup to one drive.";
 
+const REPLACED: &str = "A newer question replaced that one; please ask again.";
+
 /// The newest question: Rook's token for the yes, and what that yes sends where.
 pub(super) struct Asked {
     token: String,
@@ -125,7 +127,7 @@ pub async fn hub_back_up(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take_if(|asked| asked.token == confirmation)
-            .ok_or_else(|| Refused::Unknown.to_string())?;
+            .ok_or(REPLACED)?;
         (asked, files.clone())
     };
     let curl = hub.curl;
