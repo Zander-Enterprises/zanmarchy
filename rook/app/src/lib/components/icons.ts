@@ -17,6 +17,8 @@ export const icons = {
   // Its two circles are written as arcs, so it is one path like the others.
   git: "M3 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0M6 15V3m0 12Q18 15 18 9",
   settings: "M3 6H7M11 6H21M3 12H15M19 12H21M3 18H7M11 18H21M7 4H11V8H7ZM15 10H19V14H15ZM7 16H11V20H7Z",
+  // The hub's drawing, which a hub app can have too.
+  server: "M3 3H21V10H3Z M3 14H21V21H3Z M7 6V7M7 17V18",
 } as const;
 
 export type IconName = keyof typeof icons;
@@ -32,7 +34,7 @@ export const appIcons: Record<HubIcon, string> = {
   shelf: "M3 20H21 M4 16V4H8V16Z M8 16V6H12V16Z M14 5L17.5 4L21 15L17.5 16Z",
   globe: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M3 12H21 M12 3C7 7 7 17 12 21C17 17 17 7 12 3Z",
   drives: "M2 14L6 5H18L22 14V20H2Z M2 14H22M6 17H7M10 17H11",
-  server: "M3 3H21V10H3Z M3 14H21V21H3Z M7 6V7M7 17V18",
+  server: icons.server,
 };
 
 /** The bird and tower, on a 32 × 32 grid; also the left part of the lockup. */

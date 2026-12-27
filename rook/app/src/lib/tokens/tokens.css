@@ -138,7 +138,8 @@
   --git-tab-inset: var(--a);
   --git-tab-text: var(--sm);
   --git-count: block;
-  --git-segment: 280px;
+  /* The branch and push segments. Wider, and the bar takes a second row at 1280 px. */
+  --git-segment: 220px;
   --git-action: 300px;
   --git-slim: 40px;
   --git-bar: 52px;

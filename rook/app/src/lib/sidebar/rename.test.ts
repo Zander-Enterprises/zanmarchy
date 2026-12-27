@@ -76,6 +76,22 @@ test("F2 opens the name, Enter keeps it and the focus goes back to the chat", as
   expect($("main header")?.textContent).toContain("Forest");
 });
 
+test("a chat without a name of its own starts with the name that is shown", async () => {
+  titles.set(SESSION, "");
+  // The list is read again after a rename.
+  start(OTHER).value = "Forest";
+  press(field(), "Enter");
+  await vi.waitFor(() => expect(row(SESSION)?.textContent).toContain("New session"));
+  renames = [];
+
+  const input = start(SESSION);
+  expect(input.value).toBe("New session");
+  // Left as it is, the chat keeps the automatic name.
+  press(input, "Enter");
+  await vi.waitFor(() => expect(field()).toBeNull());
+  expect(renames).toEqual([]);
+});
+
 test("an empty name brings the automatic title back", async () => {
   const input = start(SESSION);
   input.value = "";

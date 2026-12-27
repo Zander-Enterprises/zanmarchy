@@ -65,6 +65,12 @@ function choose(label: string) {
   flushSync();
 }
 
+test("the sync control's focus ring is drawn inside it", () => {
+  expect(styleRule("../git/sync/SyncControl.svelte", "section:focus-visible")).toContain(
+    "outline-offset: var(--ring-inset);",
+  );
+});
+
 test("renders each region", () => {
   show();
   expect($("aside[aria-label=Workspace] nav[aria-label=Sections]")).not.toBeNull();
@@ -103,6 +109,11 @@ test("one entry added to the navigation list adds a section", async () => {
   expect(labels).toEqual(["Chat", ...sections.map((s) => s.label), "Test section"]);
   choose("Test section");
   await vi.waitFor(() => expect(content()?.textContent).toContain("Test section view"));
+});
+
+test("Server is not drawn like Models", () => {
+  const iconOf = (id: string) => sections.find((section) => section.id === id)?.icon;
+  expect(iconOf("server")).not.toBe(iconOf("models"));
 });
 
 test("the folder notice stays in every location", async () => {

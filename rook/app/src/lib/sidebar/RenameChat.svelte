@@ -11,7 +11,7 @@
   const MAX_NAME = 80;
 
   interface Props {
-    /** The chat's title now; empty before it has one. */
+    /** The name the list shows for the chat now. */
     title: string;
     onsave: (name: string) => Promise<void>;
     /** Takes the field away; `back` says the focus is still to go to the chat. */

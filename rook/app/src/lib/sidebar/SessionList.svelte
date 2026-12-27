@@ -264,7 +264,7 @@
               <li>
                 {#if renaming === entry.session}
                   <RenameChat
-                    title={entry.title}
+                    title={titleOf(entry)}
                     onsave={(name) => sessions.rename(entry.session, name)}
                     onclose={(back) => renamed(entry.session, back)}
                   />

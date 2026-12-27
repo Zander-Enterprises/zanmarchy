@@ -164,6 +164,21 @@ test("on a narrow Git page the left pane stays wide enough for its tabs", () => 
   expect(tokensCss).toContain("--git-side: max(min(var(--git-wish, 220px), 40cqi), 220px);");
 });
 
+// The bar's row: the repository, the host, the branch, the push button and Merge.
+test("Git's top bar is one row on every page that is not narrow", () => {
+  expect(tokensCss).toContain("--git-side: min(var(--git-wish, clamp(260px, 26cqi, 320px)), 45cqi);");
+  expect(tokensCss).toContain("--git-host: clamp(150px, 16cqi, 200px);");
+  // The first value of each is the one for a page that is not narrow.
+  const px = (name: string) => Number(new RegExp(`${name}: (\\d+)px`).exec(tokensCss)?.[1]);
+  const branch = px("--git-segment");
+  const push = Math.max(branch, px("--git-push-least"));
+  const within = (least: number, wish: number, most: number) => Math.min(Math.max(wish, least), most);
+  for (let page = 901; page <= 1600; page++) {
+    const lead = within(260, 0.26 * page, 320) + within(150, 0.16 * page, 200);
+    expect(lead + branch + push + px("--git-slim")).toBeLessThanOrEqual(page);
+  }
+});
+
 test("every token the handoff names has the handoff's value", () => {
   const handoff = properties(handoffCss);
   expect(handoff.size).toBeGreaterThan(30);
@@ -313,6 +328,7 @@ test("the drawings are the handoff's", () => {
     storage: "icon20.svg",
     git: "git.svg",
     settings: "icon21.svg",
+    server: "../hub/assets/server.svg",
   };
   for (const [name, path] of Object.entries(icons)) {
     expect([name, path]).toEqual([name, drawing(read(design, "assets", files[name as keyof typeof icons]))]);

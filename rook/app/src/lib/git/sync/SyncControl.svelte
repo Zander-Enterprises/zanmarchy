@@ -232,6 +232,10 @@
     min-width: 0;
     font-size: var(--sm);
   }
+  /* It gets the focus after a step. Outside it, only one stray line of the ring would show. */
+  section:focus-visible {
+    outline-offset: var(--ring-inset);
+  }
   /* Where the frame puts the repository and the host. */
   section::before {
     content: "";
