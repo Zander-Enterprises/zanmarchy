@@ -29,7 +29,7 @@ check "modes: an update keeps the owner's stricter mode" "0 600 v2" "$rc $(now)"
 has "... and says so" "~/.config/m/f: mode stays 0600, Zanmarchy's is 0644" "$(json 'd["data"]["next_steps"]')"
 check "... and records it" 1 "$(grep -cP '^update\t.*\t0600\t-\t~/\.config/m/f$' "$(newest)/actions")"
 ap verify
-check "... so verify agrees" 0 "$rc"
+check "... verify names it as kept, and agrees" "0 1" "$rc $(grep -cxF 'kept stricter  ~/.config/m/f' <<<"$out")"
 ap rollback
 check "... and so does rollback, which loosens nothing" "0 600 v1" "$rc $(now)"
 
@@ -99,7 +99,8 @@ folder_version 0644; ap apply --profile laptop
 check "modes: a file in the folder is not made more open" "0 600 -- init 2" "$rc $(stat -c %a "$init") $(<"$init")"
 has "... and apply says so" "init.lua: mode stays 0600, Zanmarchy's is 0644" "$out"
 ap verify
-check "... verify agrees" 0 "$rc"
+check "... verify names the folder as kept, and agrees" "0 1" \
+  "$rc $(grep -cxF 'kept stricter  ~/.config/hypr/zanmarchy' <<<"$out")"
 ap rollback
 check "... and rollback too" "0 600 -- init 1" "$rc $(stat -c %a "$init") $(<"$init")"
 clear_home

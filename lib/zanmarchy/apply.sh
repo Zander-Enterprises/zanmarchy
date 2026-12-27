@@ -14,7 +14,8 @@
 #   line    a marked line is added
 # flag is private or -, as in the journal. A run with a step for ZM_FOLDER also has
 # folder.old and folder.new, what it held and holds (zm_folder_list), and folder.private,
-# the paths in folder.new with private content. Beside those are files/ (the old files by
+# the paths in folder.new with private content. "kept" lists the files a permission was
+# held back from, for verify. Beside those are files/ (the old files by
 # their path below ~), journal.before, restore.sh and the swap.sh it uses. "done" marks a
 # closed run, "undoing" a started undo, "restored" a finished one, and "swapped-update" and
 # "swapped-restore" that ZM_FOLDER's swap was about to happen (zm_swap_folder).
@@ -290,7 +291,8 @@ zm_backup() {
   fi
   cp -- "$here/../lib/zanmarchy/restore.sh" "$partial/restore.sh" && cmp -s -- "$here/../lib/zanmarchy/restore.sh" "$partial/restore.sh" &&
     cp -- "$here/../lib/zanmarchy/swap.sh" "$partial/swap.sh" && cmp -s -- "$here/../lib/zanmarchy/swap.sh" "$partial/swap.sh" &&
-    printf '%s\n' "$text" >"$partial/actions" && [[ $(<"$partial/actions") == "$text" ]] ||
+    printf '%s\n' "$text" >"$partial/actions" && [[ $(<"$partial/actions") == "$text" ]] &&
+    { ((!${#ZM_KEPT[@]})) || printf '%s\n' "${ZM_KEPT[@]%: mode stays *}" >"$partial/kept"; } ||
     { zm_problem "the record of this run is not complete"; return; }
   bash -n "$partial/restore.sh" 2>/dev/null || { zm_problem "the undo script of this version has a syntax error, so this run could not be undone"; return; }
   sync -f -- "$partial" && mv --no-copy -T -- "$partial" "$ZM_RUN" && sync -- "$ZM_STATE/backups" ||

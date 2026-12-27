@@ -20,15 +20,20 @@ zm_recorded_dest() {
 # --- verify. Reads only.
 
 # Sets ZM_MODE, the mode of each journaled file, from the records of the runs not undone.
-# The journal holds none.
+# The journal holds none. ZM_SAME is what to call a file that is as its run left it:
+# kept-stricter if that run held a permission back from it, or from a file in the folder.
 zm_recorded_modes() {
-  local run kind new mode dest
-  declare -gA ZM_MODE=()
+  local run kind new mode dest held
+  declare -gA ZM_MODE=() ZM_SAME=()
   for run in "$(zm_state_dir)"/backups/*; do
     [[ $run != *.partial && -f $run/actions && ! -e $run/restored ]] || continue
+    held=''
+    [[ ! -f $run/kept ]] || held=$'\n'$(<"$run/kept")$'\n'
     while IFS=$'\t' read -r kind _ new mode _ dest; do
-      [[ $kind == @(adopt|create|update|line) && -n $dest && $mode == 0* && ${ZM_JOURNAL[$dest]:-} == "$new" ]] &&
-        ZM_MODE[$dest]=$mode
+      [[ $kind == @(adopt|create|update|line) && -n $dest && $mode == @(0*|dir) && ${ZM_JOURNAL[$dest]:-} == "$new" ]] ||
+        continue
+      ZM_MODE[$dest]=$mode ZM_SAME[$dest]=unchanged
+      [[ $held != *$'\n'"$dest"$'\n'* && ($mode != dir || $held != *$'\n'"$dest/"*) ]] || ZM_SAME[$dest]=kept-stricter
     done <"$run/actions"
   done
 }
@@ -52,9 +57,9 @@ zm_verify_file() {
     if [[ -z $got ]]; then ZM_STATUS=unreadable
     elif [[ $got != "${ZM_JOURNAL[$dest]}" ]]; then ZM_STATUS=changed
     # The folder's hash holds its files' modes.
-    elif [[ $dest == "$ZM_FOLDER" ]]; then ZM_STATUS=unchanged
+    elif [[ $dest == "$ZM_FOLDER" ]]; then ZM_STATUS=${ZM_SAME[$dest]:-unchanged}
     elif [[ -z ${ZM_MODE[$dest]:-} ]]; then ZM_STATUS=no-mode
-    elif zm_mode_was "$home" "${ZM_MODE[$dest]}"; then ZM_STATUS=unchanged
+    elif zm_mode_was "$home" "${ZM_MODE[$dest]}"; then ZM_STATUS=${ZM_SAME[$dest]}
     elif zm_apply_keeps "$home" "${ZM_MODE[$dest]}"; then ZM_STATUS=kept-stricter
     else ZM_STATUS=mode; fi
   fi
