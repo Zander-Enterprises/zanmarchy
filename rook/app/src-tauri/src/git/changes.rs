@@ -1250,4 +1250,4 @@ pub fn git_commit_stop(changes: State<'_, Arc<Changes>>, repository: String) -> 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

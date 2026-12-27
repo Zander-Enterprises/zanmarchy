@@ -4,8 +4,11 @@
 use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use serde_json::Value;
+
 use super::recovery::{reopen, stuck};
 use super::*;
+use crate::git::changes::tests::Room as GitPage;
 use crate::replacer::tests::{get, set};
 
 const FILE: &str = "a/note.txt";
@@ -180,6 +183,59 @@ fn an_undo_of_a_created_file_moves_it_to_the_trash() {
             .unwrap_err()
             .contains("undone already")
     );
+}
+
+/// A card's yes and a chat's undo are no confirmation on the Git page, and a
+/// Git confirmation is no yes in a chat (#116). The Git side is called as the
+/// page calls it.
+#[test]
+fn a_yes_in_a_chat_and_a_git_confirmation_never_count_for_each_other() {
+    let git = GitPage::new("chat-yes");
+    git.r.write("f", "1\n");
+    git.r.commit_all();
+    git.r.write("f", "2\n");
+    git.open();
+    let edited = || fs::read_to_string(git.r.repo.join("f")).unwrap();
+    // "66" is the file's name, `f`, as the page names it.
+    let about = json!({ "target": { "shown": null, "file": "66", "area": "unstaged", "pick": { "kind": "file" } } });
+    let ask = || git.call("git_changes_discard_ask", about.clone()).unwrap()["token"].clone();
+    let discard = |token: Value| {
+        let mut arguments = about.clone();
+        arguments["token"] = token;
+        git.call("git_changes_discard", arguments)
+    };
+    let refused = |token: Value| discard(token).unwrap_err()["message"].to_string();
+
+    let room = Room::new("git-yes");
+    room.scratch.dir(&room.scratch.project().join("a"));
+    let asking = Asking::in_room(room, FILE, []);
+    let git_token = ask();
+    let open_card = || asking.chats.open(Some(asking.id)).unwrap().card;
+    let number = open_card().unwrap().number;
+
+    // The card is allowed. That answered no question on the Git page.
+    assert_eq!(asking.yes_to_the_end(), State::Complete);
+    assert!(refused(json!(number.to_string())).contains("already used"));
+    assert_eq!(edited(), "2\n");
+
+    // The chat's one token is for its undo, and Git doesn't know it.
+    let change = newest(&asking);
+    let question = asking.chats.undo_ask(asking.id, change).unwrap();
+    assert!(refused(json!(question.token)).contains("already used"));
+    assert_eq!(edited(), "2\n");
+
+    // Nor does the chat know Git's.
+    let token = git_token.as_str().unwrap();
+    let why = asking.chats.undo(asking.id, change, token).unwrap_err();
+    assert!(why.message.contains("already used"), "{}", why.message);
+    assert_eq!(text(&asking).as_deref(), Some(MADE));
+
+    // Each still counts where it was asked.
+    discard(git_token).unwrap();
+    assert_eq!(edited(), "1\n");
+    let undone = asking.chats.undo(asking.id, change, &question.token);
+    undone.unwrap();
+    assert_eq!(text(&asking), None);
 }
 
 #[test]

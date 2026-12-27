@@ -19,17 +19,17 @@ const SOON: Duration = Duration::from_secs(30);
 /// Longer than the watch rests between two looks at a small repository.
 const QUIET: Duration = Duration::from_secs(5);
 
-struct Room {
+pub(crate) struct Room {
     window: WebviewWindow<MockRuntime>,
     app: App<MockRuntime>,
     events: Receiver<Value>,
-    r: TestRepo,
+    pub(crate) r: TestRepo,
     /// Of `r.repo`, which is in the projects folder.
     id: String,
 }
 
 impl Room {
-    fn new(name: &str) -> Room {
+    pub(crate) fn new(name: &str) -> Room {
         let mut r = TestRepo::new(name);
         r.stand_ins();
         let projects = r.root.join("home/Documents/Projects");
@@ -84,12 +84,12 @@ impl Room {
     }
 
     /// Calls `command` for this repository.
-    fn call(&self, command: &str, mut arguments: Value) -> Result<Value, Value> {
+    pub(crate) fn call(&self, command: &str, mut arguments: Value) -> Result<Value, Value> {
         arguments["repository"] = json!(self.id);
         call(&self.window, command, arguments)
     }
 
-    fn open(&self) -> Value {
+    pub(crate) fn open(&self) -> Value {
         self.call("git_changes_open", json!({})).unwrap()
     }
 
