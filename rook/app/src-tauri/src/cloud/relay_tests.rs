@@ -64,12 +64,24 @@ fn closed_off(bounds: Bounds) -> (Relay, super::client_tests::Stand, Arc<AtomicU
 
 // --- OpenCode's side
 
+/// A request as for an answer: it offers a tool.
 fn asking(stream: bool) -> Value {
     json!({
         "model": MODEL,
         "stream": stream,
         "messages": [{ "role": "user", "content": PROMPT }],
+        "tools": [{
+            "type": "function",
+            "function": { "name": "read", "parameters": { "type": "object" } },
+        }],
     })
+}
+
+/// A request as for a title: it offers none.
+fn titling(stream: bool) -> Value {
+    let mut request = asking(stream);
+    request.as_object_mut().unwrap().remove("tools");
+    request
 }
 
 fn headers(relay: &Relay, length: usize) -> Vec<String> {
@@ -741,6 +753,41 @@ fn each_refusal_of_the_launchs_own_request_is_kept_by_its_kind() {
     let large = Failure::Cloud(CloudError::RequestTooLarge);
     assert_eq!(kept(&relay), Some(large));
     assert!(stand.seen.lock().unwrap().is_empty());
+}
+
+/// The title request goes beside the answer, so its refusal would be mistaken
+/// for the answer's.
+#[test]
+fn a_title_request_neither_replaces_nor_plants_why_an_answer_was_refused() {
+    let gateway = answering(whole(200, "{}"));
+    let allowed = Arc::new(AtomicBool::new(false));
+    let may = Arc::clone(&allowed);
+    let mut upstream = upstream(at(&gateway.address));
+    upstream.may_send = Box::new(move || may.load(Ordering::SeqCst));
+    let relay = Relay::start_within(upstream, BOUNDS).unwrap();
+    let mut other = titling(true);
+    other["model"] = "other".into();
+    // Refused once it is read: nothing is planted.
+    assert_eq!(ask(&relay, &titling(true)).0, 403);
+    assert_eq!(kept(&relay), None);
+    // Nor replaced.
+    assert_eq!(ask(&relay, &other).0, 400);
+    assert_eq!(ask(&relay, &titling(true)).0, 403);
+    assert_eq!(kept(&relay), Some(Failure::Unfit(Unfit::Model)));
+    // Tools that none may call still make it the answer's request.
+    let mut last_step = asking(true);
+    last_step["tool_choice"] = "none".into();
+    assert_eq!(ask(&relay, &last_step).0, 403);
+    assert_eq!(kept(&relay), Some(Failure::NotAllowed));
+
+    // A stream that fails once it has begun.
+    let first = event(&piece(json!({ "content": "word" })));
+    let cut = answering(streamed(&first));
+    let relay = self::relay(at(&cut.address));
+    assert_eq!(ask(&relay, &titling(true)).0, 200);
+    assert_eq!(kept(&relay), None);
+    assert_eq!(ask(&relay, &asking(true)).0, 200);
+    assert_eq!(kept(&relay), Some(Failure::Cloud(CloudError::CutShort)));
 }
 
 /// Anyone on this PC can reach the port, so none of theirs is kept.

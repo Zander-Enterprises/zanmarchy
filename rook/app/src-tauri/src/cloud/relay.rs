@@ -109,8 +109,8 @@ pub enum Failure {
     Cloud(CloudError),
 }
 
-/// Why the latest refused request of the launch's OpenCode got no answer, until
-/// Rook takes it. It outlasts the relay.
+/// Why the latest refused request of the launch's OpenCode got no answer, title
+/// requests aside, until Rook takes it. It outlasts the relay.
 #[derive(Clone, Default)]
 pub struct Failures(Arc<Mutex<Option<Failure>>>);
 
@@ -255,13 +255,19 @@ fn admit(shared: &Arc<Shared>, mut stream: TcpStream, number: u64) {
 }
 
 fn serve(shared: &Shared, mut stream: TcpStream, stop: &AtomicBool) {
-    let answered = read_request(shared, &mut stream)
-        .and_then(|request| forward(shared, &mut stream, &request, stop));
+    // A title request says nothing of why the answer beside it failed.
+    let mut beside_the_answer = false;
+    let answered = read_request(shared, &mut stream).and_then(|request| {
+        beside_the_answer = !request.offers_tools;
+        forward(shared, &mut stream, &request, stop)
+    });
     match answered {
         Ok(()) => _ = stream.shutdown(Shutdown::Write),
         Err(failure) => {
             // Before OpenCode hears of it, so that it is there once it has.
-            shared.failures.keep(failure);
+            if !beside_the_answer {
+                shared.failures.keep(failure);
+            }
             refuse(&mut stream, failure);
             discard(&mut stream);
         }
@@ -447,7 +453,9 @@ fn send(
     let answer = match sent {
         Ok(answer) => answer,
         Err(error) if begun => {
-            shared.failures.keep(Failure::Cloud(error));
+            if request.offers_tools {
+                shared.failures.keep(Failure::Cloud(error));
+            }
             let failed = write_event(stream, &mut begun, &error_in_stream(error));
             // A connection that takes nothing gets no word of it.
             drop(failed);

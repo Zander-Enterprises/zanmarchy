@@ -33,6 +33,9 @@ pub(super) struct Translated {
     pub tools: Vec<Value>,
     pub max_tokens: u32,
     pub stream: bool,
+    /// Whether OpenCode sent tools, even ones that none may call. Its title
+    /// requests, which go beside an answer, send none.
+    pub offers_tools: bool,
 }
 
 /// Why a request is not sent.
@@ -57,6 +60,7 @@ pub(super) fn request(body: &[u8]) -> Result<Translated, Unfit> {
         tools: Vec::new(),
         max_tokens: DEFAULT_TOKENS,
         stream: false,
+        offers_tools: false,
     };
     let mut limits = 0;
     let mut no_tools = false;
@@ -81,6 +85,7 @@ pub(super) fn request(body: &[u8]) -> Result<Translated, Unfit> {
             _ => return Err(Unfit::Request),
         }
     }
+    request.offers_tools = !request.tools.is_empty();
     if no_tools {
         request.tools.clear();
     }
