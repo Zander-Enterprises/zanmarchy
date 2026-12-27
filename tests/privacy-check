@@ -33,18 +33,19 @@ fi
 allow='(git@github\.com|example\.(com|org)|noreply|@users\.noreply\.github\.com|/home/user/|/home/[a-z]+/\.\.\.)'
 
 if [[ ${1:-} == --staged ]]; then
-  mapfile -t files < <(git diff --cached --name-only --diff-filter=ACMR)
+  listing=(git diff --cached --name-only --diff-filter=ACMR)
   show() { git show ":$1"; }
 else
-  mapfile -t files < <(git ls-files)
+  listing=(git ls-files)
   show() { cat -- "$1"; }
 fi
-# $! is the git command that listed the files.
-wait $! || { echo "privacy-check: couldn't list the files" >&2; exit 2; }
+# A list that couldn't be read is not an empty one.
+list=$("${listing[@]}") || { echo "privacy-check: couldn't list the files" >&2; exit 2; }
+mapfile -t files <<<"$list"
 
 fail=0
 for f in "${files[@]}"; do
-  [[ $f == tests/privacy-check ]] && continue
+  [[ -z $f || $f == tests/privacy-check ]] && continue
   for r in "${rules[@]}"; do
     id=${r%%|*}; re=${r#*|}
     # file names count too
