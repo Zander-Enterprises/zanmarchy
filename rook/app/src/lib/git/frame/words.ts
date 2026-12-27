@@ -1,7 +1,24 @@
 // The frame's words for what the backend says.
+import type { HostTrouble } from "./HostProblem.svelte";
 import type { Host, Kind, Repository } from "./protocol";
 
 export const HOSTS: Record<Host, string> = { forgejo: "Forgejo", github: "GitHub" };
+
+export const GH_INSTALL = "sudo pacman -S github-cli";
+export const GH_SIGN_IN = "gh auth login";
+
+/** What is wrong with a host's program. The Git page and the Doctor both say it. */
+export function troubleTitle(trouble: HostTrouble, host: Host): string {
+  const name = HOSTS[host];
+  return {
+    not_installed: `Rook can't run its program for ${name}`,
+    not_set_up: `${name} is not set up`,
+    not_signed_in: `Not signed in to ${name}`,
+    no_answer: `${name} can't be reached`,
+    bad_answer: `${name} gave an answer that Rook can't use`,
+    stopped: `${name} was not asked to the end`,
+  }[trouble];
+}
 
 /** In the order the repository switcher lists them. */
 export const KINDS: Record<Kind, string> = {
