@@ -1573,7 +1573,7 @@ test("changes are put aside under a name, and a stash is looked into, restored a
 const LEFT = named("build/.rook-discard-0a");
 const leftoverList = () => $("ul[aria-label='Files Rook left behind']");
 const asked = () => backend.given("git_changes_leftovers").length;
-const STOPPED = "Rook was stopped earlier";
+const LEFT_BEHIND = "Rook thinks it left";
 
 /** Opens a view whose backend answers the question for left files with `reply`. */
 async function openWithLeftovers(reply: () => unknown, look = lookOf([changeOf("a.ts")])) {
@@ -1594,17 +1594,25 @@ test("names every file a stopped Rook left, above the list, and offers no deleti
   expect(list.compareDocumentPosition($("[aria-label='Changed files']") as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(list.closest("section")?.querySelector("button")).toBeNull();
   // Said by one live region, without the list, so that it is not read out twice.
-  const live = all("[role=status]").filter((one) => textIn(one).includes(STOPPED));
+  const live = all("[role=status]").filter((one) => textIn(one).includes(LEFT_BEHIND));
   expect(live.map(textIn)).toEqual([
-    "! Rook was stopped earlier and left these 2 files. Each may be your old version of a file, so look before you delete any.",
+    "! Rook thinks it left these 2 files behind, from changes that did not finish. Each may be your old version of a file, so look inside before you delete any. A Rook run from another account or PC on this folder may still be writing one.",
   ]);
   expect(live[0]?.contains(list)).toBe(false);
+});
+
+test("speaks of one left file as one, and never calls it safe to delete", async () => {
+  await openWithLeftovers(() => [LEFT]);
+  expect(all("[role=status]").map(textIn)).toContain(
+    "! Rook thinks it left this file behind, from a change that did not finish. It may be your old version of a file, so look inside before you delete it. A Rook run from another account or PC on this folder may still be writing it.",
+  );
+  expect(page()).not.toContain("safe");
 });
 
 test("says nothing about left files when there are none", async () => {
   await openWithLeftovers(() => []);
   expect(leftoverList()).toBeNull();
-  expect(page()).not.toContain(STOPPED);
+  expect(page()).not.toContain(LEFT_BEHIND);
 });
 
 test("asks for left files once, not again after a look or after staging twice", async () => {
@@ -1692,7 +1700,7 @@ test("a late answer about left files is not shown for another repository", async
   await vi.waitFor(() => expect($("h1")).not.toBeNull());
   slow.resolve([LEFT]);
   await settle();
-  expect(page()).not.toContain(STOPPED);
+  expect(page()).not.toContain(LEFT_BEHIND);
 });
 
 test("an action during the first question for left files waits, and then works", async () => {

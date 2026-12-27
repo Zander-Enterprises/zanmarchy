@@ -1,4 +1,4 @@
-<!-- The files a Rook that was stopped left behind. Rook only names them, and never deletes one. -->
+<!-- The files Rook seems to have left behind. Rook only names them, and never deletes one. -->
 <script lang="ts">
   import { visibleLine } from "../../chat/text";
   import type { Changes } from "./changes.svelte";
@@ -50,6 +50,10 @@
     padding: 0 var(--c) var(--a);
     overflow-y: auto;
     list-style: none;
+  }
+  /* Every space of a name shows. */
+  li {
+    white-space: pre-wrap;
   }
   ul:focus-visible {
     outline-offset: var(--ring-inset);

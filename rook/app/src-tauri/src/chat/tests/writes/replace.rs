@@ -282,8 +282,15 @@ fn a_file_that_is_no_longer_the_one_asked_about_stays() {
 fn a_folder_that_turns_read_only_while_rook_writes_gets_nothing() {
     let asking = replacing("replace-go-folder");
 
-    asking.yes_and_at(Point::Temporary, |asking| chmod(&folder(asking), 0o500));
+    let in_use = |path: &Path| crate::replacer::is_in_use(path.file_name().unwrap());
+    asking.yes_and_at(Point::Temporary, |asking| {
+        // The write holds its name, so that it is not listed as left.
+        assert!(in_use(&temps(&folder(asking))[0]));
+        chmod(&folder(asking), 0o500);
+    });
     chmod(&folder(&asking), 0o755);
+    // The file is kept, and its name is free: now it can be listed.
+    assert!(!in_use(&temps(&folder(&asking))[0]));
 
     assert_eq!(read(&asking.file()), OLD);
     assert_eq!(asking.changes(), ["not_written"]);

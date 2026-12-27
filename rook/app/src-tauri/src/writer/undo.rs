@@ -2,7 +2,7 @@
 //! gets its old version, and a file Rook created goes to the Trash. Only while
 //! the file is still exactly what Rook wrote. See docs/rook-chat.md.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use super::{
 use crate::change::{Before, Form, SIZE_LIMIT};
 use crate::git::trash::Trash;
 use crate::policy::{Policy, WriteOrder};
-use crate::replacer::{self, Folder, Seen, fd_path, identity};
+use crate::replacer::{self, Folder, OwnName, Seen, fd_path, identity};
 use crate::store::changes::{ChangeId, ChangeState, Undoable, Undoing};
 use crate::store::{MessageId, Store, StoreError};
 
@@ -202,7 +202,7 @@ pub(crate) fn undo(ready: Ready, journal: &dyn UndoJournal, trash: &Trash) -> Re
         not_undone(&path, &why, None)
     })?;
     // For a file to take away, the name is saved only once its copy is safe.
-    let first = (!ready.is_created).then_some(temp.as_os_str());
+    let first = (!ready.is_created).then_some(&*temp);
     journal.begin(ready.change, first).map_err(|error| {
         let why = format!("Rook couldn't record it first: {error}.");
         not_undone(&path, &why, None)
@@ -217,7 +217,7 @@ pub(crate) fn undo(ready: Ready, journal: &dyn UndoJournal, trash: &Trash) -> Re
 }
 
 /// Puts the old version in the file's place, as a write of it would.
-fn put_back(ready: &Ready, temp: &OsStr, journal: &dyn UndoJournal) -> (Ended, Vec<PathBuf>) {
+fn put_back(ready: &Ready, temp: &OwnName, journal: &dyn UndoJournal) -> (Ended, Vec<PathBuf>) {
     // The folder was compared already, and is held.
     let note_folder = |_| Ok(());
     let note_file = |inode| journal.name_undo_file(ready.change, inode);
@@ -233,7 +233,7 @@ fn put_back(ready: &Ready, temp: &OsStr, journal: &dyn UndoJournal) -> (Ended, V
 /// then is the file taken from its place.
 fn take_away(
     ready: &Ready,
-    temp: OsString,
+    temp: OwnName,
     journal: &dyn UndoJournal,
     trash: &Trash,
 ) -> (Ended, Vec<PathBuf>) {
@@ -258,13 +258,13 @@ fn take_away(
         copied.take_back();
     }
     let parent = file.below.parent().unwrap_or(Path::new(""));
-    let aside = file.chat_folder.join(parent).join(&temp);
+    let aside = file.chat_folder.join(parent).join(&*temp);
     let left = file.folder.hold(&temp).is_ok().then_some(aside);
     (ended, left.into_iter().collect())
 }
 
 /// Takes the file from its place, if it is still what was looked at.
-fn remove(ready: &Ready, before: &Before, temp: OsString, journal: &dyn UndoJournal) -> Ended {
+fn remove(ready: &Ready, before: &Before, temp: OwnName, journal: &dyn UndoJournal) -> Ended {
     let file = ready.order.file();
     if let Err(error) = journal.name_temp(ready.change, &temp) {
         return failed(UNRECORDED, error);

@@ -1,11 +1,11 @@
 //! Lets a test act, or crash, at one moment of a write.
 
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use super::Point;
+use crate::replacer::OwnName;
 
 /// What a test does when a write in its folder gets to a point.
 type Waiting = (PathBuf, Point, Box<dyn FnOnce() + Send>);
@@ -42,10 +42,7 @@ pub(crate) fn without_a_name(folder: &Path) {
 }
 
 /// `named`, or a failure if a test asked for one in `folder`.
-pub(super) fn name_unless_asked(
-    folder: &Path,
-    named: io::Result<OsString>,
-) -> io::Result<OsString> {
+pub(super) fn name_unless_asked(folder: &Path, named: io::Result<OwnName>) -> io::Result<OwnName> {
     let mut nameless = NAMELESS.lock().unwrap_or_else(PoisonError::into_inner);
     match nameless.iter().position(|wanted| wanted == folder) {
         Some(index) => {

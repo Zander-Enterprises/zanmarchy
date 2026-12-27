@@ -83,7 +83,7 @@ export class Changes extends Watched {
   /** Ends with the last of them. */
   #last: Promise<void> = Promise.resolve();
 
-  /** Files a stopped Rook left behind. */
+  /** Files Rook seems to have left behind. */
   leftovers = $state.raw<Name[]>([]);
   leftoversProblem = $state("");
   /** There is no answer yet, or a change that can leave one behind has failed since. */

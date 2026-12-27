@@ -1300,7 +1300,7 @@ names Rook checked.
 - **`NotCleared` and `StillStaged`** as what they are: the stash is there. `Left` has the
   same two lists, the files that stayed, and whether what was staged still shows so.
 - **`Restored::conflicts`** after a restore, and that the stash was kept.
-- **`replace::leftovers`** when a repository is opened, with the advice to look at each
+- **`replace::leftovers`** when the Changes view opens, with the advice to look at each
   file before moving or deleting it. `Busy` means that Rook is changing something: ask
   again later. To Git these are untracked files, so "stage all" and "discard all" must
   skip every name for which `replace::is_leftover` is true.
@@ -1326,15 +1326,27 @@ when uncommitted changes are the reason, and offers nothing when an ignored file
 is in the way. Their commands are registered in `src-tauri/src/lib.rs` and listed
 in `capabilities/default.json`.
 
-Files a stopped Rook left (`replace::leftovers`, through `git_changes_leftovers`) are
-named in full above the list (`Leftovers.svelte`), with the advice to look before
-deleting. Rook offers no way to delete or open them there. Only a Rook that was killed,
-or a change that failed, leaves such files, and ignored folders are read for them, so
-they are asked for once when the view opens. The next look asks again while there is no
-answer (null for `Busy`, or a failure), and after a discard or a put aside that failed.
-A restore is Git's own and leaves none. The question holds the repository's lock, so the
-view's own actions wait for one under way; an action from elsewhere on the page (branch,
-sync, merge) in that moment is refused as busy.
+Files Rook seems to have left (`replace::leftovers`, through `git_changes_leftovers`) are
+named above the list (`Leftovers.svelte`), with the advice to look inside before
+deleting. Rook offers no way to delete or open them there.
+
+- **Which files.** Plain files named `.rook-write-` or the older `.rook-discard-` and then
+  exactly 16 of `0`-`9` and `a`-`f`, also in ignored folders. Links, folders and other
+  names are not listed. A name is no proof, so Rook only says what it thinks the file is.
+- **Writes under way.** A name that a discard, chat write, undo or editor save of this
+  Rook still works with is left out (`replacer::is_in_use`). Only one Rook runs per
+  sign-in, but one of another account or PC on the same folder can't be seen.
+- **Not found.** Files inside nested repositories and submodules. Names that are not
+  UTF-8 are shown with replacement characters, so two of them can look alike.
+- **When.** A change that did not finish (Rook killed, a failed change or merge abort, a
+  kept old file) can leave such files. Ignored folders are read for them, so they are
+  asked for once when the view opens. The next look asks again while there is no answer
+  (null for `Busy`, or a failure), and after a discard or a put aside that failed. What
+  changes after an answer shows when the view is opened again.
+- **The lock.** The question holds the repository's lock. Stage, unstage, discard, commit,
+  putting aside and restoring wait for one under way. Amend, undo, deleting a stash and
+  actions elsewhere on the page (branch, sync, merge) are refused as busy in that moment,
+  and change nothing.
 
 **Not built here:** one question for several files at once ("discard all"), which the
 page does not offer yet.
@@ -1693,7 +1705,7 @@ it is staged, shows a dash when part of it is, and is empty when none is.
 | `git_changes_refresh` | asks the watch to tell the page, when the window gets the focus |
 | `git_changes_look` | the whole `Status`, what would be committed or why nothing can be, whether this is the default branch, and the last commit |
 | `git_changes_file` | both sides of one file, found by its ID in a new status; null if it has no changes any more |
-| `git_changes_leftovers` | the files a stopped Rook left, in ignored folders too; null while a change by Rook runs |
+| `git_changes_leftovers` | the files Rook seems to have left, in ignored folders too; null while a change by Rook runs |
 | `git_changes_stage` | stages or unstages the file, a hunk or lines |
 | `git_changes_stage_all` | stages every file of a look, and returns those it left out |
 | `git_commit`, `git_commit_stop` | commits what a look showed as staged; asks that commit, or an amend, to stop |
@@ -1761,7 +1773,7 @@ emptied only once its commit is made.
   upstream, which can be another branch than the one Rook pulls and pushes. For those,
   `git_sync_look` (G14, below) has the step.
 - **#112:** discard is built, away from the tick box that stages (a right-click menu on a
-  file, and buttons in the diff). The list of files a stopped Rook left is above the
+  file, and buttons in the diff). The list of files Rook seems to have left is above the
   changed files.
 - **#117:** the message at the bottom of the page is drawn over what is behind it. A
   control reached with Tab must not end up under it, or the owner can't see where the

@@ -524,11 +524,11 @@ fn a_repository_that_was_left_is_not_watched_any_more() {
 #[test]
 fn files_a_stopped_rook_left_are_listed_also_in_ignored_folders() {
     let room = Room::new("changes-leftovers");
-    let name = "build\n\u{1b}/.rook-discard-0a";
+    let name = "build\n\u{1b}/.rook-discard-0123456789abcdef";
     room.r.write(".gitignore", "build*\n");
     room.r.write(name, "1\n");
     let ask = || room.call("git_changes_leftovers", json!({})).unwrap();
-    let shown = "build\\n\\u{1b}/.rook-discard-0a";
+    let shown = "build\\n\\u{1b}/.rook-discard-0123456789abcdef";
     assert_eq!(
         ask(),
         json!([{ "shown": shown, "id": hex(name.as_bytes()) }])
@@ -536,6 +536,17 @@ fn files_a_stopped_rook_left_are_listed_also_in_ignored_folders() {
     // While a change by Rook runs there is no answer, and that is no failure.
     let _held = room.r.git.hold(&room.r.repo).unwrap();
     assert_eq!(ask(), Value::Null);
+}
+
+#[test]
+fn a_failure_to_look_for_left_files_is_said() {
+    let room = Room::new("changes-leftovers-failure");
+    room.r.write(".git/index", "broken");
+    let refused = room.call("git_changes_leftovers", json!({})).unwrap_err();
+    assert!(
+        refused["message"].as_str().unwrap().contains("index"),
+        "{refused}"
+    );
 }
 
 /// A page can't point a command at any folder it likes.
