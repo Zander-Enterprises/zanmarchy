@@ -57,6 +57,7 @@ impl Desk {
         let session = Session {
             folder: self.0.project(),
             mode,
+            engine: crate::memory::EngineKind::Local,
         };
         let call = Call::read(&TOOLS, tool, input).unwrap();
         match self.0.policy().judge(&session, call) {

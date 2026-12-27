@@ -23,6 +23,7 @@ use super::chosen::LEAST_CONTEXT;
 use super::{
     Answer, Discarder, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper,
 };
+use crate::memory::EngineKind;
 use crate::policy::{Action, Field, Refusal, Tool, plain};
 #[cfg(test)]
 use crate::runtime::Turn;
@@ -107,6 +108,10 @@ impl Engine for Adapter {
 
     fn tools(&self) -> &'static [Tool] {
         &TOOLS
+    }
+
+    fn kind(&self) -> EngineKind {
+        EngineKind::Local
     }
 
     fn start(

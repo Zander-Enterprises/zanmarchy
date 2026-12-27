@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::change::{self, Change, Proposal};
+use crate::memory::EngineKind;
 use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
 use crate::sandbox::{self, Need, SandboxedStart};
 use crate::store::Folder;
@@ -236,6 +237,12 @@ pub trait Engine {
     /// The next start is for the message numbered `request`, which a session
     /// tried to send, and not for a new one.
     fn keep_request(&mut self, _request: u64) {}
+
+    /// Where what it reads goes. The policy is stricter for the cloud, which an
+    /// engine that says nothing counts as.
+    fn kind(&self) -> EngineKind {
+        EngineKind::Cloud
+    }
 }
 
 /// One session of a running engine. Dropping it ends the session, with "no"
@@ -418,7 +425,11 @@ impl Conversation {
             engine: running,
             tools: engine.tools(),
             policy,
-            session: Session { folder, mode },
+            session: Session {
+                folder,
+                mode,
+                engine: engine.kind(),
+            },
             waiting: None,
             model: None,
             asks_no_one: false,
@@ -431,6 +442,11 @@ impl Conversation {
     pub fn asking_no_one(mut self) -> Conversation {
         self.asks_no_one = true;
         self
+    }
+
+    /// Where what its engine reads goes.
+    pub fn engine_kind(&self) -> EngineKind {
+        self.session.engine
     }
 
     /// Sets the mode for the calls from now on. One that waits keeps its own.
@@ -533,6 +549,7 @@ impl Conversation {
     fn ask(&mut self, id: RequestId, mut approval: Box<Approval>) -> Result<Step, EngineError> {
         let looked = self.engine.reads_also().and_then(|also| {
             approval.brings(also);
+            self.policy.refuse_brought(&approval)?;
             change::of(&approval, self.policy.home())
         });
         let change = match looked {

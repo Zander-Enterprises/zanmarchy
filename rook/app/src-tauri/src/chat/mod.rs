@@ -464,8 +464,10 @@ impl Inner {
             messages,
             card,
             refused,
-            mode,
-            can_read_unasked: real_folder.is_ok_and(|folder| self.offers_reading(&folder)),
+            // A cloud chat always asks, whatever was picked before it was one.
+            mode: if session.cloud { Mode::AskAlways } else { mode },
+            can_read_unasked: !session.cloud
+                && real_folder.is_ok_and(|folder| self.offers_reading(&folder)),
             unasked,
             changed,
             pinned_model: session.pinned_model,
@@ -861,8 +863,7 @@ impl Inner {
         // Read again, as the owner may have changed them while it started.
         let (notes, own) = notes::set_apart(self.notes_for(id, project, kind)?, job.own_note);
         // Built now, as only a started engine knows how much it takes.
-        let longest = conversation.longest_first_prompt();
-        let (repeated, rules_note) = first_prompt(job, &notes, &policy, longest);
+        let (repeated, rules_note) = first_prompt(job, &notes, &policy, &conversation);
         let mut given = notes::Given {
             eligible: notes,
             used: repeated.notes,

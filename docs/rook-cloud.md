@@ -177,15 +177,31 @@ takes no turn of the graphics card. No chat uses it yet.
 
 - Its one tool is `read`. A write or a command that the model asks for all the
   same is refused without a card.
-- A read is judged by the same rules as in a local chat, with the same cards and
-  modes. **The stricter rules for cloud chats are not built**, so in the mode
-  that reads in the folder without asking, a file would go to the cloud without
-  a card. That has to be settled before a chat uses this engine.
+- Reads are stricter than in a local chat; see below.
 - The server is checked again before each follow-up and after a card, and a
   folder put in the place of the chat's gets no yes.
 - A follow-up longer than the 128,000 of the context is not sent.
 - Stop ends the request to the gateway in Rook's own relay, then asks OpenCode
   to stop, so the paid request ends also if OpenCode does nothing.
+
+### Reads for the cloud
+
+The engine says where it sends what it reads, not the chat, and one that says
+nothing counts as the cloud (`Engine::kind`, `policy/mod.rs`).
+
+- **Never read, no card:** a file that a local chat asks about by its name (keys,
+  `.env` files, databases, shell histories and more, `policy/sign_ins.rs`), by
+  the name as written or where it leads, and a file with a second name. This
+  also holds for an `AGENTS.md` that comes along with a read, and for the
+  project's rules that Rook puts before a first message.
+- **Every other read gets a card, each time.** A cloud chat is not offered the
+  mode that reads without asking, and a mode picked before counts for nothing.
+- Nothing is written or searched. The deny list and the chat's folder hold as
+  in a local chat. All of it is judged again at the yes.
+- **What this does not do:** nothing looks into a file, so a password kept in a
+  file with an ordinary name goes once you approve it. A card for a folder sends
+  the names in it, also of files that are never read. Notes go by their own yes,
+  whatever they were made from.
 
 ## What a first real request has to prove
 

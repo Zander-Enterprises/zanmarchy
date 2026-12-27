@@ -13,6 +13,8 @@ use super::*;
 
 /// What no card may allow to be changed.
 mod changes;
+/// Reads for a cloud model.
+mod cloud;
 /// The look through everything an engine is shown.
 mod walk;
 mod write;
@@ -44,6 +46,7 @@ fn session(folder: &Path) -> Session {
     Session {
         folder: folder.to_path_buf(),
         mode: Mode::AskAlways,
+        engine: EngineKind::Local,
     }
 }
 

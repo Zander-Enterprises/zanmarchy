@@ -9,6 +9,7 @@ use crate::cloud::client::MODEL;
 use crate::cloud::testing::{Stand, gateway, open, silent_gateway, upstream};
 use crate::engines::Engine;
 use crate::engines::opencode::cloud::Adapter as CloudAdapter;
+use crate::memory::EngineKind;
 use crate::runtime::Config;
 use crate::runtime::opencode::tests::cloud::{bench_with, posted};
 
@@ -259,6 +260,32 @@ fn an_open_card_ends_once_another_chat_takes_opencode() {
     let approved = talk.decide_unless(Decision::Approve, &|| false);
     assert!(approved.is_err());
     assert!(cloud.decisions().is_empty());
+}
+
+#[test]
+fn what_may_hold_a_password_never_goes_and_no_read_goes_unasked() {
+    let cloud = Cloud::new("cloud-strict");
+    cloud
+        .scratch
+        .file(&cloud.scratch.project().join(".env"), "KEY=x");
+    let mut engine = cloud.engine();
+    assert_eq!(engine.kind(), EngineKind::Cloud);
+    let mut talk = cloud.start_by(&mut engine, Mode::ReadInFolder, &[], &|| false);
+    let talk = talk.as_mut().ok().unwrap();
+    let script = json!({ "calls": [read(".env"), read("note.txt")] });
+    talk.send(MODEL, &script.to_string()).ok().unwrap();
+    let mut refused = Vec::new();
+    loop {
+        match talk.step().unwrap() {
+            Step::Refused { why, .. } => refused.push(why.to_string()),
+            Step::Ask => break,
+            Step::Done { .. } => panic!("no card"),
+            _ => {}
+        }
+    }
+    assert!(!talk.card().unwrap().by_mode());
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].contains("may hold a password"), "{refused:?}");
 }
 
 fn is_refusal_or_failure<T>(result: Result<T, EngineError>, why: &str) -> bool {

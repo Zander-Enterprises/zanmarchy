@@ -104,7 +104,12 @@ fn told(
 ) -> Result<String, Trouble> {
     let chosen = (desk.engine)(model).map_err(Trouble::SourceGone)?;
     let (policy, folder) = place_of(desk, folder)?;
-    let bible = Bible::read(&policy, &folder, chosen.max_message / 2);
+    let bible = Bible::read(
+        &policy,
+        chosen.engine.kind(),
+        &folder,
+        chosen.max_message / 2,
+    );
     // No role works without rules that are there but can't be used.
     if let Bible::Unusable(_) = bible {
         return Err(Trouble::Broken(bible.note().unwrap_or_default()));
