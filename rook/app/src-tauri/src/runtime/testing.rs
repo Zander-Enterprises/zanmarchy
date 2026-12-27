@@ -29,7 +29,15 @@ pub fn serve<H>(handler: H) -> Fake
 where
     H: Fn(&str, &str, &Value) -> (u16, Value) + Send + Sync + 'static,
 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    serve_on(0, handler)
+}
+
+/// The same on `port`; 0 takes a free one.
+pub fn serve_on<H>(port: u16, handler: H) -> Fake
+where
+    H: Fn(&str, &str, &Value) -> (u16, Value) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     let addr = Loopback::new(listener.local_addr().unwrap()).unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&requests);

@@ -1045,6 +1045,7 @@ fn the_config_allows_one_provider_and_no_tool_without_asking() {
             "-opencode.tools",
             "-opencode.tools.*",
             "-opencode.config.instruction",
+            "-opencode.provider.*",
         ]);
         json!(all)
     };

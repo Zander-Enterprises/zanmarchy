@@ -369,12 +369,15 @@ fn config_with(provider: &str, model: &str, entry: Value, writes: bool) -> Value
         permissions.push(ask("edit"));
     }
     // One of the plugins removed here also changes a call's input after Rook has
-    // seen it. `opencode.tools` can remove worktrees. The last one reads
-    // `AGENTS.md` files at the start, through links too.
+    // seen it. `opencode.tools` can remove worktrees. The next one reads
+    // `AGENTS.md` files at the start, through links too. The last ones bring
+    // OpenCode's own providers, such as the owner's Ollama with all its models.
+    // It lists them for a moment before the policies below take them away.
     plugins.extend([
         "-opencode.tools",
         "-opencode.tools.*",
         "-opencode.config.instruction",
+        "-opencode.provider.*",
     ]);
     json!({
         "update": "disable",

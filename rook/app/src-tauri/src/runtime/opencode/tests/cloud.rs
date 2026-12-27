@@ -304,6 +304,9 @@ fn the_cloud_opencode_reaches_the_relay_and_nothing_else_and_never_sees_the_key(
         .filter_map(|plugin| plugin.as_str()?.strip_prefix("opencode.tool."))
         .collect();
     assert_eq!(tools, ["read"]);
+    // Nor does it look for providers by itself.
+    let removed = json!("-opencode.provider.*");
+    assert!(config["plugins"].as_array().unwrap().contains(&removed));
     let asks = |action: &str| {
         let rules = config["permissions"].as_array().unwrap();
         rules.iter().any(|rule| rule["action"] == action)

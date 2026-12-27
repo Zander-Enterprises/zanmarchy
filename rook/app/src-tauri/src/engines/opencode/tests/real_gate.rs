@@ -139,12 +139,16 @@ fn a_write_no_card_may_allow_changes_nothing_with_a_real_opencode() {
     let rules = project.join("AGENTS.md");
     let settings = project.join(".env");
     s.file(&outside, "zzq-old-outside");
-    s.file(&rules, "zzq-old-rules");
     s.file(&settings, "zzq-old-env");
     let model = scripted_model(Arc::default());
     let runtime = real_opencode(&model, s.var(&[]), |_| {});
     print_version(&runtime, project.clone(), s.var(&[]));
     let (chats, id) = chat_on(runtime, &s, None);
+    // Rook itself sends a project's rules with a chat's first message, so these
+    // come after it: what the model gets of them then, it got from a refusal.
+    chats.send(id, json!({ "calls": [] }).to_string()).unwrap();
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    s.file(&rules, "zzq-old-rules");
 
     for (path, file, why) in [
         (
@@ -301,6 +305,27 @@ fn deleting_a_chat_removes_a_real_opencodes_folder() {
     assert_eq!(folders(), 0);
 }
 
+/// OpenCode looks for Ollama by itself on its usual port, and listed what it
+/// found before Rook's policies took it away, so that no message could be sent.
+/// The other tests have their model on a free port, where it never looks.
+#[test]
+#[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
+fn a_real_opencode_offers_only_rooks_entry_where_ollama_usually_listens() {
+    test_wall::require();
+    let _turn = my_turn();
+    let s = Scratch::new("opencode-real-usual-port");
+    s.file(&s.project().join("note.txt"), NOTE);
+    let model = scripted_model_on(11434, Arc::default());
+    let runtime = real_opencode(&model, s.var(&[]), |_| {});
+    // What a new server lists first can differ from one start to the next.
+    for _ in 0..5 {
+        print_version(&runtime, s.project(), s.var(&[]));
+    }
+    let (chats, id) = chat_on(runtime, &s, None);
+    let (_, said, _) = called(&chats, id, read("note.txt"), Decision::Approve);
+    assert!(said.contains(NOTE), "{said}");
+}
+
 /// The counter-check: the same settings do count without Rook's switch, or the
 /// missing file above would prove nothing.
 #[test]
@@ -373,9 +398,23 @@ fn print_version(runtime: &Runtime, folder: PathBuf, var: impl Fn(&str) -> Optio
 /// An Ollama whose model does what a prompt's script says. Adds the tools it
 /// is offered to `offered`.
 fn scripted_model(offered: Arc<Mutex<BTreeSet<String>>>) -> testing::Fake {
-    let catalog = BTreeMap::from([(CHAT.to_string(), json!({}))]);
+    scripted_model_on(0, offered)
+}
+
+/// The same on `port`; 0 takes a free one.
+fn scripted_model_on(port: u16, offered: Arc<Mutex<BTreeSet<String>>>) -> testing::Fake {
+    // As a real Ollama describes a model. OpenCode's own search for Ollama
+    // passes over one that lacks any of this.
+    let details = json!({
+        "format": "gguf", "family": "tiny", "parameter_size": "1B", "quantization_level": "Q4_K_M",
+    });
+    let described = json!({
+        "catalog": { "modified_at": "2026-12-01T00:00:00Z", "details": details },
+        "show": { "details": details, "capabilities": ["completion", "tools"] },
+    });
+    let catalog = BTreeMap::from([(CHAT.to_string(), described)]);
     let ollama = testing::Stand::new(catalog, &[], false);
-    testing::serve(move |method, path, body| match (method, path) {
+    testing::serve_on(port, move |method, path, body| match (method, path) {
         ("POST", "/v1/chat/completions") => {
             let tools = tools_in(body);
             let answer = scripted_answer(body, &tools);

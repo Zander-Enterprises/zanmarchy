@@ -1099,7 +1099,14 @@ The wall has no network, so a real engine can't reach a model from there:
     engines::opencode::tests::real_gate::a_write_no_card_may_allow_changes_nothing_with_a_real_opencode
   ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
     engines::opencode::tests::real_gate::a_home_chat_with_a_real_opencode_is_offered_no_write
+  ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+    engines::opencode::tests::real_gate::a_real_opencode_offers_only_rooks_entry_where_ollama_usually_listens
   ```
+
+  The last one has the stand-in Ollama on port 11434, where OpenCode looks for one
+  by itself. The others have it on a free port, so they can't show what a PC with a
+  running Ollama does. The wall has a network of its own: the owner's Ollama is out
+  of its reach.
 
   The confinement test has a run of its own with a real OpenCode, which a pass
   of the list above doesn't need. It passed with 2.6.6 on 2026-12-23 at commit
@@ -1142,6 +1149,11 @@ The wall has no network, so a real engine can't reach a model from there:
   each refused; and a Home chat, which is offered `read` alone. They ran one after
   the other with `--test-threads=1`: `8 passed; 0 failed`. `tests/walled --check`
   passed before, and no OpenCode process of the run was left afterwards.
+
+  With OpenCode's own provider plugins switched off, 2.6.6 passed again on
+  2026-12-27 with the code of commit `f4097b1`: `9 passed; 0 failed` with
+  `--test-threads=1`, now also with the stand-in Ollama on port 11434.
+  `tests/walled --check` passed after it, and no OpenCode process was left.
 
   Before that, 2.6.6 passed inside the sandbox on 2026-12-22 at commit `0bd9c60`
   with `read` alone (comment 7831 on issue #34). Earlier passes, without the

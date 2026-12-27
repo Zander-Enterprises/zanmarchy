@@ -495,7 +495,10 @@ A private prompt must only reach a model on this PC. In this order:
    Ollama's OpenAI-style API on loopback, with that one entry. Policies deny
    every other provider, web search, remote pairing and every skill, also the
    ones OpenCode brings. OpenCode's own `ollama` provider is not used, because
-   it also offers Ollama's cloud models.
+   it also offers Ollama's cloud models. The plugins of all its own providers are
+   switched off as well (`-opencode.provider.*`): a new server can list what they
+   find, such as the Ollama on port 11434, for a moment before the policies take
+   it away, and the check in step 6 rightly refuses that at once.
 6. Each time, before the handle is returned, Rook asks the running server for
    its version, providers and models. Anything but a known version, that one
    provider at that address and that one model stops OpenCode at once and is an
@@ -845,9 +848,10 @@ is offered no tool that Rook didn't list, which then was `read` alone, and that
 Rook's switch keeps a project's plugin out (see rook-engines.md). The rest of this list was not checked one by one: its
 options, environment switches and API, the order of its policies and
 permissions, that a tool set to "ask" waits for an answer, that it runs with a
-read-only config folder, that its own process holds the port, that its first
-non-empty lists are already Rook's, that titles and summaries use the same
-model, and that it makes no other connection.
+read-only config folder, that its own process holds the port, that titles and
+summaries use the same model, and that it makes no other connection. That its
+first non-empty lists are already Rook's was on this list too, and was wrong until
+its own provider plugins were switched off (step 5 above); a real test covers it now.
 
 The same goes for what the adapter relies on: that the removed plugins stay out,
 that denied tools aren't offered to the model, the shape of sessions, messages
