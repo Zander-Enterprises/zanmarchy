@@ -3,10 +3,37 @@
 Each new chat starts empty, so the owner explains the same things again. Memory
 is a set of short notes that belong to Rook, the same whichever engine answers.
 
-**Chats get the notes; none is saved from a chat yet.** The backend is
+**Chats get the notes, and save one when the owner asks.** The backend is
 `rook/app/src-tauri/src/memory/`, `store/notes.rs`, `chat/notes.rs` and
-`chat/prompt.rs`; the page is `rook/app/src/lib/memory/Memory.svelte`, and the
-line under an answer `rook/app/src/lib/chat/UsedNotes.svelte`.
+`chat/prompt.rs`; the page is `rook/app/src/lib/memory/Memory.svelte`, the line
+under an answer `rook/app/src/lib/chat/UsedNotes.svelte` and the one under a
+message `rook/app/src/lib/chat/Remembered.svelte`.
+
+## Saying "remember"
+
+A message of the owner's saves a note if it begins with `remember that` or
+`remember:`, in any case of letters, with `Rook,` or `please` (or both, in that
+order) allowed in front. English only. The list is in `memory/remember.rs`.
+
+**The note** is what follows on the first line, up to the first `.`, `!` or `?`
+that ends the line or stands before a space and a capital letter; with a question
+mark in it, nothing is saved. So `Remember that I use pnpm. Now add lodash?`
+saves "I use pnpm", and `remember when …`, `remember to …`, `do you remember …`
+and `please remember I use pnpm` save nothing. When in doubt, Rook saves nothing.
+
+It goes through the same rules as every note. A chat in a project saves for that
+project, a Home chat for everywhere; the note names its chat and is for local
+models only. The same words in the same place make no second note. The message
+goes to the model as written. Only words the owner sends are looked at: never an
+answer, a file, the earlier messages that are repeated, or a Retry.
+
+**What the chat says**, under the message: the saved note with a Delete button,
+which asks first, or why it was not saved, without the text. The message keeps the
+note's number only, so a deleted note reads as deleted. With memory off nothing
+is saved and nothing said.
+
+The conversation that heard the message has the words already, so the new note
+alone starts no new one, and that answer does not list it among its notes.
 
 ## What a note is
 
@@ -73,6 +100,10 @@ new conversation is started instead.
 
 What remains:
 
+- **The message that asked for a note still says it**, after the note is deleted,
+  and is repeated like any earlier message.
+- A Memory page that is open while a chat saves a note lists it when the page is
+  opened again.
 - **An earlier answer may still quote a deleted or changed note**, and it is
   repeated to the engine with the earlier messages. Delete the chat to be rid of
   it.

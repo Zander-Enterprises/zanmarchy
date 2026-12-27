@@ -10,6 +10,7 @@
   import Markdown from "./Markdown.svelte";
   import Names from "./Names.svelte";
   import type { ChangedFile, Message, ReadFile, Refused } from "./protocol";
+  import Remembered from "./Remembered.svelte";
   import { visible, visibleLine } from "./text";
   import UndoChange from "./UndoChange.svelte";
   import UsedNotes from "./UsedNotes.svelte";
@@ -70,6 +71,9 @@
 
   {#if !isAnswer}
     <p class="text" dir="auto">{message.text}</p>
+    {#if message.remembered}
+      <Remembered remembered={message.remembered} asked={message.created_ms} />
+    {/if}
   {/if}
   {#if isAnswer}
     <Markdown text={message.text} isRunning={message.state === "running"} {say} />

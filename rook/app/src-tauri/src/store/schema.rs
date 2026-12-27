@@ -86,6 +86,10 @@ pub const MIGRATIONS: &[&str] = &[
     // text, and how many didn't fit.
     "ALTER TABLE messages ADD COLUMN notes TEXT;
     ALTER TABLE messages ADD COLUMN notes_left_out INTEGER NOT NULL DEFAULT 0;",
+    // 9: what became of a message that asked Rook to remember (#211): the
+    // note's number, never its text, or why none was made.
+    "ALTER TABLE messages ADD COLUMN memory_note INTEGER;
+    ALTER TABLE messages ADD COLUMN memory_refused TEXT;",
 ];
 
 /// Runs each migration the store has not had, one transaction per

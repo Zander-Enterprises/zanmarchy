@@ -192,6 +192,8 @@ pub struct Message {
     pub problem: Option<String>,
     /// The notes an answer got.
     pub notes: notes::NotesUsed,
+    /// Of the owner's: what became of its asking to be remembered.
+    pub remembered: Option<notes::Remembered>,
     pub created_ms: i64,
 }
 
@@ -231,6 +233,7 @@ impl Message {
             state: row.get("state")?,
             problem: row.get("problem")?,
             notes: notes::NotesUsed::from_row(row)?,
+            remembered: notes::Remembered::from_row(row)?,
             created_ms: row.get("created_ms")?,
         })
     }
@@ -252,7 +255,7 @@ pub struct Store {
 }
 
 const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, engine, state, problem, \
-     notes, notes_left_out, created_ms";
+     notes, notes_left_out, memory_note, memory_refused, created_ms";
 
 const SESSION_COLUMNS: &str =
     "id, title, folder_kind, folder_path, pinned_model, created_ms, updated_ms";
@@ -582,6 +585,7 @@ fn insert_message(
         state,
         problem: None,
         notes: notes::NotesUsed::default(),
+        remembered: None,
         created_ms: now,
     })
 }

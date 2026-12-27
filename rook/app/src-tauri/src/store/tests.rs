@@ -2,7 +2,7 @@
 //! folder and never reads the real HOME or XDG variables.
 
 use super::changes::{COPIES_LIMIT, ChangeId, ChangeState, OldVersion, Planned};
-use super::notes::{NoteId, NotesUsed};
+use super::notes::{NoteId, NotesUsed, Remembered};
 use super::*;
 use crate::memory::NoteText;
 use std::collections::HashMap;
@@ -1249,10 +1249,11 @@ fn a_yes_to_the_cloud_is_only_for_the_text_the_owner_saw() {
     assert!(!cloud(&store));
 }
 
-/// The messages of a store from before step 8, which lacks the notes' columns.
+/// The messages of a store from before step 8, which lacks memory's columns.
 fn messages_before_notes(store: &Store, id: SessionId) -> Vec<Message> {
     let sql = "SELECT id, session_id, role, content, model, engine, state, problem,
-                   NULL AS notes, 0 AS notes_left_out, created_ms
+                   NULL AS notes, 0 AS notes_left_out, NULL AS memory_note,
+                   NULL AS memory_refused, created_ms
                FROM messages WHERE session_id = ?1 ORDER BY id";
     let mut statement = store.conn.prepare(sql).unwrap();
     let rows = statement.query_map([id.0], Message::from_row).unwrap();
@@ -1292,6 +1293,54 @@ fn a_version_7_store_keeps_its_rows_and_gets_the_notes_of_answers() {
     let damage = "UPDATE messages SET notes = 'three'";
     store.conn.execute(damage, []).unwrap();
     assert!(store.messages(chat).is_err());
+}
+
+/// Version 8 is the store of the Rook that saved no note from a chat.
+#[test]
+fn a_version_8_store_keeps_its_rows_and_gets_what_was_remembered() {
+    let scratch = Scratch::new("version8");
+    let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..8]).unwrap();
+    assert_eq!(old.schema_version().unwrap(), 8);
+    let chat = old.create_session(&project("a"), "old chat").unwrap();
+    old.add_message(chat, Role::User, "old words", None)
+        .unwrap();
+    drop(old);
+
+    let mut store = scratch.open();
+    assert_eq!(store.messages(chat).unwrap()[0].content, "old words");
+    assert_eq!(store.messages(chat).unwrap()[0].remembered, None);
+    let (question, _) = store.begin_answer(chat, Some("remember: it")).unwrap();
+    let mut question = question.unwrap();
+
+    let folder = Path::new("/home/user/Documents/Projects/a");
+    let made = store
+        .remember(&mut question, Ok(note("it")), Some(folder))
+        .unwrap()
+        .unwrap();
+    assert_eq!(question.remembered, Some(Remembered::Saved(made.0)));
+    let kept = store.notes().unwrap().remove(0);
+    assert_eq!(kept.project.as_deref(), Some(folder));
+    assert_eq!((kept.chat, kept.cloud), (Some(chat), false));
+    assert_eq!(kept.created_ms, question.created_ms);
+    assert_eq!(kept.updated_ms, question.created_ms);
+
+    // The same words in the same place are one note; elsewhere they are another.
+    let again = store.remember(&mut question, Ok(note("it")), Some(folder));
+    assert_eq!(again.unwrap(), None);
+    assert_eq!(question.remembered, Some(Remembered::Saved(made.0)));
+    let everywhere = store.remember(&mut question, Ok(note("it")), None);
+    assert!(everywhere.unwrap().is_some());
+    assert_eq!(store.notes().unwrap().len(), 2);
+    let other = store.remember(&mut question, Ok(note("that")), Some(folder));
+    assert!(other.unwrap().is_some());
+
+    let refused = store.remember(&mut question, Err("no".into()), None);
+    assert_eq!(refused.unwrap(), None);
+    assert_eq!(store.notes().unwrap().len(), 3);
+    drop(store);
+    let store = scratch.open();
+    let kept = store.messages(chat).unwrap().remove(1).remembered;
+    assert_eq!(kept, Some(Remembered::Refused("no".into())));
 }
 
 /// Version 6 is the store of the Rook from before memory.

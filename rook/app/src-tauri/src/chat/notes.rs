@@ -1,16 +1,16 @@
-//! The notes a chat's engine is given (#211): read as late as can be, held
-//! against the conversation that has them, and noted by number under each
-//! answer. Which ones fit is decided in `prompt`.
+//! A chat's notes (#211): saved from what the owner asks it to remember, given
+//! to its engine, held against the conversation that has them, and noted by
+//! number under each answer. Which ones fit is decided in `prompt`.
 
 use std::path::Path;
 
 use super::Inner;
 use super::view::What;
 use crate::engines::EngineError;
-use crate::memory::{EngineKind, for_chat};
+use crate::memory::{EngineKind, NoteText, for_chat, remember};
 use crate::policy::Refusal;
-use crate::store::notes::{Note, NotesUsed};
-use crate::store::{MessageId, SessionId};
+use crate::store::notes::{Note, NoteId, NotesUsed, Remembered};
+use crate::store::{Message, MessageId, SessionId, Store};
 
 /// The notes of one conversation of an engine.
 pub(super) struct Given {
@@ -27,6 +27,36 @@ impl Given {
         let sent = sent.filter(|note| self.used.used.contains(&note.id.0));
         sent.cloned().collect()
     }
+}
+
+/// Saves what the owner's new message asks Rook to remember, for the chat's
+/// project or for everywhere, and marks the message with what came of it.
+/// Returns a note made now.
+pub(super) fn remember(
+    store: &mut Store,
+    message: &mut Message,
+    project: Option<&Path>,
+) -> Option<NoteId> {
+    let words = remember::asked(&message.content)?;
+    let asked = NoteText::new(words);
+    match store.remember(message, asked, project) {
+        Ok(made) => made,
+        // The question is saved and still goes, and the chat says so.
+        Err(error) => {
+            let why = format!("Rook could not save it: {error}");
+            // Noted in the store if it still can; the window hears it either way.
+            if store.remember(message, Err(why.clone()), project).is_err() {
+                message.remembered = Some(Remembered::Refused(why));
+            }
+            None
+        }
+    }
+}
+
+/// The notes without `own`, and `own` if it is among them. A conversation that
+/// gets the message which made a note has its words from the message.
+pub(super) fn set_apart(notes: Vec<Note>, own: Option<NoteId>) -> (Vec<Note>, Vec<Note>) {
+    notes.into_iter().partition(|note| Some(note.id) != own)
 }
 
 /// Whether each of `held` is still among `now`, reading as it did.

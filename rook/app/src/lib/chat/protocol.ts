@@ -19,6 +19,8 @@ export interface Message {
   problem: string | null;
   /** The notes an answer got. Left out without any. */
   notes?: NotesUsed;
+  /** What became of the owner's asking to have something remembered. */
+  remembered?: Remembered;
   created_ms: number;
   /** Since when the model has been thinking, while it does. */
   thinking_since_ms?: number;
@@ -29,6 +31,9 @@ export interface NotesUsed {
   used: number[];
   left_out: number;
 }
+
+/** The note a message made, by number, or why it made none. */
+export type Remembered = { saved: number } | { refused: string };
 
 /** A tool call that waits for the owner. */
 export interface Card {

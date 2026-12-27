@@ -2,6 +2,7 @@
 //! notes a chat would get. See docs/rook-memory.md.
 
 pub mod app;
+pub mod remember;
 mod rules;
 #[cfg(test)]
 mod tests;

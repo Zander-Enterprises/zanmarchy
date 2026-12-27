@@ -101,7 +101,7 @@ test("Memory has its line in the sidebar, before Settings", () => {
 test("shows each note with its place and source, and says that chats use them", async () => {
   await open();
   expect(page()).toContain("Rook's chats use these notes");
-  expect(page()).toContain("No chat saves one yet.");
+  expect(page()).toContain("A message that begins with “remember that” or “remember:” saves one.");
   expect(words()).toEqual(["Use tabs", "Alpha uses port 8000", "Old one"]);
   expect(textIn(row(0))).toContain("Everywhere · Typed by you");
   expect(textIn(row(1))).toContain("alpha · From a chat ·");

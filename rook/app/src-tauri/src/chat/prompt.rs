@@ -209,6 +209,7 @@ mod tests {
             state,
             problem: None,
             notes: NotesUsed::default(),
+            remembered: None,
             created_ms: 0,
         }
     }

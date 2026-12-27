@@ -5,11 +5,11 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Folder, MessageId, SessionId, Store, StoreError, now_ms, unreadable};
+use super::{Folder, Message, MessageId, SessionId, Store, StoreError, now_ms, unreadable};
 use crate::chat::view::Private;
 use crate::memory::NoteText;
 
@@ -64,6 +64,27 @@ impl NotesUsed {
     }
 }
 
+/// What became of a message that asked Rook to remember something.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Remembered {
+    /// The note's number, never its text.
+    Saved(i64),
+    /// Why no note was made. It doesn't repeat the text.
+    Refused(String),
+}
+
+impl Remembered {
+    /// Reads the `memory_note` and `memory_refused` columns of a message row.
+    pub(super) fn from_row(row: &Row<'_>) -> rusqlite::Result<Option<Remembered>> {
+        let saved: Option<i64> = row.get("memory_note")?;
+        let refused: Option<String> = row.get("memory_refused")?;
+        Ok(saved
+            .map(Remembered::Saved)
+            .or(refused.map(Remembered::Refused)))
+    }
+}
+
 impl Note {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
         let project: Option<Vec<u8>> = row.get("project")?;
@@ -80,6 +101,30 @@ impl Note {
     }
 }
 
+/// Writes a new note, for local models only, after checking its folder.
+fn insert_note(
+    conn: &Connection,
+    text: &NoteText,
+    project: Option<&Path>,
+    chat: Option<SessionId>,
+    made_ms: i64,
+) -> Result<NoteId, StoreError> {
+    if let Some(path) = project {
+        Folder::Project(path.to_path_buf()).check()?;
+    }
+    conn.execute(
+        "INSERT INTO notes (text, project, session_id, created_ms, updated_ms)
+         VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![
+            text.as_str(),
+            project.map(|path| path.as_os_str().as_bytes()),
+            chat.map(|id| id.0),
+            made_ms
+        ],
+    )?;
+    Ok(NoteId(conn.last_insert_rowid()))
+}
+
 impl Store {
     /// Saves a note, for local models only. `project` is stored as a chat's
     /// project folder is; none means everywhere.
@@ -89,21 +134,55 @@ impl Store {
         project: Option<&Path>,
         chat: Option<SessionId>,
     ) -> Result<NoteId, StoreError> {
-        if let Some(path) = project {
-            Folder::Project(path.to_path_buf()).check()?;
-        }
-        let now = now_ms();
-        self.conn.execute(
-            "INSERT INTO notes (text, project, session_id, created_ms, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![
-                text.as_str(),
-                project.map(|path| path.as_os_str().as_bytes()),
-                chat.map(|id| id.0),
-                now
-            ],
+        insert_note(&self.conn, text, project, chat, now_ms())
+    }
+
+    /// Marks the owner's `message` with what it asked to have remembered: the
+    /// note of that text in that place, made now if there is none, or why there
+    /// can't be one. Returns a note made now.
+    pub fn remember(
+        &mut self,
+        message: &mut Message,
+        asked: Result<NoteText, String>,
+        project: Option<&Path>,
+    ) -> Result<Option<NoteId>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut made = None;
+        let outcome = match asked {
+            Ok(text) => {
+                let place = project.map(|path| path.as_os_str().as_bytes());
+                let found = tx
+                    .query_row(
+                        "SELECT id FROM notes WHERE text = ?1 AND project IS ?2",
+                        params![text.as_str(), place],
+                        |row| row.get(0).map(NoteId),
+                    )
+                    .optional()?;
+                let id = match found {
+                    Some(id) => id,
+                    // Made when the message was, so a later change shows.
+                    None => {
+                        let chat = Some(message.session);
+                        let id = insert_note(&tx, &text, project, chat, message.created_ms)?;
+                        made = Some(id);
+                        id
+                    }
+                };
+                Remembered::Saved(id.0)
+            }
+            Err(why) => Remembered::Refused(why),
+        };
+        let (note, refused) = match &outcome {
+            Remembered::Saved(id) => (Some(*id), None),
+            Remembered::Refused(why) => (None, Some(why)),
+        };
+        tx.execute(
+            "UPDATE messages SET memory_note = ?2, memory_refused = ?3 WHERE id = ?1",
+            params![message.id.0, note, refused],
         )?;
-        Ok(NoteId(self.conn.last_insert_rowid()))
+        tx.commit()?;
+        message.remembered = Some(outcome);
+        Ok(made)
     }
 
     /// Every note, the one changed last first.

@@ -38,7 +38,7 @@ use crate::confirm::Confirmations;
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::policy::{Action, Mode, Policy, Refusal};
-use crate::store::notes::Note;
+use crate::store::notes::{Note, NoteId};
 use crate::store::{
     self, Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError, now_ms,
 };
@@ -181,6 +181,8 @@ struct Job {
     real_folder: PathBuf,
     /// The chat's project folder, whose notes it gets; none for Home.
     project: Option<PathBuf>,
+    /// The note this question's words just made.
+    own_note: Option<NoteId>,
     /// The message before the question, which an engine that is asked for more
     /// must have written. None for a retry, which always starts afresh.
     after: Option<MessageId>,
@@ -457,6 +459,7 @@ impl Inner {
             let chosen_model = now.store(&inner.desk)?.chosen_model()?;
             (session, chosen_model)
         };
+        let is_memory_on = (inner.desk.memory_on)();
         // Looking at the folder may be slow, so without the lock.
         let real_folder = inner.usable(&session.folder)?;
         let wanted = session.pinned_model.as_deref().or(chosen_model.as_deref());
@@ -483,16 +486,23 @@ impl Inner {
             return Err(ChatError::new(ErrorKind::TooLong, chosen.too_long()));
         }
         let new = (!is_retry).then_some(question.as_str());
-        let (asked, answer) = store.begin_answer(id, new)?;
+        let (mut asked, answer) = store.begin_answer(id, new)?;
         let answer_id = answer.id;
+        let project = match &session.folder {
+            Folder::Project(path) => Some(path.clone()),
+            Folder::Home(_) => None,
+        };
+        // Only of the owner's new words: a retry has none.
+        let own_note = asked
+            .as_mut()
+            .filter(|_| is_memory_on)
+            .and_then(|question| notes::remember(store, question, project.as_deref()));
         let job = Job {
             answer: answer_id,
             folder: session.folder.path().to_path_buf(),
             real_folder,
-            project: match &session.folder {
-                Folder::Project(path) => Some(path.clone()),
-                Folder::Home(_) => None,
-            },
+            project,
+            own_note,
             after: said.last().map(|last| last.id).filter(|_| !is_retry),
             said,
             question,
@@ -523,7 +533,7 @@ impl Inner {
         let mut answer = Message::from(answer);
         answer.state = State::Running;
         answer.engine = Some(engine.to_string());
-        let question = asked.map(Message::from);
+        let question = asked.map(|asked| Box::new(Message::from(asked)));
         now.tell(id, What::Started { question, answer });
         if needs_thread {
             let worker = Arc::clone(inner);
@@ -730,6 +740,7 @@ impl Inner {
     ) -> Result<(Conversation, notes::Given), EngineError> {
         let kind = job.chosen.kind;
         let notes = self.notes_for(job.project.as_deref(), kind)?;
+        let (notes, own) = notes::set_apart(notes, job.own_note);
         let kept = self.take_kept(id, job, &notes);
         let answer = job.answer;
         let (folder, real_folder) = (&job.folder, &job.real_folder);
@@ -753,13 +764,14 @@ impl Inner {
         let because = |error: EngineError| why.take().unwrap_or(error);
 
         let model = &job.chosen.model;
-        if let Some((mut conversation, given)) = kept {
+        if let Some((mut conversation, mut given)) = kept {
             conversation.set_mode(job.mode);
             *held.borrow_mut() = given.sent();
             match conversation.send_unless(model, &job.question, &ended) {
                 Ok(stopper) => {
                     self.note_answer(id, answer, &given.used)?;
                     self.can_stop(id, answer, stopper)?;
+                    given.eligible.extend(own);
                     return Ok((conversation, given));
                 }
                 // Most often its engine has ended since. A new one may do,
@@ -796,7 +808,7 @@ impl Inner {
             return Err(because(EngineError::Stopped));
         }
         // Read again, as the owner may have changed them while it started.
-        let notes = self.notes_for(project, kind)?;
+        let (notes, own) = notes::set_apart(self.notes_for(project, kind)?, job.own_note);
         // Built now, as only a started engine knows how much it takes.
         let repeated = prompt::with_history(
             &job.said,
@@ -805,7 +817,7 @@ impl Inner {
             job.chosen.max_message,
             conversation.longest_first_prompt(),
         );
-        let given = notes::Given {
+        let mut given = notes::Given {
             eligible: notes,
             used: repeated.notes,
         };
@@ -818,6 +830,7 @@ impl Inner {
         if repeated.cut {
             self.say_history_was_cut(id, answer)?;
         }
+        given.eligible.extend(own);
         Ok((conversation, given))
     }
 

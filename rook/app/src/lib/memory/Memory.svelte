@@ -202,8 +202,8 @@
     cloud engines to get it.
   </p>
   <p class="strong">
-    Rook's chats use these notes: a chat gets those for everywhere and for its project, as many as fit. No chat saves
-    one yet.
+    Rook's chats use these notes: a chat gets those for everywhere and for its project, as many as fit. A message that
+    begins with “remember that” or “remember:” saves one.
   </p>
 
   {#if loadFailed}
@@ -218,7 +218,7 @@
       Memory
     </label>
     <p class="note" id="{id}-off">
-      Off means that no chat gets a note. The notes stay, and you can still change them here.
+      Off means that no chat gets a note or saves one. The notes stay, and you can still change them here.
     </p>
     {#if failed}
       <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(failed)}</p>

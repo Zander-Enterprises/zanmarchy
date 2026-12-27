@@ -49,6 +49,8 @@ interface Message {
                             // get the whole chat, why it ended early, what
                             // became of its files
   notes?: NotesUsed;        // the notes an answer got; left out without any
+  // of the owner's: the note its "remember" made, or why none (rook-memory.md)
+  remembered?: { saved: number } | { refused: string };
   created_ms: number;
   thinking_since_ms?: number; // while the model thinks: since when
 }

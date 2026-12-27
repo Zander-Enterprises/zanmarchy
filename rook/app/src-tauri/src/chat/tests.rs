@@ -10,6 +10,7 @@ mod models;
 mod modes;
 mod notes;
 mod others;
+mod remember;
 mod rename;
 mod search;
 mod writes;
@@ -29,7 +30,7 @@ use crate::git::patch::{Hunk, Line, LineKind};
 use crate::policy::Action;
 use crate::policy::testing::Scratch;
 use crate::store;
-use crate::store::notes::NotesUsed;
+use crate::store::notes::{NotesUsed, Remembered};
 use engine::{ASKED, Does, MAX_MESSAGE, Stage};
 
 /// A fake home with a project, a store in it, and the engine's stage.
@@ -1401,6 +1402,7 @@ fn the_json_is_as_documented() {
         model: None,
         problem: None,
         notes: NotesUsed::default(),
+        remembered: None,
         created_ms: 5,
         thinking_since_ms: None,
     };
@@ -1421,6 +1423,22 @@ fn the_json_is_as_documented() {
         serde_json::to_value(with_notes).unwrap()["notes"],
         used_json
     );
+    for (remembered, expected) in [
+        (Remembered::Saved(4), json!({ "saved": 4 })),
+        (
+            Remembered::Refused("why".into()),
+            json!({ "refused": "why" }),
+        ),
+    ] {
+        let marked = Message {
+            remembered: Some(remembered),
+            ..message.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(marked).unwrap()["remembered"],
+            expected
+        );
+    }
     let event = What::Notes {
         answer: 7,
         notes: used,
@@ -1500,7 +1518,7 @@ fn the_json_is_as_documented() {
         problem: None,
     };
     let started = |question: Option<&Message>| What::Started {
-        question: question.cloned(),
+        question: question.cloned().map(Box::new),
         answer: message.clone(),
     };
     for (what, mut expected) in [

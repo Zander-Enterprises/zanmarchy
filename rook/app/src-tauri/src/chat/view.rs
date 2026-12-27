@@ -13,7 +13,7 @@ use crate::change::{Change, Form, Kept, Proposal, Unshown};
 use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
 use crate::store::changes::{ChangeState, Listed, NO_ROOM};
-use crate::store::notes::NotesUsed;
+use crate::store::notes::{NotesUsed, Remembered};
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
 
 /// The most of a tool call's input a card can show.
@@ -86,6 +86,9 @@ pub struct Message {
     /// The notes an answer got, by number. Left out without any.
     #[serde(skip_serializing_if = "NotesUsed::is_empty")]
     pub notes: NotesUsed,
+    /// What became of the owner's asking to have something remembered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remembered: Option<Remembered>,
     /// Milliseconds since 1970.
     pub created_ms: i64,
     /// Since when the model has been thinking, while it does. It is not saved.
@@ -107,6 +110,7 @@ impl From<store::Message> for Message {
             model: message.model,
             problem: message.problem.map(Private),
             notes: message.notes,
+            remembered: message.remembered,
             created_ms: message.created_ms,
             thinking_since_ms: None,
         }
@@ -382,7 +386,7 @@ pub struct ChatEvent {
 pub enum What {
     /// An answer began. `question` is new too, unless this is a retry.
     Started {
-        question: Option<Message>,
+        question: Option<Box<Message>>,
         answer: Message,
     },
     /// More text at the end of the answer.
