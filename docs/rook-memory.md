@@ -6,8 +6,9 @@ is a set of short notes that belong to Rook, the same whichever engine answers.
 **Chats get the notes, and save one when the owner asks.** The backend is
 `rook/app/src-tauri/src/memory/`, `store/notes.rs`, `chat/notes.rs` and
 `chat/prompt.rs`; the page is `rook/app/src/lib/memory/Memory.svelte`, the line
-under an answer `rook/app/src/lib/chat/UsedNotes.svelte` and the one under a
-message `rook/app/src/lib/chat/Remembered.svelte`.
+under an answer `rook/app/src/lib/chat/UsedNotes.svelte`, the one under a
+message `rook/app/src/lib/chat/Remembered.svelte` and one chat's switch
+`rook/app/src/lib/chat/NotesControl.svelte`.
 
 ## Saying "remember"
 
@@ -128,10 +129,24 @@ engine still has.
 or parsed, is a link, or holds something other than true or false for `memory`,
 memory is off. With no file, or a sound one that doesn't name it, it is on.
 
+**One chat** can have it off while the others keep it. "Don't use notes" beside
+the text box turns it off, "Use notes" on again; the button isn't there while
+memory is off in general. A chat gets notes and saves them only if both switches
+are on. Off, no note is sent, "remember" saves nothing and the chat says nothing
+of it. The notes that exist stay, also those saved from that chat.
+
+- It is saved with the chat in `rook.db` and outlives a restart, unlike the
+  chat's mode: forgetting it would send notes the owner had held back.
+- It changes only between answers. The next question then starts a new
+  conversation with the engine, if the one before has notes.
+- If it can't be read, nothing is sent.
+- Turning it off takes nothing back: what an earlier answer quoted, and the
+  owner's own messages, are still repeated to the engine.
+
 ## Limits
 
 - A note can't be moved to another place. To do that, delete it and add it again.
-- Notes aren't picked by how well they fit the question, and a chat has no switch
-  of its own.
+- Notes aren't picked by how well they fit the question.
+- The count on the Memory page is for a place, not for one chat.
 - Not tried with a real model or the real OpenCode, nor the line under an answer
-  in a real window.
+  or a chat's switch in a real window.

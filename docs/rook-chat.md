@@ -15,7 +15,7 @@ what to do.
 
 ## For the window
 
-Nine commands, and more about [sessions and folders](#sessions-and-folders).
+Ten commands, and more about [sessions and folders](#sessions-and-folders).
 Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
@@ -26,6 +26,7 @@ Each may take a while and none blocks the window.
 | `chat_stop` | `session: number, answer: number` | `true`, or `false` if that answer had ended already |
 | `chat_decide` | `session: number, answer: number, number: number, decision: "approve" \| "deny"` | `true`, or `false` if nothing happened: see [Answering a card](#answering-a-card) |
 | `chat_set_mode` | `session: number, mode: Mode` | nothing: see [Reading without asking](#reading-without-asking) |
+| `chat_set_memory` | `session: number, on: boolean` | nothing: turns memory off or on for this chat, only between answers ([rook-memory.md](rook-memory.md#the-switch)) |
 | `model_list` | none | the models that can be used now, best first: `{ name, engine, place: "this_pc" }[]` |
 | `chat_choose_model` | `session: number, model: string` | nothing: loads the model, then saves it as the choice for every chat |
 | `chat_pin_model` | `session: number, model: string \| null` | nothing: the same for this chat only; `null` unpins |
@@ -123,6 +124,8 @@ interface ChatView {
   changed: { [answer: number]: ChangedFile[] }; // written or tried after a yes
   pinned_model: string | null;  // to this chat
   chosen_model: string | null;  // for every chat
+  memory_on: boolean;       // whether memory is on for all chats
+  memory_off: boolean;      // whether the owner turned it off for this one
 }
 
 interface ChangedFile {
@@ -792,8 +795,9 @@ session there by that number.
   not to Home or a folder above it.
 - **Home must be asked for by name.** A project that can't be used is an error, never
   a Home session.
-- **A new session** is the newest one of that folder without messages and pinned
-  model, if there is one and it holds no unsent text. So unused ones don't pile up.
+- **A new session** is the newest one of that folder without messages, pinned
+  model or memory switched off, if there is one and it holds no unsent text. So
+  unused ones don't pile up.
 - **The real folder must be exactly the bound one:** the real Projects folder and the
   session's own name in it, or for a worktree its `.rook-worktrees/<project>/<name>`
   there. A project that was replaced by a link can't be used, also
@@ -1056,8 +1060,9 @@ can have both. Where anything was left out or cut, the answer
 says under it that the model didn't get all of the earlier messages. That is
 saved in its `problem` at once, and the window shows it when the answer ends.
 
-**An older Rook can't open the store any more.** An update can add to it, as this
-one does: a table for the files Rook writes. A Rook from before the update then
+**An older Rook can't open the store any more.** An update can add to it, as the
+[memory switch of a chat](rook-memory.md#the-switch) did (schema 11, the column
+`sessions.memory_off`). A Rook from before the update then
 opens no chats and changes nothing in the store, and Rook makes no backup first. To
 be able to go back, close Rook and copy `$XDG_DATA_HOME/rook/rook.db` before the
 update.

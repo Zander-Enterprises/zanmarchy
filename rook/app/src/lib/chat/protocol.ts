@@ -258,6 +258,10 @@ export interface ChatView {
   pinned_model: string | null;
   /** The model chosen for every chat (#60). */
   chosen_model: string | null;
+  /** Whether memory is on for all chats (#211). */
+  memory_on: boolean;
+  /** Whether the owner turned it off for this one. */
+  memory_off: boolean;
 }
 
 /** The part of a rejected command the owner reads. */

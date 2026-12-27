@@ -9,6 +9,7 @@
   import { Drafts } from "./lib/chat/drafts.svelte";
   import { chatKey } from "./lib/chat/keys";
   import ModeControl from "./lib/chat/ModeControl.svelte";
+  import NotesControl from "./lib/chat/NotesControl.svelte";
   import ModelPicker from "./lib/chat/ModelPicker.svelte";
   import SendControls from "./lib/chat/SendControls.svelte";
   import SendNotice from "./lib/chat/SendNotice.svelte";
@@ -389,6 +390,7 @@
   {/snippet}
   {#snippet composerTools()}
     <ModeControl {conversation} {toTextBox} />
+    <NotesControl {conversation} {toTextBox} />
   {/snippet}
   {#snippet composerActions(place)}
     <ModelPicker {conversation} />
