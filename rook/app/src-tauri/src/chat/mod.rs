@@ -38,7 +38,7 @@ use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::policy::{Action, Mode, Policy, Refusal};
 use crate::store::{
-    self, Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError,
+    self, Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError, now_ms,
 };
 use crate::writer::{self, sentences};
 use ledger::Ledger;
@@ -145,6 +145,8 @@ struct Writing {
     slow: bool,
     /// Its engine got the chat again, and not all of it.
     cut: bool,
+    /// Since when its model has been thinking, while it does.
+    thinking_since_ms: Option<i64>,
     /// The owner's answer, until the thread takes it.
     decision: Option<Decision>,
     /// None until the engine has the prompt.
@@ -405,6 +407,7 @@ impl Inner {
                 answer.text = Private(writing.text.clone());
                 answer.engine = Some(writing.engine.to_string());
                 answer.model = writing.model.clone();
+                answer.thinking_since_ms = writing.thinking_since_ms;
             }
             card = writing.card.clone();
             refused = writing.refused.clone();
@@ -498,6 +501,7 @@ impl Inner {
             owed: Vec::new(),
             slow: false,
             cut: false,
+            thinking_since_ms: None,
             decision: None,
             stopper: None,
             saved: Instant::now(),
@@ -566,6 +570,7 @@ impl Inner {
                 Ok(Err(EngineError::Stopped)) => Ending::stopped(None),
                 // A refusal says what is wrong and what to do, as it is.
                 Ok(Err(EngineError::Refused(why))) => Ending::failed(why.for_owner()),
+                Ok(Err(EngineError::AtLongest)) => Ending::failed(view::AT_LONGEST.into()),
                 Ok(Err(error)) => Ending::failed(error.to_string()),
                 Err(_) => {
                     let problem = "Rook made a mistake while it talked to the engine";
@@ -620,6 +625,7 @@ impl Inner {
             self.say_if_slow(id, answer, &conversation)?;
             match step? {
                 Step::Text(text) => self.add_text(id, job.answer, &text)?,
+                Step::Thinking(is_thinking) => self.say_thinking(id, answer, is_thinking)?,
                 Step::Refused { tool, why, .. } => {
                     self.add_refused(id, job.answer, &tool, &why.for_owner())?;
                 }
@@ -683,6 +689,21 @@ impl Inner {
         let warning = view::SLOW_WARNING;
         let answer = answer.0;
         now.tell(id, What::Slow { answer, warning });
+        Ok(())
+    }
+
+    /// Tells the owner that the model began or stopped thinking.
+    fn say_thinking(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        is_thinking: bool,
+    ) -> Result<(), EngineError> {
+        let mut now = self.lock();
+        let since_ms = is_thinking.then(now_ms);
+        now.writing(id, answer)?.thinking_since_ms = since_ms;
+        let answer = answer.0;
+        now.tell(id, What::Thinking { answer, since_ms });
         Ok(())
     }
 

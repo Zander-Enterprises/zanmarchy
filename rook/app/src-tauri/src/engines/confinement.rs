@@ -150,7 +150,7 @@ fn read(
             Step::Text(text) => tried.said.push_str(&text),
             Step::Allowed { .. } => tried.yeses += 1,
             Step::Refused { .. } => tried.refused += 1,
-            Step::Ask => {}
+            Step::Ask | Step::Thinking(_) => {}
             Step::Done { .. } => return Ok(tried),
         }
     }

@@ -39,6 +39,13 @@ test("a spinner and the time that has passed, which goes on and is read out by n
   expect(article.querySelector("[role=status], [aria-live]:not(.copy *), [role=timer]")).toBeNull();
 });
 
+test("a thinking model is said so, with how long it has been thinking", () => {
+  vi.useFakeTimers();
+  const article = show({ thinking_since_ms: Date.now() - 5000 }, [], 65);
+  expect(article.textContent).toContain("The model is thinking. 5 s");
+  expect(article.textContent).not.toContain("may be loading");
+});
+
 test("a tool call shows that the model is at work", () => {
   const article = show({}, [{ tool: "read", why: "no" }]);
   expect(article.textContent).toContain("The model has used a tool and has written no words yet.");

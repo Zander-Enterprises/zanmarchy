@@ -53,7 +53,8 @@
   const isAnswer = $derived(message.role === "assistant");
   const hasUsedTool = $derived(unasked.length + changed.length + refused.length > 0);
   // A warning that the model is slow says that it is loaded.
-  const mayBeLoading = $derived(message.text === "" && !hasUsedTool && !message.problem);
+  const isThinking = $derived(message.thinking_since_ms !== undefined);
+  const mayBeLoading = $derived(message.text === "" && !hasUsedTool && !message.problem && !isThinking);
 </script>
 
 <article class={{ question: !isAnswer, copyable: isAnswer }} aria-labelledby={nameId}>
@@ -127,7 +128,7 @@
   {#if isWaiting}
     <p class="note">Waiting for your permission.</p>
   {:else if isAnswer && message.state === "running"}
-    <Waiting since={message.created_ms} doing={doingOf(message, hasUsedTool)} />
+    <Waiting since={message.thinking_since_ms ?? message.created_ms} doing={doingOf(message, hasUsedTool)} />
     {#if mayBeLoading}<p class="note">{WHY_SLOW}</p>{/if}
   {:else if isAnswer && stateOf(message) !== ""}
     <p class="note">{stateOf(message)}</p>

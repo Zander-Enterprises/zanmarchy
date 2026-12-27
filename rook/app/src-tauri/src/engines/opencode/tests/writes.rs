@@ -137,7 +137,7 @@ fn heard(name: &str, old: Option<&[u8]>, content: &str) -> (usize, Vec<Value>) {
                 talk.decide_unless(Decision::Deny, &|| false).unwrap();
             }
             Step::Done { .. } => return (cards, desk.bench.posted("/reply")),
-            Step::Text(_) | Step::Refused { .. } | Step::Allowed { .. } => {}
+            Step::Text(_) | Step::Refused { .. } | Step::Allowed { .. } | Step::Thinking(_) => {}
         }
     }
 }
@@ -263,7 +263,7 @@ fn a_value_from_gits_settings_never_reaches_the_model() {
                 Step::Text(text) => said.push_str(&text),
                 Step::Done { .. } => break,
                 Step::Ask => panic!("{name}: a card opened"),
-                Step::Allowed { .. } => {}
+                Step::Allowed { .. } | Step::Thinking(_) => {}
             }
         }
         assert!(told_owner.contains("sesame"), "{name}: {told_owner}");
@@ -451,7 +451,7 @@ fn gets_a_card(name: &str, path: &str, later: impl FnOnce(&Desk)) -> bool {
                 assert_eq!(desk.decisions(), ["reject"], "{path}");
                 return false;
             }
-            Step::Text(_) | Step::Allowed { .. } => {}
+            Step::Text(_) | Step::Allowed { .. } | Step::Thinking(_) => {}
             Step::Done { .. } => panic!("{path}: neither"),
         }
     }

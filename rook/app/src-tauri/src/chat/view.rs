@@ -28,6 +28,10 @@ pub const SLOW_WARNING: &str = "This model doesn't fit on the graphics card, so 
 pub const CUT_HISTORY: &str = "The model didn't get all of the earlier messages: this chat is too \
     long to repeat in full.";
 
+/// Under an answer whose model kept stopping at its longest length.
+pub const AT_LONGEST: &str = "The answer reached the longest length allowed and was stopped there, \
+    so it may be incomplete. You can ask it to go on.";
+
 /// Words of a conversation. `Debug` doesn't show them, so they can't reach a
 /// log or a panic message by accident.
 #[derive(Clone, PartialEq, Eq, Default, Serialize)]
@@ -80,6 +84,9 @@ pub struct Message {
     pub problem: Option<Private<String>>,
     /// Milliseconds since 1970.
     pub created_ms: i64,
+    /// Since when the model has been thinking, while it does. It is not saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_since_ms: Option<i64>,
 }
 
 impl From<store::Message> for Message {
@@ -96,6 +103,7 @@ impl From<store::Message> for Message {
             model: message.model,
             problem: message.problem.map(Private),
             created_ms: message.created_ms,
+            thinking_since_ms: None,
         }
     }
 }
@@ -395,6 +403,11 @@ pub enum What {
     Slow {
         answer: i64,
         warning: &'static str,
+    },
+    /// The model began to think, at `since_ms`, or stopped, with None.
+    Thinking {
+        answer: i64,
+        since_ms: Option<i64>,
     },
     /// The owner answered the card with this number, so it is gone.
     Answered {

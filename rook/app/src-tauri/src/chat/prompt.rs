@@ -68,6 +68,11 @@ pub fn with_history(
     best
 }
 
+/// The last `limit` bytes of `text`, or less, so that no character is cut.
+fn clip_end(text: &str, limit: usize) -> &str {
+    &text[text.ceil_char_boundary(text.len().saturating_sub(limit))..]
+}
+
 /// `question` after at most `most` bytes of the newest texts `said` before it.
 /// They are JSON, so that no text in them can pass for a message of its own.
 fn repeat(said: &[Message], question: &str, most: usize) -> Repeated {
@@ -75,8 +80,13 @@ fn repeat(said: &[Message], question: &str, most: usize) -> Repeated {
     let mut cut = false;
     let mut earlier: Vec<Value> = Vec::new();
     for message in said.iter().rev().filter(|m| !m.content.is_empty()) {
-        let text = clip(&message.content, room);
-        cut |= text.len() < message.content.len();
+        // What comes after an answer builds on where it ended, so it keeps its end.
+        let text = match message.role {
+            Role::User => clip(&message.content, room),
+            Role::Assistant => clip_end(&message.content, room),
+        };
+        let is_clipped = text.len() < message.content.len();
+        cut |= is_clipped;
         if text.is_empty() {
             break;
         }
@@ -88,8 +98,14 @@ fn repeat(said: &[Message], question: &str, most: usize) -> Repeated {
             },
             "text": text,
         });
-        if text.len() < message.content.len() || message.state != Progress::Complete {
+        // `only_a_part`: its end is missing. An answer that was clipped lacks its
+        // beginning, and its end too if it ended early.
+        let lacks_beginning = is_clipped && message.role == Role::Assistant;
+        if message.state != Progress::Complete || (is_clipped && !lacks_beginning) {
             entry["only_a_part"] = true.into();
+        }
+        if lacks_beginning {
+            entry["beginning_missing"] = true.into();
         }
         earlier.push(entry);
     }
@@ -273,6 +289,33 @@ mod tests {
         assert_eq!(earlier[0]["text"], "b".repeat(20));
         assert_eq!(earlier[0]["only_a_part"], true);
         assert_eq!(earlier[1]["text"], long);
+    }
+
+    #[test]
+    fn a_long_answer_keeps_its_end_and_a_long_message_of_the_owner_its_start() {
+        // "ü" is two bytes, and the room ends in the middle of one, either way.
+        let long = format!("first{}end", "ü".repeat(LEAST_HISTORY));
+        let repeated = |role, state| {
+            let said = [message(role, &long, state)];
+            earlier(&least(&said, "go on")).remove(0)
+        };
+        let text = |entry: &Value| entry["text"].as_str().unwrap().to_string();
+
+        let answer = repeated(Role::Assistant, Progress::Complete);
+        assert!(text(&answer).ends_with("üend") && !text(&answer).contains("first"));
+        assert_eq!(text(&answer).len(), LEAST_HISTORY - 1);
+        assert_eq!(answer["beginning_missing"], true);
+        assert_eq!(answer["only_a_part"], Value::Null);
+        // One that had ended early lacks both.
+        let answer = repeated(Role::Assistant, Progress::Failed);
+        assert_eq!(answer["beginning_missing"], true);
+        assert_eq!(answer["only_a_part"], true);
+
+        let owner = repeated(Role::User, Progress::Complete);
+        assert!(text(&owner).starts_with("firstü") && !text(&owner).contains("end"));
+        assert_eq!(text(&owner).len(), LEAST_HISTORY - 1);
+        assert_eq!(owner["only_a_part"], true);
+        assert_eq!(owner["beginning_missing"], Value::Null);
     }
 
     #[test]

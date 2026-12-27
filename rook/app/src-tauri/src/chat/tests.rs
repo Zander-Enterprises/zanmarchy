@@ -1104,6 +1104,42 @@ fn a_view_that_opens_late_misses_nothing_even_if_the_listener_is_stuck() {
 }
 
 #[test]
+fn a_thinking_model_is_said_with_the_time_it_began_and_nothing_is_saved() {
+    let room = Room::new("thinks");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([
+        Does::Think(true),
+        Does::Wait,
+        Does::Think(false),
+        Does::Say("yes"),
+        Does::Done(None),
+    ]);
+    let answer = chats.send(id, "go".into()).unwrap();
+    room.engine_did(|log| log.waits == 1);
+    let running = chats.open(Some(id)).unwrap().messages.pop().unwrap();
+    let since = running.thinking_since_ms.unwrap();
+    assert!(since >= running.created_ms);
+    assert_eq!(room.saved(id)[1].content, "");
+    room.stage.go();
+    room.end_of(answer);
+
+    let thought: Vec<_> = room
+        .events(|_| true)
+        .iter()
+        .filter_map(|event| match event.what {
+            What::Thinking { since_ms, .. } => Some(since_ms),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thought, [Some(since), None]);
+    let ended = chats.open(Some(id)).unwrap().messages.pop().unwrap();
+    assert_eq!(ended.thinking_since_ms, None);
+    assert_eq!(room.saved(id)[1].content, "yes");
+    assert_eq!(room.saved(id)[1].problem, None);
+}
+
+#[test]
 fn a_stuck_listener_doesnt_hold_up_a_stop() {
     let room = Room::new("stuckstop");
     let chats = room.chats();
@@ -1356,6 +1392,7 @@ fn the_json_is_as_documented() {
         model: None,
         problem: None,
         created_ms: 5,
+        thinking_since_ms: None,
     };
     let message_json = json!({
         "id": 7, "role": "assistant", "text": "hi", "state": "interrupted",

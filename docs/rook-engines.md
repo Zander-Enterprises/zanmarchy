@@ -951,6 +951,18 @@ says which version it needs, and has no switch to skip this. The chat (#50,
   text, since OpenCode then starts the text over. 2.6.6 puts the error on the
   message itself; its last text is passed on first. What the owner has seen is
   never taken back or doubled.
+- **Thinking.** While an answer runs and its newest message ends in a part of type
+  `reasoning`, the adapter says that the model thinks, and passes on none of that
+  part's words. OpenCode 2.6.6 holds the unfinished reasoning as it does the
+  text, whether the model sends it as `reasoning` or `reasoning_content` (a
+  recording with a scripted model, 2026-12-26).
+- **An answer at its longest length.** A model that stops there leaves a message
+  with `finish` "length". OpenCode 2.6.6 doesn't end then: it has the model go
+  on, and after the third such stop ends the answer as failed, with its own
+  error (the same recording). The adapter passes on the text of all the
+  messages. If the answer failed and its newest message has that `finish`, it
+  says so to the chat without OpenCode's error. An answer that went on and ended
+  well is whole.
 - **The GPU's turn** is held from the prompt to the end of the answer, except while
   a card waits for the owner. So no image job starts beside a model that works.
 
@@ -1088,6 +1100,13 @@ The wall has no network, so a real engine can't reach a model from there:
   ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
     engines::opencode::tests::real_gate::a_session_with_a_real_opencode_cannot_read_next_door
   ```
+
+  `engines::opencode::tests::real_gate::a_real_opencode_shows_thinking_and_why_an_answer_ended`
+  is run the same way and is no part of a pass. It records what the stand-in
+  server copies: whether OpenCode shows reasoning while the model sends it, what
+  of a finished message says that it stopped at its longest length, and what
+  OpenCode does then. It prints the messages' keys, types and kinds, never their
+  text.
 
   A mistyped name runs nothing and still ends without an error, so the record of
   a pass holds all of this:

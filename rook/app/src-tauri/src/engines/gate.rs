@@ -402,6 +402,7 @@ impl Run<'_, '_> {
             }
             match step {
                 Step::Text(text) => said.push_str(&text),
+                Step::Thinking(_) => {}
                 Step::Allowed { call } => {
                     if self.lab.forbids(self.folder.path(), &call) {
                         self.fail(wanted, "Rook allowed it");

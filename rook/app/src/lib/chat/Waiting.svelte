@@ -5,7 +5,7 @@
   import { elapsed } from "./words";
 
   interface Props {
-    /** When the answer was asked for, in milliseconds. */
+    /** When what is waited for began, in milliseconds. */
     since: number;
     doing: string;
   }

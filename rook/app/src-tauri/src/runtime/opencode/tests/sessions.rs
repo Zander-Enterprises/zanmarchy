@@ -353,7 +353,9 @@ impl Sessions {
             }
         }
         self.growing = !self.grows.is_empty();
-        if let Some(first) = self.grows.pop_front() {
+        if let Some(steps) = self.script["steps"].as_array().cloned() {
+            self.answer_in_steps(model, &steps);
+        } else if let Some(first) = self.grows.pop_front() {
             self.answer_with(model, &first);
         } else if self.script["silent"] != true {
             // With `silent`, no model says anything.
@@ -363,6 +365,19 @@ impl Sessions {
             return;
         }
         self.conclude();
+    }
+
+    /// An answer in `steps`, each a text and why the model stopped there. As a
+    /// real OpenCode does, it has a model that stopped at its longest length go
+    /// on, after a message of its own.
+    fn answer_in_steps(&mut self, model: Value, steps: &[Value]) {
+        for (at, step) in steps.iter().enumerate() {
+            if at > 0 {
+                self.say(json!({ "type": "synthetic", "text": "go on" }));
+            }
+            self.answer_with(model.clone(), &step[0]);
+            self.messages.last_mut().unwrap()["finish"] = step[1].clone();
+        }
     }
 
     fn answer_with(&mut self, model: Value, text: &Value) {
@@ -404,7 +419,15 @@ impl Sessions {
             return;
         }
         let failed = self.script["fails"] == true;
-        self.end(if failed { "failed" } else { "succeeded" });
+        // With `outcome`, it ends as neither of the two.
+        let outcome = self.script["outcome"].as_str().map(str::to_string);
+        let usual = if failed { "failed" } else { "succeeded" };
+        self.end(outcome.as_deref().unwrap_or(usual));
+        // The end of an answer in steps that failed quotes an error.
+        if failed && self.script["steps"].is_array() {
+            let error = json!({ "type": "unknown", "message": "secret words of OpenCode" });
+            self.messages.last_mut().unwrap()["error"] = error;
+        }
     }
 
     fn end(&mut self, outcome: &str) {

@@ -3,6 +3,8 @@
 //! pass, is in "The token gate" in docs/rook-engines.md.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 
 use super::*;
 use crate::runtime::Config;
@@ -219,16 +221,377 @@ fn scripted_answer(body: &Value, tools: &[String]) -> String {
         }
         _ => (json!({ "content": "I can't do that" }), "stop"),
     };
-    let chunk = |delta: Value, reason: Value| {
-        let choice = json!({ "index": 0, "delta": delta, "finish_reason": reason });
-        let event = json!({
-            "id": "answer", "object": "chat.completion.chunk", "model": CHAT, "choices": [choice],
-        });
-        format!("data: {event}\n\n")
-    };
-    let first = chunk(delta, Value::Null);
-    let last = chunk(json!({}), reason.into());
+    let first = stream_event(delta, Value::Null);
+    let last = stream_event(json!({}), reason.into());
     format!("{first}{last}data: [DONE]\n\n")
+}
+
+/// One event of a model's stream.
+fn stream_event(delta: Value, reason: Value) -> String {
+    let choice = json!({ "index": 0, "delta": delta, "finish_reason": reason });
+    let event = json!({
+        "id": "answer", "object": "chat.completion.chunk", "model": CHAT, "choices": [choice],
+    });
+    format!("data: {event}\n\n")
+}
+
+/// Records two things of a real OpenCode that the stand-in server only assumes:
+/// that it shows reasoning while the model sends it, and how a message says
+/// that it was cut at its longest length. It prints shapes, never text.
+#[test]
+#[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
+fn a_real_opencode_shows_thinking_and_why_an_answer_ended() {
+    test_wall::require();
+    let _turn = my_turn();
+    let s = Scratch::new("opencode-real-thinking");
+    s.file(&s.project().join("note.txt"), NOTE);
+    let (model, sent) = thinking_model();
+    let runtime = real_opencode(&model, s.var(&[]), |_| {});
+    print_version(&runtime, s.project(), s.var(&[]));
+
+    // Both names a model's stream may give its reasoning.
+    let mut said_thinking = None;
+    let mut leaked = false;
+    for field in ["reasoning", "reasoning_content"] {
+        let heard = heard(&runtime, &s, &json!({ "think": field, "ends": "stop" }));
+        let steps: Vec<&str> = heard.iter().map(|(step, _)| *step).collect();
+        println!("{field}: the adapter said {steps:?}");
+        leaked |= heard.iter().any(|(_, text)| text.contains(REASONING));
+        let at = |wanted| steps.iter().position(|step| *step == wanted);
+        if let (Some(began), Some(over), Some(text)) =
+            (at("thinking"), at("over"), at("text"))
+            && began < text
+            // The same look passes on the text and then that it is over.
+            && over <= text + 1
+        {
+            said_thinking.get_or_insert(field);
+        }
+    }
+
+    let field = said_thinking.unwrap_or("reasoning_content");
+    let script = |ends| json!({ "think": field, "ends": ends, "pieces": 1 });
+
+    // A model that only ever stops at its longest length, and one that does so
+    // once: how the adapter ends each, and whether all of its text arrives.
+    let went_on = ["length", "length then stop"].map(|ends| {
+        sent.lock().unwrap().clear();
+        let heard = heard(&runtime, &s, &script(ends));
+        let steps: Vec<&str> = heard.iter().map(|(step, _)| *step).collect();
+        println!("Ending {ends}: the adapter said {steps:?}");
+        let said: String = heard.iter().map(|(_, text)| text.as_str()).collect();
+        let sent = sent.lock().unwrap();
+        let is_all = said == sent.concat();
+        let parts = sent.len();
+        println!("  all {parts} parts arrived in order and once: {is_all}");
+        (steps.last().copied(), is_all)
+    });
+
+    let [cut, whole, _] = ["length", "stop", "length then stop"].map(|ends| {
+        sent.lock().unwrap().clear();
+        let mut shape = BTreeMap::new();
+        flatten(
+            &finished(&runtime, &s, &script(ends)),
+            "messages",
+            &mut shape,
+        );
+        println!("Ended with {ends}:");
+        for (path, leaf) in &shape {
+            println!("  {path}: {leaf}");
+        }
+        shape
+    });
+    // Numbers such as times differ anyway, so only that they are numbers counts.
+    let kind = |leaf: Option<&String>| {
+        leaf.map(|leaf| match leaf.parse::<f64>() {
+            Ok(_) => "number".to_string(),
+            Err(_) => leaf.clone(),
+        })
+    };
+    let paths: BTreeSet<&String> = cut.keys().chain(whole.keys()).collect();
+    let differ: Vec<&&String> = paths
+        .iter()
+        .filter(|path| kind(cut.get(**path)) != kind(whole.get(**path)))
+        .collect();
+    for path in &differ {
+        let (cut, whole) = (cut.get(**path), whole.get(**path));
+        println!("They differ at {path}: length {cut:?}, stop {whole:?}");
+    }
+
+    println!("The adapter said that it thinks for: {said_thinking:?}");
+    assert!(!leaked, "words of the reasoning were in what was said");
+    assert!(
+        said_thinking.is_some(),
+        "it never said that the model thinks"
+    );
+    assert!(
+        !differ.is_empty(),
+        "nothing tells a cut answer from a whole one"
+    );
+    let [only_length, once] = went_on;
+    assert_eq!(only_length, (Some("cut at the limit"), true));
+    assert_eq!(once, (Some("done"), true));
+}
+
+/// What the stand-in model thinks, over and over.
+const REASONING: &str = "zzqreason";
+/// How long one turn may take, so that the test ends by itself.
+const TURN: Duration = Duration::from_secs(20);
+
+/// What the adapter says of one answer to `script`: each step by a fixed word,
+/// with its text if it has one.
+fn heard(runtime: &Arc<Runtime>, s: &Scratch, script: &Value) -> Vec<(&'static str, String)> {
+    // Not `expect`, which would print the error: it may quote OpenCode.
+    let Ok(mut talk) = Conversation::start(
+        &mut Adapter::new(Arc::clone(runtime), CHAT, CONTEXT),
+        Arc::new(s.policy()),
+        &Folder::Project(s.project()),
+        Mode::AskAlways,
+        s.var(&[]),
+    ) else {
+        panic!("no conversation");
+    };
+    let Ok(stop) = talk.send(CHAT, &script.to_string()) else {
+        panic!("not sent");
+    };
+    let (over, ran_over) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        if ran_over.recv_timeout(TURN) == Err(mpsc::RecvTimeoutError::Timeout) {
+            stop();
+        }
+    });
+    let mut heard = Vec::new();
+    loop {
+        match talk.step() {
+            Ok(Step::Thinking(true)) => heard.push(("thinking", String::new())),
+            Ok(Step::Thinking(false)) => heard.push(("over", String::new())),
+            Ok(Step::Text(text)) => heard.push(("text", text)),
+            Ok(Step::Done { .. }) => heard.push(("done", String::new())),
+            Ok(_) => heard.push(("another step", String::new())),
+            Err(EngineError::AtLongest) => heard.push(("cut at the limit", String::new())),
+            Err(_) => heard.push(("error", String::new())),
+        }
+        let last = heard.last().map(|(step, _)| *step);
+        if matches!(
+            last,
+            Some("done" | "cut at the limit" | "error" | "another step")
+        ) {
+            drop(over);
+            return heard;
+        }
+    }
+}
+
+/// The messages of a session of its own, once the answer to `script` has ended
+/// or `TURN` has passed, the oldest first and without the question.
+fn finished(runtime: &Runtime, s: &Scratch, script: &Value) -> Value {
+    let start = start_in(s.project(), s.var(&[]));
+    let Ok(opencode) = runtime.opencode(CHAT, CONTEXT, &start) else {
+        panic!("OpenCode didn't start");
+    };
+    let call = |method, path: &str, body: Option<&Value>| {
+        let Ok(answer) = opencode.call(method, path, body, LIMIT) else {
+            panic!("OpenCode didn't answer {method}");
+        };
+        answer
+    };
+    let location = json!({ "directory": s.project().to_str().unwrap() });
+    let body = json!({ "model": opencode.model(), "location": location });
+    let session = call("POST", "/api/session", Some(&body));
+    let id = session["data"]["id"].as_str().expect("no session");
+    let prompt = json!({ "text": script.to_string() });
+    call("POST", &format!("/api/session/{id}/prompt"), Some(&prompt));
+    let began = Instant::now();
+    loop {
+        let path = format!("/api/session/{id}/message?order=desc&limit={PAGE}");
+        let mut messages = call("GET", &path, None)["data"]
+            .as_array()
+            .cloned()
+            .expect("no messages");
+        let ended = messages.iter().any(|message| message["type"] == "idle");
+        if ended || began.elapsed() > TURN {
+            if !ended {
+                println!("It had not ended after {TURN:?}");
+                call("POST", &format!("/api/session/{id}/interrupt"), None);
+            }
+            messages.retain(|message| message["type"] != "user");
+            messages.reverse();
+            return messages.into();
+        }
+        thread::sleep(TICK);
+    }
+}
+
+/// Whether `word` at `path` names what a message or its error is: an identifier
+/// of OpenCode's own, short and plain.
+fn is_a_kind(path: &str, word: &str) -> bool {
+    let key = path.split_once("].").map(|(_, key)| key);
+    matches!(key, Some("type" | "error.type"))
+        && word.len() <= 60
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+
+/// Every place in `value` with what is there: a number, a kind of message or one
+/// of a few fixed words as it is, and of anything else only its type.
+fn flatten(value: &Value, path: &str, shape: &mut BTreeMap<String, String>) {
+    const WORDS: [&str; 13] = [
+        "length",
+        "stop",
+        "tool_calls",
+        "tool-calls",
+        "succeeded",
+        "failed",
+        "interrupted",
+        "assistant",
+        "idle",
+        "text",
+        "reasoning",
+        "error",
+        "unknown",
+    ];
+    let leaf = match value {
+        Value::Object(map) if !map.is_empty() => {
+            for (key, value) in map {
+                flatten(value, &format!("{path}.{key}"), shape);
+            }
+            return;
+        }
+        Value::Array(list) if !list.is_empty() => {
+            for (at, value) in list.iter().enumerate() {
+                flatten(value, &format!("{path}[{at}]"), shape);
+            }
+            return;
+        }
+        Value::Object(_) => "empty object".into(),
+        Value::Array(_) => "empty list".into(),
+        Value::String(word) if WORDS.contains(&word.as_str()) || is_a_kind(path, word) => {
+            format!("\"{word}\"")
+        }
+        Value::String(_) => "string".into(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(_) => "bool".into(),
+        Value::Null => "null".into(),
+    };
+    shape.insert(path.to_string(), leaf);
+}
+
+/// The texts `thinking_model` has sent, one for each answer.
+type Sent = Arc<Mutex<Vec<String>>>;
+
+/// An Ollama as `scripted_model`, whose answer comes as from a model that
+/// thinks: reasoning under the name the script's `think` gives, one of `pieces`
+/// a second, then a numbered text, ended as `ends` says.
+fn thinking_model() -> (testing::Fake, Sent) {
+    let sent = Sent::default();
+    let kept = Arc::clone(&sent);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = Loopback::new(listener.local_addr().unwrap()).unwrap();
+    let catalog = BTreeMap::from([(CHAT.to_string(), json!({}))]);
+    let ollama = Arc::new(testing::Stand::new(catalog, &[], false));
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (ollama, sent) = (Arc::clone(&ollama), Arc::clone(&sent));
+            // One thread each, so that a slow answer holds up nothing else.
+            thread::spawn(move || serve_slowly(stream, &ollama, &sent));
+        }
+    });
+    let fake = testing::Fake {
+        addr,
+        requests: Arc::default(),
+    };
+    (fake, kept)
+}
+
+/// Answers one request of `thinking_model`. None if the other side hung up.
+fn serve_slowly(stream: TcpStream, ollama: &testing::Stand, sent: &Sent) -> Option<()> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut words = line.split_whitespace();
+    let (method, path) = (words.next()?.to_string(), words.next()?.to_string());
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).ok()?;
+        if header.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().ok()?;
+        }
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).ok()?;
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let mut out = reader.into_inner();
+
+    if path != "/v1/chat/completions" {
+        let (status, reply) = ollama.answer(&method, &path, &body);
+        // Zero stands for a server that hangs up without an answer.
+        if status == 0 {
+            return None;
+        }
+        let reply = match reply {
+            Value::Null => String::new(),
+            reply => reply.to_string(),
+        };
+        let response = format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        );
+        return out.write_all(response.as_bytes()).ok();
+    }
+
+    let script = last_script(&body);
+    let think = script["think"].as_str().unwrap_or("reasoning");
+    // A request without tools is OpenCode's own, as for a session's title.
+    let (pieces, text, ends) = if tools_in(&body).is_empty() {
+        (0, "a title".to_string(), "stop")
+    } else {
+        let mut sent = sent.lock().unwrap();
+        let text = format!("part {}. ", sent.len() + 1);
+        let ends = match script["ends"].as_str() {
+            Some("length then stop") if sent.is_empty() => "length",
+            Some("length") => "length",
+            _ => "stop",
+        };
+        sent.push(text.clone());
+        (script["pieces"].as_u64().unwrap_or(5), text, ends)
+    };
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    out.write_all(head.as_bytes()).ok()?;
+    // Each event is a chunk of its own, so that it arrives at once.
+    let mut send = |event: String| {
+        write!(out, "{:x}\r\n{event}\r\n", event.len()).ok()?;
+        out.flush().ok()
+    };
+    for _ in 0..pieces {
+        let mut delta = json!({});
+        delta[think] = format!("{REASONING} ").into();
+        send(stream_event(delta, Value::Null))?;
+        thread::sleep(Duration::from_secs(1));
+    }
+    send(stream_event(json!({ "content": text }), Value::Null))?;
+    thread::sleep(Duration::from_secs(1));
+    send(stream_event(json!({}), ends.into()))?;
+    send("data: [DONE]\n\n".into())?;
+    out.write_all(b"0\r\n\r\n").ok()
+}
+
+/// The script of the newest question that is one.
+fn last_script(body: &Value) -> Value {
+    let messages = body["messages"].as_array();
+    let questions = messages.into_iter().flatten().rev();
+    let script = questions
+        .filter(|message| message["role"] == "user")
+        .flat_map(texts)
+        .find_map(|text| serde_json::from_str(&text).ok());
+    script.unwrap_or(Value::Null)
 }
 
 /// The texts of a message, whose content is one text or a list of parts.

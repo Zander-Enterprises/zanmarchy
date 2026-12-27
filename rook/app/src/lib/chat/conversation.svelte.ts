@@ -500,6 +500,9 @@ export class Conversation {
         this.card = null;
         this.news = ANSWERING;
         break;
+      case "thinking":
+        answer.thinking_since_ms = event.since_ms ?? undefined;
+        break;
       case "slow":
         answer.problem = event.warning;
         this.news = `${event.warning} ${ANSWERING}`;

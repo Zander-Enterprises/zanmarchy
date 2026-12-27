@@ -124,7 +124,7 @@ fn finish(talk: &mut Conversation, decision: Decision) -> Result<(String, usize)
                 cards += 1;
                 talk.decide_unless(decision, &|| false)?;
             }
-            Step::Allowed { .. } | Step::Refused { .. } => {}
+            Step::Allowed { .. } | Step::Refused { .. } | Step::Thinking(_) => {}
             Step::Done { model } => {
                 assert_eq!(model.as_deref(), Some(CHAT));
                 return Ok((said, cards));
@@ -796,6 +796,54 @@ fn an_answer_that_makes_no_sense_ends_the_request() {
 }
 
 #[test]
+fn only_an_answer_that_failed_at_its_longest_length_is_said_to_be_cut() {
+    let desk = Desk::new("longest", "");
+    let [cut, whole] = ["length", "stop"].map(|finish| json!(["two", finish]));
+
+    // OpenCode had the model go on, and it never ended. All of its text comes.
+    let script = json!({ "steps": [["One ", "length"], cut], "fails": true });
+    let mut talk = desk.sent(&script);
+    assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == "One two"));
+    assert_eq!(talk.step().err(), Some(EngineError::AtLongest));
+
+    // It went on and ended well, so the answer is whole.
+    let script = json!({ "steps": [["One ", "length"], whole] });
+    let (said, _) = finish(&mut desk.sent(&script), Decision::Approve).unwrap();
+    assert_eq!(said, "One two");
+
+    // A failure that the length didn't bring keeps its reason.
+    for script in [
+        json!({ "steps": [["One ", "length"], whole], "fails": true }),
+        json!({ "steps": [cut], "outcome": "interrupted" }),
+    ] {
+        let result = finish(&mut desk.sent(&script), Decision::Approve);
+        assert!(is_failure(result, "ended early"), "{script}");
+    }
+}
+
+#[test]
+fn a_cut_answer_keeps_its_text_says_why_in_rooks_words_and_can_go_on() {
+    let desk = Desk::new("longest-chat", "");
+    let (chats, id) = chat_of(&desk, None);
+    let script = json!({ "steps": [["One ", "length"], ["two", "length"]], "fails": true });
+    chats.send(id, script.to_string()).unwrap();
+
+    let answer = ended_answer(&chats, id);
+    assert_eq!(answer.state, State::Failed);
+    assert_eq!(answer.text.0, "One two");
+    // Nothing of what OpenCode said of its error.
+    assert_eq!(answer.problem.unwrap().0, chat::view::AT_LONGEST);
+
+    // The next message goes to a new conversation, which hears what was said.
+    chats.send(id, json!({ "calls": [] }).to_string()).unwrap();
+    assert_eq!(ended_answer(&chats, id).state, State::Complete);
+    let asked = desk.bench.posted("/prompt").pop().unwrap();
+    let asked = asked["text"].as_str().unwrap();
+    assert!(asked.contains(r#""only_a_part":true"#), "{asked}");
+    assert!(asked.contains("One two"), "{asked}");
+}
+
+#[test]
 fn a_request_waits_until_the_one_before_has_ended() {
     let desk = Desk::impatient("busy");
     // It works on after Rook ended it.
@@ -1019,6 +1067,27 @@ fn an_error_on_the_last_message_comes_after_its_text() {
     // Without any text, its reason is given for the end that has none.
     let mut talk = desk.sent(&json!({ "grows": ["", ""], "errors": true, "fails": true }));
     assert!(is_failure(talk.step(), "ended early: overloaded"));
+}
+
+#[test]
+fn a_model_that_thinks_is_said_to_until_its_words_come() {
+    let desk = Desk::new("thinking", "");
+    // The stand-in begins each message with reasoning: first nothing follows it.
+    let mut talk = desk.sent(&json!({ "grows": [[], ["Hello"]] }));
+    assert!(matches!(talk.step(), Ok(Step::Thinking(true))));
+    assert!(matches!(talk.step(), Ok(Step::Text(text)) if text == "Hello"));
+    assert!(matches!(talk.step(), Ok(Step::Thinking(false))));
+    assert!(matches!(talk.step(), Ok(Step::Done { .. })));
+
+    // It ends without a word, so it thinks no more.
+    let mut talk = desk.sent(&json!({ "grows": [[]] }));
+    assert!(matches!(talk.step(), Ok(Step::Thinking(true))));
+    assert!(matches!(talk.step(), Ok(Step::Thinking(false))));
+    assert!(matches!(talk.step(), Ok(Step::Done { .. })));
+
+    // Reasoning that words have followed already is no thinking.
+    let mut talk = desk.sent(&json!({ "calls": [] }));
+    assert!(!matches!(talk.step(), Ok(Step::Thinking(_))));
 }
 
 #[test]

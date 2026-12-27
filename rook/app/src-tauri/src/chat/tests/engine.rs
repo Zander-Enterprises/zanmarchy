@@ -28,6 +28,8 @@ pub enum Does {
     /// Says which model writes the answer.
     Model(&'static str),
     Say(&'static str),
+    /// Begins or stops thinking.
+    Think(bool),
     /// Says this many bytes at once.
     SayBytes(usize),
     /// Waits for `Stage::go`, or a stop.
@@ -380,6 +382,7 @@ impl EngineSession for Acting {
             return Ok(match step {
                 Some(Does::Model(name)) => Event::Model(name.into()),
                 Some(Does::Say(text)) => Event::Text(text.into()),
+                Some(Does::Think(on)) => Event::Thinking(on),
                 Some(Does::SayBytes(count)) => Event::Text("x".repeat(count)),
                 Some(Does::Wait) => {
                     self.stage.wait(|script| script.stopped.contains(&request));

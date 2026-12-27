@@ -49,6 +49,7 @@ interface Message {
                             // get the whole chat, why it ended early, what
                             // became of its files
   created_ms: number;
+  thinking_since_ms?: number; // while the model thinks: since when
 }
 interface Card {
   number: number;           // counts up while Rook runs; an answer to the card names it
@@ -88,6 +89,7 @@ type ChatEvent = { session: number; seq: number } & (
   | { type: "text"; answer: number; text: string }                 // add it at the end
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
+  | { type: "thinking"; answer: number; since_ms: number | null }  // null: it stopped
   | { type: "answered"; answer: number; number: number }           // that card is gone
   | { type: "slow"; answer: number; warning: string }              // its model is slow
   | { type: "unasked"; answer: number; files: ReadFile[] }         // read without a card
@@ -170,6 +172,19 @@ go on showing them keeps the events.
   The same sentence is saved in the answer's `problem`, so it stands under it
   when the chat is opened again, also under an answer that is complete. An answer
   that also fails has both sentences there.
+- **Thinking is said, and its words are dropped.** While the engine says that the
+  model thinks, a `thinking` event and the running answer's `thinking_since_ms`
+  say since when. The words of the thinking don't leave the adapter: they are not
+  shown, saved, logged or repeated with the history. Whether to show them is not
+  decided.
+- **An answer at its longest length.** An answer may take a quarter of the
+  context. OpenCode has a model that stops there go on by itself, and an answer
+  that then ends well is complete, with nothing under it. One that keeps reaching
+  that length ends as `failed`: its text stays, and `problem` says in Rook's
+  words that it may be incomplete and that you can ask it to go on. Your next
+  message starts a new conversation with the engine, which gets the earlier
+  messages again, this answer marked as only a part, and its end if it doesn't
+  fit whole ("Carrying a chat over" under [What is saved](#what-is-saved)).
 - **Retry** asks the last question again if its answer isn't complete. The old
   answer stays in the history. If the engine still works on that one, the new
   answer has begun but waits until the old one is over.
@@ -743,7 +758,8 @@ type FolderPick = { kind: "home" } | { kind: "project"; name: string };
   the time since it was asked for. While no text has come yet, it says that the model
   may be loading or busy, and that a start of the engine looks through the chat's
   folder first; after a tool call or a warning that the model is slow it no longer
-  says so. A limit of that look, passed, is an error that says which, and in
+  says so. While the model thinks, it says that instead, with the time it has been
+  thinking. A limit of that look, passed, is an error that says which, and in
   a Home chat to start a project chat instead (see "The sandbox" in
   [rook-engines.md](rook-engines.md)).
 - **A Home session belongs to the home folder it began in.** If that is another one
@@ -927,7 +943,12 @@ engine's own words and what its tools read need room too. That whole message,
 question included, stays within the longest message as well. Both rules leave at
 least 16 KiB of text, which is also what a model without a measured size gets.
 Where a new engine server got less room than that, the history shrinks until the
-message fits it, down to none. Where anything was left out or cut, the answer
+message fits it, down to none. A message of the owner that doesn't fit whole
+keeps its start. An answer keeps its end, since what comes after it, "go on"
+above all, builds on where it ended. In the JSON, `beginning_missing` marks an
+answer cut like that. `only_a_part` marks an answer that had ended early and a
+message of the owner that was cut: what is missing there is the end. An answer
+can have both. Where anything was left out or cut, the answer
 says under it that the model didn't get all of the earlier messages. That is
 saved in its `problem` at once, and the window shows it when the answer ends.
 

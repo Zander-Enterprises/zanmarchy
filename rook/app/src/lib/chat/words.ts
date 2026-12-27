@@ -36,6 +36,7 @@ export const WHY_SLOW =
 
 /** What is known of an answer that is being written. `hasUsedTool`: it has asked for one. */
 export function doingOf(answer: Message, hasUsedTool: boolean): string {
+  if (answer.thinking_since_ms !== undefined) return "The model is thinking.";
   if (answer.text !== "") return STATES.running;
   return hasUsedTool ? "The model has used a tool and has written no words yet." : "Waiting for the first words.";
 }

@@ -99,6 +99,8 @@ pub enum Event {
     Model(String),
     /// More text, to add at the end.
     Text(String),
+    /// The model began or stopped thinking. What it thinks is not passed on.
+    Thinking(bool),
     /// The engine wants to use a tool and waits for the answer. An adapter
     /// passes on the name and the whole input unchanged.
     Tool {
@@ -122,6 +124,7 @@ impl fmt::Debug for Event {
         match self {
             Event::Model(model) => f.debug_tuple("Model").field(model).finish(),
             Event::Text(_) => f.write_str("Text(private)"),
+            Event::Thinking(on) => f.debug_tuple("Thinking").field(on).finish(),
             Event::Tool { id, name, .. } => f
                 .debug_struct("Tool")
                 .field("id", id)
@@ -165,6 +168,9 @@ pub enum EngineError {
     WrongFolder(PathBuf),
     /// The engine could not be started or reached, or its answer made no sense.
     Failed(String),
+    /// The model kept stopping at its longest length, and the engine gave up. What
+    /// it wrote is kept.
+    AtLongest,
     /// A tool call waits for the owner, so nothing else can happen first.
     Waiting,
     /// No tool call waits for an answer.
@@ -184,6 +190,7 @@ impl fmt::Display for EngineError {
                 )
             }
             EngineError::Failed(why) => write!(f, "the engine failed: {why}"),
+            EngineError::AtLongest => f.write_str("the answer reached its longest length"),
             EngineError::Waiting => f.write_str("a tool call waits for your answer"),
             EngineError::NothingToAnswer => f.write_str("no tool call waits for an answer"),
             EngineError::Stopped => f.write_str("the request was stopped"),
@@ -314,6 +321,8 @@ pub trait EngineSession: Send {
 #[derive(Debug)]
 pub enum Step {
     Text(String),
+    /// See `Event::Thinking`.
+    Thinking(bool),
     /// A call, in `Conversation::card`, waits for `decide_recording`. Its yes is
     /// the owner's to give, unless the mode gives it (`Approval::by_mode`).
     Ask,
@@ -481,6 +490,7 @@ impl Conversation {
                 return self.step();
             }
             Event::Text(text) => return Ok(Step::Text(text)),
+            Event::Thinking(on) => return Ok(Step::Thinking(on)),
             Event::Done { model } => return Ok(Step::Done { model }),
             Event::Refused { tool, why } => {
                 return Ok(Step::Refused {

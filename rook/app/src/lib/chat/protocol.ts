@@ -18,6 +18,8 @@ export interface Message {
   /** Why it ended early. */
   problem: string | null;
   created_ms: number;
+  /** Since when the model has been thinking, while it does. */
+  thinking_since_ms?: number;
 }
 
 /** A tool call that waits for the owner. */
@@ -112,6 +114,8 @@ export type ChatEvent = { session: number; seq: number } & (
   | { type: "text"; answer: number; text: string }
   | { type: "refused"; answer: number; call: Refused }
   | { type: "ask"; answer: number; card: Card }
+  /** The model began to think, or stopped: then `since_ms` is null. */
+  | { type: "thinking"; answer: number; since_ms: number | null }
   | { type: "answered"; answer: number; number: number }
   /** The answer's model doesn't fit on the graphics card. `ended` has it too. */
   | { type: "slow"; answer: number; warning: string }

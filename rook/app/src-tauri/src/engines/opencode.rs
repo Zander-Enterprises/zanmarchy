@@ -162,6 +162,7 @@ impl Engine for Adapter {
             by: None,
             said: String::new(),
             differs: false,
+            thinking: false,
             prompted: false,
             latest_request: None,
             slow: false,
@@ -221,6 +222,8 @@ struct Session {
     said: String,
     /// At the last look the text didn't go on from `said`.
     differs: bool,
+    /// The last that was said of whether the model thinks.
+    thinking: bool,
     /// A prompt was sent before, so the next one is a new request of its own.
     prompted: bool,
     /// The number of that request.
@@ -259,6 +262,7 @@ impl EngineSession for Session {
         self.by = None;
         self.said.clear();
         self.differs = false;
+        self.thinking = false;
         self.next_look = Instant::now();
         if model != self.model {
             return Err(odd(&format!("it was started for {}", self.model)));
@@ -711,10 +715,14 @@ impl Session {
             }
             None => return Err(odd("it changed what it had already written")),
         }
+        self.note_thinking(new, runs);
         let failed = end.is_some_and(|end| end["outcome"] != "succeeded");
         // What it still wrote comes first, and the error at the next look.
         if (broke || failed) && !self.events.is_empty() {
             return Ok(());
+        }
+        if end.is_some_and(|end| reached_the_limit(new, end)) {
+            return Err(EngineError::AtLongest);
         }
         if broke {
             return Err(broke_off(error));
@@ -732,6 +740,17 @@ impl Session {
         let model = self.by.clone();
         self.events.push_back(Event::Done { model });
         Ok(())
+    }
+
+    /// Says when the model begins or stops to think: it thinks while the newest
+    /// message of the answer in `new` ends in reasoning, whose words stay here.
+    fn note_thinking(&mut self, new: &[Value], runs: bool) {
+        let newest = new.iter().find(|message| message["type"] == "assistant");
+        let last = newest.and_then(|message| message["content"].as_array()?.last());
+        let thinking = runs && last.is_some_and(|part| part["type"] == "reasoning");
+        if std::mem::replace(&mut self.thinking, thinking) != thinking {
+            self.events.push_back(Event::Thinking(thinking));
+        }
     }
 
     /// Sends Rook's answer, unless a stop came first.
@@ -932,6 +951,14 @@ fn rest_until(then: Instant, ended: &dyn Fn() -> bool) {
 /// the time goes into looking.
 fn pause_after(look: Duration) -> Duration {
     TICK.max(look * 4)
+}
+
+/// Whether the answer in `new`, the newest first, failed because its model kept
+/// stopping at its longest length. OpenCode has it go on a few times first, and
+/// an answer that then ends well is whole.
+fn reached_the_limit(new: &[Value], end: &Value) -> bool {
+    let newest = new.iter().find(|message| message["type"] == "assistant");
+    end["outcome"] == "failed" && newest.is_some_and(|message| message["finish"] == "length")
 }
 
 fn broke_off(message: Option<&Value>) -> EngineError {
