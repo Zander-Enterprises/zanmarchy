@@ -207,7 +207,7 @@ zm_check_rows() {
 # A backup that no line names means lines were lost.
 zm_check_backup_extras() {
   local file dest
-  [[ ! -L $ZM_RUN/files ]] || { zm_problem "the backup folder files/ is a link"; return; }
+  [[ -d $ZM_RUN/files && ! -L $ZM_RUN/files ]] || { zm_problem "the backup folder files/ is missing or a link"; return; }
   while IFS= read -r -d '' file; do
     dest='~/'${file#"$ZM_RUN/files/"}
     [[ -n ${ZM_ROW_NEW[$dest]:-} || ($dest == "$ZM_FOLDER"/* && -n ${ZM_ROW_NEW[$ZM_FOLDER]:-}) ]] ||
@@ -218,6 +218,15 @@ zm_check_backup_extras() {
 # The journal without the notes that rollback leaves.
 zm_journal_history() { [[ ! -f $1 ]] || grep -v '^# rollback ' -- "$1"; }
 
+# True if a file the run wrote or adopted holds what its record gives it, so it was journaled.
+zm_landed() {
+  local kind new dest
+  while IFS=$'\t' read -r kind _ new _ _ dest; do
+    [[ $kind == @(adopt|create|update|line) && $(zm_hash "$(zm_home_path "$dest")") == "$new" ]] && return
+  done <"$ZM_RUN/actions"
+  return 1
+}
+
 # The journal and the run's copy of the one before it fit the record.
 zm_check_journal() {
   local journal before id hash flag dest
@@ -226,9 +235,9 @@ zm_check_journal() {
   while read -r _ _ id _; do
     [[ ! $id > ${ZM_RUN##*/} ]] || { zm_problem "the record of the newer run $id is missing"; return; }
   done < <(grep '^# run ' <<<"$journal")
-  # A finished run that wrote files left a journal.
-  [[ -f $ZM_STATE/journal || ! -e $ZM_RUN/done || -e $ZM_RUN/undoing ]] ||
-    ! grep -qE $'^(adopt|create|update|line)\t' "$ZM_RUN/actions" || { zm_problem "the journal is missing"; return; }
+  # A finished run that put a file in place left a journal.
+  [[ -f $ZM_STATE/journal || ! -e $ZM_RUN/done || -e $ZM_RUN/undoing ]] || ! zm_landed ||
+    { zm_problem "the journal is missing"; return; }
   # A run that was cut short may not be in the journal yet.
   if ! grep -qxF -- "$ZM_RUN_INFO" <<<"$journal"; then
     [[ $journal == "$before" ]] || zm_problem "the journal or journal.before is missing or damaged"

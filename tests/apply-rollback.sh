@@ -176,7 +176,7 @@ refuses "a linked restore.sh" "restore.sh is missing or not a plain file" 'mv "$
 refuses "a missing backup" "the backup of ~/.config/p/f is" 'rm "$run/files/.config/p/f"'
 refuses "a damaged backup" "the backup of ~/.config/p/f is" 'echo x >>"$run/files/.config/p/f"'
 refuses "a linked backup" "the backup of ~/.config/p/f is" 'mv "$run/files/.config/p" "$run/aside" && ln -s ../../aside "$run/files/.config/p"'
-refuses "a linked files folder" "files/ is a link" 'mv "$run/files" "$run/aside" && ln -s aside "$run/files"'
+refuses "a linked files folder" "files/ is missing or a link" 'mv "$run/files" "$run/aside" && ln -s aside "$run/files"'
 refuses "a backup the record does not name" "there is a backup of ~/stray" 'echo x >"$run/files/stray"'
 refuses "a missing folder listing" "folder.old is missing" 'rm "$run/folder.old"'
 refuses "a damaged folder listing" "folder.new is missing" 'echo x >>"$run/folder.new"'
@@ -289,6 +289,30 @@ mkdir "$state/journal.new"
 rb
 check "rollback: a journal note that fails is reported, the files are back" "1 1 same" \
   "$rc $(grep -c 'could not note it' <<<"$out") $([[ $(tree "$h") == "$start" ]] && echo same || echo changed)"
+
+# --- a run that only creates files needs no backup, but still its files/ folder
+new_home; rm "$h/.bashrc" "$h/.config/hypr/hyprland.lua"
+ap apply --profile laptop
+rm -r "$(newest)/files"; before=$(whole)
+rb
+check "rollback refuses a missing files folder" "1 1 same" \
+  "$rc $(grep -c "files/ is missing or a link" <<<"$out") $(same "$before")"
+
+# --- a first apply that replaced a link and then wrote no file left no journal
+new_home
+mkdir -p "$h/dotfiles/p"; printf 'own\n' >"$h/dotfiles/p/own"
+ln -s ../dotfiles/p "$h/.config/p"
+start=$(tree "$h")
+printf '#!/bin/bash\nexit 1\n' >"$work/bin/ln"; chmod +x "$work/bin/ln"
+# No ln, so no new file lands; a desktop has no Hyprland folder to land either.
+ap apply --profile desktop --replace-links
+rm "$work/bin/ln"
+run=$(newest)
+check "rollback tests: the apply replaced the link, closed its run and left no journal" "1 real done absent" \
+  "$rc $([[ -d $h/.config/p && ! -L $h/.config/p ]] && echo real) $([[ -e $run/done ]] && echo done) $([[ -e $state/journal ]] && echo present || echo absent)"
+rb
+check "rollback: and that run is undone, not refused" "0 same" \
+  "$rc $([[ $(tree "$h" | grep -vF ".zanmarchy-${run##*/}") == "$start" ]] && echo same || echo changed)"
 
 # --- a folder that was a link into ~/dotfiles
 new_home
