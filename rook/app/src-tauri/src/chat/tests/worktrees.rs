@@ -278,8 +278,9 @@ fn a_chat_whose_worktree_has_gone_can_go_to_a_project() {
     fs::rename(&kept, room.home().join("moved")).unwrap();
     let view = one_of(&chats, id).folder;
     assert!(view.missing && view.worktree.is_some(), "{view:?}");
+    let project = FolderPick::Project { name: "app".into() };
     chats
-        .relink(id, &kept.display().to_string(), "app")
+        .relink(id, &kept.display().to_string(), &project)
         .unwrap();
     assert_eq!(room.folder_in(id), Folder::Project(app));
 }

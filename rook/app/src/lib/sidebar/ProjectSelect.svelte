@@ -3,6 +3,8 @@
   lists them and checks the choice again, so nothing here decides what is allowed.
 -->
 <script lang="ts" module>
+  import type { Projects } from "../chat/protocol";
+
   /** Values for what is no project. No folder's name has a slash. */
   export const HOME = "/home";
   export const NONE = "/none";
@@ -17,10 +19,16 @@
     if (!value.startsWith(PICKED)) return undefined;
     return { kind: "picked", project: Number(value.slice(PICKED.length)) };
   }
+
+  /** The values of every project listed. */
+  export const offeredBy = ({ names, picked }: Projects) => [
+    ...names,
+    ...picked.map((folder) => pickedValue(folder.project)),
+  ];
 </script>
 
 <script lang="ts">
-  import type { Projects } from "../chat/protocol";
+  import type { PickedProject } from "../chat/protocol";
   import { visible } from "../chat/text";
 
   interface Props {
@@ -33,10 +41,25 @@
     offersHome?: boolean;
     /** Also the folders the owner chose elsewhere, by their paths. */
     offersPicked?: boolean;
+    /** One just chosen there, offered also if the list doesn't have it. */
+    other?: PickedProject;
   }
 
-  let { label, projects, problem, chosen = $bindable(), offersHome = false, offersPicked = false }: Props = $props();
+  let {
+    label,
+    projects,
+    problem,
+    chosen = $bindable(),
+    offersHome = false,
+    offersPicked = false,
+    other,
+  }: Props = $props();
 
+  const folders = $derived.by(() => {
+    const listed = projects?.picked ?? [];
+    if (!other || listed.some((folder) => folder.project === other.project)) return listed;
+    return [...listed, other];
+  });
   const notesId = $props.id();
   const hasNotes = $derived(projects === null || projects.names.length === 0 || projects.left_out > 0);
   let select: HTMLSelectElement;
@@ -64,7 +87,7 @@
       <option value={name}>{name}</option>
     {/each}
     {#if offersPicked}
-      {#each projects?.picked ?? [] as folder (folder.project)}
+      {#each folders as folder (folder.project)}
         <option value={pickedValue(folder.project)}>{visible(folder.path)}</option>
       {/each}
     {/if}
@@ -73,7 +96,7 @@
 {#if hasNotes}
   <div id={notesId}>
     {#if problem}
-      <p>No project can be chosen: {visible(problem)}</p>
+      <p>{other ? "The projects can't be listed" : "No project can be chosen"}: {visible(problem)}</p>
     {:else if projects === null}
       <p>Looking for projects…</p>
     {:else}

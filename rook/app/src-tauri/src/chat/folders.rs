@@ -377,9 +377,10 @@ impl Chats {
         Ok(newest.map(|chat| chat.session))
     }
 
-    /// Binds a project session whose folder can't be used any more to the project
-    /// `name`. `from` is the old path as the owner saw it. The history stays.
-    pub fn relink(&self, id: i64, from: &str, name: &str) -> Result<(), ChatError> {
+    /// Binds a project session whose folder can't be used any more to the picked
+    /// project, named or chosen. `from` is the old path as the owner saw it. The
+    /// history stays.
+    pub fn relink(&self, id: i64, from: &str, pick: &FolderPick) -> Result<(), ChatError> {
         let refused = |why: &str| Err(ChatError::new(ErrorKind::Refused, why));
         let (inner, id) = (&self.inner, SessionId(id));
         let session = inner.lock().may_ask(&inner.desk, id)?;
@@ -395,7 +396,12 @@ impl Chats {
         if !inner.folder_view(&session.folder).missing {
             return refused("this conversation's folder is there, so it keeps it");
         }
-        let new = inner.project(name)?;
+        // The same checks as for a new session there.
+        let new = match pick {
+            FolderPick::Project { name } => inner.project(name)?,
+            FolderPick::Picked { project } => inner.picked(ProjectId(*project))?,
+            _ => return refused("a conversation can be relinked only to a project"),
+        };
 
         let mut now = inner.lock();
         // An answer may have begun since, or another relink been quicker.

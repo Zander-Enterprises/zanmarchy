@@ -323,9 +323,9 @@ pub async fn session_relink(
     chats: State<'_, Arc<Chats>>,
     session: i64,
     from: String,
-    name: String,
+    folder: FolderPick,
 ) -> Result<(), ChatError> {
-    off_main(chats, move |chats| chats.relink(session, &from, &name)).await
+    off_main(chats, move |chats| chats.relink(session, &from, &folder)).await
 }
 
 /// `Chats::search`.
@@ -575,7 +575,16 @@ mod tests {
                 "path": projects, "real": projects, "names": ["app"], "left_out": 0, "picked": [],
             }))
         );
-        let relink = json!({ "session": moved, "from": gone, "name": "app" });
+        // A path is no choice, neither instead of a number nor as a name.
+        for folder in [
+            json!({ "kind": "picked", "path": projects.join("app") }),
+            json!({ "kind": "project", "name": projects.join("app") }),
+        ] {
+            let relink = json!({ "session": moved, "from": gone, "folder": folder });
+            assert!(call(&window, "session_relink", relink).is_err(), "{folder}");
+        }
+        let folder = json!({ "kind": "project", "name": "app" });
+        let relink = json!({ "session": moved, "from": gone, "folder": folder });
         assert_eq!(call(&window, "session_relink", relink), Ok(Value::Null));
         // A new one is listed first, also in the same millisecond.
         let home = json!({ "folder": { "kind": "home" }, "drafts": [moved] });

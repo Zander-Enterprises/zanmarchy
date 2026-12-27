@@ -125,9 +125,9 @@ export class Sessions {
     return stays;
   }
 
-  /** Binds a session whose folder has gone from there to the project `name`. */
-  relink(session: number, from: string, name: string): Promise<void> {
-    return invoke<void>("session_relink", { session, from, name });
+  /** Binds a session whose folder has gone from there to the project `folder`. */
+  relink(session: number, from: string, folder: FolderPick): Promise<void> {
+    return invoke<void>("session_relink", { session, from, folder });
   }
 }
 

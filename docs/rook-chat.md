@@ -717,7 +717,7 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 | `project_choose` | none | a `Chosen`, or `null` if the owner closed the system's folder chooser. It takes no path: Rust opens the chooser and reads the folder from it |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `worktree_start` | `project: string` | `{ branch, title }`: what a new worktree would start from and that commit's title, or why there can be none |
-| `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
+| `session_relink` | `session: number, from: string, folder: FolderPick` | nothing. `from` is the old path the owner saw. `folder` is of the kind `project` or `picked`; any other is refused |
 | `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
 | `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
 | `chat_undo` | `session: number, change: number, token: string` | nothing; a `changed` event says how the record is now |
@@ -759,9 +759,9 @@ session there by that number.
   are left out and counted. Hidden folders and files are left out silently. The
   choice is checked again when the session starts.
 - **A folder elsewhere becomes a project when the owner chooses it** with the
-  system's own folder chooser: "Choose a folder…" in "New session", or the folder
-  under the composer, which starts a new chat there and leaves the open chat's
-  folder as it is. The chooser is opened from Rust (`project_choose`, with
+  system's own folder chooser: "Choose a folder…" in "New session" or in the relink
+  form, or the folder under the composer, which starts a new chat there and leaves
+  the open chat's folder as it is. The chooser is opened from Rust (`project_choose`, with
   `tauri-plugin-dialog`), so the window never names a path: it names a chosen folder
   by its number in the store's `projects` table. The window has no permission of the
   plugin's own.
@@ -815,8 +815,10 @@ session there by that number.
   [rook-engines.md](rook-engines.md)).
 - **A Home session belongs to the home folder it began in.** If that is another one
   now, the session can only be read.
-- **Relinking** changes the path of a project session whose folder can't be used, to
-  another folder from the same list. It is refused for a Home session, while the old
+- **Relinking** changes the path of a project session whose folder can't be used, to a
+  folder of `~/Documents/Projects` or to a chosen one, with the checks of a new session
+  there. "Choose a folder…" in the form only picks: the relink is a press of its own,
+  after both paths are shown. It is refused for a Home session, while the old
   folder works, and while an answer is written. It moves no files. Rook can't tell
   whether the new folder is the same project, so the owner sees both paths, and how
   many other sessions use the new one.
@@ -1395,6 +1397,7 @@ relink, also in a narrow window.
 - a real engine: that it works in the new folder after a relink, and what a model
   makes of earlier messages that name old paths;
 - a folder that vanishes while an answer is written, seen in the window;
+- the system's chooser opened from the relink form, in a real window;
 - a folder on a disk that is unplugged, hangs or is slow, and one mounted over a
   project;
 - a Projects folder with thousands of entries, and a list with thousands of sessions;

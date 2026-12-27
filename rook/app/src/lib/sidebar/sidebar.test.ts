@@ -589,7 +589,7 @@ test("a session whose folder has gone can be read and relinked, with both paths 
   expect(backend.changes).toEqual([
     {
       command: "session_relink",
-      args: { session: SESSION, from: "/home/user/Documents/Projects/old", name: "new" },
+      args: { session: SESSION, from: "/home/user/Documents/Projects/old", folder: { kind: "project", name: "new" } },
     },
   ]);
   expect(notice()).toContain("Projects/new");
