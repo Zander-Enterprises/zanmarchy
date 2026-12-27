@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::git::run::Git;
 use crate::git::run::Version;
+use crate::runtime::Config;
+use crate::runtime::locality::{Endpoint, Loopback};
 
 /// A private folder for one test.
 fn scratch(name: &str) -> PathBuf {
@@ -209,12 +211,101 @@ fn host_states_come_from_what_the_git_part_knows() {
     let rule = Rule::open(root.join("data/git.json"));
     assert_eq!(rule_state(&rule), CheckState::NotAsked);
 
-    assert_eq!(github_state(None), CheckState::NotAsked);
-    assert_eq!(github_state(Some(Ok(()))), CheckState::Ready);
+    let path = stand_ins("doctor-host-programs", &["gh"]);
+    let path = path.as_os_str();
+    assert_eq!(github_state(None, path), CheckState::NotAsked);
+    assert_eq!(github_state(Some(Ok(())), path), CheckState::Ready);
     assert_eq!(
-        github_state(Some(Err(Trouble::NotSignedIn))),
+        github_state(Some(Err(Trouble::NotSignedIn)), path),
         CheckState::NotSignedIn
     );
+}
+
+/// A folder with these stand-in programs, to look for programs in.
+fn stand_ins(name: &str, programs: &[&str]) -> PathBuf {
+    let root = scratch(name);
+    for program in programs {
+        crate::test_program::write(&root.join(program), "#!/bin/sh\nexit 1\n");
+    }
+    root
+}
+
+/// Before the Git part has asked, a host program that is not there is named
+/// so; what the Git part has learned wins over the look.
+#[test]
+fn a_missing_host_program_is_not_installed_until_git_knows_better() {
+    let empty = stand_ins("doctor-no-hosts", &[]);
+    let empty = empty.as_os_str();
+    assert_eq!(github_state(None, empty), CheckState::NotInstalled);
+    assert_eq!(
+        github_state(Some(Err(Trouble::NotAsked)), empty),
+        CheckState::NotInstalled
+    );
+    assert_eq!(github_state(Some(Ok(())), empty), CheckState::Ready);
+    assert_eq!(
+        github_state(Some(Err(Trouble::NoAnswer)), empty),
+        CheckState::NoAnswer
+    );
+
+    // Without Git the Git part asks no host: the look alone decides.
+    let desk = Desk::new(|| Err(GitError::Missing.into()));
+    let present = stand_ins("doctor-forgejo", &["forgejo-api"]);
+    assert_eq!(forgejo_state(&desk, empty), CheckState::NotInstalled);
+    assert_eq!(
+        forgejo_state(&desk, present.as_os_str()),
+        CheckState::NotAsked
+    );
+}
+
+/// A runtime that does not answer and has no program to start is not installed.
+/// With its program there it is only not running, and the program is not run.
+#[test]
+fn a_runtime_without_its_program_is_not_installed() {
+    let programs = stand_ins("doctor-runtimes", &[]);
+    let marker = programs.join("ran");
+    let names = ["ollama", "opencode", "comfyui"];
+    for name in names {
+        crate::test_program::write(
+            &programs.join(name),
+            &format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        );
+    }
+    let runtime = |folder: &Path| {
+        let mut config = Config::from_env();
+        // Port 1 is reserved, so nothing answers on it.
+        config.ollama = Endpoint::parse("127.0.0.1:1", 1);
+        config.opencode.addr = Loopback::port(1);
+        config.comfyui.addr = Loopback::port(1);
+        config.ollama_program.command = folder.join("ollama").into();
+        config.opencode.command = folder.join("opencode").into();
+        config.comfyui.command = folder.join("comfyui").into();
+        config.omarchy = vec!["/nonexistent/omarchy".into()];
+        config.data = None;
+        Runtime::new(config)
+    };
+
+    assert_eq!(
+        runtime_states(&runtime(&programs)),
+        vec![CheckState::NotRunning; 3]
+    );
+    assert_eq!(
+        runtime_states(&runtime(&programs.join("nowhere"))),
+        vec![CheckState::NotInstalled; 3]
+    );
+    assert!(!marker.exists(), "a program was run");
+}
+
+/// Ollama is looked for on Rook's search path, as its start finds it, and
+/// OpenCode only on the path it is given.
+#[test]
+fn a_runtime_program_is_looked_for_where_its_start_looks() {
+    let mut config = Config::from_env();
+    config.ollama_program.command = "sh".into();
+    config.opencode.command = "sh".into();
+    config.opencode.env.retain(|(name, _)| name != "PATH");
+    let runtime = Runtime::new(config);
+    assert!(runtime.has_program(Name::Ollama));
+    assert!(!runtime.has_program(Name::OpenCode));
 }
 
 /// What a program printed or an endpoint held stays out of every line.

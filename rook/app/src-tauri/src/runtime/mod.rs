@@ -384,6 +384,11 @@ impl Runtime {
         }
     }
 
+    /// Whether the file that a start of `name` would run is there. Nothing is run.
+    pub fn has_program(&self, name: Name) -> bool {
+        opencode::find_program(self.config.program(name)).is_ok()
+    }
+
     pub fn status(&self) -> Status {
         let (ollama, loaded) = self.ollama_status();
         Status {

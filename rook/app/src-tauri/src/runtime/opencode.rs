@@ -1286,21 +1286,26 @@ fn sandboxed(
     })
 }
 
-/// The full path of OpenCode, found on its own `PATH` as a start outside a
-/// sandbox finds it, with links followed: the sandbox shows the file, not a
-/// link to it.
-fn find_program(program: &Program) -> Result<PathBuf, RuntimeError> {
+/// The full path of a program's file, found as a start outside a sandbox finds
+/// it: on its own `PATH`, or on Rook's where it keeps Rook's environment. Links
+/// are followed: the sandbox shows the file, not a link to it.
+pub(super) fn find_program(program: &Program) -> Result<PathBuf, RuntimeError> {
     let named = Path::new(&program.command);
     let runs = |file: &PathBuf| {
         fs::metadata(file)
             .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     };
-    let path = program.env.iter().rev().find(|(name, _)| name == "PATH");
+    let own = program.env.iter().rev().find(|(name, _)| name == "PATH");
+    let path = own.map(|(_, folders)| folders.clone()).or_else(|| {
+        (!program.clear_env)
+            .then(|| std::env::var_os("PATH"))
+            .flatten()
+    });
     let found = if named.is_absolute() {
         Some(named.to_path_buf())
     } else {
-        path.into_iter()
-            .flat_map(|(_, folders)| std::env::split_paths(folders))
+        path.iter()
+            .flat_map(std::env::split_paths)
             .filter(|folder| folder.is_absolute())
             .map(|folder| folder.join(named))
             .find(runs)

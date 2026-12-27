@@ -194,7 +194,7 @@ pub struct ScreenView {
 }
 
 impl Desk {
-    pub(super) fn new(open: impl Fn() -> Result<Tools, Problem> + Send + Sync + 'static) -> Desk {
+    pub(crate) fn new(open: impl Fn() -> Result<Tools, Problem> + Send + Sync + 'static) -> Desk {
         Desk {
             open: Box::new(open),
             tools: Mutex::new(None),

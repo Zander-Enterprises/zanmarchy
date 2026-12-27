@@ -1,9 +1,9 @@
 //! The Doctor page's backend: one line for each program Rook drives, from the
-//! runtime's own status, Git's own findings and, for the rest, a look at the
-//! search path. Nothing here starts a program, downloads anything or changes a
-//! setting; each check has its own time limit and its failure is its own line.
+//! runtime's own status, Git's own findings and a look for each program's file.
+//! It looks without running what it looks for, downloads and changes nothing,
+//! and gives each check its own time limit and line.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -19,6 +19,7 @@ use crate::git::rule::Rule;
 use crate::git::run::{Git, GitError};
 use crate::git::screen::{Desk, ProblemKind};
 use crate::git::{self, commit};
+use crate::runtime::children::Name;
 use crate::runtime::{Runtime, Service};
 
 #[cfg(test)]
@@ -225,8 +226,31 @@ fn executable_on_path(program: &str, path: &OsStr) -> bool {
     })
 }
 
-fn program_on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| executable_on_path(program, &path))
+/// Rook's own search path, which `claude`, `gh` and the others are run from.
+fn search_path() -> OsString {
+    std::env::var_os("PATH").unwrap_or_default()
+}
+
+/// "Not asked" and "not running" say less than a program that is not there.
+fn or_missing(state: CheckState, is_there: impl FnOnce() -> bool) -> CheckState {
+    let says_little = matches!(state, CheckState::NotAsked | CheckState::NotRunning);
+    if says_little && !is_there() {
+        CheckState::NotInstalled
+    } else {
+        state
+    }
+}
+
+/// Ollama, OpenCode and ComfyUI, in that order.
+fn runtime_states(runtime: &Runtime) -> Vec<CheckState> {
+    let status = runtime.status();
+    [
+        (Name::Ollama, status.ollama),
+        (Name::OpenCode, status.opencode),
+        (Name::ComfyUi, status.comfyui),
+    ]
+    .map(|(name, service)| or_missing(runtime_state(service), || runtime.has_program(name)))
+    .into()
 }
 
 /// Git installed, its version and whether a name and an email are set.
@@ -253,13 +277,15 @@ fn git_error_state(error: &GitError) -> CheckState {
     }
 }
 
-/// gh from what the Git part's newest read from GitHub found.
-fn github_state(last: Option<Result<(), Trouble>>) -> CheckState {
-    match last {
+/// gh from what the Git part's newest read from GitHub found, or whether it is
+/// on `path` at all.
+fn github_state(last: Option<Result<(), Trouble>>, path: &OsStr) -> CheckState {
+    let known = match last {
         None => CheckState::NotAsked,
         Some(Ok(())) => CheckState::Ready,
         Some(Err(trouble)) => trouble_state(trouble),
-    }
+    };
+    or_missing(known, || executable_on_path("gh", path))
 }
 
 /// forgejo-api from what the push rule knows of Forgejo.
@@ -272,13 +298,14 @@ fn rule_state(rule: &Rule) -> CheckState {
 }
 
 /// Asks no host. Opening the Git part's tools asks only for Git's version.
-fn forgejo_state(desk: &Desk) -> CheckState {
-    match desk.tools() {
+fn forgejo_state(desk: &Desk, path: &OsStr) -> CheckState {
+    let known = match desk.tools() {
         Ok(tools) => rule_state(&tools.rule),
         // Without Git the Git part has asked no host.
         Err(problem) if problem.kind == ProblemKind::NoGit => CheckState::NotAsked,
         Err(_) => CheckState::Failed,
-    }
+    };
+    or_missing(known, || executable_on_path("forgejo-api", path))
 }
 
 /// Every program and how its state is found, with each check on its own.
@@ -286,24 +313,17 @@ fn jobs(runtime: Arc<Runtime>, desk: Arc<Desk>) -> Vec<Job> {
     let runtime_job = group(
         vec![Program::Ollama, Program::OpenCode, Program::ComfyUi],
         PROGRAM_LIMIT,
-        move || {
-            let status = runtime.status();
-            Ok(vec![
-                runtime_state(status.ollama),
-                runtime_state(status.opencode),
-                runtime_state(status.comfyui),
-            ])
-        },
+        move || Ok(runtime_states(&runtime)),
     );
     let git_job = one(Program::Git, PROGRAM_LIMIT, || match Git::find() {
         Ok(git) => installed_state(&git, Path::new("/")),
         Err(error) => git_error_state(&error),
     });
     let gh_job = one(Program::Gh, LOOKUP_LIMIT, || {
-        github_state(git::github_last())
+        github_state(git::github_last(), &search_path())
     });
     let forgejo_job = one(Program::ForgejoApi, PROGRAM_LIMIT, move || {
-        forgejo_state(&desk)
+        forgejo_state(&desk, &search_path())
     });
     let simple = [
         (Program::Claude, "claude"),
@@ -312,7 +332,7 @@ fn jobs(runtime: Arc<Runtime>, desk: Arc<Desk>) -> Vec<Job> {
     ]
     .map(|(program, name)| {
         one(program, LOOKUP_LIMIT, move || {
-            if program_on_path(name) {
+            if executable_on_path(name, &search_path()) {
                 CheckState::Installed
             } else {
                 CheckState::Absent

@@ -38,13 +38,18 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* A long name takes a second line before it is cut: a narrow page has little width. */
 .git-segment > .value {
+  display: -webkit-box;
   grid-column: 2;
   grid-row: 2;
   overflow: hidden;
   font-weight: var(--primary-weight);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  line-height: var(--git-leading);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .git-segment::after {
   content: "⌄" / "";

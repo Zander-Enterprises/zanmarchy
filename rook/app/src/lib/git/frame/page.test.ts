@@ -90,6 +90,17 @@ test("counts the added and removed lines of all the sides shown", () => {
   expect(lineCounts([])).toBeNull();
 });
 
+// A chat's worktree is named after its project and its task, which seldom fits.
+test("shows a long name on two lines, and all of it on hover", async () => {
+  await openPage();
+  const names = [...document.querySelectorAll<HTMLElement>(".git-segment > .value")];
+  expect(names.map((name) => name.title)).toEqual(["Moonseed", "topic"]);
+  expect(names.map((name) => name.textContent)).toEqual(["Moonseed", "topic"]);
+  // happy-dom lays nothing out, so the rule is read.
+  const css = readFileSync(join(import.meta.dirname, "..", "git.css"), "utf8");
+  expect(css.match(/\.git-segment > \.value \{[^}]*\}/)?.[0]).toContain("-webkit-line-clamp: 2;");
+});
+
 // happy-dom lays nothing out, so the rules that keep the list in sight are read.
 test("keeps room for the changed files while a merge is half finished", () => {
   const source = (file: string) => readFileSync(join(import.meta.dirname, "..", file), "utf8");
