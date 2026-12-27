@@ -278,10 +278,10 @@ impl Ollama {
         }))
     }
 
-    /// Unloads every loaded model except `keep`, and waits until they are
-    /// gone from memory.
-    pub fn unload_others(&self, keep: Option<&str>) -> Result<(), RuntimeError> {
-        self.unload_where(&|name| !keep.is_some_and(|keep| same_name(name, keep)))
+    /// Unloads every loaded model except those in `keep`, and waits until they
+    /// are gone from memory.
+    pub fn unload_others(&self, keep: &[&str]) -> Result<(), RuntimeError> {
+        self.unload_where(&|name| !keep.iter().any(|keep| same_name(name, keep)))
     }
 
     /// Unloads `model`, where it is loaded, and waits until it is gone.

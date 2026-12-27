@@ -118,6 +118,8 @@ pub struct Config {
     pub omarchy: Vec<OsString>,
     /// Where the free memory is read, before a model is loaded.
     pub meminfo: PathBuf,
+    /// A local model kept loaded beside the chat's, where both fit on the card.
+    pub second_model: Option<String>,
     /// The graphics card and settings, which a kept size is tied to.
     pub(crate) machine: context::Machine,
 }
@@ -126,6 +128,7 @@ impl Config {
     /// The fixed names and ports from docs/rook-runtime.md. `OLLAMA_HOST`
     /// picks Ollama's endpoint, as it does for the `ollama` command, and
     /// `ROOK_COMFYUI_DIR` ComfyUI's folder (default `~/ComfyUI`).
+    /// `ROOK_SECOND_MODEL` names the model kept beside the chat's (default none).
     pub fn from_env() -> Config {
         let ollama_host = std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "127.0.0.1".into());
         let home = std::env::var_os("HOME")
@@ -148,6 +151,9 @@ impl Config {
                 .map(|dir| dir.join(file::DIR_NAME)),
             omarchy: vec!["omarchy".into()],
             meminfo: memory::MEMINFO.into(),
+            second_model: std::env::var("ROOK_SECOND_MODEL")
+                .ok()
+                .filter(|name| !name.trim().is_empty()),
             machine: context::Machine::from_env(),
         }
     }
@@ -337,6 +343,11 @@ pub struct Runtime {
     contexts: Mutex<HashMap<String, context::Found>>,
     /// What fits of each model took, for the memory check.
     measured: Mutex<HashMap<String, context::Measured>>,
+    /// The context last found for each model, alone or beside another. A size
+    /// only loaded again for a server that holds it isn't noted.
+    last_contexts: Mutex<HashMap<String, u32>>,
+    /// How each model got on beside the second one.
+    pairs: Mutex<HashMap<String, context::Pairing>>,
     /// Whether someone has the one `Turn`.
     taken: Arc<AtomicBool>,
     /// How many callers of `turn_unless` found it taken, for tests that need
@@ -362,6 +373,8 @@ impl Runtime {
             opencode_requests: AtomicU64::new(0),
             contexts: Mutex::default(),
             measured: Mutex::default(),
+            last_contexts: Mutex::default(),
+            pairs: Mutex::default(),
             taken: Arc::default(),
             #[cfg(test)]
             waited: Default::default(),
@@ -453,7 +466,7 @@ impl Runtime {
     pub fn use_chat_model(&self, model: &str) -> Result<ChatModel, RuntimeError> {
         let found = self.check_chat_model(model, &|| false)?;
         if let ChatModel::Ready(_) = found {
-            self.ollama.unload_others(Some(model))?;
+            self.ollama.unload_others(&[model])?;
         }
         Ok(found)
     }
@@ -503,7 +516,7 @@ impl Runtime {
         } else {
             &self.local_ollama
         };
-        match ollama.unload_others(None) {
+        match ollama.unload_others(&[]) {
             Ok(()) | Err(RuntimeError::NotRunning(_)) => Ok(turn),
             Err(error) => Err(error),
         }

@@ -108,6 +108,11 @@ const TOKEN_BYTES: u64 = 32 << 10;
 pub struct Card {
     /// The most that lands wholly on the card.
     pub fits: u32,
+    /// The most tokens all loaded models hold together. For a load over it the
+    /// others are unloaded, as the real one does with models no one uses.
+    pub shared: u32,
+    /// The one model that never lands wholly on the card.
+    pub spills: Option<String>,
     /// What a loaded model takes beyond its files and its context.
     pub beside: u64,
     /// A load with more than this fails.
@@ -139,6 +144,8 @@ impl Default for Card {
     fn default() -> Card {
         Card {
             fits: u32::MAX,
+            shared: u32::MAX,
+            spills: None,
             beside: 0,
             loads: u32::MAX,
             load_answers: None,
@@ -388,10 +395,15 @@ impl Stand {
         if card.forgets {
             return (200, json!({"done": true, "done_reason": "load"}));
         }
-        let whole = context <= card.fits;
+        let whole = context <= card.fits && card.spills.as_deref() != Some(name);
         let mut placed = self.placed.lock().unwrap();
         placed.insert(name.to_string(), (context, whole));
         let mut loaded = self.loaded.lock().unwrap();
+        let others = loaded.iter().filter(|one| *one != name);
+        let held: u32 = others.filter_map(|one| placed.get(one)).map(|p| p.0).sum();
+        if held.saturating_add(context) > card.shared {
+            loaded.retain(|one| one == name);
+        }
         if !loaded.iter().any(|one| one == name) {
             loaded.push(name.to_string());
         }

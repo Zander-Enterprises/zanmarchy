@@ -15,6 +15,8 @@ struct Pc {
     /// The variables set for Rook.
     env: Vec<(&'static str, &'static str)>,
     nvidia_says: &'static str,
+    /// The owner's second model.
+    second: Option<&'static str>,
     stand: FakeOllama,
 }
 
@@ -27,6 +29,7 @@ impl Pc {
             meminfo: testing::meminfo(64 * GIB),
             env: Vec::new(),
             nvidia_says: "",
+            second: None,
             stand: testing::ollama(catalog, &[], false),
         };
         pc.card("0x1002", "0x73bf", 8 * GIB);
@@ -50,6 +53,7 @@ impl Pc {
         config.comfyui.addr = Loopback::port(1);
         config.meminfo = self.meminfo.clone();
         config.data = Some(self.data.clone());
+        config.second_model = self.second.map(Into::into);
         let smi = ["/bin/sh", "-c", "printf %s \"$0\"", self.nvidia_says];
         config.machine = Machine::new(self.root.clone(), smi.map(Into::into).into(), |name| {
             let set = self.env.iter().find(|(set, _)| *set == name);
@@ -265,4 +269,50 @@ fn a_link_in_the_files_place_is_neither_read_nor_written_through() {
     // The chat goes on although nothing can be kept.
     assert_eq!(fit(&runtime), Ok(36_864));
     assert_eq!(fs::read_to_string(&elsewhere).unwrap(), before);
+}
+
+/// A PC that measured the model alone, and then gets a second one.
+fn paired(shared: u32) -> (Pc, u32) {
+    let (mut pc, alone) = Pc::measured(shared);
+    pc.stand
+        .catalog
+        .lock()
+        .unwrap()
+        .insert(OTHER.into(), model(MOST));
+    pc.stand.card.lock().unwrap().shared = shared;
+    pc.second = Some(OTHER);
+    (pc, alone)
+}
+
+#[test]
+fn the_size_beside_a_second_model_never_replaces_the_one_kept() {
+    let (mut pc, alone) = paired(80_000);
+    let before = fs::read(pc.file()).unwrap();
+    let runtime = pc.start();
+    let beside = fit(&runtime).unwrap();
+    assert!(beside < alone, "{beside} of {alone}");
+    // This run goes by what the model has now, and the file by what it has alone.
+    assert_eq!(runtime.context_of(CHAT), Some(beside));
+    assert_eq!(fs::read(pc.file()).unwrap(), before);
+    pc.second = None;
+    let runtime = pc.start();
+    assert_eq!(runtime.context_of(CHAT), Some(alone));
+    assert_eq!(pc.loads_of(|| fit(&runtime)), (Ok(alone), 1));
+}
+
+#[test]
+fn a_pair_is_checked_against_the_free_memory_by_what_was_measured_before() {
+    let (pc, _) = paired(80_000);
+    let loads_of_chat = || {
+        let generated = posted(&pc.stand, "/api/generate").into_iter();
+        let loads = generated.filter(|body| body["keep_alive"] == "5m");
+        loads
+            .filter(|body| body["model"] == entry_name(CHAT))
+            .count()
+    };
+    let before = loads_of_chat();
+    // The files would fit, but not what the least took beyond them.
+    testing::set_free_memory(&pc.meminfo, 8 * GIB);
+    refusal(fit(&pc.start()));
+    assert_eq!(loads_of_chat(), before);
 }

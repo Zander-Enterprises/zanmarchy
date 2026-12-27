@@ -131,6 +131,40 @@ Ollama on this machine at an address Rook doesn't ask: another port, or one
 behind a host name in `OLLAMA_HOST`. A ComfyUI that Rook didn't start but that
 answers on its port is still freed: it uses the same GPU.
 
+### A second model beside it
+
+Loading a model for every small task is slow, and a 16 GB card has room for two
+smaller ones. So the owner can name a second local model, which stays loaded
+beside the chat's (P-D33). `ROOK_SECOND_MODEL=<name>` in Rook's environment names
+it; without it, Rook keeps one model as above. The Team screen will replace the
+variable.
+
+- The second model is loaded first, with the least context (16,384 tokens). The
+  chat's model then gets as much as fits in the room left, by the same search as
+  alone (see "Context"). Without that order it would fill the card.
+- After each load Rook asks Ollama where both are. The pair counts only if both
+  are wholly on the card. Ollama may unload the second model to make room; that
+  counts as not fitting.
+- If the two don't fit, the chat's model gets the card alone, as before. A new
+  conversation tries the pair again after an hour, since each try loads both.
+- The size a model has beside the second one is remembered apart from its size
+  alone. So it gets the whole card again when the second one is gone.
+  Only the size alone is kept between starts, so a new start finds the size
+  beside the second model again.
+- A conversation keeps the context its server was started with. If the second
+  model doesn't fit beside that, it stays out until a new conversation.
+- Each message keeps the second model for five more minutes, as Ollama counts.
+  One that was dropped during a longer answer or a pause comes back with the next.
+- The second model passes the same locality check. One that is missing, not
+  local, can't be loaded or takes fewer than 16,384 tokens is left out, and the
+  chat goes on without a message. The loaded models in `runtime_status` show
+  whether it is there.
+- An image job still unloads every model.
+
+Rejected: letting Ollama choose what stays, as it may put part of a model in
+ordinary memory, which is slow. This keeps two models loaded; it doesn't let them
+answer at once. The `Turn` still goes to one caller at a time.
+
 ## Child processes
 
 Ollama, OpenCode and ComfyUI are Rook's children (P-D10), in
@@ -629,14 +663,15 @@ the same variables there too:
 [Service]
 Environment="OLLAMA_HOST=127.0.0.1:11434"
 Environment="OLLAMA_NO_CLOUD=1"
-Environment="OLLAMA_MAX_LOADED_MODELS=1"
+Environment="OLLAMA_MAX_LOADED_MODELS=2"
 Environment="OLLAMA_FLASH_ATTENTION=1"
 Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
 ```
 
 - `OLLAMA_NO_CLOUD=1` turns cloud models off in the daemon; Rook's check above
   still refuses them if it is missing.
-- `OLLAMA_MAX_LOADED_MODELS=1` is Ollama's own one-model limit, beside Rook's.
+- `OLLAMA_MAX_LOADED_MODELS=2` is Ollama's own limit, beside Rook's. With `1`, a
+  second model never stays loaded; use that where you want only one.
 - Flash attention is needed for a quantized KV cache; `q8_0` about halves the
   cache's memory against `f16`, so more context fits.
 - No context length is set here: Rook sets it for each model (see "Context").

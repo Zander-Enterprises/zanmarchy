@@ -1484,3 +1484,5 @@ fn each_model_gets_a_name_ollama_takes() {
     }
     assert_eq!(entry_name("Tiny:Latest"), entry_name("tiny:latest"));
 }
+
+mod second;
