@@ -765,7 +765,7 @@ session there by that number.
   `tauri-plugin-dialog`), so the window never names a path: it names a chosen folder
   by its number in the store's `projects` table. The window has no permission of the
   plugin's own.
-- **What can be chosen** (`may_be_chosen` in `chat/folders.rs`): a folder a
+- **What can be chosen** (`add_project` and `may_be_chosen` in `chat/folders.rs`): a folder a
   session may be bound to by the policy's own rule (`Policy::session_folder`), inside
   the home folder, that is not the home folder and does not hold it, with no hidden
   folder and no name that can't be shown on the way to it. Anything else is refused
@@ -818,8 +818,9 @@ session there by that number.
 - **Relinking** changes the path of a project session whose folder can't be used, to a
   folder of `~/Documents/Projects` or to a chosen one, with the checks of a new session
   there. "Choose a folder…" in the form only picks: the relink is a press of its own,
-  after both paths are shown. It is refused for a Home session, while the old
-  folder works, and while an answer is written. It moves no files. Rook can't tell
+  after both paths are shown. A folder picked in the chooser is a project from then
+  on, also if the form is cancelled, as none can be forgotten yet. A relink is
+  refused for a Home session, while the old folder works, and while an answer is written. It moves no files. Rook can't tell
   whether the new folder is the same project, so the owner sees both paths, and how
   many other sessions use the new one.
 - **What the engine remembers after a relink:** nothing. Its conversation is dropped,

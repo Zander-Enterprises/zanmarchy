@@ -355,6 +355,27 @@ test("a chosen folder that has gone again by the time of the relink is no longer
   expect(usable()).toBe(false);
 });
 
+test("a chosen folder that the list still has stays chosen after a refused relink", async () => {
+  const backend = await relinking([SITE]);
+  backend.replies.session_relink = () => Promise.reject({ kind: "busy", message: "an answer is still being written" });
+  choose("/picked/7");
+  click("Use the new folder");
+  await vi.waitFor(() => expect(relinkAlert()).toContain("an answer is still being written"));
+  await vi.waitFor(() => expect(usable()).toBe(true));
+  expect(list().value).toBe("/picked/7");
+});
+
+test("a name from the chooser that the list doesn't have chooses nothing", async () => {
+  const backend = await relinking();
+  choose("app");
+  backend.replies.project_choose = () => ({ kind: "project", name: "renamed" });
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(button("Choose a folder…")?.disabled).toBe(false));
+  expect(list().value).toBe("/none");
+  expect(offered()).toEqual(["Choose a folder", "app"]);
+  expect(usable()).toBe(false);
+});
+
 test("while the chooser is open nothing else is asked, and cancelling the form relinks nothing", async () => {
   const backend = await relinking([SITE]);
   choose("app");

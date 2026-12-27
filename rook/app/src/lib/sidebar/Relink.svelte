@@ -90,7 +90,9 @@
       if (!folder) return;
       other = folder.kind === "picked" ? folder : undefined;
       await look();
-      chosen = folder.kind === "picked" ? pickedValue(folder.project) : folder.name;
+      // A name the list has lost meanwhile would show as nothing at all.
+      if (folder.kind === "picked") chosen = pickedValue(folder.project);
+      else chosen = projects?.names.includes(folder.name) ? folder.name : NONE;
     } catch (error) {
       failed = reasonOf(error);
     } finally {
