@@ -14,9 +14,14 @@
     hasLines: boolean;
     /** The diff. It is told whether it has two columns. */
     children: Snippet<[boolean]>;
+    /** How many lines it adds and removes, and the mark for what happened to the file. */
+    counts?: { added: number; removed: number } | null;
+    status?: string | undefined;
+    /** What stands at the end of the bar. */
+    actions?: Snippet;
   }
 
-  let { title, level = 2, hasLines, children }: Props = $props();
+  let { title, level = 2, hasLines, children, counts = null, status, actions }: Props = $props();
 
   /** In less, in pixels, two columns hold only a few letters each. */
   const WIDE_ENOUGH = 560;
@@ -25,10 +30,21 @@
 </script>
 
 <div class="head git-head" bind:clientWidth={width}>
+  {#if status}<span class="status" data-status={status} aria-hidden="true"></span>{/if}
   <svelte:element this={`h${level}`} class="title">{title}</svelte:element>
-  {#if hasLines}
-    <label><input type="checkbox" bind:checked={display.isSplit} /> Side by side</label>
+  {#if counts}
+    <p class="counts">
+      <span class="added" aria-hidden="true">+{counts.added}</span>
+      <span class="removed" aria-hidden="true">−{counts.removed}</span>
+      <span class="sr-only">{counts.added} lines added, {counts.removed} removed</span>
+    </p>
   {/if}
+  <div class="end">
+    {#if hasLines}
+      <label><input type="checkbox" bind:checked={display.isSplit} /> Side by side</label>
+    {/if}
+    {@render actions?.()}
+  </div>
 </div>
 {#if hasLines && display.isSplit && !isSplit}
   <p>The window is too narrow for side by side, so this is one column.</p>
@@ -37,7 +53,30 @@
 
 <style>
   .head {
-    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .counts {
+    flex: none;
+    padding: 0;
+    font-family: var(--mono);
+  }
+  .added {
+    color: var(--positive);
+  }
+  .removed {
+    color: var(--negative);
+  }
+  .end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--c);
+    margin-left: auto;
+  }
+  /* The editor's button stands in the bar, without a row of its own. */
+  .end > :global(div) {
+    padding: 0;
+    border: 0;
   }
   /* The same look at either level. */
   .title {

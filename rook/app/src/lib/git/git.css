@@ -4,13 +4,13 @@
 /* A segment of the top bar: a small label over a bold value, with a caret. */
 .git-segment {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-rows: auto auto;
   align-content: center;
-  column-gap: var(--b);
+  column-gap: var(--c);
   width: 100%;
   height: 100%;
-  padding: 0 var(--c);
+  padding: 0 var(--d);
   font-size: var(--sm);
   line-height: var(--leading);
   text-align: left;
@@ -23,7 +23,15 @@
 .git-segment:focus-visible {
   outline-offset: var(--ring-inset);
 }
+.git-segment > .git-sign {
+  display: var(--git-segment-sign);
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
 .git-segment::before {
+  grid-column: 2;
+  grid-row: 1;
   overflow: hidden;
   color: var(--secondary);
   font-size: var(--xs);
@@ -31,6 +39,7 @@
   text-overflow: ellipsis;
 }
 .git-segment > .value {
+  grid-column: 2;
   grid-row: 2;
   overflow: hidden;
   font-weight: var(--primary-weight);
@@ -38,8 +47,8 @@
   text-overflow: ellipsis;
 }
 .git-segment::after {
-  content: "▾" / "";
-  grid-column: 2;
+  content: "⌄" / "";
+  grid-column: 3;
   grid-row: 1 / span 2;
   align-self: center;
   color: var(--secondary);
@@ -177,4 +186,60 @@
   background: var(--selected-bg);
   color: var(--info);
   font-weight: var(--primary-weight);
+}
+
+/* A diff's lines at the design's height, its signs in colour and its parts tinted. */
+.git [data-side] .hunk {
+  background: var(--git-hunk-bg);
+}
+.git .diff-lines code,
+.git .diff-lines :is(.number, .sign, .mark) {
+  font-size: var(--sm);
+  line-height: var(--git-line);
+}
+.git .diff-lines .added .sign {
+  color: var(--positive);
+}
+.git .diff-lines .removed .sign {
+  color: var(--negative);
+}
+
+/* The mark for what happened to a file, in the list and above its diff. */
+.git .status {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--d);
+  height: var(--d);
+  border: var(--line);
+  border-color: currentcolor;
+  border-radius: var(--a);
+  font-family: var(--mono);
+  font-size: var(--xs);
+  font-weight: var(--primary-weight);
+}
+/* A dot, drawn so that it stands in the middle in every font. */
+.git .status::after {
+  content: "";
+  width: var(--a);
+  height: var(--a);
+  border-radius: var(--pill);
+  background: currentcolor;
+}
+.git .status[data-status]:not([data-status="changed"])::after {
+  width: auto;
+  height: auto;
+  background: none;
+}
+.git .status[data-status="new"]::after {
+  content: "+";
+}
+.git .status[data-status="deleted"]::after {
+  content: "−";
+}
+.git .status[data-status="renamed"]::after {
+  content: "→";
+}
+.git .status[data-status="conflicted"]::after {
+  content: "!";
 }

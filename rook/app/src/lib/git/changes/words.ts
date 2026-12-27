@@ -61,6 +61,22 @@ export const STAGEDNESS: Record<Stagedness, string> = {
   conflict: "In conflict",
 };
 
+/** Which mark stands for a file, beside its name and above its diff. */
+export function statusOf(change: Change): string {
+  if (change.conflict) return "conflicted";
+  const kind = change.staged ?? change.unstaged;
+  if (kind === "added" || kind === "untracked") return "new";
+  return kind === "deleted" || kind === "renamed" ? kind : "changed";
+}
+
+/** How many lines the shown sides of a file add and remove, or null if none of them has lines. */
+export function lineCounts(contents: Content[]): { added: number; removed: number } | null {
+  const lines = contents.flatMap(linesOf);
+  if (lines.length === 0) return null;
+  const of = (kind: Line["kind"]) => lines.filter((line) => line.kind === kind).length;
+  return { added: of("added"), removed: of("removed") };
+}
+
 /** What happened to a file. */
 export function whatHappened(change: Change): string {
   if (change.conflict) return CONFLICTS[change.conflict];

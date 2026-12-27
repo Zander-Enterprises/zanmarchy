@@ -8,7 +8,7 @@
   import type { Changes } from "./changes.svelte";
   import DiffFrame from "./DiffFrame.svelte";
   import DiffSide from "./DiffSide.svelte";
-  import { nameOf } from "./words";
+  import { lineCounts, nameOf, statusOf } from "./words";
 
   /** `total`: how many files have changes. */
   let { changes, total }: { changes: Changes; total: number } = $props();
@@ -17,6 +17,7 @@
   const sides = $derived([changes.file?.unstaged, changes.file?.staged].filter((side) => !!side));
   const hasLines = $derived(sides.some(({ content }) => content.kind === "text" || content.kind === "raw_text"));
   const change = $derived(changes.look?.status.changes.find(({ path }) => path.id === changes.chosen?.id));
+  const counts = $derived(lineCounts(sides.map((side) => side.content)));
 </script>
 
 {#if !changes.chosen}
@@ -29,8 +30,10 @@
     {/if}
   </div>
 {:else}
-  <OpenInEditor repository={changes.repository} {change} />
-  <DiffFrame title={name} {hasLines}>
+  <DiffFrame title={name} {hasLines} {counts} status={change && statusOf(change)}>
+    {#snippet actions()}
+      <OpenInEditor repository={changes.repository} {change} />
+    {/snippet}
     {#snippet children(isSplit)}
       {#if changes.fileProblem}
         <ErrorPanel title="This file can't be shown" reason={visible(changes.fileProblem)}>

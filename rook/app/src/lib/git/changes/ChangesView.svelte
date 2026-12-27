@@ -125,7 +125,8 @@
     position: relative;
     display: grid;
     grid-template-columns: var(--git-side) minmax(0, 1fr);
-    grid-template-rows: var(--git-tabs) auto minmax(0, 1fr) auto auto;
+    /* The list keeps its room; the commit box and the last commit give way and scroll. */
+    grid-template-rows: var(--git-tabs) auto minmax(var(--git-files-least), 1fr) minmax(0, auto) minmax(0, auto);
     height: 100%;
     min-height: 0;
     overflow: clip;
@@ -155,6 +156,7 @@
   /* A long failure or the amend form scrolls in its own place. */
   .commit,
   .last {
+    min-height: 0;
     max-height: calc(var(--window) * 0.45);
     overflow-y: auto;
   }

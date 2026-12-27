@@ -15,6 +15,7 @@
   import { Merge } from "../merge/merge.svelte";
   import MergeControl from "../merge/MergeControl.svelte";
   import Reason from "../Reason.svelte";
+  import Sign from "../Sign.svelte";
   import BranchMenu from "./BranchMenu.svelte";
   import ConfirmQuestion from "./ConfirmQuestion.svelte";
   import Diverged from "./Diverged.svelte";
@@ -131,6 +132,7 @@
       {:else}
         {#if button}
           <div class="step">
+            <Sign name={button.doing} />
             <Button describedBy={aboutId} onclick={() => sync.start(button.doing)}>{button.label}</Button>
             <small aria-hidden="true">{fetchedAgo(look.last_fetch)}</small>
             {#if waiting}<span class="count" aria-hidden="true">{waiting}</span>{/if}
@@ -138,16 +140,17 @@
         {/if}
         {#if tryPush}
           <div class="step">
+            <Sign name="push" />
             <Button describedBy="{aboutId}-try" onclick={() => sync.push()}>{pushLabel(tryPush.here, host)}</Button>
             <small aria-hidden="true">{fetchedAgo(look.last_fetch)}</small>
           </div>
         {/if}
         {#if canFetch}
           <div class={["step", { slim: button || tryPush }]} title={fetchLabel(look, host)}>
+            {#if !button && !tryPush}<Sign name="fetch" />{/if}
             <Button onclick={() => sync.fetch()}
-              >{#if button || tryPush}<svg viewBox="0 0 16 16" aria-hidden="true"
-                  ><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3" /></svg
-                ><span class="sr-only">{fetchLabel(look, host)}</span>{:else}{fetchLabel(look, host)}{/if}</Button
+              >{#if button || tryPush}<Sign name="fetch" /><span class="sr-only">{fetchLabel(look, host)}</span
+                >{:else}{fetchLabel(look, host)}{/if}</Button
             >
             {#if !button && !tryPush}<small aria-hidden="true">{fetchedAgo(look.last_fetch)}</small>{/if}
           </div>
@@ -158,7 +161,7 @@
       {#if step.kind !== "no_server"}<p class="sr-only">{lastFetchWords(host, look.last_fetch)}</p>{/if}
     </div>
     <!-- What is said under the bar, in a box of its own, so that a long hook's output can't push the views away. -->
-    <div class="under">
+    <div class={["under", { merging: step.kind === "unfinished" }]}>
       {#if isRefused}
         <div class="banner">
           <Reason id={aboutId} role="status" text={next.about} label="More about why" />
@@ -236,17 +239,11 @@
   section:focus-visible {
     outline-offset: var(--ring-inset);
   }
-  /* Where the frame puts the repository and the host. */
+  /* Where the frame puts the repository. */
   section::before {
     content: "";
-    flex: 0 0 calc(var(--git-repository) + var(--git-host));
+    flex: 0 0 var(--git-repository);
     height: var(--git-bar);
-    border-bottom: var(--line);
-  }
-  section::after {
-    content: "";
-    order: 2;
-    flex: 1 1 0;
     border-bottom: var(--line);
   }
   section > :global(*:not(dialog)) {
@@ -266,13 +263,15 @@
     max-height: var(--git-notes);
     overflow-y: auto;
   }
+  section :global(.under.merging) {
+    max-height: var(--git-merge-notes);
+  }
   section > .action {
     display: flex;
     order: 2;
-    /* It takes what is left first, and never gets too narrow to name the host. */
-    flex: 999 1 max(var(--git-segment), var(--git-push-least));
+    /* It shares the bar with the branch, and never gets too narrow to name the host. */
+    flex: 1 1 max(var(--git-segment), var(--git-push-least));
     min-width: min(100%, var(--git-push-least));
-    max-width: var(--git-action);
     height: var(--git-bar);
     border-bottom: var(--line);
   }
@@ -280,15 +279,22 @@
     position: relative;
     display: grid;
     flex: 1;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-content: center;
+    column-gap: var(--c);
     min-width: 0;
-    padding: 0 var(--c);
+    padding: 0 var(--d);
     border-right: var(--line);
+  }
+  .step:not(.slim) > :global(.git-sign) {
+    display: var(--git-segment-sign);
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    align-self: center;
   }
   /* The whole segment is the button. */
   .step > :global(button) {
-    grid-column: 1;
+    grid-column: 2;
     justify-content: flex-start;
     width: 100%;
     min-height: 0;
@@ -313,7 +319,7 @@
   }
   .step > small {
     display: var(--git-ago);
-    grid-column: 1;
+    grid-column: 2;
     overflow: hidden;
     color: var(--secondary);
     font-size: var(--xs);
@@ -322,7 +328,7 @@
   }
   .count {
     display: var(--git-count);
-    grid-column: 2;
+    grid-column: 3;
     grid-row: 1 / span 2;
     align-self: center;
     margin-left: var(--b);
@@ -338,14 +344,8 @@
     padding: 0;
   }
   .slim > :global(button) {
+    grid-column: 1 / -1;
     justify-content: center;
-  }
-  .slim svg {
-    width: var(--d);
-    height: var(--d);
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
   }
   .moving {
     display: grid;

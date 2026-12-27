@@ -10,6 +10,7 @@
   import type { Name } from "../changes/protocol";
   import { count, nameOf } from "../changes/words";
   import { hasNoFocus } from "../focus";
+  import Sign from "../Sign.svelte";
   import { BranchList } from "./branches.svelte";
   import ConfirmQuestion from "./ConfirmQuestion.svelte";
   import OutcomeText from "./OutcomeText.svelte";
@@ -106,7 +107,9 @@
 <div class="menu" onkeydown={pressed}>
   <div class="segment" bind:this={opener}>
     <button type="button" class="git-segment" aria-expanded={isOpen} onclick={toggle}
-      ><span class="sr-only">{"Branch: "}</span><span class="value">{current ? nameOf(current) : "none"}</span></button
+      ><Sign name="branch" /><span class="sr-only">{"Branch: "}</span><span class="value"
+        >{current ? nameOf(current) : "none"}</span
+      ></button
     >
   {#if isOpen}
     <div class="git-popover" role="group" aria-label="Choose a branch">
@@ -221,7 +224,7 @@
   }
   .segment {
     order: 1;
-    flex: 0 1 var(--git-segment);
+    flex: 1 1 var(--git-segment);
     min-width: 0;
     height: var(--git-bar);
     border-right: var(--line);
@@ -231,7 +234,7 @@
      and else as far left as it takes to show it all. */
   .segment > .git-popover {
     top: var(--git-bar);
-    left: max(0%, min(var(--git-repository) + var(--git-host), 100% - var(--git-popover)));
+    left: max(0%, min(var(--git-repository), 100% - var(--git-popover)));
     width: min(100%, var(--git-popover));
   }
   button.git-segment::before {

@@ -224,3 +224,28 @@
     --ease: 0ms;
   }
 }
+
+/* The Git page in the new design: a taller top bar, the list's least height, a diff's
+   lines and part rows, and the status row. While a merge is half finished, its words
+   and the merge itself each scroll in their own box, so that the list keeps its room. */
+:root {
+  --git-bar: 62px;
+  --git-tabs: 40px;
+  --git-work: 320px;
+  --git-files-least: 130px;
+  --git-merge-notes: 14dvh;
+  --git-merge: 30dvh;
+  --git-line: 24px;
+  --git-hunk-bg: #101a26;
+  --git-foot: 32px;
+  --git-sign: 16px;
+  --git-avatar: 24px;
+  /* The drawings beside the repository, the branch and the next step. */
+  --git-segment-sign: block;
+}
+/* Where the Git page is narrow, the names need that room. */
+@container git (max-width: 900px) {
+  .git > * {
+    --git-segment-sign: none;
+  }
+}

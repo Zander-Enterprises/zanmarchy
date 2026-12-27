@@ -4,7 +4,7 @@
   pull requests (places.ts).
 -->
 <script lang="ts">
-  import { getContext, onMount, tick } from "svelte";
+  import { getContext, onMount, setContext, tick } from "svelte";
   import { reasonOf } from "../../chat/protocol";
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
@@ -16,6 +16,7 @@
   import { hasNoFocus } from "../focus";
   import "../git.css";
   import Info from "../Info.svelte";
+  import Sign from "../Sign.svelte";
   import SyncControl from "../sync/SyncControl.svelte";
   import WorkQuestion from "../WorkQuestion.svelte";
   import { type ChatOfRepository, GIT_CHAT, takeWanted } from "./chats";
@@ -26,6 +27,7 @@
   import { type Place, places as allPlaces } from "./places";
   import PlaceView from "./PlaceView.svelte";
   import RepositorySwitcher from "./RepositorySwitcher.svelte";
+  import { PROMOTE_PLACE, type PromotePlace } from "./top";
   import { accessOf, HOSTS, KIND_NOTES, KINDS } from "./words";
 
   let { places = allPlaces }: { places?: readonly Place[] } = $props();
@@ -39,6 +41,12 @@
   let hostSwitcher = $state<ReturnType<typeof HostSwitcher>>();
   let repositorySwitcher = $state<ReturnType<typeof RepositorySwitcher>>();
   let isCloning = $state(false);
+
+  /** The pull requests are reached from the status row, the other views by the tabs. */
+  const tabs = $derived(places.filter((one) => one.id !== "pulls"));
+  const pulls = $derived(places.find((one) => one.id === "pulls"));
+  let promotePlace = $state<HTMLElement>();
+  setContext<PromotePlace>(PROMOTE_PLACE, () => promotePlace);
 
   const place = $derived(places.find((one) => one.id === placeId) ?? places[0]);
   const View = $derived(place?.view);
@@ -100,6 +108,24 @@
 {:else}
   <div class="git" style:--git-wish={sideWidth()}>
     <p role="status" class="sr-only">{where}</p>
+    <!-- The page's row under its name, which the frame shows: the chat, the host and Promote. -->
+    <div class="page-row">
+      {#if repository && toChat}
+        <div class="to-chat">
+          <Button describedBy="{aboutChat}-chat" onclick={() => openChat(repository.id)}>Chat about this repository</Button>
+          <span id="{aboutChat}-chat">A model can change files, but not commit them. You commit here.</span>
+          {#if chatProblem?.id === repository.id}
+            <p role="alert"><span aria-hidden="true">{"! "}</span>No chat was opened: {visible(chatProblem.why)}</p>
+          {/if}
+        </div>
+      {/if}
+      <div class="end">
+        <div class="host">
+          <HostSwitcher bind:this={hostSwitcher} value={frame.host} onchange={(host) => frame.chooseHost(host)} />
+        </div>
+        <div class="promote" bind:this={promotePlace}></div>
+      </div>
+    </div>
     <div class="top">
       <!-- Over the bar's left end, so that the sync control's messages can take the whole width. -->
       <div class="lead">
@@ -121,9 +147,6 @@
             </section>
           {/if}
         </div>
-        <div class="host">
-          <HostSwitcher bind:this={hostSwitcher} value={frame.host} onchange={(host) => frame.chooseHost(host)} />
-        </div>
       </div>
       {#if repository}
         {#key `${frame.host} ${repository.id}`}
@@ -135,15 +158,6 @@
     </div>
 
     <div class="notices">
-      {#if repository && toChat}
-        <div class="to-chat">
-          <Button describedBy="{aboutChat}-chat" onclick={() => openChat(repository.id)}>Chat about this repository</Button>
-          <span id="{aboutChat}-chat">A model can change files, but not commit them. You commit here.</span>
-          {#if chatProblem?.id === repository.id}
-            <p role="alert"><span aria-hidden="true">{"! "}</span>No chat was opened: {visible(chatProblem.why)}</p>
-          {/if}
-        </div>
-      {/if}
       {#if !forgejo?.reached}
         <p>Rook refuses every push until it has reached Forgejo and got its list of repositories.</p>
       {/if}
@@ -178,7 +192,7 @@
     {#if repository}
       <div class="work">
         <nav aria-label="Git views">
-          {#each places as one (one.id)}
+          {#each tabs as one (one.id)}
             <button
               type="button"
               aria-current={one === place ? "page" : undefined}
@@ -194,6 +208,17 @@
           {/key}
         {/if}
         <Grip />
+      </div>
+      <!-- The status row: where this goes, and the way to the pull requests. -->
+      <div class="foot">
+        <p>
+          <Sign name="server" />{HOSTS[frame.host]} · {visible(repository[frame.host].remote ?? "no remote")}
+        </p>
+        {#if pulls}
+          <button type="button" aria-current={pulls === place ? "page" : undefined} onclick={() => (placeId = pulls.id)}
+            >{pulls.label}</button
+          >
+        {/if}
       </div>
     {:else}
       <div class="alone">
@@ -270,14 +295,51 @@
     display: flex;
     padding-right: var(--a);
   }
+  .page-row {
+    position: relative;
+    z-index: calc(var(--overlay) + var(--overlay) + var(--overlay));
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--b) var(--c);
+    padding: var(--b) var(--d);
+    border-bottom: var(--line);
+    font-size: var(--sm);
+  }
+  .to-chat {
+    display: flex;
+    flex: 1 1 var(--git-popover);
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--b);
+    min-width: 0;
+  }
+  .to-chat span {
+    color: var(--secondary);
+    font-size: var(--xs);
+  }
+  .end {
+    display: flex;
+    align-items: center;
+    gap: var(--c);
+    margin-left: auto;
+  }
   .host {
     display: flex;
     width: var(--git-host);
-    border-right: var(--line);
-    border-bottom: var(--line);
   }
   .host > :global(fieldset) {
     flex: 1;
+    padding: 0;
+  }
+  /* The two hosts' names say what this is; a screen reader still gets "Host". */
+  .host :global(legend) {
+    position: absolute;
+    width: var(--hidden);
+    height: var(--hidden);
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   .bare {
     height: var(--git-bar);
@@ -297,11 +359,43 @@
     padding: var(--a) var(--c);
     border-bottom: var(--line);
   }
-  .to-chat {
+  .foot {
     display: flex;
-    flex-wrap: wrap;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--c);
+    min-height: var(--git-foot);
+    padding: 0 var(--c);
+    border-top: var(--line);
+    color: var(--secondary);
+    font-size: var(--xs);
+  }
+  .foot p {
+    display: flex;
     align-items: center;
     gap: var(--b);
+    min-width: 0;
+  }
+  .foot button {
+    flex: none;
+    align-self: stretch;
+    color: inherit;
+    cursor: pointer;
+  }
+  .foot button::after {
+    content: "›" / "";
+    margin-left: var(--b);
+  }
+  .foot button:hover,
+  .foot button[aria-current] {
+    color: var(--primary);
+  }
+  .foot button[aria-current] {
+    font-weight: var(--primary-weight);
+  }
+  .foot button:focus-visible {
+    outline-offset: var(--ring-inset);
   }
   .work {
     position: relative;
@@ -346,7 +440,7 @@
     background: var(--hover);
   }
   nav button[aria-current] {
-    border-color: var(--info);
+    border-color: var(--primary);
     color: var(--primary);
     font-weight: var(--primary-weight);
   }

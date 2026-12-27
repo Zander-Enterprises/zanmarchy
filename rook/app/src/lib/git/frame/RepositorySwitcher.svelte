@@ -6,6 +6,7 @@
   import { tick } from "svelte";
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
+  import Sign from "../Sign.svelte";
   import type { Frame } from "./frame.svelte";
   import type { Kind } from "./protocol";
   import { HOSTS, KINDS } from "./words";
@@ -72,7 +73,7 @@
 <div class="switcher" onkeydown={pressed}>
   <div class="opener" bind:this={opener}>
     <button type="button" class="git-segment" aria-expanded={isOpen} onclick={toggle}
-      ><span class="sr-only">{"Repository: "}</span><span class="value"
+      ><Sign name="repository" /><span class="sr-only">{"Repository: "}</span><span class="value"
         >{frame.repository ? visible(frame.repository.name) : "none chosen"}</span
       ></button
     >

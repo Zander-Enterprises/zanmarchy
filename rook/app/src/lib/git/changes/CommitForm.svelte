@@ -7,6 +7,7 @@
 <script lang="ts">
   import { visible } from "../../chat/text";
   import Button from "../../components/Button.svelte";
+  import { mark } from "../../components/icons";
   import { atCtrlEnter } from "../focus";
   import type { Changes } from "./changes.svelte";
   import type { CommitBox } from "./commit.svelte";
@@ -72,18 +73,22 @@
 </script>
 
 <section aria-label="Commit">
-  <MessageFields
-    titleLabel="Title"
-    descriptionLabel="Description (optional)"
-    titleHint="Summary (required)"
-    descriptionHint="Description"
-    bind:title={box.title}
-    bind:description={box.description}
-    bind:field={titleField}
-    readonly={box.isRunning}
-    describedBy={whyId}
-    onkeydown={pressed}
-  />
+  <div class="message">
+    <!-- Decoration: whose commit it is stands below. -->
+    <svg viewBox="0 0 32 32" aria-hidden="true" fill="currentColor"><path d={mark} /></svg>
+    <MessageFields
+      titleLabel="Title"
+      descriptionLabel="Description (optional)"
+      titleHint="Summary (required)"
+      descriptionHint="Description"
+      bind:title={box.title}
+      bind:description={box.description}
+      bind:field={titleField}
+      readonly={box.isRunning}
+      describedBy={whyId}
+      onkeydown={pressed}
+    />
+  </div>
 
   {#if author}
     <p class="note">As {author}{committer === author ? "" : `, committed by ${committer}`}</p>
@@ -138,6 +143,23 @@
     padding: var(--c);
     border-top: var(--line);
     font-size: var(--sm);
+  }
+  /* The avatar beside the summary; the description has the whole width. */
+  .message {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--b);
+    align-items: center;
+  }
+  .message > :global(label:last-of-type) {
+    grid-column: 1 / -1;
+  }
+  svg {
+    width: var(--git-avatar);
+    height: var(--git-avatar);
+    padding: var(--a);
+    border: var(--line);
+    border-radius: var(--pill);
   }
   .go > :global(button) {
     flex: 1;

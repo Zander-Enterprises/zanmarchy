@@ -152,9 +152,9 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--b);
   }
-  /* It stands above the panes, so it leaves them room. */
+  /* It stands above the panes, so it scrolls by itself and leaves them room. */
   section {
-    max-height: calc(var(--window) * 0.45);
+    max-height: var(--git-merge);
     overflow-y: auto;
   }
   ul {

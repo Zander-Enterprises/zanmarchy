@@ -21,6 +21,7 @@
     type Stagedness,
     STAGEDNESS,
     stagednessOf,
+    statusOf,
     whatHappened,
   } from "./words";
 
@@ -58,14 +59,6 @@
   $effect.pre(() => {
     if (all.length > PAGE) hasSearch = true;
   });
-
-  /** Which mark stands at the right of a file's row. */
-  function statusOf(change: Change): string {
-    if (change.conflict) return "conflicted";
-    const kind = change.staged ?? change.unstaged;
-    if (kind === "added" || kind === "untracked") return "new";
-    return kind === "deleted" || kind === "renamed" ? kind : "changed";
-  }
 
   // What each button is known by.
   const nameKey = (change: Change) => `name ${change.path.id}`;
@@ -386,43 +379,5 @@
   .item:hover,
   .item:focus-visible {
     background: var(--hover);
-  }
-  .status {
-    display: grid;
-    flex: none;
-    place-items: center;
-    width: var(--d);
-    height: var(--d);
-    border: var(--line);
-    border-color: currentcolor;
-    border-radius: var(--a);
-    font-family: var(--mono);
-    font-size: var(--xs);
-    font-weight: var(--primary-weight);
-  }
-  /* A dot, drawn so that it stands in the middle in every font. */
-  .status::after {
-    content: "";
-    width: var(--a);
-    height: var(--a);
-    border-radius: var(--pill);
-    background: currentcolor;
-  }
-  .status[data-status]:not([data-status="changed"])::after {
-    width: auto;
-    height: auto;
-    background: none;
-  }
-  .status[data-status="new"]::after {
-    content: "+";
-  }
-  .status[data-status="deleted"]::after {
-    content: "−";
-  }
-  .status[data-status="renamed"]::after {
-    content: "→";
-  }
-  .status[data-status="conflicted"]::after {
-    content: "!";
   }
 </style>
