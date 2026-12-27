@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::client::MODEL;
 pub(crate) use super::client_tests::Stand;
-use super::client_tests::{answering, at, holding, whole};
+use super::client_tests::{answering, at, event, holding, streamed, whole};
 use super::key::Keyring;
 use super::relay::{Relay, Upstream};
 
@@ -39,7 +39,13 @@ pub(crate) fn silent_gateway() -> (Stand, Receiver<()>) {
 
 /// The same request to the relay at `host`, its connection left open.
 pub(crate) fn open(host: SocketAddr, token: &str) -> TcpStream {
+    open_for(host, token, false)
+}
+
+/// The same, for an answer that comes as a `stream` or as one object.
+pub(crate) fn open_for(host: SocketAddr, token: &str, stream: bool) -> TcpStream {
     let body = json!({
+        "stream": stream,
         "model": MODEL,
         "messages": [{ "role": "user", "content": "made up" }],
         // Without one the relay takes it for a title request.
@@ -64,6 +70,12 @@ pub(crate) fn open(host: SocketAddr, token: &str) -> TcpStream {
 pub(crate) fn refusing_gateway(status: u16, kind: &str) -> Stand {
     let body = json!({ "error": { "type": kind } }).to_string();
     answering(whole(status, &body))
+}
+
+/// A gateway whose stream says `word` and then ends without its last line.
+pub(crate) fn cut_gateway(word: &str) -> Stand {
+    let data = json!({ "choices": [{ "delta": { "content": word } }] });
+    answering(streamed(&event(&data)))
 }
 
 /// `upstream` with a keyring whose program runs `script` instead.

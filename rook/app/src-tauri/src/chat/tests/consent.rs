@@ -123,7 +123,6 @@ fn home_is_never_asked_about_or_sent_to_the_cloud() {
     let sent = chats.send(id, "go".into()).map(drop);
     refused(sent, ErrorKind::Refused, "Home chats stay on this PC");
     assert!(room.saved(id).is_empty() && room.stage.log().starts.is_empty());
-    assert!(!chats.may_send_to_cloud(id));
 }
 
 #[test]

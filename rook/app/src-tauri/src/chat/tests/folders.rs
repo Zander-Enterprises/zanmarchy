@@ -227,7 +227,11 @@ fn a_relink_goes_on_in_the_new_folder_with_the_whole_history() {
     assert_eq!(room.folder_of(id), Folder::Project(old.clone()));
     assert_eq!(room.stage.log().starts, [old.as_path()]);
 
+    let mut store = Store::open(&room.db()).unwrap();
+    assert!(store.set_session_cloud(SessionId(id), true).unwrap());
     chats.relink(id, &text(&old), "new").unwrap();
+    // A yes for the new project is no yes for what was said of the old one.
+    assert!(!store.session(SessionId(id)).unwrap().unwrap().cloud);
     // What the engine kept of the old folder is gone at once.
     assert_eq!(room.stage.log().ended, 1);
     let after = chats.open(Some(id)).unwrap();

@@ -401,6 +401,8 @@ impl Chats {
         // An answer may have begun since, or another relink been quicker.
         now.may_ask(&inner.desk, id)?;
         let store = now.store(&inner.desk)?;
+        // What was said of the old project doesn't go under the new one's yes.
+        store.set_session_cloud(id, false)?;
         if !store.relink(id, old, new.path())? {
             return refused(changed);
         }

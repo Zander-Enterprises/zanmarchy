@@ -749,7 +749,11 @@ impl Inner {
                 }
                 // The engine has the yes and goes on.
                 Step::Allowed { .. } => {}
-                Step::Done { model } => break model,
+                // Done, but perhaps cut off: the engine may not know.
+                Step::Done { model } => match conversation.lost() {
+                    Some(why) => return Err(why),
+                    None => break model,
+                },
             }
         };
         let ending = Ending {

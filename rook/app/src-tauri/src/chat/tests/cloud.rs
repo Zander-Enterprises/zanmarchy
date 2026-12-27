@@ -215,6 +215,8 @@ fn a_conversation_from_this_pc_does_not_go_on_in_the_cloud() {
     let room = Room::new("cloud-kept");
     let chats = room.chats();
     let id = room.session();
+    // The same model on both sides, so that only the kind of engine differs.
+    chats.pin_model(id, Some(CLOUD)).unwrap();
     room.stage.plays(complete("ok"));
     room.end_of(chats.send(id, MARK.into()).unwrap());
     goes_to_the_cloud(&room, id);
@@ -360,17 +362,57 @@ fn an_engine_that_knows_why_it_failed_says_it_in_rooks_words() {
     let chats = room.chats();
     let id = room.session();
     goes_to_the_cloud(&room, id);
-    room.stage.knows_why("the words Rook has for it");
     let refused = EngineError::Refused(Refusal::new("a rule of Rook's".into()));
     for (does, said) in [
         (Does::Crash, "the words Rook has for it"),
         (Does::Fail(refused), "a rule of Rook's"),
     ] {
+        room.stage.knows_why("the words Rook has for it");
         room.stage.plays([does]);
         let answer = chats.send(id, "go".into()).unwrap();
         let (state, _, why) = room.end_of(answer);
         assert_eq!((state, why.as_str()), (State::Failed, said));
     }
+}
+
+#[test]
+fn an_answer_that_lost_a_request_is_not_complete_whatever_the_engine_says() {
+    const WHY: &str = "the answer was cut short";
+    let room = Room::new("cloud-lost");
+    let chats = room.chats();
+    let id = room.session();
+    goes_to_the_cloud(&room, id);
+    let done = Does::Done(Some("m"));
+    let say = Does::Say("part");
+    let lose = Does::Lose(WHY);
+    let before = vec![lose.clone(), say.clone(), done.clone()];
+    let between = vec![say.clone(), lose.clone(), say.clone(), done.clone()];
+    let after = vec![say.clone(), lose, done.clone()];
+    for (plays, text) in [(before, "part"), (between, "partpart"), (after, "part")] {
+        room.stage.plays(plays);
+        let answer = chats.send(id, "go".into()).unwrap();
+        let (state, _, why) = room.end_of(answer);
+        assert_eq!((state, why.as_str()), (State::Failed, WHY));
+        assert_eq!(room.saved(id).pop().unwrap().content, text);
+    }
+    // Nothing lost, and a failed answer's conversation was not kept.
+    let starts = room.stage.log().starts.len();
+    says(&room, &chats, id, "go", "whole");
+    assert_eq!(room.stage.log().starts.len(), starts + 1);
+}
+
+#[test]
+fn a_model_chosen_for_all_chats_leaves_a_cloud_chat_in_the_cloud() {
+    let room = Room::new("cloud-all-chats");
+    let chats = room.chats();
+    let id = room.session();
+    goes_to_the_cloud(&room, id);
+    chats.choose_model(id, "mine").unwrap();
+    assert!(session(&room, id).cloud);
+    says(&room, &chats, id, "go", "ok");
+    let log = room.stage.log();
+    assert_eq!(log.prompts[0].1, CLOUD);
+    assert!(log.asked_models.is_empty());
 }
 
 /// The engine is picked before the lock under which the message is saved.

@@ -28,15 +28,17 @@ answers that the limit is reached or that the credit is used up, Rook says so.
 - The question and the answer are both marked cloud. The chat can't be switched
   while the question is being saved.
 - Pinning a model of this PC, or taking a pin off, makes the chat a local one
-  again, and first stops a running cloud answer. The choice of a model for all
-  chats does not change the mark.
+  again, and first stops a running cloud answer. A model chosen for all chats
+  does not change a cloud chat.
+- A relink makes the chat a local one: what was said of the old project does not
+  go under the new one's yes.
 - Sending a cloud question loads no model on this PC and frees none. Team jobs,
   the Git page and the choice for all chats use local models only, also in an
   allowed project.
 - When the relay refuses a request, the failed answer says why in Rook's words
   (no network, no key, key refused, spending limit, no credit, no provider that
   keeps no data, and so on) and keeps the text written so far. Rook does not try
-  again by itself.
+  again by itself. Such an answer reads failed also if OpenCode reports success.
 
 ## What a cloud question takes along
 

@@ -489,16 +489,19 @@ impl Conversation {
         self.engine.latest_request()
     }
 
-    /// `error`, in Rook's own words where it is a failure the engine knows the
-    /// reason of.
+    /// Why a request of this answer got none, in Rook's own words, where the
+    /// engine knows. An answer with one isn't whole, whatever the engine says.
+    pub fn lost(&mut self) -> Option<EngineError> {
+        let why = self.engine.why_no_answer()?;
+        Some(EngineError::Refused(Refusal::new(why)))
+    }
+
+    /// `error`, or in place of a failure why a request was lost.
     pub fn explain(&mut self, error: EngineError) -> EngineError {
         if !matches!(error, EngineError::Failed(_)) {
             return error;
         }
-        match self.engine.why_no_answer() {
-            Some(why) => EngineError::Refused(Refusal::new(why)),
-            None => error,
-        }
+        self.lost().unwrap_or(error)
     }
 
     /// See `EngineSession::is_slow`.

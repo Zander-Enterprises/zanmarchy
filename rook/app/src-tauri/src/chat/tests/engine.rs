@@ -57,6 +57,8 @@ pub enum Does {
     Crash,
     /// Ends the request with this error.
     Fail(EngineError),
+    /// Loses a request, for this reason, and goes on as if nothing happened.
+    Lose(&'static str),
     Panic,
     /// Completes the answer, by this model.
     Done(Option<&'static str>),
@@ -345,7 +347,7 @@ impl EngineSession for Acting {
     }
 
     fn why_no_answer(&mut self) -> Option<String> {
-        self.stage.lock().why.map(str::to_string)
+        self.stage.lock().why.take().map(str::to_string)
     }
 
     fn longest_first_prompt(&self) -> Option<usize> {
@@ -457,6 +459,10 @@ impl EngineSession for Acting {
                     continue;
                 }
                 Some(Does::Fail(error)) => return Err(error),
+                Some(Does::Lose(why)) => {
+                    self.stage.lock().why = Some(why);
+                    continue;
+                }
                 Some(Does::Panic) => panic!("the stand-in panics on purpose"),
                 Some(Does::Done(model)) => Event::Done {
                     model: model.map(str::to_string),

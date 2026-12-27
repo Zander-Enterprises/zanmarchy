@@ -10,7 +10,8 @@ use crate::cloud::client::{CloudError, MODEL};
 use crate::cloud::key::KeyError;
 use crate::cloud::relay::Upstream;
 use crate::cloud::testing::{
-    KEY, Stand, gateway, open, refusing_gateway, unreachable, upstream, with_keyring,
+    KEY, Stand, cut_gateway, gateway, open, open_for, refusing_gateway, unreachable, upstream,
+    with_keyring,
 };
 use crate::store::{SessionId, cloud::identity};
 
@@ -191,6 +192,34 @@ fn a_failed_cloud_answer_keeps_its_part_and_says_why_in_rooks_words() {
     assert!(!kept.contains(&project), "{kept}");
 }
 
+/// OpenCode may report success for an answer that the relay couldn't give.
+#[test]
+fn a_refused_or_cut_off_answer_is_not_complete_when_opencode_says_it_is() {
+    let cloud = CloudChat::new("cloud-chat-lost");
+    let limit = refusing_gateway(402, "quota_for_entity_exceeded");
+    let cut = cut_gateway("half");
+    for (stand, stream, why) in [
+        (limit, false, CloudError::BudgetSpent),
+        (cut, true, CloudError::CutShort),
+    ] {
+        let answer = cloud.asks(upstream(&stand, true), false);
+        let (relay, token) = cloud.bench.runtime.cloud_relay_seen().unwrap();
+        let mut told = String::new();
+        open_for(relay, &token, stream)
+            .read_to_string(&mut told)
+            .unwrap();
+        assert!(told.contains(&why.to_string()), "{told}");
+        // A stream is cut after it has begun.
+        assert_eq!(told.contains("half"), stream, "{told}");
+        let ended = cloud.approves(answer);
+        assert_eq!(
+            (ended.state, problem(&ended)),
+            (State::Failed, why.to_string())
+        );
+        assert!(ended.text.0.contains("part"), "{why}");
+    }
+}
+
 #[test]
 fn the_relay_of_a_cloud_chat_sends_only_while_its_answer_is_written() {
     let cloud = CloudChat::new("cloud-chat-may");
@@ -210,6 +239,8 @@ fn a_cloud_answer_is_by_the_pinned_cloud_model() {
     let cloud = CloudChat::new("cloud-chat-model");
     let stand = gateway();
     let answer = cloud.asks(upstream(&stand, true), false);
+    // A request that was answered leaves the answer whole.
+    assert!(cloud.relay_is_asked().contains(" 200 "));
     let ended = cloud.approves(answer);
     assert_eq!(ended.state, State::Complete);
     assert_eq!(ended.model.as_deref(), Some(MODEL));
