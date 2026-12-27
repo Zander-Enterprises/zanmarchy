@@ -7,6 +7,7 @@ use std::thread;
 
 use super::Engine;
 use super::opencode::Adapter;
+use crate::memory::EngineKind;
 use crate::policy::Refusal;
 use crate::runtime::{ModelEntry, Runtime, RuntimeError};
 
@@ -21,6 +22,8 @@ pub(super) const LEAST_CONTEXT: u32 = 16_384;
 /// An engine that isn't started yet, and the model to ask.
 pub struct Chosen {
     pub engine: Box<dyn Engine + Send>,
+    /// Where it runs, which decides the notes it may get.
+    pub kind: EngineKind,
     /// As the engine names it.
     pub model: String,
     /// The longest message it can take, in bytes.
@@ -97,6 +100,8 @@ pub fn for_chat(runtime: &Arc<Runtime>, pinned: Option<&str>) -> Result<Chosen, 
     let context = measured.unwrap_or(LEAST_CONTEXT);
     Ok(Chosen {
         engine: Box::new(Adapter::new(Arc::clone(runtime), &model, context)),
+        // The runtime offers only models that answer on this PC.
+        kind: EngineKind::Local,
         model,
         // A byte of message for each token: English takes about a quarter of
         // the tokens for that, and a script with three bytes a letter about a

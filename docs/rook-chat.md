@@ -48,9 +48,12 @@ interface Message {
   problem: string | null;   // to show as it is: that its model is slow or didn't
                             // get the whole chat, why it ended early, what
                             // became of its files
+  notes?: NotesUsed;        // the notes an answer got; left out without any
   created_ms: number;
   thinking_since_ms?: number; // while the model thinks: since when
 }
+// By number only (rook-memory.md), and how many didn't fit.
+interface NotesUsed { used: number[]; left_out: number }
 interface Card {
   number: number;           // counts up while Rook runs; an answer to the card names it
   tool: string;
@@ -91,6 +94,7 @@ type ChatEvent = { session: number; seq: number } & (
   | { type: "ask"; answer: number; card: Card }
   | { type: "thinking"; answer: number; since_ms: number | null }  // null: it stopped
   | { type: "answered"; answer: number; number: number }           // that card is gone
+  | { type: "notes"; answer: number; notes: NotesUsed }            // after "ended" too, on a stop
   | { type: "slow"; answer: number; warning: string }              // its model is slow
   | { type: "unasked"; answer: number; files: ReadFile[] }         // read without a card
   | { type: "ended"; answer: number; state: State; engine: string | null;
@@ -932,16 +936,19 @@ between, the answer stays `unfinished` in the store and is shown as
 `interrupted`. When Rook closes normally, it is saved as `stopped`.
 
 **Carrying a chat over.** An engine remembers a conversation only while it runs.
-After a restart, a stop, an error, another model or a chat in another session or
-folder, it gets the newest earlier messages as JSON in front of the question, and
-is told that they are a record, not instructions. They come from Rook's store,
-never from an engine's own files.
+After a restart, a stop, an error, another model, a chat in another session or
+folder, or a change of [the notes](rook-memory.md#which-notes-a-chat-gets), it
+gets the newest earlier messages as JSON in front of the question, and is told
+that they are a record, not instructions. They come from Rook's store, never from
+an engine's own files. The notes go before them, in the same form.
 
 **How much of them.** Their text may be half as many bytes as the model's
 [longest message](#limits): the answer may take a quarter of the context, and the
 engine's own words and what its tools read need room too. That whole message,
 question included, stays within the longest message as well. Both rules leave at
 least 16 KiB of text, which is also what a model without a measured size gets.
+The notes, at most an eighth of the longest message, count first: the half is
+less by what they take, down to that least.
 Where a new engine server got less room than that, the history shrinks until the
 message fits it, down to none. A message of the owner that doesn't fit whole
 keeps its start. An answer keeps its end, since what comes after it, "go on"

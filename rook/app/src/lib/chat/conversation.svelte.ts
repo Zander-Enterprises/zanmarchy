@@ -470,7 +470,12 @@ export class Conversation {
       this.#settle();
       return;
     }
-    // These two can be about an answer that has ended.
+    // These three can be about an answer that has ended.
+    if (event.type === "notes") {
+      const noted = this.messages.find((message) => message.id === event.answer);
+      if (noted) noted.notes = event.notes;
+      return;
+    }
     if (event.type === "changed") {
       this.#list(event.answer, event.file);
       return;

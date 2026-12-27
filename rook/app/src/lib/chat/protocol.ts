@@ -17,9 +17,17 @@ export interface Message {
   model: string | null;
   /** Why it ended early. */
   problem: string | null;
+  /** The notes an answer got. Left out without any. */
+  notes?: NotesUsed;
   created_ms: number;
   /** Since when the model has been thinking, while it does. */
   thinking_since_ms?: number;
+}
+
+/** Which notes an answer got, by number, and how many didn't fit. */
+export interface NotesUsed {
+  used: number[];
+  left_out: number;
 }
 
 /** A tool call that waits for the owner. */
@@ -117,6 +125,8 @@ export type ChatEvent = { session: number; seq: number } & (
   /** The model began to think, or stopped: then `since_ms` is null. */
   | { type: "thinking"; answer: number; since_ms: number | null }
   | { type: "answered"; answer: number; number: number }
+  /** Which notes the answer's engine has, also after its answer ended. */
+  | { type: "notes"; answer: number; notes: NotesUsed }
   /** The answer's model doesn't fit on the graphics card. `ended` has it too. */
   | { type: "slow"; answer: number; warning: string }
   /** Files the chat's mode let the engine read, without a card. */

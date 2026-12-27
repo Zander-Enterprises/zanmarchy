@@ -6,8 +6,10 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Row, params};
+use serde::Serialize;
+use serde_json::Value;
 
-use super::{Folder, SessionId, Store, StoreError, now_ms};
+use super::{Folder, MessageId, SessionId, Store, StoreError, now_ms, unreadable};
 use crate::chat::view::Private;
 use crate::memory::NoteText;
 
@@ -32,6 +34,34 @@ pub struct Note {
     pub created_ms: i64,
     /// When its text was last changed, in milliseconds since 1970.
     pub updated_ms: i64,
+}
+
+/// Which notes an answer got: their numbers only, so that a deleted note's text
+/// is gone, and how many didn't fit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct NotesUsed {
+    pub used: Vec<i64>,
+    pub left_out: usize,
+}
+
+impl NotesUsed {
+    pub fn is_empty(&self) -> bool {
+        self.used.is_empty() && self.left_out == 0
+    }
+
+    /// Reads the `notes` and `notes_left_out` columns of a message row.
+    pub(super) fn from_row(row: &Row<'_>) -> rusqlite::Result<NotesUsed> {
+        let column = row.as_ref().column_index("notes")?;
+        let numbers: Option<String> = row.get(column)?;
+        let used = numbers.map(|numbers| serde_json::from_str(&numbers));
+        let used = used
+            .transpose()
+            .map_err(|error| unreadable(column, "notes", error.to_string()))?;
+        Ok(NotesUsed {
+            used: used.unwrap_or_default(),
+            left_out: row.get::<_, u32>("notes_left_out")? as usize,
+        })
+    }
 }
 
 impl Note {
@@ -118,6 +148,20 @@ impl Store {
             params![id.0, allowed, seen],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Saves which notes an answer got.
+    pub fn set_answer_notes(
+        &mut self,
+        answer: MessageId,
+        notes: &NotesUsed,
+    ) -> Result<(), StoreError> {
+        let numbers = Value::from(notes.used.clone()).to_string();
+        self.conn.execute(
+            "UPDATE messages SET notes = ?2, notes_left_out = ?3 WHERE id = ?1",
+            params![answer.0, numbers, notes.left_out as i64],
+        )?;
+        Ok(())
     }
 
     /// Deletes a note; `secure_delete` overwrites its text in the file.

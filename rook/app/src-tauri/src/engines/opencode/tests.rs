@@ -1140,6 +1140,7 @@ fn chat_with(
         open_store: Box::new(move || Store::open(&db)),
         engine: Box::new(engine),
         var: Box::new(scratch.var(&[])),
+        memory_on: Box::new(|| true),
         tell: Box::new(tell),
         save_every: Duration::ZERO,
     })

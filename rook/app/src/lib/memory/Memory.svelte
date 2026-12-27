@@ -15,7 +15,7 @@
   import "../hub/block.css";
   import { folderName } from "../shell/location";
   import { whenOf } from "../sidebar/when";
-  import type { MemoryView, Note, Reach } from "./protocol";
+  import { type MemoryView, type Note, NOTES_CHANGED, type Reach } from "./protocol";
 
   /** The filter's choices that are no folder. A folder's path starts with "/". */
   const ALL = "all";
@@ -128,6 +128,8 @@
     } catch (error) {
       why = reasonOf(error);
     }
+    // A chat may show a note's words.
+    window.dispatchEvent(new Event(NOTES_CHANGED));
     await read();
     return why;
   }
@@ -199,7 +201,10 @@
     Short notes that Rook keeps on this PC, whichever model answers. A note is for local models only, unless you allow
     cloud engines to get it.
   </p>
-  <p class="strong">Rook's chats don't use notes yet, and don't save any. This page only keeps them.</p>
+  <p class="strong">
+    Rook's chats use these notes: a chat gets those for everywhere and for its project, as many as fit. No chat saves
+    one yet.
+  </p>
 
   {#if loadFailed}
     <ErrorPanel title="The notes can't be read" reason={visible(loadFailed)}>
@@ -213,8 +218,7 @@
       Memory
     </label>
     <p class="note" id="{id}-off">
-      Off means that no chat gets or saves a note, once chats use notes. The notes stay, and you can still change them
-      here.
+      Off means that no chat gets a note. The notes stay, and you can still change them here.
     </p>
     {#if failed}
       <p role="alert"><span aria-hidden="true">{"! "}</span>{visible(failed)}</p>
@@ -261,9 +265,8 @@
       {#if reach}
         <p class="note" role="status">
           {#if memory.on}
-            Once chats use notes, a chat in {place === EVERYWHERE ? "Home" : folderName(place)} would get {count(
-              reach.local,
-            )} with a local model, and {count(reach.cloud)} with a cloud engine ({reach.held_back} held back).
+            A chat in {place === EVERYWHERE ? "Home" : folderName(place)} would get {count(reach.local)} with a local
+            model, and {count(reach.cloud)} with a cloud engine ({reach.held_back} held back), as far as they fit.
           {:else}
             Memory is off, so a chat would get no notes.
           {/if}

@@ -8,6 +8,7 @@ mod folders;
 mod git;
 mod models;
 mod modes;
+mod notes;
 mod others;
 mod rename;
 mod search;
@@ -16,6 +17,7 @@ mod writes;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 
@@ -27,6 +29,7 @@ use crate::git::patch::{Hunk, Line, LineKind};
 use crate::policy::Action;
 use crate::policy::testing::Scratch;
 use crate::store;
+use crate::store::notes::NotesUsed;
 use engine::{ASKED, Does, MAX_MESSAGE, Stage};
 
 /// A fake home with a project, a store in it, and the engine's stage.
@@ -36,6 +39,7 @@ pub struct Room {
     told: Arc<(Mutex<Vec<ChatEvent>>, Condvar)>,
     /// While this is locked, the listener is stuck.
     ears: Arc<Mutex<()>>,
+    memory_off: Arc<AtomicBool>,
 }
 
 impl Room {
@@ -45,6 +49,7 @@ impl Room {
             stage: Stage::default(),
             told: Arc::default(),
             ears: Arc::default(),
+            memory_off: Arc::default(),
             scratch,
         };
         // The scratch folder removes only what it made itself.
@@ -74,6 +79,10 @@ impl Room {
             open_store: Box::new(move || Store::open(&db)),
             engine: Box::new(move |pinned| Ok(stage.chosen(pinned))),
             var: Box::new(self.scratch.var(&[])),
+            memory_on: {
+                let off = Arc::clone(&self.memory_off);
+                Box::new(move || !off.load(Ordering::SeqCst))
+            },
             tell: Box::new(move |event| {
                 drop(ears.lock().unwrap());
                 told.0.lock().unwrap().push(event.clone());
@@ -1391,6 +1400,7 @@ fn the_json_is_as_documented() {
         engine: Some("e".into()),
         model: None,
         problem: None,
+        notes: NotesUsed::default(),
         created_ms: 5,
         thinking_since_ms: None,
     };
@@ -1398,6 +1408,27 @@ fn the_json_is_as_documented() {
         "id": 7, "role": "assistant", "text": "hi", "state": "interrupted",
         "engine": "e", "model": null, "problem": null, "created_ms": 5,
     });
+    let used = NotesUsed {
+        used: vec![2, 1],
+        left_out: 3,
+    };
+    let used_json = json!({ "used": [2, 1], "left_out": 3 });
+    let with_notes = Message {
+        notes: used.clone(),
+        ..message.clone()
+    };
+    assert_eq!(
+        serde_json::to_value(with_notes).unwrap()["notes"],
+        used_json
+    );
+    let event = What::Notes {
+        answer: 7,
+        notes: used,
+    };
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        json!({ "type": "notes", "answer": 7, "notes": used_json })
+    );
     let file = CardFile {
         path: "/a".into(),
         kind: "file",

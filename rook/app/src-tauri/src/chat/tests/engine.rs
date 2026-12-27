@@ -14,6 +14,7 @@ use crate::engines::fake::TOOLS;
 use crate::engines::{
     self, Discarder, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper,
 };
+use crate::memory::EngineKind;
 use crate::policy::{Refusal, Tool};
 
 /// The model a session gets that has none pinned.
@@ -67,6 +68,8 @@ struct Script {
     slow_start: bool,
     /// Sending waits for `go`, as for the GPU's turn.
     slow_send: bool,
+    /// The engine runs in the cloud, as none does yet.
+    is_cloud: bool,
     /// The model is partly outside the graphics card.
     slow_model: bool,
     /// The longest first prompt it takes, if it holds it to any.
@@ -154,6 +157,10 @@ impl Stage {
         self.lock().slow_send = slowly;
     }
 
+    pub fn runs_in_the_cloud(&self) {
+        self.lock().is_cloud = true;
+    }
+
     pub fn has_a_slow_model(&self) {
         self.lock().slow_model = true;
     }
@@ -218,8 +225,13 @@ impl Stage {
             .log
             .asked_models
             .push(pinned.map(str::to_string));
+        let kind = match self.lock().is_cloud {
+            true => EngineKind::Cloud,
+            false => EngineKind::Local,
+        };
         Chosen {
             engine: Box::new(Actor(self.clone())),
+            kind,
             model: pinned.unwrap_or(ASKED).to_string(),
             max_message: MAX_MESSAGE,
             measured: true,

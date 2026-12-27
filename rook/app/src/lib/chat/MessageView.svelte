@@ -12,6 +12,7 @@
   import type { ChangedFile, Message, ReadFile, Refused } from "./protocol";
   import { visible, visibleLine } from "./text";
   import UndoChange from "./UndoChange.svelte";
+  import UsedNotes from "./UsedNotes.svelte";
   import Waiting from "./Waiting.svelte";
   import { doingOf, modelOf, stateOf, WHY_SLOW } from "./words";
 
@@ -135,6 +136,9 @@
   {/if}
   {#if message.problem}
     <p class="note text" dir="auto">{message.problem}</p>
+  {/if}
+  {#if message.notes}
+    <UsedNotes notes={message.notes} asked={message.created_ms} />
   {/if}
 </article>
 

@@ -1,5 +1,8 @@
 // What the memory commands answer, as src-tauri/src/memory has it.
 
+/** Sent on the window when the Memory page has changed a note. */
+export const NOTES_CHANGED = "rook:notes-changed";
+
 export interface Note {
   id: number;
   text: string;

@@ -14,6 +14,7 @@ use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
 use crate::engines::{Decision, chosen};
 use crate::policy::Mode;
+use crate::prefs;
 use crate::runtime::{ModelEntry, Runtime, RuntimeError};
 use crate::store::Store;
 
@@ -57,6 +58,7 @@ fn page_load<R: tauri::Runtime>(app: &impl Manager<R>, event: PageLoadEvent) {
 
 fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
     let (for_engine, for_events) = (app.clone(), app.clone());
+    let for_memory = app.clone();
     Desk {
         open_store: Box::new(Store::open_default),
         engine: Box::new(move |pinned| {
@@ -64,6 +66,7 @@ fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
                 .map_err(|error| error.to_string())
         }),
         var: Box::new(|name| std::env::var_os(name)),
+        memory_on: Box::new(move || for_memory.state::<Arc<prefs::Store>>().now().memory),
         // Fails only while the window closes, when nobody looks.
         tell: Box::new(move |event| {
             crate::notices::tell(&for_events, event);

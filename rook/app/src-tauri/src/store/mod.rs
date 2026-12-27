@@ -190,6 +190,8 @@ pub struct Message {
     pub state: Progress,
     /// Why an answer ended early, for the owner.
     pub problem: Option<String>,
+    /// The notes an answer got.
+    pub notes: notes::NotesUsed,
     pub created_ms: i64,
 }
 
@@ -228,6 +230,7 @@ impl Message {
             engine: row.get("engine")?,
             state: row.get("state")?,
             problem: row.get("problem")?,
+            notes: notes::NotesUsed::from_row(row)?,
             created_ms: row.get("created_ms")?,
         })
     }
@@ -248,8 +251,8 @@ pub struct Store {
     path: PathBuf,
 }
 
-const MESSAGE_COLUMNS: &str =
-    "id, session_id, role, content, model, engine, state, problem, created_ms";
+const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, engine, state, problem, \
+     notes, notes_left_out, created_ms";
 
 const SESSION_COLUMNS: &str =
     "id, title, folder_kind, folder_path, pinned_model, created_ms, updated_ms";
@@ -578,6 +581,7 @@ fn insert_message(
         engine: None,
         state,
         problem: None,
+        notes: notes::NotesUsed::default(),
         created_ms: now,
     })
 }

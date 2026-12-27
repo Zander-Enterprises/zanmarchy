@@ -2,7 +2,7 @@
 //! folder and never reads the real HOME or XDG variables.
 
 use super::changes::{COPIES_LIMIT, ChangeId, ChangeState, OldVersion, Planned};
-use super::notes::NoteId;
+use super::notes::{NoteId, NotesUsed};
 use super::*;
 use crate::memory::NoteText;
 use std::collections::HashMap;
@@ -542,7 +542,7 @@ fn a_version_3_store_keeps_its_chats_and_then_an_older_rook_leaves_it_alone() {
         problem: Some("it broke"),
     };
     assert!(store.save_answer(answer.id, &ended).unwrap());
-    let chats = (store.sessions().unwrap(), store.messages(id).unwrap());
+    let chats = (store.sessions().unwrap(), messages_before_notes(&store, id));
     drop(store);
 
     let store = scratch.open();
@@ -1249,6 +1249,51 @@ fn a_yes_to_the_cloud_is_only_for_the_text_the_owner_saw() {
     assert!(!cloud(&store));
 }
 
+/// The messages of a store from before step 8, which lacks the notes' columns.
+fn messages_before_notes(store: &Store, id: SessionId) -> Vec<Message> {
+    let sql = "SELECT id, session_id, role, content, model, engine, state, problem,
+                   NULL AS notes, 0 AS notes_left_out, created_ms
+               FROM messages WHERE session_id = ?1 ORDER BY id";
+    let mut statement = store.conn.prepare(sql).unwrap();
+    let rows = statement.query_map([id.0], Message::from_row).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// Version 7 is the store of the Rook whose chats got no notes.
+#[test]
+fn a_version_7_store_keeps_its_rows_and_gets_the_notes_of_answers() {
+    let scratch = Scratch::new("version7");
+    let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..7]).unwrap();
+    assert_eq!(old.schema_version().unwrap(), 7);
+    let chat = old.create_session(&project("a"), "old chat").unwrap();
+    let (_, answer) = old.begin_answer(chat, Some("old words")).unwrap();
+    old.add_note(&note("kept"), None, None).unwrap();
+    let before = (messages_before_notes(&old, chat), old.notes().unwrap());
+    drop(old);
+
+    let mut store = scratch.open();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
+    let after = (store.messages(chat).unwrap(), store.notes().unwrap());
+    assert_eq!(after, before);
+
+    let used = NotesUsed {
+        used: vec![3, 1],
+        left_out: 2,
+    };
+    store.set_answer_notes(answer.id, &used).unwrap();
+    drop(store);
+    let store = scratch.open();
+    let messages = store.messages(chat).unwrap();
+    assert_eq!(messages[0].notes, NotesUsed::default());
+    assert_eq!(messages[1].notes, used);
+    let damage = "UPDATE messages SET notes = 'three'";
+    store.conn.execute(damage, []).unwrap();
+    assert!(store.messages(chat).is_err());
+}
+
 /// Version 6 is the store of the Rook from before memory.
 #[test]
 fn a_version_6_store_keeps_its_rows_and_gets_notes() {
@@ -1259,7 +1304,7 @@ fn a_version_6_store_keeps_its_rows_and_gets_notes() {
     old.add_message(chat, Role::User, "old words", None)
         .unwrap();
     old.set_chosen_model(Some("m")).unwrap();
-    let before = (old.sessions().unwrap(), old.messages(chat).unwrap());
+    let before = (old.sessions().unwrap(), messages_before_notes(&old, chat));
     drop(old);
 
     let mut store = scratch.open();

@@ -14,6 +14,7 @@ pub mod folders;
 mod ledger;
 mod mode;
 mod models;
+mod notes;
 mod prompt;
 pub mod search;
 #[cfg(test)]
@@ -37,6 +38,7 @@ use crate::confirm::Confirmations;
 use crate::engines::chosen::Chosen;
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::policy::{Action, Mode, Policy, Refusal};
+use crate::store::notes::Note;
 use crate::store::{
     self, Answer, Folder, MessageId, Progress, Session, SessionId, Store, StoreError, now_ms,
 };
@@ -69,6 +71,8 @@ pub struct Desk {
     pub engine: Box<PickEngine>,
     /// Reads one variable of Rook's environment.
     pub var: Box<ReadVar>,
+    /// Whether memory is on now.
+    pub memory_on: Box<dyn Fn() -> bool + Send + Sync>,
     /// Gets every event, one at a time and in order. It may be slow.
     pub tell: Box<dyn Fn(&ChatEvent) + Send + Sync>,
     pub save_every: Duration,
@@ -175,6 +179,8 @@ struct Job {
     folder: PathBuf,
     /// Where that led when the owner asked. The engine works only there.
     real_folder: PathBuf,
+    /// The chat's project folder, whose notes it gets; none for Home.
+    project: Option<PathBuf>,
     /// The message before the question, which an engine that is asked for more
     /// must have written. None for a retry, which always starts afresh.
     after: Option<MessageId>,
@@ -192,6 +198,8 @@ struct Kept {
     model: String,
     real_folder: PathBuf,
     conversation: Conversation,
+    /// The notes it was given when it began.
+    notes: notes::Given,
 }
 
 /// How an answer ends.
@@ -481,6 +489,10 @@ impl Inner {
             answer: answer_id,
             folder: session.folder.path().to_path_buf(),
             real_folder,
+            project: match &session.folder {
+                Folder::Project(path) => Some(path.clone()),
+                Folder::Home(_) => None,
+            },
             after: said.last().map(|last| last.id).filter(|_| !is_retry),
             said,
             question,
@@ -595,7 +607,7 @@ impl Inner {
     /// and means "no" for a tool call that waits.
     fn talk(&self, id: SessionId, mut job: Job) -> Result<(), EngineError> {
         self.wait_for_other_chats(id, job.answer)?;
-        let mut conversation = self.ask_engine(id, &mut job)?;
+        let (mut conversation, notes) = self.ask_engine(id, &mut job)?;
         let answer = job.answer;
         // The model is loaded by now, and has written nothing yet.
         self.say_if_slow(id, answer, &conversation)?;
@@ -661,6 +673,7 @@ impl Inner {
                 model: job.chosen.model,
                 real_folder: job.real_folder,
                 conversation,
+                notes,
             };
             let old = self.lock().kept.replace(kept);
             // Ending a conversation may take a while, so not under the lock.
@@ -708,16 +721,29 @@ impl Inner {
     }
 
     /// Sends the question: in the conversation the engine still knows, or in a
-    /// new one, together with what was said before.
-    fn ask_engine(&self, id: SessionId, job: &mut Job) -> Result<Conversation, EngineError> {
-        let kept = self.take_kept(id, job);
+    /// new one, together with what was said before and the notes of its place.
+    /// Returns it with the notes it has.
+    fn ask_engine(
+        &self,
+        id: SessionId,
+        job: &mut Job,
+    ) -> Result<(Conversation, notes::Given), EngineError> {
+        let kind = job.chosen.kind;
+        let notes = self.notes_for(job.project.as_deref(), kind)?;
+        let kept = self.take_kept(id, job, &notes);
         let answer = job.answer;
         let (folder, real_folder) = (&job.folder, &job.real_folder);
+        let project = job.project.as_deref();
+        // The notes the engine has, or is about to get.
+        let held: RefCell<Vec<Note>> = RefCell::default();
         // The engine asks this while it waits, and right before it gets the
         // prompt. `why` keeps the reason.
         let why = RefCell::new(None);
         let ended = || {
-            let fault = self.may_send(id, answer, folder, real_folder).err();
+            let fault = self
+                .may_send(id, answer, folder, real_folder)
+                .and_then(|()| self.notes_stand(&held.borrow(), project, kind))
+                .err();
             let has_ended = fault.is_some();
             if has_ended {
                 *why.borrow_mut() = fault;
@@ -727,12 +753,14 @@ impl Inner {
         let because = |error: EngineError| why.take().unwrap_or(error);
 
         let model = &job.chosen.model;
-        if let Some(mut conversation) = kept {
+        if let Some((mut conversation, given)) = kept {
             conversation.set_mode(job.mode);
+            *held.borrow_mut() = given.sent();
             match conversation.send_unless(model, &job.question, &ended) {
                 Ok(stopper) => {
+                    self.note_answer(id, answer, &given.used)?;
                     self.can_stop(id, answer, stopper)?;
-                    return Ok(conversation);
+                    return Ok((conversation, given));
                 }
                 // Most often its engine has ended since. A new one may do,
                 // unless nothing may be sent any more, which is seen next.
@@ -744,6 +772,9 @@ impl Inner {
                     drop(conversation);
                 }
             }
+            // A new conversation gets the notes afresh.
+            held.borrow_mut().clear();
+            why.take();
         }
         if ended() {
             return Err(because(EngineError::Stopped));
@@ -764,21 +795,30 @@ impl Inner {
         if ended() {
             return Err(because(EngineError::Stopped));
         }
+        // Read again, as the owner may have changed them while it started.
+        let notes = self.notes_for(project, kind)?;
         // Built now, as only a started engine knows how much it takes.
         let repeated = prompt::with_history(
             &job.said,
             &job.question,
+            &notes,
             job.chosen.max_message,
             conversation.longest_first_prompt(),
         );
+        let given = notes::Given {
+            eligible: notes,
+            used: repeated.notes,
+        };
+        *held.borrow_mut() = given.sent();
         let stopper = conversation
             .send_unless(model, &repeated.prompt, &ended)
             .map_err(because)?;
+        self.note_answer(id, answer, &given.used)?;
         self.can_stop(id, answer, stopper)?;
         if repeated.cut {
             self.say_history_was_cut(id, answer)?;
         }
-        Ok(conversation)
+        Ok((conversation, given))
     }
 
     /// Notes under the answer that its engine didn't get all of the chat, and
@@ -790,16 +830,23 @@ impl Inner {
         Ok(())
     }
 
-    /// The kept conversation, if it is about exactly what was said before.
-    fn take_kept(&self, id: SessionId, job: &Job) -> Option<Conversation> {
+    /// The kept conversation and its notes, if it is about exactly what was said
+    /// before and the place's notes are still `notes`.
+    fn take_kept(
+        &self,
+        id: SessionId,
+        job: &Job,
+        notes: &[Note],
+    ) -> Option<(Conversation, notes::Given)> {
         let mut now = self.lock();
         let kept = now.kept.take_if(|kept| kept.session == id)?;
         drop(now);
         let fits = job.after == Some(kept.answer)
             && job.chosen.engine.name() == kept.engine
             && job.chosen.model == kept.model
-            && job.real_folder == kept.real_folder;
-        fits.then_some(kept.conversation)
+            && job.real_folder == kept.real_folder
+            && notes::are_the_same(&kept.notes.eligible, notes);
+        fits.then_some((kept.conversation, kept.notes))
     }
 
     /// Lets the owner's stop reach the engine. One that came before this is

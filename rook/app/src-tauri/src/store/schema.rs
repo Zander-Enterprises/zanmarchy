@@ -82,6 +82,10 @@ pub const MIGRATIONS: &[&str] = &[
         created_ms INTEGER NOT NULL,
         updated_ms INTEGER NOT NULL
     ) STRICT;",
+    // 8: which notes an answer got (#211): their numbers as JSON, never their
+    // text, and how many didn't fit.
+    "ALTER TABLE messages ADD COLUMN notes TEXT;
+    ALTER TABLE messages ADD COLUMN notes_left_out INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Runs each migration the store has not had, one transaction per

@@ -13,6 +13,7 @@ use crate::change::{Change, Form, Kept, Proposal, Unshown};
 use crate::git::patch::Hunk;
 use crate::policy::{Action, Approval, Mode, Target};
 use crate::store::changes::{ChangeState, Listed, NO_ROOM};
+use crate::store::notes::NotesUsed;
 use crate::store::{self, Folder, MessageId, Progress, Role, SessionId, StoreError};
 
 /// The most of a tool call's input a card can show.
@@ -82,6 +83,9 @@ pub struct Message {
     pub model: Option<String>,
     /// Why it ended early.
     pub problem: Option<Private<String>>,
+    /// The notes an answer got, by number. Left out without any.
+    #[serde(skip_serializing_if = "NotesUsed::is_empty")]
+    pub notes: NotesUsed,
     /// Milliseconds since 1970.
     pub created_ms: i64,
     /// Since when the model has been thinking, while it does. It is not saved.
@@ -102,6 +106,7 @@ impl From<store::Message> for Message {
             engine: message.engine,
             model: message.model,
             problem: message.problem.map(Private),
+            notes: message.notes,
             created_ms: message.created_ms,
             thinking_since_ms: None,
         }
@@ -398,6 +403,11 @@ pub enum What {
     Ask {
         answer: i64,
         card: Card,
+    },
+    /// Which notes the answer's engine has. It can follow `Ended`, after a stop.
+    Notes {
+        answer: i64,
+        notes: NotesUsed,
     },
     /// The answer's model is slow. `Ended` has the same words in `problem`.
     Slow {

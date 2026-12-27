@@ -19,7 +19,7 @@ import {
 } from "../hub/fixtures/screen";
 import { sections } from "../shell/navigation";
 import Memory from "./Memory.svelte";
-import type { Note } from "./protocol";
+import { type Note, NOTES_CHANGED } from "./protocol";
 
 const ALPHA = "/home/user/Documents/Projects/alpha";
 const GONE = "/home/user/Documents/Projects/gone";
@@ -98,9 +98,10 @@ test("Memory has its line in the sidebar, before Settings", () => {
   expect(ids.slice(-2)).toEqual(["memory", "settings"]);
 });
 
-test("shows each note with its place and source, and says chats don't use them", async () => {
+test("shows each note with its place and source, and says that chats use them", async () => {
   await open();
-  expect(page()).toContain("Rook's chats don't use notes yet");
+  expect(page()).toContain("Rook's chats use these notes");
+  expect(page()).toContain("No chat saves one yet.");
   expect(words()).toEqual(["Use tabs", "Alpha uses port 8000", "Old one"]);
   expect(textIn(row(0))).toContain("Everywhere · Typed by you");
   expect(textIn(row(1))).toContain("alpha · From a chat ·");
@@ -126,11 +127,11 @@ test("filters by where a note belongs, and says what a chat there would get", as
   await choose("Show", ALPHA);
   expect(words()).toEqual(["Alpha uses port 8000"]);
   expect(page()).toContain(
-    "a chat in alpha would get 3 notes with a local model, and 1 note with a cloud engine (2 held back)",
+    "A chat in alpha would get 3 notes with a local model, and 1 note with a cloud engine (2 held back)",
   );
   await choose("Show", "everywhere");
   expect(words()).toEqual(["Use tabs"]);
-  expect(page()).toContain("a chat in Home would get");
+  expect(page()).toContain("A chat in Home would get");
   // A folder that is gone can still be chosen.
   await choose("Show", GONE);
   expect(words()).toEqual(["Old one"]);
@@ -202,6 +203,19 @@ test("shows what holds when the cloud choice does not take", async () => {
   await tickBox(cloudBox(0));
   expect(alerts()).toEqual(["! The note has changed."]);
   expect(cloudBox(0).checked).toBe(false);
+});
+
+test("tells the window when it has changed a note", async () => {
+  let told = 0;
+  const hear = () => told++;
+  window.addEventListener(NOTES_CHANGED, hear);
+  await open();
+  expect(told).toBe(0);
+  await use("Delete", row(0));
+  button("Delete note").click();
+  await settle();
+  expect(told).toBe(1);
+  window.removeEventListener(NOTES_CHANGED, hear);
 });
 
 test("turns memory off, and then says a chat would get nothing", async () => {

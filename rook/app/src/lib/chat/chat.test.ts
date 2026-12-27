@@ -65,6 +65,15 @@ function click(label: string) {
 
 const half = (more: Partial<Message> = {}) => [question(1, "hi"), answer(2, { text: "half", ...more })];
 
+test("an answer says which notes it got, also when that is heard after its end", async () => {
+  const backend = await show({ messages: [question(1, "hi"), answer(2, { state: "stopped" })] });
+  expect(articles()[1]?.textContent).not.toContain("Used");
+  await backend.tell({ type: "notes", answer: 2, notes: { used: [4, 5], left_out: 0 } });
+  flushSync();
+  expect(articles()[1]?.textContent).toContain("Used 2 notes");
+  expect(articles()[0]?.textContent).not.toContain("Used");
+});
+
 test("a message goes out with Enter and its answer appears piece by piece", async () => {
   const backend = await show();
   backend.replies.chat_send = () => 2;
