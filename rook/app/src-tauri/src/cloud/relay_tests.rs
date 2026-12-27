@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::client::{Client, CloudError, MODEL};
+use super::client::{Client, CloudError, MAX_REQUEST, MODEL};
 use super::client_tests::{answering, at, event, holding, streamed, whole};
 use super::key::{KeyError, Keyring};
-use super::relay::{Bounds, Relay, Upstream};
+use super::relay::{Bounds, Failure, Relay, Unfit, Upstream};
 use crate::policy::testing::Scratch;
 use crate::runtime::locality::{self, Endpoint, Locality};
 
@@ -612,6 +612,8 @@ fn stopping_the_turn_ends_curl_and_says_so() {
         assert!(rest.starts_with(&format!("HTTP/1.1 {status} ")), "{rest}");
         assert!(rest.contains("\"message\":\"Stopped.\""), "{rest}");
         assert!(!rest.contains("[DONE]"), "{rest}");
+        // A stop is no refusal.
+        assert_eq!(kept(&relay), None);
     }
 }
 
@@ -659,8 +661,17 @@ fn the_end_of_the_relay_waits_only_so_long_for_a_request_that_hangs() {
     assert!(stand.seen.lock().unwrap().is_empty());
 }
 
-/// The answer to one request, which must be refused once and never repeated.
-fn failing(client: Client) -> (u16, String) {
+/// Why the relay says it last refused, which it says once.
+fn kept(relay: &Relay) -> Option<Failure> {
+    let failures = relay.failures();
+    let kept = failures.take();
+    assert_eq!(failures.take(), None);
+    kept
+}
+
+/// The answer to one request, which must be refused once and never repeated,
+/// and what the relay keeps of that.
+fn failing(client: Client) -> (u16, String, Option<Failure>) {
     let relay = relay(client);
     let (status, answer) = ask(&relay, &asking(true));
     assert!(answer.contains("\r\nx-should-retry: false\r\n"), "{answer}");
@@ -668,11 +679,82 @@ fn failing(client: Client) -> (u16, String) {
         !answer.contains(SECRET) && !answer.contains(PROMPT),
         "{answer}"
     );
-    (status, message_of(&answer))
+    (status, message_of(&answer), kept(&relay))
 }
 
-fn told(status: u16, error: CloudError) -> (u16, String) {
-    (status, error.to_string())
+fn told(status: u16, error: CloudError) -> (u16, String, Option<Failure>) {
+    (status, error.to_string(), Some(Failure::Cloud(error)))
+}
+
+#[test]
+fn each_refusal_of_the_launchs_own_request_is_kept_by_its_kind() {
+    let stand = answering(whole(200, "{}"));
+    // Permission and the key.
+    let mut refusing = upstream(at(&stand.address));
+    refusing.may_send = Box::new(|| false);
+    let relay = Relay::start(refusing).unwrap();
+    assert_eq!(ask(&relay, &asking(true)).0, 403);
+    assert_eq!(kept(&relay), Some(Failure::NotAllowed));
+
+    let shell = |script: &str| Keyring::stand_in(SOON, vec!["-c".into(), script.into()]);
+    let slow = Keyring::stand_in(
+        Duration::from_millis(100),
+        vec!["-c".into(), "exec /usr/bin/sleep 5".into()],
+    );
+    for (keyring, error) in [
+        (Keyring::missing(), KeyError::NoProgram),
+        (shell("exit 1"), KeyError::NoKey),
+        (shell("echo no >&2; exit 1"), KeyError::Refused),
+        (slow, KeyError::TooSlow),
+        (shell("printf 'a b'"), KeyError::Unusable),
+    ] {
+        let mut without = upstream(at(&stand.address));
+        without.keyring = keyring;
+        let relay = Relay::start(without).unwrap();
+        assert_eq!(ask(&relay, &asking(true)).0, 401);
+        assert_eq!(kept(&relay), Some(Failure::Key(error)));
+    }
+
+    // What OpenCode sent. The latest refusal is the one kept.
+    let relay = self::relay(at(&stand.address));
+    let mut other = asking(true);
+    other["model"] = "other".into();
+    assert_eq!(ask(&relay, &other).0, 400);
+    let mut more = asking(true);
+    more["made_up"] = PROMPT.into();
+    assert_eq!(ask(&relay, &more).0, 400);
+    assert_eq!(kept(&relay), Some(Failure::Unfit(Unfit::Request)));
+    assert_eq!(ask(&relay, &other).0, 400);
+    assert_eq!(kept(&relay), Some(Failure::Unfit(Unfit::Model)));
+    let mut picture = asking(true);
+    picture["messages"][0]["content"] = json!([{ "type": "image_url" }]);
+    assert_eq!(ask(&relay, &picture).0, 400);
+    assert_eq!(kept(&relay), Some(Failure::Unfit(Unfit::Media)));
+
+    // A body that does not fit the head.
+    let longer = joined(&headers(&relay, 1), "{}");
+    assert_eq!(exchange(&relay, &longer).0, 400);
+    let bad = Failure::Cloud(CloudError::BadRequest);
+    assert_eq!(kept(&relay), Some(bad));
+    let huge = joined(&headers(&relay, MAX_REQUEST + 1), "");
+    assert_eq!(exchange(&relay, &huge).0, 400);
+    let large = Failure::Cloud(CloudError::RequestTooLarge);
+    assert_eq!(kept(&relay), Some(large));
+    assert!(stand.seen.lock().unwrap().is_empty());
+}
+
+/// Anyone on this PC can reach the port, so none of theirs is kept.
+#[test]
+fn what_comes_without_the_token_is_not_kept() {
+    let (relay, _stand, _) = closed_off(Bounds { open: 2, ..BOUNDS });
+    let mut lines = headers(&relay, 2);
+    lines[2] = "Authorization: Bearer wrong".into();
+    assert_eq!(exchange(&relay, &joined(&lines, "{}")).0, 403);
+    assert_eq!(kept(&relay), None);
+    let _first = send(&relay, b"POST ");
+    let _second = send(&relay, b"POST ");
+    assert_eq!(exchange(&relay, b"").0, 503);
+    assert_eq!(kept(&relay), None);
 }
 
 #[test]
@@ -745,6 +827,7 @@ fn an_error_in_a_begun_stream_is_an_event_that_is_not_retried() {
         format!("{}{}", event(&first), event(&error))
     );
     assert_eq!(stand.seen.lock().unwrap().len(), 1);
+    assert_eq!(kept(&relay), Some(Failure::Cloud(CloudError::Failed)));
 }
 
 #[test]

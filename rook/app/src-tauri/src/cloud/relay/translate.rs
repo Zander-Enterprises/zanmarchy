@@ -37,7 +37,7 @@ pub(super) struct Translated {
 
 /// Why a request is not sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Unfit {
+pub enum Unfit {
     Request,
     Model,
     Media,
