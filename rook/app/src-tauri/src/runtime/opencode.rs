@@ -40,7 +40,7 @@ pub const SYSTEM_CONFIG: &str = "/etc/opencode";
 /// recorded. Their source was also read for the options, the API and the policy
 /// order used here. Any other is refused, and nothing in Rook skips that. A
 /// version is added only together with its record: see docs/rook-engines.md.
-const KNOWN_VERSIONS: [(&str, &str); 1] = [("2.6.6", "issue #34, comment 7831")];
+const KNOWN_VERSIONS: [(&str, &str); 1] = [("2.6.6", "docs/rook-engines.md, 2026-12-26")];
 
 /// Rook's own provider name. OpenCode's built-in `ollama` provider would also
 /// offer Ollama's cloud models.
@@ -305,6 +305,9 @@ struct Setup {
     /// Which folder was there. The server keeps showing that one, also once
     /// another is put at its path.
     folder_id: (u64, u64),
+    /// Whether the model gets the `write` tool: not where the folder holds the
+    /// home folder, since every change is refused there.
+    writes: bool,
 }
 
 /// The device and inode of the folder at `path`.
@@ -327,7 +330,7 @@ impl Setup {
             // Room for the answer, inside the context.
             "models": { self.model.as_str(): model_entry(self.context, self.context / 4) },
         });
-        config_with(PROVIDER, &self.model, provider)
+        config_with(PROVIDER, &self.model, provider, self.writes)
     }
 
     fn offer(&self) -> Offer<'_> {
@@ -349,12 +352,30 @@ fn model_entry(context: u32, output: u32) -> Value {
 
 /// Rook's whole OpenCode config, with `entry` as its one provider, `provider`.
 /// It is the global config file because the earliest file's policies win: no
-/// later one can allow another provider.
-fn config_with(provider: &str, model: &str, entry: Value) -> Value {
+/// later one can allow another provider. With `writes`, the model may ask to
+/// write a file, which OpenCode asks about as "edit".
+fn config_with(provider: &str, model: &str, entry: Value, writes: bool) -> Value {
     let rule =
         |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
     let deny = |action: &str| rule(action, "deny");
     let ask = |action: &str| rule(action, "ask");
+    // The last match wins, so all that isn't named here is off. A path outside
+    // the session's folder and its Git worktree asks as "external_directory"
+    // first.
+    let mut plugins = vec!["-opencode.tool.*", "opencode.tool.read"];
+    let mut permissions = vec![deny("*"), ask("read"), ask("external_directory")];
+    if writes {
+        plugins.push("opencode.tool.write");
+        permissions.push(ask("edit"));
+    }
+    // One of the plugins removed here also changes a call's input after Rook has
+    // seen it. `opencode.tools` can remove worktrees. The last one reads
+    // `AGENTS.md` files at the start, through links too.
+    plugins.extend([
+        "-opencode.tools",
+        "-opencode.tools.*",
+        "-opencode.config.instruction",
+    ]);
     json!({
         "update": "disable",
         "share": "disabled",
@@ -364,17 +385,8 @@ fn config_with(provider: &str, model: &str, entry: Value) -> Value {
         "snapshots": false,
         "formatter": false,
         "lsp": false,
-        // Why only `read` stays is in docs/rook-engines.md. One of the
-        // plugins removed here also changes a call's input after Rook has
-        // seen it. `opencode.tools` can remove worktrees. The last one
-        // reads `AGENTS.md` files at the start, through links too.
-        "plugins": [
-            "-opencode.tool.*",
-            "opencode.tool.read",
-            "-opencode.tools",
-            "-opencode.tools.*",
-            "-opencode.config.instruction",
-        ],
+        // Which tools stay, and why, is in docs/rook-engines.md.
+        "plugins": plugins,
         "model": format!("{provider}/{model}"),
         "providers": { provider: entry },
         "policies": [
@@ -391,14 +403,7 @@ fn config_with(provider: &str, model: &str, entry: Value) -> Value {
             // own permissions can't lift a policy.
             { "action": "tool.use", "resource": "shell:*", "effect": "deny" },
         ],
-        // The last match wins, so all that isn't named here is off. A path
-        // outside the session's folder and its Git worktree asks as
-        // "external_directory" first.
-        "permissions": [
-            deny("*"),
-            ask("read"),
-            ask("external_directory"),
-        ],
+        "permissions": permissions,
         // These rules come after the agents' own and would loosen them.
         "agents": {
             "title": { "permissions": [deny("*")] },
@@ -640,6 +645,7 @@ impl Runtime {
                 .ok_or_else(|| elsewhere(&endpoint.to_string()))?,
             folder: start.folder().to_path_buf(),
             folder_id: identity(start.folder())?,
+            writes: !start.holds_home(),
         })
     }
 

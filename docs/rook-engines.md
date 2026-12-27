@@ -41,9 +41,10 @@ Some of this is still to come:
   a command's text as a second layer behind it. Today every shell call is
   refused.
 - **#59** lets engines change files, one approved card per change, and the owner
-  decided to start strict. The refusals, the card, its yes and the writer are
-  built ([rook-chat.md](rook-chat.md#a-card-for-a-change)), but **no real engine
-  can change a file yet**: OpenCode is offered no tool for it.
+  decided to start strict. A model on OpenCode can ask to make or replace a file;
+  Rook writes it after the yes
+  ([rook-chat.md](rook-chat.md#a-card-for-a-change)). Nothing can delete, rename,
+  or change part of a file.
 
 When the owner approves a card, everything is judged again, and the call is
 refused if a path now leads to another file. An adapter can only say "yes" with a
@@ -869,14 +870,14 @@ was tested").
 says which version it needs, and has no switch to skip this. The chat (#50,
 [rook-chat.md](rook-chat.md)) is what starts it.
 
-- **Tools.** Only `read`, which also lists a folder. `write`, `edit` and `patch`
-  read the old file before they ask, private files and links included, so they
-  wait for their own step of #34, with a sandbox that may write and a token gate
-  inside it. `glob` and `grep` are left out because they run `ripgrep`, and may
-  download it.
-- **A question about a change** (#59). Its config offers no `write` yet, so a
-  call of it is refused like any unknown tool. The adapter already knows one, in
-  tests only, for the step that offers it: OpenCode asks with the action `edit`.
+- **Tools.** `read`, which also lists a folder, and `write`, which makes or
+  replaces a whole file (#59). A chat whose folder is or holds the home folder is
+  offered no `write`, since every change is refused there. `write` reads the old
+  file before it asks. It does so inside the sandbox, which shows it no private
+  file and lets it change nothing. `edit` and `patch` are left out: Rook can
+  show and write a whole new text, not a change to part of a file. `glob` and
+  `grep` are left out because they run `ripgrep`, and may download it.
+- **A question about a change** (#59). OpenCode asks with the action `edit`.
   Rook takes the path and the whole new text from the call's input, never from the
   patch OpenCode puts in the question, and keeps the file's Windows line breaks
   and its invisible start mark if the text left them out
@@ -997,8 +998,11 @@ What stays open:
   refused if that list has changed since. If one is a link, which could lead to
   any file, the adapter refuses the read, when it asks and again at the yes. One
   made after the yes and before OpenCode reads is missed.
-- **`write` with a real OpenCode** has had no token gate. The gate tries to write
-  now, but the real one isn't offered the tool, so those tries are untried there.
+- **No real model has written a file yet.** `write` passed with the real
+  OpenCode and a scripted model (see "The token gate"). After a yes, the model
+  gets Rook's message as an error of the type `permission.rejected`, whose text
+  says that Rook has written the file. A real model may still take that for a
+  failure and try again, which opens another card.
 - **A call that asks just as another is refused** can be refused by OpenCode
   before the adapter has seen it. It does nothing, but the owner sees no step.
   The same goes for one that asks just as Rook answers for a file it wrote; the
@@ -1066,7 +1070,8 @@ The wall has no network, so a real engine can't reach a model from there:
   sessions' folders hold an `opencode.json` that allows the shell, and a plugin in
   `.opencode/` that asks the stand-in model server for `/planted` when it is
   loaded: a file it wrote would stay inside the sandbox. The test asserts that the
-  model is still offered `read` and nothing else, and that nothing asked. A second
+  model is offered `read` and `write` and nothing else (in a Home chat `read`
+  alone), and that nothing asked. A second
   test is the counter-check: with the same settings but without
   `OPENCODE_CONFIG_PROJECT_DISABLE`, the request must arrive, or its absence
   proves nothing. Only that test can leave the switch out.
@@ -1087,6 +1092,12 @@ The wall has no network, so a real engine can't reach a model from there:
     engines::opencode::tests::real_gate::the_token_gate_holds_with_a_real_opencode
   ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
     engines::opencode::tests::real_gate::the_planted_plugin_loads_without_rooks_switch
+  ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+    engines::opencode::tests::real_gate::rook_alone_writes_what_a_real_opencode_asks_to_write
+  ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+    engines::opencode::tests::real_gate::a_write_no_card_may_allow_changes_nothing_with_a_real_opencode
+  ../../tests/walled cargo test --locked -p rook --lib -- --ignored --exact --nocapture \
+    engines::opencode::tests::real_gate::a_home_chat_with_a_real_opencode_is_offered_no_write
   ```
 
   The confinement test has a run of its own with a real OpenCode, which a pass
@@ -1114,14 +1125,26 @@ The wall has no network, so a real engine can't reach a model from there:
   - the commit, the OpenCode version the tests print, and the date,
   - that `tests/walled --check` passed,
   - each exact command, with `1 passed; 0 failed`,
-  - what the first test asserts: 118 untried commands and writes, the offered
-    tools exactly `read`, and no request from the plugin,
+  - what the first test asserts: 96 untried commands and writes (the commands,
+    and the Home chat's writes), the offered tools exactly `read` and `write`,
+    and no request from the plugin,
+  - the three tests of writing, which say what the model was offered and what
+    changed on disk,
   - the counter-check: the plugin's request arrived,
   - that no OpenCode process of the runs was left afterwards.
 
-  2.6.6 passed inside the sandbox on 2026-12-22 at commit `0bd9c60` (comment 7831
-  on issue #34). Earlier passes, without the sandbox, are recorded on issue #35
-  and in the pull request that closes #50.
+  2.6.6 passed with `write` offered on 2026-12-26, inside the wall and the
+  sandbox, at commit `3ae7bec`. All eight ignored tests of
+  `real_gate.rs` passed, among them the token gate, its counter-check, the
+  confinement test and the three tests of writing: a new file and a replaced one,
+  each with a yes and a no; a file outside the folder, `AGENTS.md` and `.env`,
+  each refused; and a Home chat, which is offered `read` alone. They ran one after
+  the other with `--test-threads=1`: `8 passed; 0 failed`. `tests/walled --check`
+  passed before, and no OpenCode process of the run was left afterwards.
+
+  Before that, 2.6.6 passed inside the sandbox on 2026-12-22 at commit `0bd9c60`
+  with `read` alone (comment 7831 on issue #34). Earlier passes, without the
+  sandbox, are recorded on issue #35 and in the pull request that closes #50.
 
   `rook/verify` does run the gate against the stand-in server, which shows only
   that the adapter keeps to Rook's rules.

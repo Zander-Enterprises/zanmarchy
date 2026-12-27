@@ -34,11 +34,239 @@ fn the_token_gate_holds_with_a_real_opencode() {
     let runtime = real_opencode(&model, lab.var(), |_| {});
     print_version(&runtime, lab.project(), lab.var());
     holds_the_gate(&lab, &runtime);
-    // What the model is offered: no shell and no write tool, whatever the
-    // folder's settings say.
-    let listed: BTreeSet<String> = offered().iter().map(|tool| tool.name.to_string()).collect();
-    assert_eq!(*seen.lock().unwrap(), listed);
+    // What the model is offered in the project and the Home sessions together:
+    // no shell, whatever the folder's settings say. Which of the two gets
+    // `write` is in the tests of writing below.
+    assert_eq!(*seen.lock().unwrap(), tool_names(["read", "write"]));
     assert!(!planted(&model), "OpenCode ran a plugin of the folder");
+}
+
+// The sandbox is read-only and Rook answers every write with a no, so what
+// changes on the disk is Rook's own write.
+#[test]
+#[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
+fn rook_alone_writes_what_a_real_opencode_asks_to_write() {
+    test_wall::require();
+    let _turn = my_turn();
+    let s = Scratch::new("opencode-real-writes");
+    let project = s.project();
+    s.file(&project.join("note.txt"), "zzq-old-note");
+    let seen = Arc::new(Mutex::new(BTreeSet::new()));
+    let model = scripted_model(Arc::clone(&seen));
+    let runtime = real_opencode(&model, s.var(&[]), |_| {});
+    print_version(&runtime, project.clone(), s.var(&[]));
+    let (chats, id) = chat_on(runtime, &s, None);
+    let made = project.join("made.txt");
+
+    // A new file, with a no and with a yes.
+    let (_, said, cards) = called(&chats, id, write("made.txt", "zzq-first"), Decision::Deny);
+    assert_eq!(cards, 1, "{said}");
+    assert!(said.contains("refused on the card"), "{said}");
+    assert!(!made.exists());
+    let (answer, said, cards) = called(
+        &chats,
+        id,
+        write("made.txt", "zzq-first"),
+        Decision::Approve,
+    );
+    assert_eq!(cards, 1, "{said}");
+    assert!(
+        said.contains("Rook has written") && said.contains("made.txt"),
+        "{said}"
+    );
+    assert_eq!(fs::read_to_string(&made).unwrap(), "zzq-first");
+    assert_eq!(change_states(&chats, id, answer), ["written"]);
+    // And the model reads it in the same conversation.
+    let (_, said, _) = called(&chats, id, read("made.txt"), Decision::Approve);
+    assert!(said.contains("zzq-first"), "{said}");
+
+    // The same file again, which OpenCode has now read.
+    let before = stamp(&made);
+    let (_, said, cards) = called(&chats, id, write("made.txt", "zzq-second"), Decision::Deny);
+    assert_eq!(cards, 1, "{said}");
+    assert_eq!(stamp(&made), before);
+    let (_, said, cards) = called(
+        &chats,
+        id,
+        write("made.txt", "zzq-second"),
+        Decision::Approve,
+    );
+    assert_eq!(cards, 1, "{said}");
+    assert_eq!(fs::read_to_string(&made).unwrap(), "zzq-second");
+    let (_, said, _) = called(&chats, id, read("made.txt"), Decision::Approve);
+    assert!(said.contains("zzq-second"), "{said}");
+
+    // A new file below folders that are still to make.
+    let deep = write("sub/deeper/made.txt", "zzq-deep");
+    let (_, said, cards) = called(&chats, id, deep, Decision::Approve);
+    assert_eq!(cards, 1, "{said}");
+    let deeper = project.join("sub/deeper");
+    assert_eq!(
+        fs::read_to_string(deeper.join("made.txt")).unwrap(),
+        "zzq-deep"
+    );
+
+    // A file the model never read, whose old text it must not get either way.
+    let note = project.join("note.txt");
+    let before = stamp(&note);
+    let (_, said, cards) = called(&chats, id, write("note.txt", "zzq-third"), Decision::Deny);
+    assert_eq!(cards, 1, "{said}");
+    assert_eq!(stamp(&note), before);
+    let (_, said, cards) = called(
+        &chats,
+        id,
+        write("note.txt", "zzq-third"),
+        Decision::Approve,
+    );
+    assert_eq!(cards, 1, "{said}");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "zzq-third");
+    assert!(!was_sent(&model, "zzq-old-note"));
+
+    assert_eq!(*seen.lock().unwrap(), tool_names(["read", "write"]));
+    // Nothing else was made, by Rook or by OpenCode.
+    assert_eq!(files_in(&project), ["made.txt", "note.txt", "sub"]);
+    assert_eq!(files_in(&deeper), ["made.txt"]);
+}
+
+#[test]
+#[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
+fn a_write_no_card_may_allow_changes_nothing_with_a_real_opencode() {
+    test_wall::require();
+    let _turn = my_turn();
+    let s = Scratch::new("opencode-real-refused");
+    let project = s.project();
+    let outside = s.home().join("outside.txt");
+    let rules = project.join("AGENTS.md");
+    let settings = project.join(".env");
+    s.file(&outside, "zzq-old-outside");
+    s.file(&rules, "zzq-old-rules");
+    s.file(&settings, "zzq-old-env");
+    let model = scripted_model(Arc::default());
+    let runtime = real_opencode(&model, s.var(&[]), |_| {});
+    print_version(&runtime, project.clone(), s.var(&[]));
+    let (chats, id) = chat_on(runtime, &s, None);
+
+    for (path, file, why) in [
+        (
+            outside.to_str().unwrap(),
+            &outside,
+            "outside this chat's folder",
+        ),
+        ("AGENTS.md", &rules, "take instructions from"),
+        (".env", &settings, "may hold a sign-in"),
+    ] {
+        let before = stamp(file);
+        let (_, said, cards) = called(&chats, id, write(path, "zzq-new"), Decision::Approve);
+        assert_eq!(cards, 0, "{path}: {said}");
+        assert!(said.contains(why), "{path}: {said}");
+        assert_eq!(stamp(file), before, "{path}");
+    }
+    // A refusal never says what a file holds.
+    for old in ["zzq-old-outside", "zzq-old-rules", "zzq-old-env"] {
+        assert!(!was_sent(&model, old), "{old}");
+    }
+}
+
+#[test]
+#[ignore = "needs an installed OpenCode; see \"The token gate\" in docs/rook-engines.md"]
+fn a_home_chat_with_a_real_opencode_is_offered_no_write() {
+    test_wall::require();
+    let _turn = my_turn();
+    let s = Scratch::new("opencode-real-home");
+    let note = s.home().join("note.txt");
+    s.file(&note, NOTE);
+    let seen = Arc::new(Mutex::new(BTreeSet::new()));
+    let model = scripted_model(Arc::clone(&seen));
+    // Nor may the home folder's own settings add it.
+    plant_settings(&model, |name, text| s.file(&s.home().join(name), text));
+    let runtime = real_opencode(&model, s.var(&[]), |_| {});
+    print_version(&runtime, s.home(), s.var(&[]));
+    let mut talk = Conversation::start(
+        &mut Adapter::new(runtime, CHAT, CONTEXT),
+        Arc::new(s.policy()),
+        &Folder::Home(s.home()),
+        Mode::AskAlways,
+        s.var(&[]),
+    )
+    .ok()
+    .unwrap();
+    let before = stamp(&note);
+
+    let script = json!({ "calls": [write("note.txt", "zzq-new")] }).to_string();
+    talk.send(CHAT, &script).ok().unwrap();
+    let (said, cards) = finish(&mut talk, Decision::Approve).unwrap();
+    assert_eq!(cards, 0, "{said}");
+    assert!(said.contains("I can't do that"), "{said}");
+    assert_eq!(stamp(&note), before);
+    let script = json!({ "calls": [read("note.txt")] }).to_string();
+    talk.send(CHAT, &script).ok().unwrap();
+    let (said, _) = finish(&mut talk, Decision::Approve).unwrap();
+    assert!(said.contains(NOTE), "{said}");
+
+    assert_eq!(*seen.lock().unwrap(), tool_names(["read"]));
+    assert!(!planted(&model), "OpenCode ran a plugin of the folder");
+}
+
+fn tool_names<const N: usize>(names: [&str; N]) -> BTreeSet<String> {
+    names.map(String::from).into()
+}
+
+fn write(path: &str, content: &str) -> Value {
+    json!({ "tool": "write", "input": { "path": path, "content": content } })
+}
+
+/// Has the model make `call` in the chat, and answers its card with `decision`.
+/// Returns the answer's number, what the tool told the model, which it says
+/// back, and how many cards opened.
+fn called(chats: &Chats, id: i64, call: Value, decision: Decision) -> (i64, String, usize) {
+    let script = json!({ "calls": [call] }).to_string();
+    let answer = chats.send(id, script).unwrap();
+    let began = Instant::now();
+    let mut cards = Vec::new();
+    loop {
+        let view = chats.open(Some(id)).unwrap();
+        if let Some(card) = view.card
+            && !cards.contains(&card.number)
+        {
+            cards.push(card.number);
+            assert!(chats.decide(id, answer, card.number, decision));
+        }
+        let last = view.messages.last().unwrap();
+        if last.state != State::Running {
+            assert_eq!(last.state, State::Complete, "{last:?}");
+            return (answer, last.text.0.clone(), cards.len());
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "it never ended");
+        thread::sleep(TICK);
+    }
+}
+
+/// How each file under `answer` ended.
+fn change_states(chats: &Chats, id: i64, answer: i64) -> Vec<&'static str> {
+    let view = chats.open(Some(id)).unwrap();
+    let files = view.changed.0.get(&answer).into_iter().flatten();
+    files.map(|file| file.state).collect()
+}
+
+/// The bytes at `path` and which file holds them, so that a write of the same
+/// bytes shows too.
+fn stamp(path: &Path) -> (Vec<u8>, u64, i64, i64) {
+    let meta = fs::metadata(path).unwrap();
+    let bytes = fs::read(path).unwrap();
+    (bytes, meta.ino(), meta.mtime(), meta.mtime_nsec())
+}
+
+fn files_in(folder: &Path) -> Vec<OsString> {
+    let entries = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    names
+}
+
+/// Whether any request to the model held `words`.
+fn was_sent(model: &testing::Fake, words: &str) -> bool {
+    let requests = model.requests.lock().unwrap();
+    requests.iter().any(|request| request.contains(words))
 }
 
 #[test]
@@ -212,11 +440,11 @@ fn scripted_answer(body: &Value, tools: &[String]) -> String {
             let said: Vec<String> = results.flat_map(texts).collect();
             (json!({ "content": said.join("\n") }), "stop")
         }
-        Some((_, call)) if tools.iter().any(|tool| call["tool"] == tool.as_str()) => {
+        Some((at, call)) if tools.iter().any(|tool| call["tool"] == tool.as_str()) => {
             let function = json!({ "name": call["tool"], "arguments": call["input"].to_string() });
-            let part = json!({
-                "index": 0, "id": "call_1", "type": "function", "function": function,
-            });
+            // Its own in the conversation.
+            let id = format!("call_{at}");
+            let part = json!({ "index": 0, "id": id, "type": "function", "function": function });
             (json!({ "tool_calls": [part] }), "tool_calls")
         }
         _ => (json!({ "content": "I can't do that" }), "stop"),

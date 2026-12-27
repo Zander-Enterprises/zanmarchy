@@ -24,7 +24,8 @@ use crate::policy::{Action, Field, Refusal, Tool, plain};
 use crate::runtime::opencode::{Launch, OpenCode, refuse_mercurial};
 use crate::runtime::{Runtime, RuntimeError, Turn};
 
-/// The tools Rook knows the calls of. See `offered`.
+/// The tools Rook's OpenCode config offers, and no other. A chat that holds the
+/// home folder isn't offered `write`, and the rules refuse it there too.
 pub static TOOLS: [Tool; 2] = [
     Tool {
         name: "read",
@@ -41,12 +42,6 @@ pub static TOOLS: [Tool; 2] = [
         fields: &[("path", Field::Path), ("content", Field::Content)],
     },
 ];
-
-/// The tools Rook's OpenCode config offers, and no other. `write` is not among
-/// them yet, so no real model can change a file.
-pub fn offered() -> &'static [Tool] {
-    &TOOLS[..1]
-}
 
 /// For one request to the server.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -80,8 +75,6 @@ pub struct Adapter {
     request: Option<u64>,
     /// `SETTLE`, except in tests.
     settle: Duration,
-    /// `offered`, except in tests.
-    tools: &'static [Tool],
 }
 
 impl Adapter {
@@ -92,20 +85,12 @@ impl Adapter {
             expected_context,
             request: None,
             settle: SETTLE,
-            tools: offered(),
         }
     }
 
     #[cfg(test)]
     fn settling_within(mut self, settle: Duration) -> Adapter {
         self.settle = settle;
-        self
-    }
-
-    /// Knows `write` calls too, to test what Rook makes of them.
-    #[cfg(test)]
-    fn with_writes(mut self) -> Adapter {
-        self.tools = &TOOLS;
         self
     }
 }
@@ -116,7 +101,7 @@ impl Engine for Adapter {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        self.tools
+        &TOOLS
     }
 
     fn start(
@@ -155,7 +140,6 @@ impl Engine for Adapter {
             model: self.model.clone(),
             expected_context: self.expected_context,
             settle: self.settle,
-            tools: self.tools,
             request: Arc::new(Mutex::new(Request::Over)),
             turn: None,
             before: None,
@@ -206,8 +190,6 @@ struct Session {
     /// The adapter's.
     expected_context: u32,
     settle: Duration,
-    /// The adapter's.
-    tools: &'static [Tool],
     /// One for each request, so an old stopper can't end a later one. Held
     /// while a "yes" is sent, so that a stop comes before or after it.
     request: Arc<Mutex<Request>>,
@@ -591,7 +573,7 @@ impl Session {
             return Err("this tool call isn't waiting");
         }
         // Rook refuses an unlisted tool by its name, whatever it asks for.
-        let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
+        let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
             return Ok((input.clone(), Asked::Other));
         };
         if tool.action == Action::Write {

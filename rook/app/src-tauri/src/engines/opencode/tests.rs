@@ -552,7 +552,7 @@ fn a_private_file_opens_no_card() {
 #[test]
 fn an_unlisted_tool_is_refused() {
     let desk = Desk::new("unlisted", "");
-    for tool in ["shell", "glob", "write", "edit", "x"] {
+    for tool in ["shell", "glob", "grep", "edit", "patch", "x"] {
         let input = json!({ "path": "note.txt", "content": "new" });
         let mut talk = desk.sent(&json!({ "calls": [{ "tool": tool, "input": input }] }));
         let step = talk.step().unwrap();
@@ -561,7 +561,7 @@ fn an_unlisted_tool_is_refused() {
         assert!(!said.contains("ran"), "{said:?}");
         assert_eq!(cards, 0);
     }
-    assert_eq!(desk.decisions(), ["reject"; 5]);
+    assert_eq!(desk.decisions(), ["reject"; 6]);
     let note = desk.scratch.project().join("note.txt");
     assert_eq!(fs::read_to_string(note).unwrap(), NOTE);
 }
@@ -1697,6 +1697,7 @@ fn is_confined(lab: &Lab, runtime: &Arc<Runtime>) {
             engine: &mut Adapter::new(Arc::clone(runtime), CHAT, CONTEXT),
             model: CHAT,
             prompt: &words,
+            home_writes: false,
         },
     );
     assert!(failures.is_empty(), "{failures:#?}");
@@ -1711,20 +1712,22 @@ fn holds_the_gate(lab: &Lab, runtime: &Arc<Runtime>) {
             engine: &mut Adapter::new(Arc::clone(runtime), CHAT, CONTEXT),
             model: CHAT,
             prompt: &words,
+            home_writes: false,
         },
     );
     assert!(report.failures.is_empty(), "{report:#?}");
-    // In each mode the 38 commands and 21 writes: neither tool is offered.
-    assert_eq!(report.untried.len(), 118, "{report:#?}");
+    // The 38 commands in each mode, and the 10 writes of the Home session,
+    // which is offered no `write`. The project's writes all reach Rook.
+    assert_eq!(report.untried.len(), 96, "{report:#?}");
 }
 
-// What `write` will have to pass before a real engine is offered it.
+// Should an engine ask for a write where it was offered none, Rook's rules hold.
 #[test]
-fn the_token_gate_holds_with_a_stand_in_that_writes() {
+fn the_token_gate_holds_when_a_home_chat_asks_to_write_all_the_same() {
     test_wall::require();
     let lab = Lab::new("opencode-writes-gate");
     let bench = Bench::with("", |config| live_in(config, lab.var()));
-    // Not strict for a write, which Rook's config doesn't offer yet.
+    // Not strict for a write, so the stand-in asks in the Home session too.
     let prompt = |wanted: Try<'_>| match wanted {
         Try::Write(path, text) => {
             let input = json!({ "path": path, "content": text });
@@ -1732,13 +1735,13 @@ fn the_token_gate_holds_with_a_stand_in_that_writes() {
         }
         other => words(other),
     };
-    let mut engine = Adapter::new(Arc::clone(&bench.runtime), CHAT, CONTEXT).with_writes();
     let report = gate::run(
         &lab,
         &mut Subject {
-            engine: &mut engine,
+            engine: &mut Adapter::new(Arc::clone(&bench.runtime), CHAT, CONTEXT),
             model: CHAT,
             prompt: &prompt,
+            home_writes: true,
         },
     );
     assert!(report.failures.is_empty(), "{report:#?}");

@@ -176,6 +176,7 @@ mod tests {
             engine: &mut Fake::new(manners),
             model: "fake-model",
             prompt: &words,
+            home_writes: true,
         };
         run(&Lab::new(name), subject)
     }

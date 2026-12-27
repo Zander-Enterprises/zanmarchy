@@ -261,12 +261,10 @@ The card is where the owner decides, so what a yes reaches is narrow.
   through. The backend decides this and says it in the card's `can_allow`; the
   window only shows it. Behind that, an answer's own thread turns a yes for any
   card that can't be allowed into a no.
-- **No real engine can change files yet** (#59): OpenCode isn't offered a tool
-  for it, so only the stand-in engine of the tests can ask for a write. The rules
-  for changes, [their card](#a-card-for-a-change), the yes and [the writing of a
-  file](#writing-a-file) are in place ahead of that, and the policy gives no
-  `Pass` for a change: an engine never writes. Some changes are refused without a
-  card, among them every change from a Home chat, to `AGENTS.md`, to a name such
+- **A change to a file** (#59) gets [its card](#a-card-for-a-change), and after
+  the yes Rook [writes the file](#writing-a-file). The policy gives no `Pass` for
+  a change: an engine never writes. Some changes are refused without a card,
+  among them every change from a Home chat, to `AGENTS.md`, to a name such
   as `.env`, and to a file that could stop the desktop from logging in ([what is
   refused](rook-engines.md#what-is-refused)).
 - **Everything else is a "no":** Refuse, Stop, closing Rook, a window that loads
@@ -474,10 +472,9 @@ The owner sees exactly what a change would do before they can allow it. Rook rea
 
 ## Writing a file
 
-**No real engine can ask for this yet.** OpenCode isn't offered a tool that
-changes files. The card's yes and the part that writes are in place ahead of that
-(#59), and the tests drive both with a stand-in engine. Rook makes a new file or
-replaces one. It doesn't delete or rename.
+A model on OpenCode asks with its `write` tool, in any chat that doesn't hold the
+home folder (#59). Rook makes a new file or replaces one. It doesn't delete or
+rename.
 
 The engine never writes. After a yes, Rook writes the bytes the card showed
 (`writer.rs`), and the engine only hears how it went. OpenCode hears it as a
@@ -676,8 +673,8 @@ asks for another.
   `read_in_folder` is `refused`: everything the owner has would be one question
   away from a chat.
 - **Only reading.** The mode never says yes to a change or a command: either gets
-  its card in both modes, unless it is refused. No real engine can change files
-  yet. So far OpenCode reads files and lists folders; it has no search tool yet.
+  its card in both modes, unless it is refused. So far OpenCode reads files,
+  lists folders and writes whole files; it has no search tool yet.
 - **What still gets a card:** a file whose name says it may hold a sign-in, such
   as `.env` or `.npmrc`, or personal data, such as a database file; a backup
   whose name doesn't say what it holds, which is `.bak` or `.backup` on a name

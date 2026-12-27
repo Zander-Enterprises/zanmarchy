@@ -516,8 +516,9 @@ caller accepts; the model gets as much as fits (see "Context").
     with the folder's random name and the reason, never a file's name. The next
     start of OpenCode tries again. The window says so only when you delete a chat,
     only for that chat's last start, and only while the same Rook still runs.
-- **Permissions.** Every tool is denied except the one the adapter lists, which
-  asks. A path outside the session's folder and the Git worktree around it asks
+- **Permissions.** Every tool is denied except those the adapter lists, which
+  ask: `read`, and `write` (as `edit`) in a chat that doesn't hold the home
+  folder. A path outside the session's folder and the Git worktree around it asks
   as `external_directory` too, which Rook refuses without a card. In the sandbox
   OpenCode sees no `.git` above the folder, so there the folder alone counts as
   inside.
@@ -530,7 +531,7 @@ caller accepts; the model gets as much as fits (see "Context").
   - The title and summary agents may use no tool.
 
   An approval counts once: "allow always" is switched off and saved approvals are
-  ignored. Which tool is listed, and how a question gets its answer, is in
+  ignored. Which tools are listed, and how a question gets its answer, is in
   [rook-engines.md](rook-engines.md).
 - **Programs OpenCode starts by itself.** Formatters, language servers and
   snapshots are switched off. A snapshot would run `git add`, `write-tree`,
@@ -568,8 +569,9 @@ To add an OpenCode version:
    environment variables, the login check, `/api/info`, `/api/provider` and
    `/api/model`, where config is read from and which file wins, policies,
    permissions and the shipped agents, and how a session and its title pick a
-   model. For the adapter: the plugin IDs, the `read` tool with its fields and
-   what it asks, what a "reject" ends, the requests in `ROUTES` and their answers,
+   model. For the adapter: the plugin IDs, the `read` and `write` tools with
+   their fields and what they ask, what `write` reads before it asks, what a
+   "reject" ends, the requests in `ROUTES` and their answers,
    what runs `git` or `hg` and how the project's folder is found, and where
    `AGENTS.md` is read.
 2. If a step above no longer holds, change Rook first.
@@ -742,8 +744,8 @@ folders, or what a real OpenCode writes.
 Everything about the real one was read from the source of 2.5.1 and, for the
 files Rook depends on, 2.6.6. The real token gate has since run 2.6.6 with a
 stand-in model server. It showed that Rook can start and use it, that the model
-is offered only `read`, and that Rook's switch keeps a project's plugin out (see
-rook-engines.md). The rest of this list was not checked one by one: its
+is offered no tool that Rook didn't list, which then was `read` alone, and that
+Rook's switch keeps a project's plugin out (see rook-engines.md). The rest of this list was not checked one by one: its
 options, environment switches and API, the order of its policies and
 permissions, that a tool set to "ask" waits for an answer, that it runs with a
 read-only config folder, that its own process holds the port, that its first

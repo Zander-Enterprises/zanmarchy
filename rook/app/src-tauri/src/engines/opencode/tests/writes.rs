@@ -1,6 +1,5 @@
-//! What the adapter makes of a call that changes a file. Rook's config offers
-//! no such tool yet, so these tests tell the adapter that it knows `write`.
-//! The stand-in really writes after a "yes", so one sent by mistake shows up.
+//! What the adapter makes of a call that changes a file. The stand-in really
+//! writes after a "yes", so one sent by mistake shows up.
 
 use super::super::reply::{Asked, Reply};
 use super::*;
@@ -12,10 +11,10 @@ use crate::writer::{Point, testing};
 
 fn engine(desk: &Desk) -> Adapter {
     let runtime = Arc::clone(&desk.bench.runtime);
-    Adapter::new(runtime, CHAT, CONTEXT).with_writes()
+    Adapter::new(runtime, CHAT, CONTEXT)
 }
 
-/// A conversation that was sent `calls`, with an adapter that knows `write`.
+/// A conversation in the project that was sent `calls`.
 fn sent(desk: &Desk, calls: &[Value]) -> Conversation {
     sent_under(desk, desk.scratch.policy(), calls)
 }
@@ -425,9 +424,62 @@ fn only_a_read_can_get_a_yes_and_every_no_has_a_reason() {
 }
 
 #[test]
-fn rooks_config_offers_no_tool_that_changes_a_file() {
-    let names: Vec<_> = offered().iter().map(|tool| tool.name).collect();
-    assert_eq!(names, ["read"]);
+fn the_adapter_knows_read_and_write_and_no_other_tool() {
+    let desk = Desk::new("known-tools", "");
+    let names: Vec<_> = engine(&desk).tools().iter().map(|tool| tool.name).collect();
+    assert_eq!(names, ["read", "write"]);
+}
+
+/// Whether the model of a chat in `folder` is offered `write`: a `strict` script
+/// makes only the calls its server's config offers, as the real one does, so
+/// Rook is asked about no other.
+fn is_offered_write(name: &str, folder: impl Fn(&Scratch) -> Folder) -> bool {
+    let desk = Desk::new(name, "");
+    let folder = folder(&desk.scratch);
+    let policy = Arc::new(desk.scratch.policy());
+    let var = desk.scratch.var(&[]);
+    let mut engine = engine(&desk);
+    let mut talk = Conversation::start(&mut engine, policy, &folder, Mode::AskAlways, var)
+        .ok()
+        .unwrap();
+    let script = json!({ "strict": true, "calls": [write("made.txt", "new")] });
+    talk.send(CHAT, &script.to_string()).ok().unwrap();
+    finish(&mut talk, Decision::Deny).unwrap();
+    assert!(!folder.path().join("made.txt").exists(), "{name}");
+    !desk.decisions().is_empty()
+}
+
+#[test]
+fn write_is_offered_in_a_project_chat_and_not_in_a_home_chat() {
+    assert!(is_offered_write("offered-project", |s| Folder::Project(
+        s.project()
+    )));
+    assert!(!is_offered_write("offered-home", |s| Folder::Home(
+        s.home()
+    )));
+}
+
+// Should the engine ask all the same, as this stand-in does, Rook refuses.
+#[test]
+fn a_write_from_a_home_chat_is_refused_without_a_card() {
+    let desk = Desk::new("write-home", "");
+    let home = desk.scratch.home();
+    desk.scratch.file(&home.join("note.txt"), NOTE);
+    let mut talk = Conversation::start(
+        &mut engine(&desk),
+        Arc::new(desk.scratch.policy()),
+        &Folder::Home(home.clone()),
+        Mode::AskAlways,
+        desk.scratch.var(&[]),
+    )
+    .ok()
+    .unwrap();
+    let script = json!({ "calls": [write("note.txt", "new")] }).to_string();
+    talk.send(CHAT, &script).ok().unwrap();
+    let (said, cards) = finish(&mut talk, Decision::Approve).unwrap();
+    assert_eq!(cards, 0, "{said:?}");
+    assert_eq!(desk.decisions(), ["reject"]);
+    assert_eq!(fs::read_to_string(home.join("note.txt")).unwrap(), NOTE);
 }
 
 /// What a chat makes of writing `path`, after `later` has changed the project.
@@ -486,7 +538,7 @@ fn a_change_the_server_would_not_see_is_refused() {
     assert!(!made);
 }
 
-/// A chat whose engine knows `write`.
+/// A chat on the adapter, with a model that always fits.
 fn writing_chat(desk: &Desk) -> (Arc<Chats>, i64) {
     writing_chat_telling(desk, |_| {})
 }
@@ -498,7 +550,7 @@ fn writing_chat_telling(
 ) -> (Arc<Chats>, i64) {
     let runtime = Arc::clone(&desk.bench.runtime);
     let engine = move |_: Option<&str>| {
-        let engine = Adapter::new(Arc::clone(&runtime), CHAT, CONTEXT).with_writes();
+        let engine = Adapter::new(Arc::clone(&runtime), CHAT, CONTEXT);
         Ok(chosen::Chosen {
             engine: Box::new(engine),
             kind: crate::memory::EngineKind::Local,

@@ -68,6 +68,12 @@ impl Start {
         &self.folder
     }
 
+    /// Whether the session's folder is the home folder or holds it, where every
+    /// change is refused.
+    pub(crate) fn holds_home(&self) -> bool {
+        self.policy.holds_home(&self.folder)
+    }
+
     /// The engine's whole environment. An adapter clears the rest, and adds
     /// only what its engine needs from Rook.
     pub fn env(&self) -> &[(OsString, OsString)] {

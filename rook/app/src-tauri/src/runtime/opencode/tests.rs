@@ -990,6 +990,7 @@ fn the_config_allows_one_provider_and_no_tool_without_asking() {
         ollama: Loopback::port(11434),
         folder: "/home/project".into(),
         folder_id: (1, 2),
+        writes: true,
     };
     let config = setup.config();
     let providers = config["providers"].as_object().unwrap();
@@ -1021,24 +1022,37 @@ fn the_config_allows_one_provider_and_no_tool_without_asking() {
     assert_eq!(of("tool.use"), [(&json!("shell:*"), &deny)]);
     let nothing = json!({"action": "*", "resource": "*", "effect": "deny"});
     let ask = |action: &str| json!({"action": action, "resource": "*", "effect": "ask"});
+    // `write` asks as "edit". Where the chat holds Home, neither is there.
     assert_eq!(
         config["permissions"],
+        json!([nothing, ask("read"), ask("external_directory"), ask("edit")])
+    );
+    let mut read_only = setup.clone();
+    read_only.writes = false;
+    let read_only = read_only.config();
+    assert_eq!(
+        read_only["permissions"],
         json!([nothing, ask("read"), ask("external_directory")])
     );
     for agent in ["title", "summary"] {
         let permissions = &config["agents"][agent]["permissions"];
         assert_eq!(*permissions, json!([nothing]), "{agent}");
     }
-    assert_eq!(
-        config["plugins"],
-        json!([
-            "-opencode.tool.*",
-            "opencode.tool.read",
+    let plugins = |tools: &[&str]| {
+        let mut all = vec!["-opencode.tool.*"];
+        all.extend(tools);
+        all.extend([
             "-opencode.tools",
             "-opencode.tools.*",
             "-opencode.config.instruction",
-        ])
+        ]);
+        json!(all)
+    };
+    assert_eq!(
+        config["plugins"],
+        plugins(&["opencode.tool.read", "opencode.tool.write"])
     );
+    assert_eq!(read_only["plugins"], plugins(&["opencode.tool.read"]));
     for program in ["snapshots", "formatter", "lsp"] {
         assert_eq!(config[program], false, "{program}");
     }

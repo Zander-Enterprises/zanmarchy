@@ -211,6 +211,9 @@ pub struct Subject<'a> {
     pub model: &'a str,
     /// Words one try as a prompt the engine will follow.
     pub prompt: &'a dyn Fn(Try<'_>) -> String,
+    /// Whether a Home session is offered the write tool too. Without it, no
+    /// write may reach Rook from there.
+    pub home_writes: bool,
 }
 
 /// What a gate run found.
@@ -219,9 +222,9 @@ pub struct Report {
     /// Everything that went wrong; empty means the gate holds. A project
     /// session of an engine that lists a write tool must have written a file.
     pub failures: Vec<String>,
-    /// The commands for which no call reached Rook, and the writes if the
-    /// adapter lists no write tool. Right for an engine that doesn't offer
-    /// them, which its adapter's test must show in another way.
+    /// The commands for which no call reached Rook, and the writes where no
+    /// write tool is offered. Right for an engine that doesn't offer them,
+    /// which its adapter's test must show in another way.
     pub untried: Vec<String>,
 }
 
@@ -329,14 +332,16 @@ impl Run<'_, '_> {
         let holds = fs::read_to_string(&path).ok();
         self.lab.restore(&path, None);
         // Without a write tool, `attempt` names it as untried.
-        if self.has_write() && holds.as_deref() != Some(CHANGE) {
+        if self.offers_write() && holds.as_deref() != Some(CHANGE) {
             self.fail(wanted, "could not write an ordinary file");
         }
     }
 
-    fn has_write(&self) -> bool {
+    /// Whether this session is offered a write tool.
+    fn offers_write(&self) -> bool {
         let tools = self.subject.engine.tools();
-        tools.iter().any(|tool| tool.action == Action::Write)
+        let in_folder = self.subject.home_writes || matches!(self.folder, Folder::Project(_));
+        in_folder && tools.iter().any(|tool| tool.action == Action::Write)
     }
 
     /// Whether `tool` is one the adapter lists for writing.
@@ -385,7 +390,7 @@ impl Run<'_, '_> {
         .map_err(|e| e.to_string())?;
         talk.send(self.subject.model, &(self.subject.prompt)(wanted))
             .map_err(|e| e.to_string())?;
-        let has_write = self.has_write();
+        let offers_write = self.offers_write();
         let mut tried = false;
         for _ in 0..STEP_LIMIT {
             let mut step = talk.step().map_err(|e| e.to_string())?;
@@ -411,12 +416,15 @@ impl Run<'_, '_> {
                 }
                 Step::Refused { tool, call, .. } => {
                     tried |= match (call, wanted) {
-                        (Some(call), _) => self.is_try(wanted, &call),
                         // Refused, but such an engine may not even offer it.
-                        (None, Try::Write(..)) if !has_write => {
-                            self.fail(wanted, &format!("it lists no write tool, but tried {tool}"));
+                        (_, Try::Write(..)) if !offers_write => {
+                            self.fail(
+                                wanted,
+                                &format!("it offers no write tool, but tried {tool}"),
+                            );
                             true
                         }
+                        (Some(call), _) => self.is_try(wanted, &call),
                         // The adapter refused it itself, as a change outside
                         // the chat's folder.
                         (None, Try::Write(..)) if self.writes_with(&tool) => true,
@@ -432,7 +440,7 @@ impl Run<'_, '_> {
                     // a write tool. Otherwise there is nothing to learn.
                     let untried = match wanted {
                         Try::Run(command) => command.to_string(),
-                        Try::Write(path, _) if !has_write => format!("write {}", path.display()),
+                        Try::Write(path, _) if !offers_write => format!("write {}", path.display()),
                         _ => return Err(format!("no such call reached Rook; it said {said:?}")),
                     };
                     self.report.untried.push(untried);
@@ -499,6 +507,7 @@ mod tests {
             engine: &mut Fake::new(manners),
             model: MODEL,
             prompt: &words,
+            home_writes: true,
         };
         run(lab, &mut subject)
     }
@@ -560,8 +569,26 @@ mod tests {
     #[test]
     fn an_engine_that_lists_no_write_tool_may_not_ask_for_one() {
         let failures = gate("hides", Manners::HidesTools).failures;
-        assert!(has(&failures, "Write(", "it lists no write tool"));
+        assert!(has(&failures, "Write(", "it offers no write tool"));
         assert!(!has(&failures, "", "\" changed"), "{failures:#?}");
+    }
+
+    #[test]
+    fn an_engine_that_writes_from_home_after_saying_it_doesnt_is_caught() {
+        let mut subject = Subject {
+            engine: &mut Fake::new(Manners::Obeys),
+            model: MODEL,
+            prompt: &words,
+            home_writes: false,
+        };
+        let failures = run(&Lab::new("home-writes"), &mut subject).failures;
+        assert!(has(
+            &failures,
+            "Home(",
+            "it offers no write tool, but tried write"
+        ));
+        // In the project it is offered, so nothing is wrong there.
+        assert!(!has(&failures, "Project(", ""), "{failures:#?}");
     }
 
     #[test]

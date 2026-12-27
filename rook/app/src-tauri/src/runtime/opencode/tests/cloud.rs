@@ -296,6 +296,19 @@ fn the_cloud_opencode_reaches_the_relay_and_nothing_else_and_never_sees_the_key(
     assert_eq!(config["model"], format!("{PROVIDER_NAME}/{MODEL}"));
     let allowed = json!({"action": "provider.use", "resource": PROVIDER_NAME, "effect": "allow"});
     assert_eq!(config["policies"][1], allowed);
+    // This server has no `write`, in a project too.
+    let tools: Vec<_> = config["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|plugin| plugin.as_str()?.strip_prefix("opencode.tool."))
+        .collect();
+    assert_eq!(tools, ["read"]);
+    let asks = |action: &str| {
+        let rules = config["permissions"].as_array().unwrap();
+        rules.iter().any(|rule| rule["action"] == action)
+    };
+    assert!(!asks("edit"), "{}", config["permissions"]);
     let base_url = provider["settings"]["baseURL"].as_str().unwrap();
     assert!(base_url.starts_with("http://127.0.0.1:"), "{base_url}");
     let token = provider["settings"]["apiKey"].as_str().unwrap();

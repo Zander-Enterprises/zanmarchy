@@ -1,5 +1,5 @@
-//! Tests for the changes no card may allow (#59). `write` is a stand-in: no
-//! engine is offered a tool that changes files yet.
+//! Tests for the changes no card may allow (#59), with a `write` tool of their
+//! own.
 
 use super::*;
 use crate::replacer::PREFIX;

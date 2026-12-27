@@ -71,7 +71,8 @@ fn config(relay: RelayAddress, token: &str) -> Value {
         "settings": { "baseURL": relay.base_url(), "apiKey": token },
         "models": { MODEL: model_entry(CONTEXT, OUTPUT) },
     });
-    config_with(PROVIDER, MODEL, provider)
+    // No chat uses this server yet, so it gets no `write`.
+    config_with(PROVIDER, MODEL, provider, false)
 }
 
 impl Runtime {
