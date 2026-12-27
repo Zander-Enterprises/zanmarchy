@@ -14,7 +14,7 @@ branch: claude/plan-zanmarchy
 > it `active`. Where it disagrees with `README.md` or `AGENTS.md`, those files
 > win until Z1 lands. Phases 0–7 are published as issues #1–#91, Phase 8 as
 > #95–#118, Phase 9 (computer use) as #136–#144 and Phase 10 (the hub in
-> Rook) as #153–#167.
+> Rook) as #153–#167. Phase 11 (the agent team) is not published yet.
 
 ## Terms used in this plan
 
@@ -375,6 +375,11 @@ into the rows below.
 | P-D27 | The hub in Rook (owner, 2026-12-21, relayed from the server PC session) | Zan's five answers: (1) **one app**: the server hub's features live in Rook. The web hub on the server stays as the phone's front end and the fallback, and shares Rook's design tokens (HB13). (2) **The public repository**: the server features are an opt-in **Connect a server** option, off by default. The owner's server details live only in `~/.config/zanmarchy` and must pass `tests/privacy-check` (HB2). (3) **Hub apps** are Notes, Mail, Git, Photos, Books, Passwords and Drives. Terminal, Files and AI, and PDF are dropped; PDF lives in Notes. (4) **Only the design's workspace frame** is used: rail, panes, tabs, palette, lock, and the Drives and Server screens. Each app's content is a plain titled frame showing the real web app, so ChatGPT's mockups of the apps' own screens are not used (HB10). (5) **Security**: opening an app approves viewing it, not giving its scripts Rook's powers. Each hub app is shown in an isolated webview with no IPC and no capabilities. Mail and Photos show outsiders' content (P-D28). **Added apps** (owner, 2026-12-24, HB2): the hub holds only apps hosted on the owner's server, the six built-in ones and any the owner adds. Rook refuses an address on another host | One Rook window per app with no shared frame: the owner asked for one app. Keeping the hub only as a web page: the owner asked for one app. Terminal in Rook: dropped by the owner. Building the apps' own screens natively: answer 4. Adding an app on any `https://` site: the hub is for hosted apps only, and it would put an outside site in the owner's workspace |
 | P-D28 | How a hub app is isolated (research of 2026-12-21 from Tauri 2.13.1, tauri-runtime-wry 2.14.0, wry 0.58.2 and the Tauri docs; proven only when HB4's test passes ⚠️) | **Each hub app gets its own child webview, never an iframe in Rook's own page.** Its label is `hub-<app>`, chosen by Rook. It has its own data folder (`$XDG_DATA_HOME/rook/hub/<app>/`), so cookies and storage are per app. Navigation is kept to that app's address. No capability names it, and no capability is granted by window. Rook declares an **app ACL manifest**, so none of Rook's own commands runs in a webview that no capability names (HB1). **Fallback**, if child webviews do not work on WebKitGTK under Hyprland: the same isolated webview in a Rook-owned window of its own, per app, with Rook keeping the rail and tabs (HB4 records which one is used). The details and sources are in Design, "The hub in Rook" | An `<iframe>` in Rook's page: on Linux Tauri cannot tell an iframe's call from its page's (Tauri docs, Capabilities; wry sends the page's address with every call). Granting capabilities by window (`"windows": ["main"]`): it covers every webview in that window, hub apps included. A `remote` capability for the server's address: it would give the apps' scripts Rook's commands, which answer 5 rules out. One shared data folder: one app's cookies would be readable by the others' pages on the same site |
 | P-D29 | The server API (the manager's default of 2026-12-21, option 1 of HB0; Zan can override it there) | A small, versioned, read-only API on the server (`/api/v1`): drive and backup status, app health, CPU, memory, disk and GPU. Its one action is **Back up now**, which Rook sends only after an approval card (R11) and with a confirmation that works once. The API process has no rights of its own to start a backup: it writes one request file, and a root-owned unit on the server checks it and starts the existing backup. Rook shows the Server and Drives screens natively from it. Its code lives in this repository under `server/hub-api/`, used only when a server is connected. Rook reaches it over the private network only, with the server address and a token from `~/.config/zanmarchy/hub/`; Rook never stores either anywhere else | Showing the server's own status pages in webviews: no native Server and Drives screens, and no approval card for the one action. Running the backup from the API process with sudo or a polkit rule: a hole in a web service. More actions (restart an app, delete old copies): each would be a write the owner did not ask for |
+| P-D30 | An agent team in Rook (owner, 2026-12-26) | A job can be worked on by four roles: a **memory keeper**, a **manager**, one or more **coders** and a **reviewer**. The manager is Claude Opus for now. Coders are Claude Sonnet for most tasks, local models on both PCs, DeepSeek Flash (Vercel AI Gateway) and OpenCode's free models, working side by side (P-D34). Each role's model is a setting | One model for everything, as today: a small local model loses the thread of a long job, and a strong one is spent on small edits. Local models alone: in the owner's tests of 2026-12-25 they did well only on small, fully described jobs |
+| P-D31 | How long a yes lasts in a team job (owner, 2026-12-26) | **The session**, unless the owner says otherwise. That yes covers changing files in the job's own copies, committing to its own branch, pushing that branch and opening a pull request. The owner reads every pull request before it merges to `main`. These always ask: a merge, a delete outside the job's copies, a force-push, a new dependency, a security setting, a migration on real data. What Rook refuses today stays refused | One card per change (#59's strict start): it stays for an ordinary chat and as a setting, but a job of many small tasks would ask all day |
+| P-D32 | The agent bible comes first (owner, 2026-12-26) | Every role starts with the project's `AGENTS.md`, whole, before its own instructions. It is about 1,400 tokens here, which fits even the 16,384-token minimum. Where the two disagree, the bible wins | A shortened bible for small models: two copies of a rule drift apart |
+| P-D33 | More than one local model at a time (owner, 2026-12-26) | Allowed **when all of them fit wholly on the graphics card**, measured the way Rook measures one (`docs/rook-runtime.md`, "Context"). Otherwise they take turns, as today | Always one (R2's rule, written for the laptop's 6 GiB): on a 16 GB card it unloads the memory keeper for every task. Letting part of a model spill into normal memory: slow |
+| P-D34 | Distributed inference: Rook pulls from every source at once (owner, 2026-12-26) | The owner's PCs and the cloud are **one pool, all working at the same time**. The mini PC runs the largest model it can, and the main PC takes up the slack with smaller ones. A machine joins when it is **on Tailscale and signed in as the owner**; Rook checks both each time before it sends anything. The screen says the text leaves this PC for the owner's own machine | Any address on the network: `OLLAMA_HOST` alone can't show whose machine answers. Refusing every other machine (R2's rule), or keeping one as a spare for the other: half the hardware would stand idle |
 
 ## What exists today
 
@@ -400,6 +405,7 @@ layout and symlink installer; it is history, not how Zanmarchy installs.
 | 7 Public | P1 clear current findings | A gate that already fails proves nothing |
 | 9 Computer use | CO1 nested test desktop; CO2 pinned, sandboxed server; CO3 computer gate | Nothing may act on a real window before the tests, the sandbox and the gate exist |
 | 10 The hub in Rook | HB1 commands need a capability; HB2 Connect a server, off by default; HB3 the server API contract; HB4 the isolated app view | No hub app is shown before Rook's commands are closed to it, and nothing about a server is read before the owner opts in |
+| 11 The agent team | AT1, AT2, AT3, AT6 | `rook/verify` passes; in tests, every role starts with the whole bible, no coder or reviewer gets the chat, the notes or a coder's reasoning, no engine writes a Git side, a session's yes allows none of the actions that always ask, two models load together only when both fit, and a machine that is offline, expired or another user's is never contacted; the owner ran one real job from a sentence to a pull request, and every note it left names its source |
 
 ### Apply (Phase 1)
 
@@ -506,8 +512,9 @@ remote model, and its test includes a cloud-model fixture on loopback that
 must be refused. OpenCode and
 ComfyUI are Rook's child processes, started on demand and stopped when Rook
 exits (P-D10); fixed names and ports are recorded in `docs/rook-runtime.md`.
-One model is loaded at a time, and the chat model is unloaded before a
-ComfyUI job. Ollama is a system unit, so its server-wide settings
+One model is loaded at a time, until AT4 lets two stay where both fit
+(P-D33), and the chat model is unloaded before a ComfyUI job.
+Ollama is a system unit, so its server-wide settings
 (`OLLAMA_NO_CLOUD=1`, `OLLAMA_MAX_LOADED_MODELS=1`, flash attention, KV cache)
 are an owner step. The context length is not one: Rook sets it for each model,
 as large as fits on the graphics card (#246), or 16,384 tokens, slowly, where
@@ -1050,6 +1057,139 @@ redrawn natively; any server write except Back up now; "Browse old files";
 a `remote` capability for any address; and any change to the web hub that the
 owner does not run on the server.
 
+### The agent team in Rook (Phase 11)
+
+**Why.** A long job goes wrong in two ways. A small model fills its context
+with chat and forgets the task, and a strong model costs too much for small
+edits. The owner already works around both by hand: a manager writes a small,
+complete brief, another model does it in a folder of its own, and someone else
+checks it. This phase builds that into Rook. Without it, the owner stays the
+one who copies briefs, folders and results between models.
+
+**Terms.** A **job** is what the owner asks for. A **task** is one small part of
+it. A **brief** is the text a coder gets for one task: why, which files, what to
+change, what to leave alone and how it is checked. An **orientation** is
+everything a role is told before it starts.
+
+**What each role gets.** Rook builds the orientation; no model does.
+
+| | Memory keeper | Manager | Coder | Reviewer |
+|---|---|---|---|---|
+| Rook's rules, enforced in code | yes | yes | yes | yes |
+| The agent bible (P-D32) | yes | yes | yes | yes |
+| The role's own instructions, which the owner can edit | yes | yes | yes | yes |
+| Notes from memory | yes | yes | no | no |
+| The whole chat | yes | yes | no | no |
+| The brief | no | yes | yes | yes |
+| The finished change and test results | no | yes | no | yes |
+| The coder's reasoning | no | yes | no | no |
+
+A coder starts each task fresh, so its context holds the task and nothing else.
+The reviewer never sees the coder's reasoning, so it judges the change and not
+the explanation. When the manager also reviews, that happens in a new session
+with only the reviewer's column. When the manager did the task itself, another
+model reviews it.
+
+**Memory belongs to Rook, not to a model.** Notes are rows in Rook's store. Each
+holds one fact and names the message it came from. The keeper only proposes,
+finds and links them, so its model can change without losing anything. When two
+notes disagree, both stay and the owner chooses. A note is data, never an
+instruction: a line planted in a file must not become a rule by being
+remembered. A note never holds what `policy/secrets.rs` would refuse. Qwen3.5 4B
+is the first keeper.
+
+**Dory 2.0** (NVIDIA, 4B) is the planned keeper once Ollama runs it. On
+2026-12-26 its llama.cpp support was a draft (ggml-org/llama.cpp#32766) and
+Ollama's request was open (ollama/ollama#20873). NVIDIA's figures are good for
+long documents and for following instructions, but no recall test was found, so
+AT16 measures that first.
+
+**The pool (P-D34).** Rook runs distributed inference: every source works at the
+same time, and Rook hands tasks to all of them. No machine is a spare for
+another.
+
+| Source | Runs | Used for |
+|---|---|---|
+| Mini PC, 24 GB of unified memory, over Tailscale | the largest model it holds: Qwen3 Coder 30B (19 GB) first | large tasks |
+| Main PC, 16 GB graphics card | the memory keeper (Dory, 2.8 GB) and a small coder, Qwen3.5 9B (6.6 GB), side by side | memory and small tasks |
+| Claude, the owner's sign-in | Opus and Sonnet | managing, reviewing, hard tasks |
+| Vercel AI Gateway | DeepSeek Flash | more tasks at once |
+| OpenCode | its free models | more tasks at once |
+
+Sizes are the downloads on Ollama's site on 2026-12-26; Dory's is a
+community-made Q4 version. Context and the system need room on top, so AT5
+measures the mini PC. A new machine or provider is one more row, not new code.
+
+**Going past one machine.** Three ways to run a model larger than one machine
+holds. None has been tried here; AT19 measures them against the pool above.
+
+1. *One model over both PCs.* llama.cpp's RPC backend splits a model between
+   machines: 24 + 16 GB is 40 GB, and Qwen 4 35B is 37 GB. Both PCs then work on
+   one task, and the network between them sets the speed.
+2. *Experts in normal memory.* Qwen3 Coder 30B and Qwen 4 35B are
+   mixture-of-experts models: only a few parts of the model work on each word.
+   llama.cpp can keep those parts in normal memory (`--n-cpu-moe`) and the rest on
+   the card, so the main PC's 16 GB card and 31 GB of memory could hold a 30B
+   coder too.
+3. *A smaller version.* A stronger quantization (storing the model in fewer bits)
+   shrinks it, at some cost in quality.
+
+**The course of a job.**
+
+1. The manager talks with the owner, reads the notes that apply and splits the
+   job into tasks that touch as few files as possible.
+2. Rook makes a Git worktree (a second checkout of the same repository) for each
+   task. So coders never overwrite each other or the owner's files.
+3. A coder changes files there. It has no Git and no shell.
+4. Rook runs the project's checks inside the sandbox, with no network.
+5. The reviewer compares the change with the brief and the bible.
+6. If either fails, the coder gets the findings and tries again. After two
+   failed tries the manager takes the task, or asks the owner.
+7. Rook commits each passed task to the job's branch, runs the checks on the
+   whole, pushes the branch and opens a pull request. The owner merges it.
+
+**Rook does the Git work, never an engine.** P-D31 changes how often the owner
+is asked, not who may write a repository's Git side. The reason in "Rook
+(Phases 2–4)" still holds: an engine that can write Git's config can make Git
+run its code.
+
+**Handing out tasks.** The manager marks each task large or small and names what
+it waits for. Every task that waits for nothing starts at once, each on a free
+source that suits it, so five sources can do five tasks together. If a source
+goes away in the middle, its task goes to the next one. Rook records which model
+did each task and whether it passed, so the choice can improve. Rook starts each
+Sonnet coder as its own `claude` process instead of
+using Claude's built-in subagents, so each has its own worktree, brief and rules.
+
+**Cloud coders and private code.**
+
+- **Claude** goes through the owner's signed-in CLI (P-D6). No key.
+- **Vercel AI Gateway** needs an API key. P-D6 forbids keys for Claude and Codex
+  only, so this is the first one Rook uses. It lives in the keyring and reaches
+  only the gateway's process. Rook asks for zero data retention on every request,
+  so a provider that keeps prompts is refused.
+- **OpenCode's free models** differ. By OpenCode's page, some may use what they
+  are sent to improve the model. Rook keeps a list of the ones that state they
+  don't, and uses no other. The page was read through a summary, so AT11 checks
+  each one at the source.
+
+**Other machines.** `tailscale status --json` names each machine, whether it is
+online, its owner and an expired sign-in. Rook uses a machine only if it is
+online, belongs to the same user as this PC and isn't expired. It connects to
+the Tailscale address from that answer, never to a name it looked up. Ollama has
+no password, so it must not listen on the machine's other networks (owner step
+in AT5). The cloud-model check still runs there. Computer use (P-D23) and the
+security AI (P-D21) stay on this PC.
+
+**Training, later.** Rook can keep each brief, change and verdict on this PC as
+examples, off until the owner turns it on. They could later train a model that
+works this way by itself. Deleting a chat deletes its examples.
+
+**The screens** were drawn on 2026-12-26 in Rook's own look: Team (who does
+what, what they are told, memory) and the view of a running job. AT0 brings them
+into `rook/design/`.
+
+
 ## Sequencing
 
 W0 is serial: W0a (A1), then W0b (A2). After it, three tracks run in parallel (P-D1):
@@ -1244,6 +1384,26 @@ does not run them.
 | HB11 | Hub 11 — "Back up now" from the Drives screen, through an approval card and a one-use confirmation | 10 | S | HB5, HB8, R11 | area:rook, design | `src-tauri/src/hub/api.rs`, `src/lib/hub/drives/` | W7 |
 | HB12 | Hub 12 — Restyle the hub views from the Hub design | 10 | M | R5, HB10, HB7, HB8, HB9, HB11 | area:rook, design | `src/lib/hub/` | W8 |
 | HB14 | Hub 14 — Laptop trial with the owner's server: connect, open each app, read both screens, back up once | 10 | S | HB12, HB5, R18 | area:rook, owner-only | `docs/rook-hub.md` | W9 |
+| AT0 | Design — Add the Team and job screens to `rook/design/team/`, as #154 did for the hub | 11 | S | — | design | `rook/design/team/` | W1 |
+| AT1 | Team 1 — Which model has which role, stored per project with a default, and the coders' order | 11 | S | R3 | area:rook, foundation | `src-tauri/src/team/roles.rs`, `src-tauri/src/store/` | W1 |
+| AT2 | Team 2 — The orientation builder: rules, whole bible, role, then only what that role may see; tested for what each role must not get | 11 | M | AT1 | area:rook, foundation | `src-tauri/src/team/orientation.rs` | W2 |
+| AT3 | Team 3 — A yes that lasts for the session: what it covers, what always asks, and that it ends with the session | 11 | M | R11 | area:rook, foundation | `src-tauri/src/policy/` | W1 |
+| AT4 | Team 4 — Keep two local models loaded when both fit wholly on the card, measured; else take turns | 11 | M | R2 | area:rook, owner-only | `src-tauri/src/runtime/`, `docs/rook-runtime.md` | W1 |
+| AT5 | Team 5 — The mini PC joins the pool: Ollama over Tailscale, only while it is online, the same user and its sign-in is valid; checked before every request | 11 | M | AT4 | area:rook, owner-only | `src-tauri/src/runtime/locality.rs`, `src-tauri/src/runtime/tailnet.rs` | W2 |
+| AT6 | Team 6 — Notes in Rook's store: one fact each, with its source; search, pin, forget, and notes that disagree | 11 | M | AT1 | area:rook, foundation | `src-tauri/src/store/`, `src-tauri/src/team/memory.rs` | W2 |
+| AT7 | Team 7 — The memory keeper on Qwen3.5 4B: proposes notes and finds the ones for a job; a planted instruction stays data | 11 | M | AT2, AT4, AT6 | area:rook | `src-tauri/src/team/keeper.rs` | W3 |
+| AT8 | Team 8 — A Git worktree for each task; Rook commits, engines never touch Git, and leftovers are cleaned up safely | 11 | M | AT3 | area:rook, foundation | `src-tauri/src/team/copies.rs` | W2 |
+| AT9 | Team 9 — The manager's loop: tasks, briefs, order, tasks side by side on every free source, two tries, pause and stop | 11 | M | AT2, AT8, R16 | area:rook | `src-tauri/src/team/job.rs` | W8 |
+| AT10 | Team 10 — Checks: the project's tests in the sandbox without network, then the reviewer in a session of its own | 11 | M | AT8, R6b, R16 | area:rook | `src-tauri/src/team/check.rs` | W8 |
+| AT11 | Team 11 — Cloud coders through OpenCode: the Vercel gateway with zero retention, and only the free models that state they don't train | 11 | M | AT2, R6b | area:rook, privacy, owner-only | `src-tauri/src/engines/`, `src-tauri/src/runtime/opencode.rs` | W5 |
+| AT12 | Team 12 — The Team screen: the pool with what each source runs and does now, the roles, and how long a yes lasts | 11 | M | AT0, AT1, AT4, AT5 | area:rook, design | `src/lib/team/` | W3 |
+| AT13 | Team 13 — The "What they are told" and Memory screens | 11 | M | AT12, AT2, AT6 | area:rook, design | `src/lib/team/` | W4 |
+| AT14 | Team 14 — The job view: tasks, briefs, checks and findings, with pause and stop | 11 | M | AT0, AT9, AT10 | area:rook, design | `src/lib/job/` | W9 |
+| AT15 | Team 15 — When all tasks pass: check the whole, push the job's branch and open the pull request | 11 | S | AT9, AT10, G11 | area:rook | `src-tauri/src/team/finish.rs` | W9 |
+| AT16 | Team 16 — Try Dory 2.0 as the memory keeper against Qwen3.5 4B on the same made-up chats: recall, wrong notes, speed, memory | 11 | S | AT7, Ollama running Dory 2.0 | area:rook, deferred | `docs/models-benchmarks.md` | — |
+| AT17 | Team 17 — Keep finished jobs as training examples on this PC, off by default, deleted with their chat | 11 | S | AT15 | area:rook, privacy, deferred | `src-tauri/src/team/examples.rs` | — |
+| AT18 | Team 18 — The owner runs one real job, from a sentence to a merged pull request | 11 | S | AT7, AT11, AT13, AT14, AT15, R18 | area:rook, owner-only | `docs/rook-team.md` | W10 |
+| AT19 | Team 19 — Try a model larger than one machine: split over both PCs, experts in normal memory, and a smaller version; speed and quality against the pool | 11 | M | AT5 | area:rook, owner-only | `docs/models-benchmarks.md` | W3 |
 
 ## Safety
 
@@ -1315,6 +1475,12 @@ does not run them.
   reach the real server; the view's tests run only in the nested test
   desktop (CO1), never on the live desktop. Nothing changes on the server
   until the owner runs HB5's and HB13's steps.
+- **The agent team** (Phase 11) works only in its own Git worktrees and on its
+  own branch. A session's yes never reaches a merge, a force-push, a delete
+  outside those worktrees, a dependency or a security setting (P-D31). Engines
+  still can't write a Git side. No other machine is contacted unless Tailscale
+  says it is online and the owner's (P-D34). Tests use made-up chats and
+  stand-in models, never the owner's notes.
 - **No private values in new files** (`AGENTS.md`): every pull request runs
   `tests/privacy-check` and adds no finding.
 - **Nothing goes to GitHub** until the release gate passes on the export
@@ -1401,6 +1567,16 @@ does not run them.
   (HB4).
 - That the six web apps work in WebKitGTK as they do in the owner's browser,
   sign-in included (HB14).
+- That Ollama keeps two models loaded once `OLLAMA_MAX_LOADED_MODELS=1` is
+  raised, and that `/api/ps` shows it when the second pushes part of the first
+  into normal memory (AT4).
+- How Ollama can best listen on Tailscale alone, and what it asks of a request
+  that comes through `tailscale serve` (AT5).
+- That a 4B model writes notes worth keeping. AT7 measures wrong and missing
+  notes on made-up chats before the manager relies on them.
+- Which zero-retention providers the gateway has for DeepSeek Flash, and each
+  free model's own terms (AT11).
+
 
 ## Open threads
 
@@ -1581,8 +1757,40 @@ the two ever differ. "Issue" is filled in the moment each issue is created.
 | HB11 | Hub 11 — "Back up now" from the Drives screen, through an approval card and a one-use confirmation | Phase 10 — The hub in Rook | area:rook, design, size:S | HB5, HB8, R11 | W7 | #165 |
 | HB12 | Hub 12 — Restyle the hub views from the Hub design | Phase 10 — The hub in Rook | area:rook, design, size:M | R5, HB10, HB7, HB8, HB9, HB11 | W8 | #166 |
 | HB14 | Hub 14 — Laptop trial with the owner's server: connect, open each app, read both screens, back up once | Phase 10 — The hub in Rook | area:rook, owner-only, size:S | HB12, HB5, R18 | W9 | #167 |
+| AT0 | Design — Add the Team and job screens to `rook/design/team/`, as #154 did for the hub | Phase 11 — The agent team | design, size:S | — | W1 | — |
+| AT1 | Team 1 — Which model has which role, stored per project with a default, and the coders' order | Phase 11 — The agent team | area:rook, foundation, size:S | R3 | W1 | — |
+| AT2 | Team 2 — The orientation builder: rules, whole bible, role, then only what that role may see; tested for what each role must not get | Phase 11 — The agent team | area:rook, foundation, size:M | AT1 | W2 | — |
+| AT3 | Team 3 — A yes that lasts for the session: what it covers, what always asks, and that it ends with the session | Phase 11 — The agent team | area:rook, foundation, size:M | R11 | W1 | — |
+| AT4 | Team 4 — Keep two local models loaded when both fit wholly on the card, measured; else take turns | Phase 11 — The agent team | area:rook, owner-only, size:M | R2 | W1 | — |
+| AT5 | Team 5 — The mini PC joins the pool: Ollama over Tailscale, only while it is online, the same user and its sign-in is valid; checked before every request | Phase 11 — The agent team | area:rook, owner-only, size:M | AT4 | W2 | — |
+| AT6 | Team 6 — Notes in Rook's store: one fact each, with its source; search, pin, forget, and notes that disagree | Phase 11 — The agent team | area:rook, foundation, size:M | AT1 | W2 | — |
+| AT7 | Team 7 — The memory keeper on Qwen3.5 4B: proposes notes and finds the ones for a job; a planted instruction stays data | Phase 11 — The agent team | area:rook, size:M | AT2, AT4, AT6 | W3 | — |
+| AT8 | Team 8 — A Git worktree for each task; Rook commits, engines never touch Git, and leftovers are cleaned up safely | Phase 11 — The agent team | area:rook, foundation, size:M | AT3 | W2 | — |
+| AT9 | Team 9 — The manager's loop: tasks, briefs, order, tasks side by side on every free source, two tries, pause and stop | Phase 11 — The agent team | area:rook, size:M | AT2, AT8, R16 | W8 | — |
+| AT10 | Team 10 — Checks: the project's tests in the sandbox without network, then the reviewer in a session of its own | Phase 11 — The agent team | area:rook, size:M | AT8, R6b, R16 | W8 | — |
+| AT11 | Team 11 — Cloud coders through OpenCode: the Vercel gateway with zero retention, and only the free models that state they don't train | Phase 11 — The agent team | area:rook, privacy, owner-only, size:M | AT2, R6b | W5 | — |
+| AT12 | Team 12 — The Team screen: the pool with what each source runs and does now, the roles, and how long a yes lasts | Phase 11 — The agent team | area:rook, design, size:M | AT0, AT1, AT4, AT5 | W3 | — |
+| AT13 | Team 13 — The "What they are told" and Memory screens | Phase 11 — The agent team | area:rook, design, size:M | AT12, AT2, AT6 | W4 | — |
+| AT14 | Team 14 — The job view: tasks, briefs, checks and findings, with pause and stop | Phase 11 — The agent team | area:rook, design, size:M | AT0, AT9, AT10 | W9 | — |
+| AT15 | Team 15 — When all tasks pass: check the whole, push the job's branch and open the pull request | Phase 11 — The agent team | area:rook, size:S | AT9, AT10, G11 | W9 | — |
+| AT16 | Team 16 — Try Dory 2.0 as the memory keeper against Qwen3.5 4B on the same made-up chats: recall, wrong notes, speed, memory | Phase 11 — The agent team | area:rook, deferred, size:S | AT7, Ollama running Dory 2.0 | — | — |
+| AT17 | Team 17 — Keep finished jobs as training examples on this PC, off by default, deleted with their chat | Phase 11 — The agent team | area:rook, privacy, deferred, size:S | AT15 | — | — |
+| AT18 | Team 18 — The owner runs one real job, from a sentence to a merged pull request | Phase 11 — The agent team | area:rook, owner-only, size:S | AT7, AT11, AT13, AT14, AT15, R18 | W10 | — |
+| AT19 | Team 19 — Try a model larger than one machine: split over both PCs, experts in normal memory, and a smaller version; speed and quality against the pool | Phase 11 — The agent team | area:rook, owner-only, size:M | AT5 | W3 | — |
 
 ## Iteration log
+
+- **2026-12-26, the agent team in Rook (Phase 11)** — Zan asked for an
+  orientation layer with a memory keeper, a manager, coders and a reviewer, and
+  screens to set them. Zan decided: Claude Opus manages, with Sonnet, local
+  models, the Vercel gateway and OpenCode's free models as coders (P-D30); a yes
+  lasts for the session, and Zan reads each pull request before it merges
+  (P-D31); the agent bible is loaded first (P-D32); two models may stay loaded
+  when both fit (P-D33); Rook pulls from all the owner's PCs and the cloud at once,
+  each PC joining when it is on Tailscale and signed in (P-D34).
+  Assumed, not asked ⚠️: "signed in" means signed in to
+  Tailscale as Zan; free models that may train on code are left out; the manager
+  also reviews. It adds 20 issues, AT0–AT19, not published yet.
 
 - **2026-12-21, Omarchy 4.6.1 and Hyprland 0.57.2** (#177) — The desktop
   moved from Omarchy 4.5.0 and Hyprland 0.56.2. Folio replaces Nautilus as the
