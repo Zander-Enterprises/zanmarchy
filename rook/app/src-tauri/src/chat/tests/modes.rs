@@ -303,7 +303,7 @@ fn a_relink_while_the_mode_looks_at_the_folder_refuses_the_mode() {
         // The old folder must be gone to relink, and comes back before the second look.
         fs::remove_dir(&old).unwrap();
         let from = old.display().to_string();
-        chats.relink(id, &from, "app").unwrap();
+        chats.relink(id, &from, &app()).unwrap();
         fs::create_dir(&old).unwrap();
         go.send(()).unwrap();
         assert_eq!(kind(change.join().unwrap()), ErrorKind::Refused);
@@ -356,7 +356,7 @@ fn a_relink_goes_back_to_asking() {
     chat.chats.set_mode(id, Mode::ReadInFolder).unwrap();
     fs::remove_dir(&old).unwrap();
     let from = old.display().to_string();
-    chat.chats.relink(id, &from, "app").unwrap();
+    chat.chats.relink(id, &from, &app()).unwrap();
     let view = chat.chats.open(Some(id)).unwrap();
     assert_eq!(view.mode, Mode::AskAlways);
 }

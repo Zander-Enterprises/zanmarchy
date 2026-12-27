@@ -839,7 +839,7 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - the check of a command's text, as a second layer before a shell is allowed,
 - the server's password, which a command in the same sandbox can read,
 - `git push` over port 443,
-- `write` for OpenCode, with its own token gate. It and the shell stay off,
+- a shell for OpenCode. It stays off,
 - codex.
 
 **codex's own sandbox** hasn't been tried inside this one. It can add filters and

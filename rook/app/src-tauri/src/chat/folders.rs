@@ -245,8 +245,9 @@ impl Chats {
     pub fn create(&self, pick: &FolderPick, with_draft: &[i64]) -> Result<i64, ChatError> {
         let folder = match pick {
             FolderPick::Home => self.inner.home()?,
-            FolderPick::Project { name } => self.inner.project(name)?,
-            FolderPick::Picked { project } => self.inner.picked(ProjectId(*project))?,
+            FolderPick::Project { .. } | FolderPick::Picked { .. } => {
+                self.inner.project_pick(pick)?
+            }
             FolderPick::Worktree { project, name } => self.inner.worktree(project, name)?,
             FolderPick::NewWorktree { project, task } => {
                 return self.create_in_new_worktree(project, task);
@@ -377,9 +378,10 @@ impl Chats {
         Ok(newest.map(|chat| chat.session))
     }
 
-    /// Binds a project session whose folder can't be used any more to the project
-    /// `name`. `from` is the old path as the owner saw it. The history stays.
-    pub fn relink(&self, id: i64, from: &str, name: &str) -> Result<(), ChatError> {
+    /// Binds a project session whose folder can't be used any more to the picked
+    /// project, named or chosen. `from` is the old path as the owner saw it. The
+    /// history stays.
+    pub fn relink(&self, id: i64, from: &str, pick: &FolderPick) -> Result<(), ChatError> {
         let refused = |why: &str| Err(ChatError::new(ErrorKind::Refused, why));
         let (inner, id) = (&self.inner, SessionId(id));
         let session = inner.lock().may_ask(&inner.desk, id)?;
@@ -395,7 +397,8 @@ impl Chats {
         if !inner.folder_view(&session.folder).missing {
             return refused("this conversation's folder is there, so it keeps it");
         }
-        let new = inner.project(name)?;
+        // The same checks as for a new session there.
+        let new = inner.project_pick(pick)?;
 
         let mut now = inner.lock();
         // An answer may have begun since, or another relink been quicker.
@@ -509,6 +512,19 @@ impl Inner {
         check_name(name).map_err(|why| ChatError::new(ErrorKind::Refused, why))?;
         let (projects, _) = self.projects_folder()?;
         self.opened(projects.join(name))
+    }
+
+    /// The folder of a project, named or chosen. A new session and a relink ask
+    /// this; only a relink can bring another kind, which is refused.
+    fn project_pick(&self, pick: &FolderPick) -> Result<Folder, ChatError> {
+        match pick {
+            FolderPick::Project { name } => self.project(name),
+            FolderPick::Picked { project } => self.picked(ProjectId(*project)),
+            _ => {
+                let message = "a conversation can be relinked only to a project";
+                Err(ChatError::new(ErrorKind::Refused, message))
+            }
+        }
     }
 
     /// The session folder `path`, if it can be opened and used.

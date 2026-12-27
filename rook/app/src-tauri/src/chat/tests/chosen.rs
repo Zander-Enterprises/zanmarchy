@@ -307,6 +307,97 @@ fn what_may_be_chosen_is_asked_again_at_every_use() {
 }
 
 #[test]
+fn a_chat_whose_chosen_folder_has_moved_is_relinked_to_the_folder_chosen_now() {
+    let room = Room::new("chosenrelink");
+    let chats = room.chats();
+    let old = room.work("site");
+    let pick = FolderPick::Picked {
+        project: number(chats.add_project(&old).unwrap()),
+    };
+    let id = chats.create(&pick, &[]).unwrap();
+    let new = room.home().join("work/moved");
+    fs::rename(&old, &new).unwrap();
+    let project = number(chats.add_project(&new).unwrap());
+    let pick = FolderPick::Picked { project };
+
+    chats.relink(id, &text(&old), &pick).unwrap();
+    assert_eq!(folder_of(&room, id), Folder::Project(new.clone()));
+    let view = chats.open(Some(id)).unwrap().folder;
+    assert_eq!((view.missing, view.picked), (false, Some(project)));
+    room.stage.plays(complete("yes"));
+    let answer = chats.send(id, "go".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    assert_eq!(room.stage.log().starts, [new]);
+}
+
+#[test]
+fn a_relink_refuses_what_a_new_session_refuses_with_the_same_words() {
+    let room = Room::new("relinkrefused");
+    let old = room.work("old");
+    let id = room.session_in(old.clone());
+    fs::remove_dir(&old).unwrap();
+    let chats = room.chats();
+    let hidden = room.home().join(".config/tool");
+    room.scratch.dir(&hidden);
+    // As if the store had been written by hand: Rook never keeps these.
+    let mut store = Store::open(&room.db()).unwrap();
+    let hidden = store.add_project(&hidden).unwrap().0;
+    let home = store.add_project(&room.home()).unwrap().0;
+    drop(store);
+    let gone = room.work("gone");
+    let gone_number = number(chats.add_project(&gone).unwrap());
+    let swapped = room.work("swapped");
+    let swapped_number = number(chats.add_project(&swapped).unwrap());
+    fs::remove_dir(&gone).unwrap();
+    fs::remove_dir(&swapped).unwrap();
+    room.scratch.link(&room.scratch.project(), &swapped);
+
+    for project in [hidden, home, gone_number, swapped_number, 999] {
+        let pick = FolderPick::Picked { project };
+        let refused = chats.relink(id, &text(&old), &pick).unwrap_err();
+        let new = chats.create(&pick, &[]).unwrap_err();
+        assert_eq!(
+            (refused.kind, refused.message),
+            (new.kind, new.message),
+            "{project}"
+        );
+    }
+    assert_eq!(folder_of(&room, id), Folder::Project(old));
+}
+
+#[test]
+fn a_relink_is_only_to_a_project_named_or_chosen() {
+    let room = Room::new("relinkkinds");
+    let old = room.work("old");
+    let id = room.session_in(old.clone());
+    fs::remove_dir(&old).unwrap();
+    let chats = room.chats();
+    let app = || "app".to_string();
+    for pick in [
+        FolderPick::Home,
+        FolderPick::Worktree {
+            project: app(),
+            name: "task".into(),
+        },
+        FolderPick::NewWorktree {
+            project: app(),
+            task: "task".into(),
+        },
+    ] {
+        let refused = chats.relink(id, &text(&old), &pick).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Refused, "{pick:?}");
+        assert_eq!(
+            refused.message,
+            "a conversation can be relinked only to a project"
+        );
+    }
+    assert_eq!(folder_of(&room, id), Folder::Project(old));
+    // Nothing was made for the refused new worktree.
+    let projects = room.home().join("Documents/Projects");
+    assert!(!projects.join(".rook-worktrees").exists());
+}
+
+#[test]
 fn a_folder_in_a_projects_folder_that_is_a_link_out_of_home_is_a_project_by_its_name() {
     let room = Room::new("chosendisk");
     let chats = room.chats();

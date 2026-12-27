@@ -5,7 +5,7 @@
   import { type FolderPick, type Projects, reasonOf, type WorktreeStart } from "../chat/protocol";
   import { visible } from "../chat/text";
   import { atEnter, isForInputMethod } from "../git/focus";
-  import ProjectSelect, { HOME, NONE, pickedOf, pickedValue } from "./ProjectSelect.svelte";
+  import ProjectSelect, { HOME, NONE, offeredBy, pickedOf, pickedValue } from "./ProjectSelect.svelte";
   import type { Sessions } from "./sessions.svelte";
 
   interface Props {
@@ -72,8 +72,7 @@
     try {
       const found = await sessions.projects();
       // Never Home in place of a project that has gone.
-      const offered = [...found.names, ...found.picked.map((folder) => pickedValue(folder.project))];
-      if (chosen !== HOME && chosen !== NONE && !offered.includes(chosen)) chosen = NONE;
+      if (chosen !== HOME && chosen !== NONE && !offeredBy(found).includes(chosen)) chosen = NONE;
       projects = found;
       problem = "";
     } catch (error) {

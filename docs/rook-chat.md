@@ -717,7 +717,7 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 | `project_choose` | none | a `Chosen`, or `null` if the owner closed the system's folder chooser. It takes no path: Rust opens the chooser and reads the folder from it |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `worktree_start` | `project: string` | `{ branch, title }`: what a new worktree would start from and that commit's title, or why there can be none |
-| `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
+| `session_relink` | `session: number, from: string, folder: FolderPick` | nothing. `from` is the old path the owner saw. `folder` is of the kind `project` or `picked`; any other is refused |
 | `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
 | `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
 | `chat_undo` | `session: number, change: number, token: string` | nothing; a `changed` event says how the record is now |
@@ -759,20 +759,20 @@ session there by that number.
   are left out and counted. Hidden folders and files are left out silently. The
   choice is checked again when the session starts.
 - **A folder elsewhere becomes a project when the owner chooses it** with the
-  system's own folder chooser: "Choose a folder…" in "New session", or the folder
-  under the composer, which starts a new chat there and leaves the open chat's
-  folder as it is. The chooser is opened from Rust (`project_choose`, with
+  system's own folder chooser: "Choose a folder…" in "New session" or in the relink
+  form, or the folder under the composer, which starts a new chat there and leaves
+  the open chat's folder as it is. The chooser is opened from Rust (`project_choose`, with
   `tauri-plugin-dialog`), so the window never names a path: it names a chosen folder
   by its number in the store's `projects` table. The window has no permission of the
   plugin's own.
-- **What can be chosen** (`Inner::choosable` in `chat/folders.rs`): a folder a
+- **What can be chosen** (`add_project` and `may_be_chosen` in `chat/folders.rs`): a folder a
   session may be bound to by the policy's own rule (`Policy::session_folder`), inside
   the home folder, that is not the home folder and does not hold it, with no hidden
   folder and no name that can't be shown on the way to it. Anything else is refused
   with the reason and nothing is kept. A folder directly in `~/Documents/Projects`
   is a project already, so it is answered by its name and not kept.
 - **A chosen folder is kept by its real path.** A session in it works only while the
-  path leads to itself (`check_project`): a link put in its place is refused, also if
+  path leads to itself (`check_chosen`): a link put in its place is refused, also if
   it leads to another chosen project, or to the folder of the same name in the
   projects folder. Only a folder kept as `~/Documents/Projects/<name>` goes by its
   name. A project session whose folder is neither in the projects folder nor chosen
@@ -784,10 +784,10 @@ session there by that number.
   chooser that can't be opened is an error, not a closed chooser.
 - **The plugin replaces `window.alert` and `window.confirm`** in the page with calls
   the window has no permission for, so both do nothing. Rook's page uses neither.
-- **Not done yet for a chosen folder:** more than one folder for a project, a relink
-  to a chosen folder, forgetting a chosen folder, and the Git page's list of
-  repositories, the Team page and Memory's choice of a project, which still offer
-  only the folders in `~/Documents/Projects`.
+- **Not done yet for a chosen folder:** more than one folder for a project,
+  forgetting a chosen folder, and the Git page's list of repositories, the Team page
+  and Memory's choice of a project, which still offer only the folders in
+  `~/Documents/Projects`.
 - **`~/Documents/Projects` may itself be a link**, for example to another disk, but
   not to Home or a folder above it.
 - **Home must be asked for by name.** A project that can't be used is an error, never
@@ -815,9 +815,12 @@ session there by that number.
   [rook-engines.md](rook-engines.md)).
 - **A Home session belongs to the home folder it began in.** If that is another one
   now, the session can only be read.
-- **Relinking** changes the path of a project session whose folder can't be used, to
-  another folder from the same list. It is refused for a Home session, while the old
-  folder works, and while an answer is written. It moves no files. Rook can't tell
+- **Relinking** changes the path of a project session whose folder can't be used, to a
+  folder of `~/Documents/Projects` or to a chosen one, with the checks of a new session
+  there. "Choose a folder…" in the form only picks: the relink is a press of its own,
+  after both paths are shown. A folder picked in the chooser is a project from then
+  on, also if the form is cancelled, as none can be forgotten yet. A relink is
+  refused for a Home session, while the old folder works, and while an answer is written. It moves no files. Rook can't tell
   whether the new folder is the same project, so the owner sees both paths, and how
   many other sessions use the new one.
 - **What the engine remembers after a relink:** nothing. Its conversation is dropped,
@@ -1239,8 +1242,8 @@ after, and off again once scrolled partly away.
 **Not tested for the yes:** a real window with a real pointer and keyboard, so
 whether WebKit treats focus and Enter, and reports what is in view, as the tests
 assume; a real input method; a screen reader with the button's description; a real
-engine, as none is offered `write`; replacing a file on a disk that is really
-full; whether one second is the right hold; and a write to the old file while Rook
+model (a real OpenCode, offered `write`, has had the yes with a scripted model in
+the model's place); replacing a file on a disk that is really full; whether one second is the right hold; and a write to the old file while Rook
 asks which file came out of a swap. The test of the stamp writes while the content
 is compared, and there is no point to write from during the other question, so a
 stamp moved to between the two would not be noticed if their order were swapped
@@ -1255,8 +1258,9 @@ to a new file, a failed check, the home folder the card compares with, the
 reasons kept from answers given at once, the card's mark, title and line, the
 `.rook-` names, and the warning for an old `#!` file behind a start mark.
 
-**Not tested:** a chat with a real engine or a real model, offline on the laptop
-or anywhere else; a real window as the listener; a full disk while an answer is
+**Not tested:** a chat with a real model, offline on the laptop or anywhere else (a
+real OpenCode has run chats with a scripted model in the model's place: "The token
+gate" in [rook-engines.md](rook-engines.md)); a real window as the listener; a full disk while an answer is
 saved; and the time a very long history takes to open. Of the reasons Rook could
 never make a change: a real second drive, Windows drive or network folder was not
 tried. Their kinds were given to the rule as made-up values; on the real disk it
@@ -1395,6 +1399,7 @@ relink, also in a narrow window.
 - a real engine: that it works in the new folder after a relink, and what a model
   makes of earlier messages that name old paths;
 - a folder that vanishes while an answer is written, seen in the window;
+- the system's chooser opened from the relink form, in a real window;
 - a folder on a disk that is unplugged, hangs or is slow, and one mounted over a
   project;
 - a Projects folder with thousands of entries, and a list with thousands of sessions;

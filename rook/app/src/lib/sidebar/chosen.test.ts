@@ -1,6 +1,6 @@
 // Tests for projects chosen with the system's folder chooser, in the whole app:
-// the button in "New session", the folder under the composer, and that the page
-// names a chosen folder by its number and never by its path.
+// the button in "New session", the folder under the composer, relinking, and that
+// the page names a chosen folder by its number and never by its path.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
@@ -210,6 +210,190 @@ test("the folder under the composer says why no chat was started, and says nothi
   backend.replies.project_choose = () => null;
   folderButton().click();
   await vi.waitFor(() => expect($("footer[aria-label=Status] [role=alert]")).toBeNull());
+});
+
+// Relinking. The controls are a list and native buttons: a change of the list is
+// what the arrow keys do, and a focused button's click is what Space and Enter do.
+
+const OLD = `${PROJECTS}/old`;
+const relinkForm = () => $("[aria-label='Relink the folder']");
+const list = () => $<HTMLSelectElement>("[aria-label='Relink the folder'] select") as HTMLSelectElement;
+const offered = () => [...list().options].map((option) => option.textContent);
+const relinkAlert = () => $("[aria-label='Relink the folder'] [role=alert]")?.textContent;
+const facts = () => described(button("Use the new folder"))?.replace(/\s+/g, " ") ?? "";
+const usable = () => button("Use the new folder")?.disabled === false;
+
+/** The open session's folder has gone, and its relink form is open. */
+async function relinking(picked: PickedProject[] = [], sessions: SessionView[] = []): Promise<Backend> {
+  const gone = entryOf(SESSION, { folder: project("old", { missing: true }) });
+  const backend = await show([gone, ...sessions]);
+  // A copy each time, as the backend's answer is.
+  backend.replies.project_list = () => ({
+    path: PROJECTS,
+    real: "/mnt/disk",
+    names: ["app"],
+    left_out: 0,
+    picked: [...picked],
+  });
+  backend.replies.session_relink = () => null;
+  click("Relink…");
+  await vi.waitFor(() => expect(offered()).toContain("app"));
+  flushSync();
+  return backend;
+}
+
+function choose(value: string) {
+  list().value = value;
+  list().dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+}
+
+function key(name: string) {
+  list().dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+  flushSync();
+}
+
+const relinked = (folder: unknown) => [{ command: "session_relink", args: { session: SESSION, from: OLD, folder } }];
+
+test("relinking with the system's chooser shows both paths first, and sends the number", async () => {
+  const picked: PickedProject[] = [];
+  const backend = await relinking(picked);
+  backend.replies.project_choose = () => {
+    picked.push(SITE);
+    return SITE;
+  };
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(usable()).toBe(true));
+  // Choosing relinks nothing, and Enter on the list confirms nothing.
+  expect(offered()).toEqual(["app", SITE.path]);
+  expect(list().value).toBe("/picked/7");
+  expect(document.activeElement).toBe(list());
+  expect(facts()).toContain(`Old folder ${OLD}`);
+  expect(facts()).toContain(`New folder ${SITE.path}`);
+  expect(facts()).not.toContain("It is really at");
+  key("Enter");
+  expect(backend.changes).toEqual([]);
+  click("Use the new folder");
+  await vi.waitFor(() => expect(backend.changes).toEqual(relinked(SITE_PICK)));
+});
+
+test("a folder chosen before is offered for a relink, with who else works there", async () => {
+  const backend = await relinking([SITE], [entryOf(OTHER, { folder: SITE_FOLDER })]);
+  expect(offered()).toEqual(["Choose a folder", "app", SITE.path]);
+  expect(usable()).toBe(false);
+  choose("/picked/7");
+  expect(facts()).toContain(`New folder ${SITE.path}`);
+  expect(facts()).toContain("Another session works in this folder already.");
+  // A folder of the projects folder is still shown where it really is.
+  choose("app");
+  expect(facts()).toContain("It is really at /mnt/disk/app");
+  choose("/picked/7");
+  click("Use the new folder");
+  await vi.waitFor(() => expect(backend.changes).toEqual(relinked(SITE_PICK)));
+});
+
+test("a folder from the chooser that is in the projects folder relinks by its name", async () => {
+  const backend = await relinking();
+  backend.replies.project_choose = () => ({ kind: "project", name: "app" });
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(usable()).toBe(true));
+  expect(list().value).toBe("app");
+  click("Use the new folder");
+  await vi.waitFor(() => expect(backend.changes).toEqual(relinked({ kind: "project", name: "app" })));
+});
+
+test("closing the chooser changes nothing, and a refused folder is said in the same words", async () => {
+  const backend = await relinking();
+  choose("app");
+  let asked = 0;
+  backend.replies.project_choose = () => {
+    asked += 1;
+    return null;
+  };
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(button("Choose a folder…")?.disabled).toBe(false));
+  expect(asked).toBe(1);
+  expect(list().value).toBe("app");
+  expect(relinkAlert()).toBeUndefined();
+  expect(document.activeElement).toBe(list());
+
+  const why = "/home/user is your home folder or holds it. Start a Home session to work there";
+  backend.replies.project_choose = () => Promise.reject({ kind: "refused", message: why });
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(relinkAlert()).toContain(`Nothing was changed: ${why}`));
+  expect(list().value).toBe("app");
+  expect(backend.changes).toEqual([]);
+
+  // The next try takes the old reason away.
+  backend.replies.project_choose = () => null;
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(relinkAlert()).toBeUndefined());
+});
+
+test("without a projects folder, a folder from the chooser can still be relinked to", async () => {
+  const backend = await relinking();
+  backend.replies.project_list = () => Promise.reject({ kind: "folder_missing", message: "Projects can't be opened" });
+  backend.replies.project_choose = () => SITE;
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(usable()).toBe(true));
+  expect(offered()).toEqual([SITE.path]);
+  expect(relinkForm()?.textContent).toContain("The projects can't be listed: Projects can't be opened");
+  expect(facts()).toContain(`New folder ${SITE.path}`);
+  click("Use the new folder");
+  await vi.waitFor(() => expect(backend.changes).toEqual(relinked(SITE_PICK)));
+});
+
+test("a chosen folder that has gone again by the time of the relink is no longer chosen", async () => {
+  const backend = await relinking();
+  backend.replies.project_choose = () => SITE;
+  backend.replies.session_relink = () => Promise.reject({ kind: "folder_missing", message: "it has gone" });
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(usable()).toBe(true));
+  click("Use the new folder");
+  await vi.waitFor(() => expect(relinkAlert()).toContain("Nothing was changed: it has gone"));
+  await vi.waitFor(() => expect(offered()).toEqual(["Choose a folder", "app"]));
+  expect(usable()).toBe(false);
+});
+
+test("a chosen folder that the list still has stays chosen after a refused relink", async () => {
+  const backend = await relinking([SITE]);
+  backend.replies.session_relink = () => Promise.reject({ kind: "busy", message: "an answer is still being written" });
+  choose("/picked/7");
+  click("Use the new folder");
+  await vi.waitFor(() => expect(relinkAlert()).toContain("an answer is still being written"));
+  await vi.waitFor(() => expect(usable()).toBe(true));
+  expect(list().value).toBe("/picked/7");
+});
+
+test("a name from the chooser that the list doesn't have chooses nothing", async () => {
+  const backend = await relinking();
+  choose("app");
+  backend.replies.project_choose = () => ({ kind: "project", name: "renamed" });
+  click("Choose a folder…");
+  await vi.waitFor(() => expect(button("Choose a folder…")?.disabled).toBe(false));
+  expect(list().value).toBe("/none");
+  expect(offered()).toEqual(["Choose a folder", "app"]);
+  expect(usable()).toBe(false);
+});
+
+test("while the chooser is open nothing else is asked, and cancelling the form relinks nothing", async () => {
+  const backend = await relinking([SITE]);
+  choose("app");
+  let asked = 0;
+  let answer: (folder: PickedProject) => void = () => {};
+  backend.replies.project_choose = () => {
+    asked += 1;
+    return new Promise<PickedProject>((done) => (answer = done));
+  };
+  click("Choose a folder…");
+  expect(button("Choose a folder…")?.disabled).toBe(true);
+  expect(usable()).toBe(false);
+  await vi.waitFor(() => expect(asked).toBe(1));
+  key("Escape");
+  expect(relinkForm()).toBeNull();
+  answer(SITE);
+  await new Promise((done) => setTimeout(done));
+  expect(backend.changes).toEqual([]);
 });
 
 test("another session in a folder is asked for by its number if it was chosen, else by its name", () => {
