@@ -14,6 +14,7 @@
     "allow-chat-stop",
     "allow-chat-decide",
     "allow-chat-set-mode",
+    "allow-chat-set-memory",
     "allow-model-list",
     "allow-chat-choose-model",
     "allow-chat-pin-model",

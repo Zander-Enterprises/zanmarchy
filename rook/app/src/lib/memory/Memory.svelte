@@ -203,7 +203,7 @@
   </p>
   <p class="strong">
     Rook's chats use these notes: a chat gets those for everywhere and for its project, as many as fit. A message that
-    begins with “remember that” or “remember:” saves one.
+    begins with “remember that” or “remember:” saves one. A chat you told not to use notes does neither.
   </p>
 
   {#if loadFailed}

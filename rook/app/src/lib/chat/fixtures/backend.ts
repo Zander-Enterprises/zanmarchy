@@ -75,6 +75,8 @@ export const viewOf = (more: Partial<ChatView> = {}): ChatView => ({
   changed: {},
   pinned_model: null,
   chosen_model: null,
+  memory_on: true,
+  memory_off: false,
   ...more,
 });
 

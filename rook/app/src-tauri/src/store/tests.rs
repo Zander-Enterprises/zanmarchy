@@ -542,7 +542,10 @@ fn a_version_3_store_keeps_its_chats_and_then_an_older_rook_leaves_it_alone() {
         problem: Some("it broke"),
     };
     assert!(store.save_answer(answer.id, &ended).unwrap());
-    let chats = (store.sessions().unwrap(), messages_before_notes(&store, id));
+    let chats = (
+        sessions_before_memory(&store),
+        messages_before_notes(&store, id),
+    );
     drop(store);
 
     let store = scratch.open();
@@ -1353,7 +1356,10 @@ fn a_version_6_store_keeps_its_rows_and_gets_notes() {
     old.add_message(chat, Role::User, "old words", None)
         .unwrap();
     old.set_chosen_model(Some("m")).unwrap();
-    let before = (old.sessions().unwrap(), messages_before_notes(&old, chat));
+    let before = (
+        sessions_before_memory(&old),
+        messages_before_notes(&old, chat),
+    );
     drop(old);
 
     let mut store = scratch.open();
@@ -1367,4 +1373,85 @@ fn a_version_6_store_keeps_its_rows_and_gets_notes() {
     assert!(store.notes().unwrap().is_empty());
     store.add_note(&note("new"), None, Some(chat)).unwrap();
     assert_eq!(store.notes().unwrap().len(), 1);
+}
+
+/// Sessions as a store from before the chat's memory switch has them.
+fn sessions_before_memory(store: &Store) -> Vec<Session> {
+    let sql = "SELECT id, title, folder_kind, folder_path, pinned_model, 0 AS memory_off,
+                   created_ms, updated_ms
+               FROM sessions ORDER BY updated_ms DESC, id DESC";
+    let mut statement = store.conn.prepare(sql).unwrap();
+    let rows = statement.query_map([], Session::from_row).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// Version 10 is the store of the Rook whose memory had one switch for all chats.
+#[test]
+fn a_version_10_store_keeps_its_chats_and_they_keep_memory() {
+    let scratch = Scratch::new("version10");
+    let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..10]).unwrap();
+    assert_eq!(old.schema_version().unwrap(), 10);
+    let chat = old.create_session(&project("a"), "old chat").unwrap();
+    old.pin_model(chat, Some("m")).unwrap();
+    old.begin_answer(chat, Some("old words")).unwrap();
+    old.add_note(&note("kept"), None, Some(chat)).unwrap();
+    let before = (
+        sessions_before_memory(&old),
+        old.messages(chat).unwrap(),
+        old.notes().unwrap(),
+    );
+    drop(old);
+
+    let store = scratch.open();
+    assert_eq!(store.schema_version().unwrap(), 11);
+    let after = (
+        store.sessions().unwrap(),
+        store.messages(chat).unwrap(),
+        store.notes().unwrap(),
+    );
+    assert_eq!(after, before);
+    assert!(!store.session(chat).unwrap().unwrap().memory_off);
+}
+
+#[test]
+fn a_chats_memory_switch_outlives_a_restart_a_rename_and_a_relink() {
+    let scratch = Scratch::new("memory-switch");
+    let mut store = scratch.open();
+    let (old, new) = (project("old"), project("new"));
+    let chat = store.create_session(&old, "").unwrap();
+    let other = store.create_session(&old, "").unwrap();
+    let made = store.add_note(&note("kept"), None, Some(chat)).unwrap();
+    let is_off = |store: &Store, id| store.session(id).unwrap().unwrap().memory_off;
+    assert!(store.set_memory_off(chat, true).unwrap());
+    assert!(!store.set_memory_off(SessionId(99), true).unwrap());
+    assert!(is_off(&store, chat) && !is_off(&store, other));
+
+    assert!(store.rename(chat, "named").unwrap());
+    assert!(store.relink(chat, old.path(), new.path()).unwrap());
+    drop(store);
+    let mut store = scratch.open();
+    assert!(is_off(&store, chat));
+    let odd = store.conn.execute("UPDATE sessions SET memory_off = 2", []);
+    assert!(odd.is_err());
+
+    assert!(store.set_memory_off(chat, false).unwrap());
+    assert!(!is_off(&store, chat));
+    // The switch goes with its chat, and the note stays.
+    store.set_memory_off(chat, true).unwrap();
+    assert!(store.delete_session(chat).unwrap());
+    assert_eq!(store.session(chat).unwrap(), None);
+    assert_eq!(store.notes().unwrap()[0].id, made);
+}
+
+/// One with memory off was set up by the owner, so it isn't handed out as new.
+#[test]
+fn a_chat_with_memory_off_is_not_taken_again() {
+    let scratch = Scratch::new("memory-unused");
+    let mut store = scratch.open();
+    let folder = project("app");
+    let chat = store.create_session(&folder, "").unwrap();
+    store.set_memory_off(chat, true).unwrap();
+    assert_eq!(store.take_unused(&folder, &[]).unwrap(), None);
+    store.set_memory_off(chat, false).unwrap();
+    assert_eq!(store.take_unused(&folder, &[]).unwrap(), Some(chat));
 }

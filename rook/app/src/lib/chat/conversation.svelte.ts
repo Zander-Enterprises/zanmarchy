@@ -21,6 +21,7 @@ import {
   type Refused,
   type SessionView,
 } from "./protocol";
+import type { MemoryView } from "../memory/protocol";
 import { visible } from "./text";
 import { ANSWERING, ASKING, ended } from "./words";
 
@@ -71,6 +72,11 @@ export class Conversation {
   pinnedModel = $state<string | null>(null);
   /** The model chosen for every chat (#60), from the store. */
   chosenModel = $state<string | null>(null);
+  /** Whether memory is on for all chats, and whether this one has it off (#211). */
+  memoryOn = $state(false);
+  memoryOff = $state(false);
+  /** The chat whose mode or memory is being changed: nothing goes out before that is saved. */
+  #changing = $state<number | null>(null);
   /** What is being done to the model, in words; empty when nothing is. */
   switching = $state("");
 
@@ -106,6 +112,7 @@ export class Conversation {
       !this.folder?.missing &&
       !this.running &&
       !this.asking &&
+      this.#changing !== this.session &&
       this.switching === "",
   );
 
@@ -268,12 +275,33 @@ export class Conversation {
   }
 
   /** Sets which calls ask first in this chat, then shows what the backend holds. */
-  async setMode(mode: Mode): Promise<void> {
+  setMode(mode: Mode): Promise<void> {
+    return this.#changeChat("chat_set_mode", { mode });
+  }
+
+  /** Turns this chat's memory on or off (#211), then shows what the backend holds. */
+  setMemory(on: boolean): Promise<void> {
+    return this.#changeChat("chat_set_memory", { on });
+  }
+
+  /** Reads the switch for all chats again, after the Memory page. */
+  async lookAtMemory(): Promise<void> {
+    try {
+      this.memoryOn = (await invoke<MemoryView>("memory_list")).on;
+    } catch (error) {
+      // The Memory page says why; what is shown stays until the chat is opened again.
+      console.error("the chat can't read the memory switch:", error);
+    }
+  }
+
+  /** Runs one command that changes the open chat, then loads the chat again. */
+  async #changeChat(command: string, args: Record<string, unknown>): Promise<void> {
     const { session } = this;
     if (session === null) return;
     this.#forget(session);
+    this.#changing = session;
     try {
-      await invoke("chat_set_mode", { session, mode });
+      await invoke(command, { session, ...args });
     } catch (error) {
       this.problem = {
         session,
@@ -282,6 +310,7 @@ export class Conversation {
         why: reasonOf(error),
       };
     }
+    if (this.#changing === session) this.#changing = null;
     if (this.#wanted === session) await this.open();
   }
 
@@ -342,6 +371,8 @@ export class Conversation {
     this.changed = {};
     this.pinnedModel = null;
     this.chosenModel = null;
+    this.memoryOn = false;
+    this.memoryOff = false;
   }
 
   #listen(): Promise<UnlistenFn> {
@@ -416,6 +447,8 @@ export class Conversation {
     this.changed = view.changed;
     this.pinnedModel = view.pinned_model;
     this.chosenModel = view.chosen_model;
+    this.memoryOn = view.memory_on;
+    this.memoryOff = view.memory_off;
     this.opening = false;
     if (this.running) {
       this.#keepRefused(this.running.id, view.refused);

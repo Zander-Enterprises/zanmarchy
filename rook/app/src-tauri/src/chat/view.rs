@@ -474,6 +474,10 @@ pub struct ChatView {
     pub pinned_model: Option<String>,
     /// The model chosen for every chat (#60).
     pub chosen_model: Option<String>,
+    /// Whether memory is on for all chats (#211).
+    pub memory_on: bool,
+    /// Whether the owner turned it off for this one.
+    pub memory_off: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

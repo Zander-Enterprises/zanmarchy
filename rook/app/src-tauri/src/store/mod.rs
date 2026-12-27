@@ -172,6 +172,8 @@ pub struct Session {
     pub folder: Folder,
     /// The model the owner pinned to this session (#60), if any.
     pub pinned_model: Option<String>,
+    /// The owner turned memory off for this chat (#211).
+    pub memory_off: bool,
     /// Milliseconds since 1970.
     pub created_ms: i64,
     /// When the last message was added, in milliseconds since 1970.
@@ -225,6 +227,7 @@ impl Session {
             title: row.get("title")?,
             folder: Folder::from_row(row)?,
             pinned_model: row.get("pinned_model")?,
+            memory_off: row.get("memory_off")?,
             created_ms: row.get("created_ms")?,
             updated_ms: row.get("updated_ms")?,
         })
@@ -269,7 +272,7 @@ const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, engine, sta
      notes, notes_left_out, memory_note, memory_refused, created_ms";
 
 const SESSION_COLUMNS: &str =
-    "id, title, folder_kind, folder_path, pinned_model, created_ms, updated_ms";
+    "id, title, folder_kind, folder_path, pinned_model, memory_off, created_ms, updated_ms";
 
 /// The settings row that holds the model chosen for all chats (#60).
 const CHOSEN_MODEL: &str = "chosen_model";
@@ -363,7 +366,7 @@ impl Store {
     }
 
     /// The newest session bound to `folder` that nothing was done with: it has no
-    /// title, messages or pinned model, and isn't one of `except`. Marks it as
+    /// title, messages, pinned model or memory switched off, and isn't one of `except`. Marks it as
     /// just used, as if it had been created now.
     pub fn take_unused(
         &mut self,
@@ -373,7 +376,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id FROM sessions
              WHERE folder_kind = ?1 AND folder_path = ?2 AND title = '' AND pinned_model IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
+                 AND memory_off = 0 AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
              ORDER BY id DESC",
         )?;
         let path = folder.path().as_os_str().as_bytes();
@@ -460,6 +463,16 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE sessions SET pinned_model = ?2 WHERE id = ?1",
             params![id.0, model],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Turns memory off for a session, or on again. Returns false if there was
+    /// no such session.
+    pub fn set_memory_off(&mut self, id: SessionId, off: bool) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE sessions SET memory_off = ?2 WHERE id = ?1",
+            params![id.0, off],
         )?;
         Ok(changed > 0)
     }

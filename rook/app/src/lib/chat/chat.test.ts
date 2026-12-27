@@ -448,7 +448,8 @@ test("a command that waits for permission is shown, and can only be refused or s
   // The header's Sessions and Git, the answer's Copy, then the card's and the composer's.
   // The last one is the folder under the composer, which leads to another chat.
   const folder = expect.stringContaining("Home · Broad access");
-  expect(labels).toEqual(["Sessions", "Git", "Copy", "Refuse", "No model installed", "Stop", "Send", folder]);
+  const composer = ["Don't use notes", "No model installed", "Stop", "Send"];
+  expect(labels).toEqual(["Sessions", "Git", "Copy", "Refuse", ...composer, folder]);
 });
 
 test("a missing folder leaves the history readable and turns sending off", async () => {
@@ -636,6 +637,7 @@ test("every control of the chat is a button, a text box or the conversation itse
     "Copy the answer",
     "Ask again",
     "TEXTAREA",
+    "Don't use notes",
     "No model installed",
     "Send",
     // The folder under the composer, which leads to another chat.

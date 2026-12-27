@@ -410,6 +410,7 @@ impl Inner {
     }
 
     fn open(&self, id: Option<SessionId>) -> Result<ChatView, ChatError> {
+        let memory_on = (self.desk.memory_on)();
         let mut now = self.lock();
         let store = now.store(&self.desk)?;
         let id = match id {
@@ -458,6 +459,8 @@ impl Inner {
             changed,
             pinned_model: session.pinned_model,
             chosen_model,
+            memory_on,
+            memory_off: session.memory_off,
         })
     }
 
@@ -486,7 +489,8 @@ impl Inner {
 
         let mut now = inner.lock();
         // Another request, a relink, a delete or the end of Rook may have been quicker.
-        now.may_ask_again(&inner.desk, id, &session)?;
+        // As it is now: the chat's memory switch may have been turned meanwhile.
+        let session = now.may_ask_again(&inner.desk, id, &session)?;
         // Under the lock that opens cards and begins answers.
         now.may_ask_beside(id)?;
         now.may_work_in(&real_folder)?;
@@ -516,7 +520,7 @@ impl Inner {
         // Only of the owner's new words: a retry has none.
         let own_note = asked
             .as_mut()
-            .filter(|_| is_memory_on)
+            .filter(|_| notes::has_memory(is_memory_on, &session))
             .and_then(|question| notes::remember(store, question, project.as_deref()));
         let job = Job {
             answer: answer_id,
@@ -764,7 +768,7 @@ impl Inner {
         job: &mut Job,
     ) -> Result<(Conversation, notes::Given), EngineError> {
         let kind = job.chosen.kind;
-        let notes = self.notes_for(job.project.as_deref(), kind)?;
+        let notes = self.notes_for(id, job.project.as_deref(), kind)?;
         let (notes, own) = notes::set_apart(notes, job.own_note);
         let kept = self.take_kept(id, job, &notes);
         let answer = job.answer;
@@ -778,7 +782,7 @@ impl Inner {
         let ended = || {
             let fault = self
                 .may_send(id, answer, folder, real_folder)
-                .and_then(|()| self.notes_stand(&held.borrow(), project, kind))
+                .and_then(|()| self.notes_stand(id, &held.borrow(), project, kind))
                 .err();
             let has_ended = fault.is_some();
             if has_ended {
@@ -833,7 +837,7 @@ impl Inner {
             return Err(because(EngineError::Stopped));
         }
         // Read again, as the owner may have changed them while it started.
-        let (notes, own) = notes::set_apart(self.notes_for(project, kind)?, job.own_note);
+        let (notes, own) = notes::set_apart(self.notes_for(id, project, kind)?, job.own_note);
         // Built now, as only a started engine knows how much it takes.
         let longest = conversation.longest_first_prompt();
         let (repeated, rules_note) = first_prompt(job, &notes, &policy, longest);
@@ -1042,15 +1046,16 @@ impl Now {
     }
 
     /// Asks again, and refuses if the session has another folder than `session`.
+    /// Returns it as it is now.
     fn may_ask_again(
         &mut self,
         desk: &Desk,
         id: SessionId,
         session: &Session,
-    ) -> Result<(), ChatError> {
+    ) -> Result<Session, ChatError> {
         let current = self.may_ask(desk, id)?;
         if current.folder == session.folder {
-            return Ok(());
+            return Ok(current);
         }
         Err(ChatError::new(
             ErrorKind::Refused,

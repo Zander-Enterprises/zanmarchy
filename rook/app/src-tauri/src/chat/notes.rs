@@ -4,13 +4,13 @@
 
 use std::path::Path;
 
-use super::Inner;
-use super::view::What;
+use super::view::{ChatError, What};
+use super::{Chats, Inner};
 use crate::engines::EngineError;
 use crate::memory::{EngineKind, NoteText, for_chat, remember};
 use crate::policy::Refusal;
 use crate::store::notes::{Note, NoteId, NotesUsed, Remembered};
-use crate::store::{Message, MessageId, SessionId, Store};
+use crate::store::{Message, MessageId, Session, SessionId, Store};
 
 /// The notes of one conversation of an engine.
 pub(super) struct Given {
@@ -27,6 +27,11 @@ impl Given {
         let sent = sent.filter(|note| self.used.used.contains(&note.id.0));
         sent.cloned().collect()
     }
+}
+
+/// Whether a chat has memory (#211): the switch for all chats and its own.
+pub(super) fn has_memory(is_on_for_all: bool, chat: &Session) -> bool {
+    is_on_for_all && !chat.memory_off
 }
 
 /// Saves what the owner's new message asks Rook to remember, for the chat's
@@ -73,43 +78,65 @@ pub(super) fn are_the_same(one: &[Note], other: &[Note]) -> bool {
     one.len() == other.len() && all_stand(one, other)
 }
 
+impl Chats {
+    /// Turns one chat's memory on or off. Only at rest, as its mode.
+    pub fn set_memory(&self, id: i64, on: bool) -> Result<(), ChatError> {
+        let (inner, id) = (&self.inner, SessionId(id));
+        let mut now = inner.lock();
+        now.may_ask(&inner.desk, id)?;
+        now.store(&inner.desk)?.set_memory_off(id, !on)?;
+        Ok(())
+    }
+}
+
 impl Inner {
-    /// The notes an engine of this kind may get now, for a chat in the project
-    /// folder `project`, or in Home with none. With memory off the store isn't
-    /// asked.
+    /// The notes an engine of this kind may get now, for the chat `id` in the
+    /// project folder `project`, or in Home with none. With memory off for all
+    /// chats the store isn't asked.
     pub(super) fn notes_for(
         &self,
+        id: SessionId,
         project: Option<&Path>,
         kind: EngineKind,
     ) -> Result<Vec<Note>, EngineError> {
-        let is_on = (self.desk.memory_on)();
-        let notes = match is_on {
-            true => {
-                let mut now = self.lock();
-                let store = now.store(&self.desk);
-                store
-                    .and_then(|store| Ok(store.notes()?))
-                    .map_err(|error| {
-                        refused(format!(
-                            "Rook could not read its notes, so nothing was sent: {}",
-                            error.message
-                        ))
-                    })?
-            }
+        let is_on_for_all = (self.desk.memory_on)();
+        let notes = match is_on_for_all {
+            true => self.read_notes(id, is_on_for_all)?,
             false => Vec::new(),
         };
-        Ok(for_chat(notes, is_on, project, kind).notes)
+        Ok(for_chat(notes, is_on_for_all, project, kind).notes)
+    }
+
+    /// The store's notes, or none for a chat with memory off.
+    fn read_notes(&self, id: SessionId, is_on_for_all: bool) -> Result<Vec<Note>, EngineError> {
+        let mut now = self.lock();
+        let store = now.store(&self.desk);
+        store
+            .and_then(|store| {
+                let chat = store.session(id)?.ok_or(ChatError::no_session(id))?;
+                match has_memory(is_on_for_all, &chat) {
+                    true => Ok(store.notes()?),
+                    false => Ok(Vec::new()),
+                }
+            })
+            .map_err(|error| {
+                refused(format!(
+                    "Rook could not read its notes, so nothing was sent: {}",
+                    error.message
+                ))
+            })
     }
 
     /// Refuses to send if a note that would go to the engine, or that its
     /// conversation has, was taken back meanwhile.
     pub(super) fn notes_stand(
         &self,
+        id: SessionId,
         held: &[Note],
         project: Option<&Path>,
         kind: EngineKind,
     ) -> Result<(), EngineError> {
-        if all_stand(held, &self.notes_for(project, kind)?) {
+        if all_stand(held, &self.notes_for(id, project, kind)?) {
             return Ok(());
         }
         Err(refused(

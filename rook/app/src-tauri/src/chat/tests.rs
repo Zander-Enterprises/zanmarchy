@@ -2,6 +2,7 @@
 //! Nothing here starts a process.
 
 mod cards;
+mod chat_memory;
 mod chosen;
 mod delete;
 pub mod engine;
@@ -1641,6 +1642,8 @@ fn the_json_is_as_documented() {
         changed: Private([(7, vec![changed])].into()),
         pinned_model: Some("p:1".into()),
         chosen_model: Some("c:2".into()),
+        memory_on: true,
+        memory_off: false,
     };
     let expected = json!({
         "session": 1, "seq": 2,
@@ -1650,6 +1653,7 @@ fn the_json_is_as_documented() {
         "unasked": { "7": [{ "path": "/a", "kind": "file", "action": "search" }] },
         "changed": { "7": [changed_json] },
         "pinned_model": "p:1", "chosen_model": "c:2",
+        "memory_on": true, "memory_off": false,
     });
     assert_eq!(serde_json::to_value(view).unwrap(), expected);
     let error = ChatError::new(ErrorKind::FolderMissing, "gone");
