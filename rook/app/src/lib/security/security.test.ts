@@ -10,7 +10,7 @@ import { verdict, when } from "./words";
 
 const TIME = "2026-12-27T10:00:00+02:00";
 const RUN = "sudo systemctl start zempire-audit.service";
-const DETAILS = "sudo rook/security/bin/security-audit";
+const DETAILS = "sudo /usr/local/lib/zempire/rook/security/bin/security-audit";
 
 const result = (status: Status, more: Partial<Result> = {}): Result => ({
   id: status.toLowerCase(),
@@ -28,6 +28,8 @@ afterEach(async () => {
   shown = undefined;
   asked = [];
   clearMocks();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
@@ -60,7 +62,7 @@ const press = async (label: string) => {
 };
 
 test.each([
-  [{ state: "none" }, "No audit has run yet", "rook/security/README.md", [RUN]],
+  [{ state: "none" }, "There is no copy of an audit", "rook/security/README.md", [RUN]],
   [{ state: "unreadable" }, "The copy can't be read", "permission", []],
   [{ state: "refused", why: "link" }, "The copy can't be trusted", "It is a link", []],
   [{ state: "refused", why: "not_a_file" }, "The copy can't be trusted", "not an ordinary file", []],
@@ -138,10 +140,50 @@ test("says it is reading, and reads once at a time", async () => {
   await press("Read again");
   await press("Reading…");
   expect(asked).toHaveLength(2);
+  // Emptied, so that the same words are announced again.
+  expect(said()).toBe("");
   done({ state: "damaged" });
   await settle();
   expect(text()).toContain("The copy is damaged");
-  expect(document.querySelector("[role=status]")?.textContent).toBe("Read.");
+  expect(said()).toBe("The copy is damaged");
+});
+
+const said = () => document.querySelector("[role=status]")?.textContent;
+const HOUR = 60 * 60 * 1000;
+
+test.each([
+  ["the window getting the focus", () => window.dispatchEvent(new Event("focus"))],
+  ["the page becoming visible", () => document.dispatchEvent(new Event("visibilitychange"))],
+  ["an hour passing", () => vi.advanceTimersByTime(HOUR)],
+])("reads again on %s, and no longer says nothing was found", async (_, happen) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let age: "fresh" | "old" = "fresh";
+  await show(() => ({ state: "report", age, time: TIME, results: [result("PASS")] }));
+  expect(said()).toBe("Nothing found.");
+  age = "old";
+  happen();
+  await settle();
+  expect(asked).toHaveLength(2);
+  expect(text()).not.toContain("Nothing found");
+  expect(said()).toBe("This copy can't say how things are now.");
+});
+
+test("does not read while hidden, before the hour, or after it is left", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  await show(() => ({ state: "none" }));
+  const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  vi.advanceTimersByTime(HOUR - 1);
+  await settle();
+  expect(asked).toHaveLength(1);
+  seen.mockRestore();
+  await unmount(shown!);
+  shown = undefined;
+  window.dispatchEvent(new Event("focus"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(vi.getTimerCount()).toBe(0);
+  await settle();
+  expect(asked).toHaveLength(1);
 });
 
 test("a failed call hides what was shown, says why and can be tried again", async () => {
@@ -151,10 +193,10 @@ test("a failed call hides what was shown, says why and can be tried again", asyn
   await press("Read again");
   expect(text()).toContain("The copy was not read");
   expect(text()).toContain("gone\\u{202e}");
-  expect(text()).not.toContain("No audit has run yet");
+  expect(text()).not.toContain("There is no copy of an audit");
   fails = false;
   await press("Read again");
-  expect(text()).toContain("No audit has run yet");
+  expect(text()).toContain("There is no copy of an audit");
   expect(text()).not.toContain("was not read");
 });
 

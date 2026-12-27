@@ -67,6 +67,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(runtime::machines::app::plugin())
         .plugin(text_size::plugin())
         .plugin(memory::app::plugin())
+        .plugin(security::plugin())
         // The system's folder chooser, for `project_choose`. The window gets no
         // permission of the plugin's own.
         .plugin(tauri_plugin_dialog::init())

@@ -4,7 +4,8 @@ import type { Report, Result, Status } from "./protocol";
 
 /** Both are only shown and copied, never run. */
 export const RUN_AUDIT = "sudo systemctl start zempire-audit.service";
-export const SEE_DETAILS = "sudo rook/security/bin/security-audit";
+/** The installed audit, which the timer runs: a checkout's run skips the machine file. */
+export const SEE_DETAILS = "sudo /usr/local/lib/zempire/rook/security/bin/security-audit";
 
 type Refused = Extract<Report, { state: "refused" }>["why"];
 
@@ -27,7 +28,7 @@ export function problemOf(report: Exclude<Report, { state: "report" }>): Problem
   const installed = "If the audit is not installed, rook/security/README.md in Zanmarchy says how.";
   switch (report.state) {
     case "none":
-      return { title: "No audit has run yet", words: installed, command: RUN_AUDIT };
+      return { title: "There is no copy of an audit", words: installed, command: RUN_AUDIT };
     case "unreadable":
       return { title: "The copy can't be read", words: `You may not have permission. ${installed}`, command: null };
     case "refused":

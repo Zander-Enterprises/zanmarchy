@@ -1,4 +1,4 @@
-//! Made-up copies only: the real one and the command are never read here.
+//! Made-up copies only: the real one is never read here.
 
 use std::fs;
 use std::io;
@@ -8,8 +8,11 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
+use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+use tauri::{App, Builder};
 
 use super::*;
+use crate::tests::{call, main_window};
 
 /// A folder of the test's own, removed with the files the tests make in it.
 struct Scratch(PathBuf);
@@ -84,6 +87,47 @@ fn the_fixed_place_owner_and_mode_are_the_publishers() {
     ] {
         assert!(publisher.contains(line), "{line}");
     }
+}
+
+/// Rook as it is registered, after `builder`.
+fn app(builder: Builder<MockRuntime>) -> App<MockRuntime> {
+    crate::register(builder)
+        .build(mock_context(noop_assets()))
+        .unwrap()
+}
+
+#[test]
+fn the_command_reads_the_fixed_place_as_roots() {
+    let app = app(mock_builder());
+    let source = app.state::<Source>();
+    assert_eq!(source.path, Path::new(COPY));
+    assert_eq!(source.owner, ROOT);
+}
+
+// With a made-up source, so the real copy is never read.
+#[test]
+fn the_command_checks_its_source_against_the_clock() {
+    let scratch = Scratch::new("security-command");
+    let old = changed(|c| c["time"] = json!("2020-01-01T00:00:00+00:00"));
+    let (path, owner) = file(&scratch, old.to_string().as_bytes(), 0o640);
+    for (expected, state, age) in [
+        (owner, "report", json!("old")),
+        (owner + 1, "refused", Value::Null),
+    ] {
+        let source = Source {
+            path: path.clone(),
+            owner: expected,
+        };
+        let app = app(mock_builder().manage(source));
+        let answer = call(&main_window(&app), "security_report", json!({})).unwrap();
+        assert_eq!((&answer["state"], &answer["age"]), (&json!(state), &age));
+    }
+}
+
+#[test]
+fn a_failed_stat_is_unreadable() {
+    let failed = Err(io::Error::other("stat"));
+    assert_eq!(trusted(failed, 0), Err(State::Unreadable));
 }
 
 #[test]

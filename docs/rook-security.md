@@ -14,7 +14,7 @@ never asks for sudo. A command on the page is only copied.
 - It is version 1, with exactly the fields `bin/security-publish` writes, a real
   time, and totals that match its results.
 
-Anything else is said as such: no audit yet, can't be read, can't be trusted,
+Anything else is said as such: no copy, can't be read, can't be trusted,
 another version or damaged. Nothing from such a file is shown.
 
 ## What the page says
@@ -27,7 +27,9 @@ another version or damaged. Nothing from such a file is shown.
   warned or was skipped, and something passed. It can't speak for checks the
   audit did not run at all.
 
-The page reads the file when opened and on **Read again**.
+The page reads the file when opened, on **Read again**, when the window gets
+the focus or becomes visible, and once an hour. The command it shows for the
+details runs the installed audit, the one the timer runs.
 
 ## Not built yet (#36)
 

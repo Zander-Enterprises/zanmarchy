@@ -21,16 +21,33 @@
   /** What a reading or a copy did, read out loud. */
   let said = $state("");
 
-  onMount(() => void read());
+  /** An open page reads again this often, so that its age is judged anew. */
+  const AGAIN = 60 * 60 * 1000;
+
+  onMount(() => {
+    void read();
+    const timer = setInterval(read, AGAIN);
+    return () => clearInterval(timer);
+  });
+
+  function readWhenSeen() {
+    if (document.visibilityState === "visible") void read();
+  }
+
+  /** Read again, as asked: the same words are said once more. */
+  function readAgain() {
+    said = "";
+    void read();
+  }
 
   async function read() {
     if (reading) return;
     reading = true;
-    said = "";
     try {
       report = await invoke<Report>("security_report");
       unread = "";
-      said = "Read.";
+      // Unchanged words are not announced again, so the timer stays quiet.
+      said = report.state === "report" ? verdict(report.age, report.results) : problemOf(report).title;
     } catch (error) {
       unread = reasonOf(error);
     } finally {
@@ -56,6 +73,9 @@
   </div>
 {/snippet}
 
+<svelte:window onfocus={readWhenSeen} />
+<svelte:document onvisibilitychange={readWhenSeen} />
+
 <div class="page">
   <h1>Security</h1>
   <p class="lead">
@@ -65,7 +85,7 @@
 
   {#if unread}
     <ErrorPanel title="The copy was not read" reason={visible(unread)}>
-      <Button unavailable={reading} onclick={read}>Read again</Button>
+      <Button unavailable={reading} onclick={readAgain}>Read again</Button>
     </ErrorPanel>
   {:else if !report}
     <Spinner>Reading the audit's copy…</Spinner>
@@ -97,7 +117,7 @@
         {/each}
       </ul>
       <div class="card">
-        <p>The copy leaves out the details. To see them, run this in the Zanmarchy repository:</p>
+        <p>The copy leaves out the details. To see them, run this in a terminal:</p>
         {@render commandLine(SEE_DETAILS, "Copy the command that shows the details")}
       </div>
     {:else}
@@ -109,7 +129,7 @@
       </div>
     {/if}
     <div class="actions">
-      <Button unavailable={reading} onclick={read}>{reading ? "Reading…" : "Read again"}</Button>
+      <Button unavailable={reading} onclick={readAgain}>{reading ? "Reading…" : "Read again"}</Button>
     </div>
   {/if}
   <p class="said" role="status">{said}</p>
@@ -194,8 +214,5 @@
   .said {
     color: var(--secondary);
     font-size: var(--xs);
-  }
-  .said:empty {
-    display: none;
   }
 </style>

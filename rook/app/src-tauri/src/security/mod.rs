@@ -2,14 +2,16 @@
 //! trusts it only after checking it. It runs, writes and logs nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
+use std::fs::{Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tauri::plugin::TauriPlugin;
+use tauri::{Manager, Runtime};
 
 #[cfg(test)]
 mod tests;
@@ -93,10 +95,37 @@ struct Copy {
     results: Vec<Check>,
 }
 
+/// Where the copy is and whose it must be. Managed, so a test can give its own
+/// and never reads the real one.
+pub(crate) struct Source {
+    path: PathBuf,
+    owner: u32,
+}
+
+impl Default for Source {
+    fn default() -> Source {
+        Source {
+            path: COPY.into(),
+            owner: ROOT,
+        }
+    }
+}
+
+pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    tauri::plugin::Builder::new("rook-security")
+        .setup(|app, _| {
+            // Keeps one that is already there.
+            app.manage(Source::default());
+            Ok(())
+        })
+        .build()
+}
+
 /// The audit's redacted copy, or why there is nothing to show from it.
 #[tauri::command]
-pub(crate) async fn security_report() -> Result<State, String> {
-    tauri::async_runtime::spawn_blocking(|| report(Path::new(COPY), ROOT, now()))
+pub(crate) async fn security_report(source: tauri::State<'_, Source>) -> Result<State, String> {
+    let (path, owner) = (source.path.clone(), source.owner);
+    tauri::async_runtime::spawn_blocking(move || report(&path, owner, now()))
         .await
         .map_err(|_| "Reading the audit copy stopped unexpectedly.".to_string())
 }
@@ -125,7 +154,13 @@ fn bytes(path: &Path, owner: u32) -> Result<Vec<u8>, State> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| unopened(&error))?;
-    let about = file.metadata().map_err(|_| State::Unreadable)?;
+    trusted(file.metadata(), owner)?;
+    limited(file)
+}
+
+/// Whether what was opened is the publisher's file, going by what `stat` says.
+fn trusted(about: io::Result<Metadata>, owner: u32) -> Result<(), State> {
+    let about = about.map_err(|_| State::Unreadable)?;
     let refused = |why| Err(State::Refused { why });
     if !about.is_file() {
         return refused(Refusal::NotAFile);
@@ -136,7 +171,7 @@ fn bytes(path: &Path, owner: u32) -> Result<Vec<u8>, State> {
     if about.mode() & 0o7777 != MODE {
         return refused(Refusal::Mode);
     }
-    limited(file)
+    Ok(())
 }
 
 fn unopened(error: &io::Error) -> State {
