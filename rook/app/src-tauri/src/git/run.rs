@@ -36,6 +36,21 @@ const PUSH_MINIMUM: Version = Version(2, 46, 0);
 /// older one runs only hook files, and says nothing about the setting.
 pub(super) const KNOWS_CONFIG_HOOKS: Version = Version(2, 54, 0);
 
+/// The hooks that Git can run for a change on this PC, for `in_a_jobs_copy`.
+const CHANGE_HOOKS: [&str; 11] = [
+    "applypatch-msg",
+    "commit-msg",
+    "post-checkout",
+    "post-commit",
+    "post-index-change",
+    "post-merge",
+    "post-rewrite",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "reference-transaction",
+];
+
 /// What the hook of `MovesOnly` says when it refuses.
 pub(super) const GUARD_REFUSES: &str = "Rook's guard refused this move of a branch";
 
@@ -489,6 +504,17 @@ impl Args {
         self.words.push(word);
         self.forces = true;
         self
+    }
+
+    /// For a change in a copy of a job: it runs no hook, neither a file nor one
+    /// that the config holds, and the copy is whole where the owner's checkout is
+    /// sparse.
+    pub(super) fn in_a_jobs_copy(self) -> Args {
+        let args = self
+            .setting("core.hooksPath=/dev/null")
+            .setting("core.sparseCheckout=false");
+        let off = |args: Args, hook| args.setting(format!("hook.{hook}.enabled=false"));
+        CHANGE_HOOKS.iter().fold(args, off)
     }
 
     /// Fetches the branches of a configured remote into `refs/remotes/`, and

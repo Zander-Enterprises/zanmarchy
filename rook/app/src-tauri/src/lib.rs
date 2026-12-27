@@ -61,6 +61,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(editor::app::plugin())
         .plugin(prefs::plugin())
         .plugin(notices::plugin())
+        .plugin(team::app::plugin())
         .plugin(text_size::plugin())
         .plugin(memory::app::plugin())
         // Each command also needs allow-<name> in capabilities/default.json.
@@ -181,6 +182,10 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             editor::app::editor_compare,
             chat::app::team_roles,
             chat::app::team_set_words,
+            team::app::job_look,
+            team::app::job_start,
+            team::app::job_pause,
+            team::app::job_stop,
             notices::notices_on,
             notices::notices_set,
             text_size::text_size,

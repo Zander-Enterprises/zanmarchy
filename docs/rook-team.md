@@ -10,10 +10,10 @@ The code is in `rook/app/src-tauri/src/team/`. The Team page is in
 
 ## What works today
 
-Only the ordinary chat runs. The memory keeper, the manager, the coders and the
-reviewer are planned (Phase 11 of the plan, issue AT2 and those after it). Their
-orientations are built and tested here, and the owner can already write their
-words, but nothing starts these roles yet.
+The ordinary chat, and a [job](#a-job) with a manager, coders and a reviewer. The
+memory keeper is planned (Phase 11 of the plan, AT6 and AT7). Its orientation is
+built and tested here, and the owner can already write its words, but nothing
+starts it yet.
 
 ## What each role gets
 
@@ -27,6 +27,7 @@ with nothing in it is left out.
 | Notes from memory | no | yes | yes | no | no |
 | The chat | yes | yes | yes | no | no |
 | The brief | no | no | yes | yes | yes |
+| What was wrong in the tries before | no | no | no | yes | no |
 | The finished change and its test results | no | no | yes | no | yes |
 | The coder's reasoning | no | no | yes | no | no |
 
@@ -40,6 +41,78 @@ a hash of its text. No text can hold its own hash, so a line planted in a file
 can't end its part and pose as another one. A model can still choose to obey such
 a line. What holds then is the policy, which judges every tool call
 ([rook-engines.md](rook-engines.md)).
+
+## A job
+
+A long piece of work goes wrong when one model has to hold all of it. So a job
+splits it: small models do small, clear tasks, and nothing counts before another
+session has checked it. The owner begins one on the Team page. **Start is the
+owner's yes to the whole job**, for all that is listed here and nothing else.
+
+1. Rook makes a branch, `rook/job-<number>`, at the project's last commit, and a
+   copy of the project for it. What the owner hasn't committed is not in it.
+2. The **manager** reads that copy and answers with a plan: tasks with their
+   files, their size, a brief, and which tasks each one waits for.
+   `team/plan.rs` checks it and trusts none of it. A plan that can't be used goes
+   back once, with the reason.
+3. Each free **coder** takes a task that waits for nothing (`team/job.rs`). It
+   works in a copy of its own, a Git worktree, and starts fresh.
+4. Rook commits the coder's files, and the **reviewer** compares the change with
+   the brief and the project's rules. It never sees what the coder said.
+5. What passes goes onto the job's branch. What doesn't goes back to a coder with
+   the findings. After two tries the task needs the owner, and the tasks that wait
+   for it stay undone. The others go on.
+
+At the end the branch is there to look at and merge on the Git page. Rook pushes
+and merges nothing. Pause lets what was begun finish. Stop ends it at once, and
+what was kept stays on the branch.
+
+**A coder hands its files in as text**, whole, and Rook writes them
+(`team/hand_in.rs`). An engine may offer a job's agent its `write` tool, as it
+does in a chat, but there each write needs the owner's yes
+([rook-engines.md](rook-engines.md)). A job has nobody to ask, so Rook refuses
+every one. Text needs no tool, and a small model has less to get wrong. Each file
+has to be named in the brief, and then goes the way of a change in a chat: the
+same rules, the same writer. What those refuse, a brief can't allow: an
+`AGENTS.md`, hooks, login files, names that may hold a sign-in. The other choice
+was to say yes to a job's writes by itself, but then a file outside the brief
+would be changed before anyone could compare it with the brief.
+
+**Only Rook runs Git**, and in a job never with a hook, neither from a file nor
+from Git's settings: a coder could have changed what a hook runs
+(`git/copies.rs`). A commit holds the brief's files and no others. It has the
+owner's name and is never signed, also where Git is set to sign: asking for a key's
+password would stop a job that nobody watches.
+
+**Where the copies are:** `~/.cache/rook-jobs`, or below `$XDG_CACHE_HOME`. Rook
+keeps every engine out of `~/.local` for the login's sake, so no coder could have
+changed a file there. A copy goes once its task is on the branch. One with
+unfinished work stays, and the page says where. If Rook ends in the middle of a
+job, the next job in that project removes the old branch's copy, so that the owner
+can switch to that branch again, and leaves the copies of tasks alone.
+
+**Who works when.** Rook runs one OpenCode, and a new conversation takes it from
+the one before. So the models behind it take turns, one agent at a time, and an
+agent keeps it until its answer is complete. The owner's chats go first: no agent
+begins while a chat is being answered or waits at a card, and a chat that is sent
+meanwhile comes after the agent that is at work. The loop itself runs every source
+at once. A model on another PC or in the cloud will work beside these as soon as
+Rook can reach one (AT5, AT11).
+
+### What a job can't do yet
+
+- **Run the project's tests** (AT10). The reviewer is told that none ran.
+- **Use a model that isn't in Ollama on this PC**: the mini PC (AT5), the cloud
+  (AT11), Claude (#70).
+- **Change a long file with a small model.** The whole file has to fit into one
+  answer.
+- **Delete or rename a file**, or change one that isn't text. A file's line ends,
+  and a missing line break at its end, stay as they are.
+- **Go on after Rook was closed.** The branch and unfinished copies stay.
+- Push the branch and open a pull request (AT15).
+
+No real model has done a job yet. The tests use stand-in models with the real Git,
+the real rules and the real writer.
 
 ## The project's rules
 

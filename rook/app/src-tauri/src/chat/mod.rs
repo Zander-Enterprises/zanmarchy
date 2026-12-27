@@ -19,7 +19,7 @@ mod prompt;
 mod roles;
 pub mod search;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod turns;
 pub mod undo;
 pub mod view;

@@ -254,6 +254,16 @@ impl Tools {
         })
     }
 
+    /// The repository in the project folder `at`, if Rook may work in it.
+    pub fn repository_at(&self, at: &Path) -> Result<PathBuf, Problem> {
+        let real = at.canonicalize().map_err(Problem::other)?;
+        let found = self.repositories()?.into_iter().find(|repo| *repo == real);
+        found.ok_or_else(|| {
+            let message = "This project has no Git repository that Rook may work in";
+            Problem::new(ProblemKind::NoRepository, message)
+        })
+    }
+
     /// Every repository the screen lists. Gives up on a projects folder that
     /// never answers.
     pub(super) fn repositories(&self) -> Result<Vec<PathBuf>, Problem> {

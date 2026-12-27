@@ -264,6 +264,8 @@ const SESSION_COLUMNS: &str =
 
 /// The settings row that holds the model chosen for all chats (#60).
 const CHOSEN_MODEL: &str = "chosen_model";
+/// The settings row with the models of the last job, as JSON.
+const TEAM_MODELS: &str = "team_models";
 
 /// The settings row that holds the owner's words for a role.
 fn words_key(role: team::Role) -> String {
@@ -470,6 +472,15 @@ impl Store {
     /// chat's own pin stays and still wins for that chat.
     pub fn set_chosen_model(&mut self, model: Option<&str>) -> Result<(), StoreError> {
         self.set_setting(CHOSEN_MODEL, model)
+    }
+
+    /// Which models did the last job, as it was saved.
+    pub fn team_models(&self) -> Result<Option<String>, StoreError> {
+        self.setting(TEAM_MODELS)
+    }
+
+    pub fn set_team_models(&mut self, models: &str) -> Result<(), StoreError> {
+        self.set_setting(TEAM_MODELS, Some(models))
     }
 
     /// The owner's own words for a role, if they wrote any.

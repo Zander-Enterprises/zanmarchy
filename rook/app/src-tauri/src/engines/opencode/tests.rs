@@ -1374,6 +1374,21 @@ fn the_turn_is_held_until_the_answer_ends_except_during_a_card() {
     assert!(is_free());
 }
 
+/// So no chat and no other agent can take OpenCode in the middle of its answer.
+#[test]
+fn an_agent_that_asks_no_one_keeps_the_turn_at_a_card() {
+    let desk = Desk::new("no-one", "");
+    let mut talk = desk.start().ok().unwrap().asking_no_one();
+    let script = json!({ "calls": [read("note.txt")] }).to_string();
+    talk.send(CHAT, &script).ok().unwrap();
+    assert!(matches!(talk.step(), Ok(Step::Ask)));
+    assert!(!talk.card().unwrap().by_mode());
+    assert!(desk.bench.runtime.free_turn().is_none());
+    talk.decide_unless(Decision::Deny, &|| false).unwrap();
+    finish(&mut talk, Decision::Deny).unwrap();
+    assert!(desk.bench.runtime.free_turn().is_some());
+}
+
 /// Nothing gets between the mode's yes and the read.
 #[test]
 fn a_read_that_needs_no_card_keeps_the_turn_and_gets_one_yes() {

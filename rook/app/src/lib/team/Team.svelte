@@ -1,4 +1,4 @@
-<!-- The Team page: what each role is told before it starts. See docs/rook-team.md. -->
+<!-- The Team page: the team's job, and what each role is told before it starts. See docs/rook-team.md. -->
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
@@ -6,6 +6,7 @@
   import Button from "../components/Button.svelte";
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Spinner from "../components/Spinner.svelte";
+  import Job from "./Job.svelte";
   import type { Role } from "./protocol";
   import RoleWords from "./RoleWords.svelte";
 
@@ -30,6 +31,7 @@
 
 <div class="page">
   <h1>Team</h1>
+  <Job />
   <p>
     In a project, every role starts with the whole AGENTS.md at the top of its folder. If Rook can't give a model that
     file, it says so under the answer. Where your words here disagree with it, AGENTS.md wins. A change here counts from

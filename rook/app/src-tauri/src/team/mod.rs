@@ -1,8 +1,15 @@
 //! The agent team: which roles there are, and what each one is told before it
 //! starts. See docs/rook-team.md.
 
+pub mod agent;
+pub mod app;
 pub mod bible;
+pub mod crew;
+pub mod hand_in;
+pub mod job;
+pub mod jobs;
 pub mod orientation;
+pub mod plan;
 
 use serde::{Deserialize, Serialize};
 
@@ -43,9 +50,9 @@ impl Role {
         }
     }
 
-    /// Whether Rook runs this role yet. The others come with the plan's Phase 11.
+    /// Whether Rook runs this role yet. The keeper comes with the plan's memory.
     pub fn is_running(self) -> bool {
-        self == Role::Chat
+        self != Role::Keeper
     }
 
     /// Rook's own words for the role, until the owner writes others.

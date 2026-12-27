@@ -8,6 +8,7 @@ pub mod chats;
 pub mod clone;
 pub mod closing;
 pub mod commit;
+pub mod copies;
 pub mod diff;
 pub mod discard;
 pub mod exchange;

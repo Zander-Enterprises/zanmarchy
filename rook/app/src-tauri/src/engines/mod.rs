@@ -370,6 +370,8 @@ pub struct Conversation {
     waiting: Option<Waiting>,
     /// See `model`.
     model: Option<String>,
+    /// See `asking_no_one`.
+    asks_no_one: bool,
 }
 
 /// A judged call that waits for its answer.
@@ -419,7 +421,16 @@ impl Conversation {
             session: Session { folder, mode },
             waiting: None,
             model: None,
+            asks_no_one: false,
         })
+    }
+
+    /// For an agent of a job, whose cards Rook answers itself at once. So the
+    /// engine keeps its turn at a card, and no other conversation can take the
+    /// engine's place before the answer is complete.
+    pub fn asking_no_one(mut self) -> Conversation {
+        self.asks_no_one = true;
+        self
     }
 
     /// Sets the mode for the calls from now on. One that waits keeps its own.
@@ -532,7 +543,7 @@ impl Conversation {
             }
         };
         // A yes by the mode follows at once, so the engine keeps its turn.
-        if !approval.by_mode() {
+        if !approval.by_mode() && !self.asks_no_one {
             self.engine.asks_the_owner();
         }
         self.waiting = Some(Waiting {
@@ -544,8 +555,7 @@ impl Conversation {
     }
 
     /// `decide_recording` with nowhere to record a change, so that a yes to one
-    /// is refused. For tests of everything else.
-    #[cfg(test)]
+    /// is refused.
     pub fn decide_unless(
         &mut self,
         decision: Decision,

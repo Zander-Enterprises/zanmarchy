@@ -169,6 +169,17 @@ impl Chats {
         Ok(id.0)
     }
 
+    /// The folder of the project of this name, for a job in it.
+    pub(crate) fn folder_of_project(&self, name: &str) -> Result<PathBuf, ChatError> {
+        Ok(self.inner.project(name)?.path().to_path_buf())
+    }
+
+    /// Whether a chat is being answered or waits at a card.
+    pub(crate) fn is_answering(&self) -> bool {
+        let now = self.inner.lock();
+        now.live.values().any(|live| live.writing.is_some())
+    }
+
     /// Gives a chat the owner's name for it, on one line. With none it is named
     /// after its first question again.
     pub fn rename(&self, id: i64, name: &str) -> Result<(), ChatError> {

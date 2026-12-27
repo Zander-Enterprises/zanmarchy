@@ -1,7 +1,7 @@
 // What the backend says about the team's roles (`team/mod.rs`), and the page's words for it.
 
 export type RoleId = "chat" | "keeper" | "manager" | "coder" | "reviewer";
-export type Part = "project_rules" | "your_role" | "notes" | "chat" | "brief" | "change" | "checks" | "reasoning";
+export type Part = "project_rules" | "your_role" | "notes" | "chat" | "brief" | "findings" | "change" | "checks" | "reasoning";
 
 export interface Role {
   role: RoleId;
@@ -30,6 +30,7 @@ export const PARTS: Record<Part, string> = {
   notes: "Notes from memory",
   chat: "The chat",
   brief: "The brief for the task",
+  findings: "What was wrong in the tries before",
   change: "The finished change",
   checks: "The test results",
   reasoning: "The coder's reasoning",

@@ -1,6 +1,8 @@
 //! What a chat's model is told before the owner's message, and the owner's own
 //! words for each role of the team. See docs/rook-team.md.
 
+use std::collections::HashMap;
+
 use super::prompt::{LEAST_HISTORY, Repeated, with_history};
 use super::view::{ChatError, ErrorKind};
 use super::{Chats, Job};
@@ -8,6 +10,7 @@ use crate::policy::Policy;
 use crate::store::notes::Note;
 use crate::store::{Store, StoreError};
 use crate::team::bible::Bible;
+use crate::team::jobs::Models;
 use crate::team::orientation::Rules;
 use crate::team::{MAX_WORDS, Role, RoleView};
 
@@ -52,6 +55,27 @@ pub(super) fn first_prompt(
 }
 
 impl Chats {
+    /// The owner's own words for the roles that have some.
+    pub(crate) fn own_words(&self) -> Result<HashMap<&'static str, String>, ChatError> {
+        let own = |view: RoleView| Some((view.role.key(), view.words?));
+        Ok(self.roles()?.into_iter().filter_map(own).collect())
+    }
+
+    /// Which models did the last job. None before the first one, or if what is
+    /// saved can't be read any more.
+    pub(crate) fn team_models(&self) -> Result<Option<Models>, ChatError> {
+        let inner = &self.inner;
+        let saved = inner.lock().store(&inner.desk)?.team_models()?;
+        Ok(saved.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    pub(crate) fn set_team_models(&self, models: &Models) -> Result<(), ChatError> {
+        let text = serde_json::to_string(models)
+            .map_err(|error| ChatError::new(ErrorKind::Internal, error.to_string()))?;
+        let inner = &self.inner;
+        Ok(inner.lock().store(&inner.desk)?.set_team_models(&text)?)
+    }
+
     /// Every role, with what it is told.
     pub fn roles(&self) -> Result<Vec<RoleView>, ChatError> {
         let inner = &self.inner;

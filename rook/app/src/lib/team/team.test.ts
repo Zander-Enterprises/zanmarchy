@@ -29,11 +29,21 @@ const CODER: Role = {
   words: null,
 };
 
+/** The answers to what the page asks for the team's job, which has tests of its own. */
+const JOBLESS: Record<string, unknown> = {
+  "plugin:event|listen": 1,
+  "plugin:event|unlisten": null,
+  job_look: { job: null, models: null },
+  project_list: { path: "/p", real: "/p", names: [], left_out: 0 },
+  model_list: [],
+};
+
 /** Shows the page over a backend that keeps the words it is given. */
 async function open() {
   const roles = structuredClone([CHAT, CODER]);
   const backend = { saved: [] as unknown[], refuses: "" };
   mockIPC((command, payload) => {
+    if (command in JOBLESS) return JOBLESS[command];
     if (backend.refuses) return Promise.reject({ kind: "store", message: backend.refuses });
     if (command === "team_roles") return structuredClone(roles);
     const { role, words } = payload as { role: string; words: string };
@@ -47,7 +57,9 @@ async function open() {
   return backend;
 }
 
-const block = (at: number) => all("section")[at] as HTMLElement;
+/** The roles' blocks, without the job's. */
+const blocks = () => all("section").filter((one) => one.querySelector("ol[aria-labelledby]"));
+const block = (at: number) => blocks()[at] as HTMLElement;
 const field = (name: string) => labelled(`Your words for the ${name}`) as unknown as HTMLTextAreaElement;
 const isUnavailable = (label: string, within: HTMLElement) =>
   button(label, within).getAttribute("aria-disabled") === "true";
@@ -65,7 +77,7 @@ test("Team has its line in the sidebar, before Settings", () => {
 
 test("each role shows what it is told, in order, and Rook's words", async () => {
   await open();
-  expect(all("h2").map(textIn)).toEqual(["Chat", "Coder"]);
+  expect(blocks().map((one) => textIn(one.querySelector("h2")))).toEqual(["Chat", "Coder"]);
   expect(all("li", block(1)).map(textIn)).toEqual([
     "The project's rules (AGENTS.md)",
     "The words below",
@@ -133,11 +145,14 @@ test("words that are too long can't be saved, and the field says why", async () 
 
 test("a page that can't read the roles says why and tries again", async () => {
   const backend = { fails: true };
-  mockIPC(() => (backend.fails ? Promise.reject({ kind: "store", message: "it is damaged" }) : [CHAT]));
+  mockIPC((command) => {
+    if (command in JOBLESS) return JOBLESS[command];
+    return backend.fails ? Promise.reject({ kind: "store", message: "it is damaged" }) : [CHAT];
+  });
   show(Team);
   await settle();
   expect(textIn(document.body)).toContain("it is damaged");
   backend.fails = false;
   await use("Try again");
-  expect(all("h2").map(textIn)).toEqual(["Chat"]);
+  expect(blocks().map((one) => textIn(one.querySelector("h2")))).toEqual(["Chat"]);
 });
