@@ -36,7 +36,9 @@ the [plan](../plans/zanmarchy.md) (S1, #9).
   Starting the updater takes a click.
 - **Redacted copy** — the service runs `bin/security-publish` after the
   audit (S2, #26).
-- **Planned** — S4 (#36) shows that copy in Rook. If unavailable, Rook runs
+- **Rook** — its Security page shows that copy
+  ([rook-security.md](../rook-security.md)).
+- **Planned** — the rest of S4 (#36): if the copy is unavailable, Rook runs
   the user audit and shows root-only checks as SKIP.
 
 ### Wall — optional view of layer 1

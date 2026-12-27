@@ -152,6 +152,7 @@
     "allow-memory-set-cloud",
     "allow-memory-reach",
     "allow-memory-set-on",
-    "allow-disk-usage"
+    "allow-disk-usage",
+    "allow-security-report"
   ]
 }

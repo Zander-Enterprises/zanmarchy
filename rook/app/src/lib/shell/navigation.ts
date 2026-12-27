@@ -38,6 +38,7 @@ export const sections: Section[] = [
   { id: "apps", group: "This PC", label: "Apps", icon: "apps", view: () => import("../apps/Apps.svelte") },
   { id: "models", group: "This PC", label: "Models", icon: "models", view: () => import("../models/Models.svelte") },
   { id: "storage", group: "This PC", label: "Storage", icon: "storage", view: () => import("../storage/Storage.svelte") },
+  { id: "security", group: "This PC", label: "Security", icon: "security", view: () => import("../security/Security.svelte") },
   { id: "server", group: "Systems", label: "Server", icon: "server", view: () => import("../hub/server/ServerView.svelte") },
   { id: "drives", group: "Systems", label: "Drives", icon: "storage", view: () => import("../hub/drives/DrivesView.svelte") },
   { id: "hub", group: "Hub", label: "Web apps", icon: "apps", view: () => import("../hub/WebApps.svelte") },

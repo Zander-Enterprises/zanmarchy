@@ -25,6 +25,7 @@ mod random;
 mod replacer;
 pub mod runtime;
 pub mod sandbox;
+mod security;
 mod storage;
 pub mod store;
 pub mod team;
@@ -67,6 +68,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(runtime::machines::app::plugin())
         .plugin(text_size::plugin())
         .plugin(memory::app::plugin())
+        .plugin(security::plugin())
         // The system's folder chooser, for `project_choose`. The window gets no
         // permission of the plugin's own.
         .plugin(tauri_plugin_dialog::init())
@@ -220,6 +222,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             memory::app::memory_reach,
             memory::app::memory_set_on,
             storage::disk_usage,
+            security::security_report,
             //
         ])
 }
