@@ -262,6 +262,16 @@ const sessions = [
   listed(3, "", view.folder),
   listed(4, "Rename the module", missing.folder),
 ];
+// The Storage page: the design's figures, and a scan with gaps and tiny parts.
+const measured = (sizes, more = []) => ({
+  parts: Object.entries(sizes).map(([kind, gib]) => ({ kind, bytes: gib * 1024 ** 3, at_least: more.includes(kind) })),
+  stopped: more.length > 0,
+  unread: more.length > 0,
+});
+const scans = {
+  "": measured({ models: 96, media: 64, projects: 40, caches: 30, documents: 18, downloads: 10 }),
+  "?disk-part": measured({ models: 96, media: 0, projects: 3, caches: 30, documents: 0.2, downloads: 0.01 }, ["media", "caches"]),
+};
 // The Git page: "/?git" is well, "/?git-unreached" has never reached Forgejo, and
 // in "/?git-origin" only a name ties a clone of GitHub to Forgejo. The texts are
 // those of src-tauri/src/git/rule.rs.
@@ -336,6 +346,7 @@ git["?git-unchecked"] = {
   last: { host: "github", repository: "paper-planet" },
 };
 for (const state of Object.keys(git)) views[state] = view;
+for (const state of ["?disk-part", "?disk-slow", "?disk-failed"]) views[state] = view;
 // Its Changes view: files in every state, and the two sides of some of them.
 const named = (shown) => ({ shown, id: shown });
 const change = (name, staged, unstaged, more = {}) => ({
@@ -935,6 +946,14 @@ window.__TAURI_INTERNALS__ = { transformCallback: (callback) => callbacks.push(c
   if (command === "project_list") return ${JSON.stringify({ path: projects, real: projects, names: ["app", "site"], left_out: 1 })};
   if (command === "chat_open" && views[location.search]) return views[location.search];
   if (command === "model_list") return ${JSON.stringify(installed)};
+  if (command === "disk_usage") {
+    const scans = ${JSON.stringify(scans)};
+    if (args.scan && location.search === "?disk-failed") throw "A scan is already running. Try again in half a minute.";
+    if (args.scan && location.search === "?disk-slow") return new Promise(() => {});
+    const gib = 1024 ** 3;
+    const disk = { total: 512 * gib, used: 412 * gib, free: 100 * gib, btrfs: location.search === "?disk-part" };
+    return { ...disk, scan: args.scan ? scans[location.search] ?? scans[""] : null };
+  }
   if (command === "git_look" && git[location.search]) return git[location.search];
   if (command === "git_ask_forgejo" || command === "git_remember") return null;
   if (command === "plugin:event|listen") return 1;
@@ -1507,6 +1526,18 @@ try {
     await picture("-undo-question", "git-last", ["Undo"]);
     await picture("-undone", "git-last-undone", ["Undo", "Yes, undo"]);
   }
+  // The Storage page: before a scan, while it runs, done, partly done and failed.
+  const press = "Measure folders";
+  const inStorage = { click: ["Storage", press] };
+  for (const width of [1280, 700]) {
+    await shot(`storage-${width}-start`, "/", width, 800, { click: "Storage" });
+    await shot(`storage-${width}-done`, "/", width, 800, inStorage);
+    await shot(`storage-${width}-list`, "/", width, 800, { click: ["Storage", press, "List"] });
+    await shot(`storage-${width}-partial`, "/?disk-part", width, 800, inStorage);
+  }
+  await shot("storage-1280-measuring", "/?disk-slow", 1280, 800, inStorage);
+  await shot("storage-1280-failed", "/?disk-failed", 1280, 800, inStorage);
+  await shot("storage-1280-focus", "/", 1280, 800, { ...inStorage, tabs: 3 });
   await shot("app-1000-git-question", "/question/index.html", 1000, 700);
   await shot("app-600", "/", 600, 700);
   for (const [width, height] of [[1440, 900], [600, 700]]) {

@@ -24,6 +24,7 @@ mod random;
 mod replacer;
 pub mod runtime;
 pub mod sandbox;
+mod storage;
 pub mod store;
 pub mod team;
 #[cfg(test)]
@@ -198,6 +199,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             memory::app::memory_set_cloud,
             memory::app::memory_reach,
             memory::app::memory_set_on,
+            storage::disk_usage,
             //
         ])
 }

@@ -272,3 +272,26 @@
   --syntax-number: #f5bb88;
   --syntax-comment: #8a8a8a;
 }
+
+/* The Storage page (lib/storage): the map's height, the gap in a block, each part's two colours
+   (treemap.css), and below what size a block shows no words. */
+:root {
+  --storage-map: clamp(260px, 100dvh - 370px, 520px);
+  --storage-gap: 2px;
+}
+.storage-kind[data-kind="models"] { --storage-tile: var(--kind-models); --storage-accent: var(--kind-models-light) }
+.storage-kind[data-kind="projects"] { --storage-tile: var(--kind-code); --storage-accent: var(--kind-code-light) }
+.storage-kind[data-kind="documents"] { --storage-tile: var(--kind-documents); --storage-accent: var(--kind-documents-light) }
+.storage-kind[data-kind="media"] { --storage-tile: var(--kind-media); --storage-accent: var(--kind-media-light) }
+.storage-kind[data-kind="downloads"] { --storage-tile: var(--kind-other); --storage-accent: var(--kind-other-light) }
+.storage-kind[data-kind="caches"] { --storage-tile: var(--kind-caches); --storage-accent: var(--kind-caches-light) }
+.storage-kind[data-kind="other"] { --storage-tile: var(--kind-system); --storage-accent: var(--kind-system-light) }
+.storage-block > * {
+  --storage-words: flex;
+}
+/* Wide enough for "at least 999 GiB", so that a number is never cut off. */
+@container storage-block (max-width: 9.5em) or (max-height: 3.6em) {
+  .storage-block > * {
+    --storage-words: none;
+  }
+}
