@@ -33,6 +33,13 @@ zm_recorded_modes() {
   done
 }
 
+# True if apply, asked to give FILE the recorded MODE, would leave the mode it has.
+zm_apply_keeps() {
+  local now
+  now=$(zm_mode_of "$1")
+  [[ $(zm_kept_mode "$2" "$now") == "$now" ]]
+}
+
 # Sets ZM_STATUS for one journaled path.
 zm_verify_file() {
   local dest=$1 home got
@@ -48,6 +55,7 @@ zm_verify_file() {
     elif [[ $dest == "$ZM_FOLDER" ]]; then ZM_STATUS=unchanged
     elif [[ -z ${ZM_MODE[$dest]:-} ]]; then ZM_STATUS=no-mode
     elif zm_mode_was "$home" "${ZM_MODE[$dest]}"; then ZM_STATUS=unchanged
+    elif zm_apply_keeps "$home" "${ZM_MODE[$dest]}"; then ZM_STATUS=kept-stricter
     else ZM_STATUS=mode; fi
   fi
 }
@@ -64,7 +72,7 @@ zm_unfinished_runs() {
 
 # zm_verify_command JSON ARGS...: returns 2 with ZM_USAGE set for a usage error.
 zm_verify_command() {
-  local json=$1 dest run id total=0 differ=0 files='' runs='' text=''
+  local json=$1 dest run id total=0 differ=0 stricter=0 files='' runs='' text=''
   local -a errors=()
   shift
   (($# == 0)) || { ZM_USAGE="verify takes no arguments"; return 2; }
@@ -84,6 +92,12 @@ zm_verify_command() {
     total=$((total + 1))
     files+="${files:+,}{\"destination\":$(zm_json_str "$dest"),\"status\":\"$ZM_STATUS\"}"
     [[ $ZM_STATUS != unchanged ]] || continue
+    # Named, but not a difference.
+    if [[ $ZM_STATUS == kept-stricter ]]; then
+      stricter=$((stricter + 1))
+      text+="kept stricter  $dest"$'\n'
+      continue
+    fi
     differ=$((differ + 1))
     errors+=("$ZM_STATUS|$dest")
     text+=$(printf '%-11s %s' "$ZM_STATUS" "$dest")
@@ -101,7 +115,7 @@ zm_verify_command() {
     zm_envelope verify "$( ((${#errors[@]})) && echo false || echo true)" "{\"files\":[$files],\"unfinished\":[$runs]}" "${errors[@]}"
   else
     printf '%s' "$text"
-    echo "$total recorded, $((total - differ)) unchanged, $differ differ."
+    echo "$total recorded, $((total - differ - stricter)) unchanged, $stricter kept stricter, $differ differ."
   fi
   ((${#errors[@]} == 0))
 }

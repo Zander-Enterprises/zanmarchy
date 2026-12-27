@@ -41,7 +41,7 @@ check "modes: a chmod alone is not put back, and nothing is written" "0 600 1" \
   "$rc $(stat -c %a "$f") $([[ $(snapshot) == "$before" ]] && echo 1)"
 has "... and apply says so" "~/.config/m/f: mode stays 0600" "$out"
 ap verify
-check "... verify still calls it the owner's change" "1 1" "$rc $(grep -cxF 'mode        ~/.config/m/f' <<<"$out")"
+check "... verify names it as kept, and agrees" "0 1" "$rc $(grep -cxF 'kept stricter  ~/.config/m/f' <<<"$out")"
 ap rollback
 check "... and rollback keeps the file" "1 600" "$rc $(stat -c %a "$f")"
 
