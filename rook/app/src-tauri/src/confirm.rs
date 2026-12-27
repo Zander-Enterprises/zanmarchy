@@ -37,6 +37,8 @@ pub enum Dangerous {
     DisconnectServer,
     /// Taking back a file Rook wrote in a chat (`chat::undo`).
     UndoChange,
+    /// Letting a project's text go to the cloud model (`chat::cloud`).
+    CloudAllow,
 }
 
 /// One action on one thing: a branch, a stash, a file.
@@ -214,6 +216,14 @@ impl Confirmations {
             return Err(Refused::StateChanged);
         }
         Ok(())
+    }
+
+    /// Makes every waiting question `by` older, for a test of a late answer.
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: Duration) {
+        for pending in self.lock().values_mut() {
+            pending.asked = pending.asked.checked_sub(by).unwrap();
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {

@@ -1,5 +1,5 @@
 //! The owner's yes to the cloud model, one per project folder, and which chats
-//! are cloud (#253). Nothing in Rook asks or records a yes yet.
+//! are cloud (#253). `chat::cloud` asks for the yes; no command reaches it yet.
 
 use std::fs;
 use std::io;
@@ -13,10 +13,12 @@ use rusqlite::{OptionalExtension, params};
 use super::{Folder, SessionId, Store, StoreError, now_ms};
 
 impl Store {
-    /// Records the owner's yes for the folder that is at `path` now.
-    pub fn allow_cloud(&mut self, path: &Path) -> Result<(), StoreError> {
+    /// Records the owner's yes for `path`, for the folder the owner was asked
+    /// about: `seen` is its `identity` from then. Another one there now stays
+    /// not allowed.
+    pub fn allow_cloud(&mut self, path: &Path, seen: (i64, i64)) -> Result<(), StoreError> {
         Folder::Project(path.to_path_buf()).check()?;
-        let (inode, born_ns) = identity(path)?;
+        let (inode, born_ns) = seen;
         self.conn.execute(
             "INSERT OR REPLACE INTO cloud_allowed (path, inode, born_ns, allowed_ms)
              VALUES (?1, ?2, ?3, ?4)",
@@ -66,7 +68,7 @@ impl Store {
 
 /// The inode and birth time of the folder at `path`. A link or a file there is
 /// not a folder.
-fn identity(path: &Path) -> Result<(i64, i64), StoreError> {
+pub(crate) fn identity(path: &Path) -> Result<(i64, i64), StoreError> {
     let failed = |source| StoreError::Io {
         path: path.to_path_buf(),
         source,
@@ -112,6 +114,11 @@ mod tests {
         aside
     }
 
+    /// A yes to the folder that is at `path` now.
+    fn allow(store: &mut Store, path: &Path) -> Result<(), StoreError> {
+        store.allow_cloud(path, identity(path)?)
+    }
+
     fn allowed(store: &Store, path: &Path) -> bool {
         store.cloud_allowed(path).unwrap()
     }
@@ -126,9 +133,9 @@ mod tests {
         let mut store = open(&scratch);
         assert!(!allowed(&store, &app));
 
-        store.allow_cloud(&app).unwrap();
+        allow(&mut store, &app).unwrap();
         // A second yes is not a second row.
-        store.allow_cloud(&app).unwrap();
+        allow(&mut store, &app).unwrap();
         assert!(allowed(&store, &app));
         assert!(!allowed(&store, &other));
         assert!(!allowed(&store, app.parent().unwrap()));
@@ -136,7 +143,7 @@ mod tests {
 
         let mut store = open(&scratch);
         assert!(allowed(&store, &app));
-        store.allow_cloud(&other).unwrap();
+        allow(&mut store, &other).unwrap();
         assert!(store.withdraw_cloud(&app).unwrap());
         assert!(!store.withdraw_cloud(&app).unwrap());
         assert!(!allowed(&store, &app));
@@ -150,13 +157,17 @@ mod tests {
         let scratch = Scratch::new("cloudreplaced");
         let app = scratch.project();
         let mut store = open(&scratch);
-        store.allow_cloud(&app).unwrap();
+        let seen = identity(&app).unwrap();
+        allow(&mut store, &app).unwrap();
 
         let aside = move_aside(&scratch, &app);
         scratch.dir(&app);
         assert!(!allowed(&store, &app));
+        // A yes asked about the folder that was there is none for this one.
+        store.allow_cloud(&app, seen).unwrap();
+        assert!(!allowed(&store, &app));
         // A yes to the new folder is a yes to it alone.
-        store.allow_cloud(&app).unwrap();
+        allow(&mut store, &app).unwrap();
         assert!(allowed(&store, &app));
         // And the first one, put back, is not that one.
         fs::remove_dir(&app).unwrap();
@@ -170,7 +181,7 @@ mod tests {
         let app = scratch.project();
         let mut store = open(&scratch);
         for column in ["inode", "born_ns"] {
-            store.allow_cloud(&app).unwrap();
+            allow(&mut store, &app).unwrap();
             assert!(allowed(&store, &app));
             let change = format!("UPDATE cloud_allowed SET {column} = {column} + 1");
             store.conn.execute(&change, []).unwrap();
@@ -202,7 +213,7 @@ mod tests {
 
         // The kernel's own folders have no birth time.
         let scratch = Scratch::new("cloudunborn");
-        let refused = open(&scratch).allow_cloud(Path::new("/proc/sys"));
+        let refused = allow(&mut open(&scratch), Path::new("/proc/sys"));
         assert!(
             matches!(&refused, Err(StoreError::Io { source, .. })
                 if source.kind() == io::ErrorKind::Unsupported),
@@ -222,11 +233,11 @@ mod tests {
         fs::write(&file, b"").unwrap();
         scratch.adopt(&file);
         for wrong in [&link, &file, &app.with_extension("gone")] {
-            let refused = store.allow_cloud(wrong);
+            let refused = allow(&mut store, wrong);
             assert!(matches!(refused, Err(StoreError::Io { .. })), "{wrong:?}");
         }
         let slashed = PathBuf::from(format!("{}/", app.display()));
-        let refused = store.allow_cloud(&slashed);
+        let refused = allow(&mut store, &slashed);
         assert!(matches!(refused, Err(StoreError::BadFolder(_))));
         let count = "SELECT count(*) FROM cloud_allowed";
         let kept: i64 = store.conn.query_row(count, [], |row| row.get(0)).unwrap();
@@ -238,7 +249,7 @@ mod tests {
         let scratch = Scratch::new("cloudgone");
         let app = scratch.project();
         let mut store = open(&scratch);
-        store.allow_cloud(&app).unwrap();
+        allow(&mut store, &app).unwrap();
 
         let aside = move_aside(&scratch, &app);
         let gone = store.cloud_allowed(&app);
@@ -257,7 +268,7 @@ mod tests {
         let scratch = Scratch::new("cloudunread");
         let app = scratch.project();
         let mut store = open(&scratch);
-        store.allow_cloud(&app).unwrap();
+        allow(&mut store, &app).unwrap();
         store.conn.execute("DROP TABLE cloud_allowed", []).unwrap();
         let unread = store.cloud_allowed(&app);
         assert!(matches!(unread, Err(StoreError::Sqlite(_))), "{unread:?}");

@@ -5,6 +5,7 @@ mod cards;
 mod chat_memory;
 mod chosen;
 mod cloud;
+mod consent;
 mod delete;
 pub mod engine;
 mod folders;
@@ -46,6 +47,8 @@ pub struct Room {
     /// While this is locked, the listener is stuck.
     ears: Arc<Mutex<()>>,
     memory_off: Arc<AtomicBool>,
+    /// The folder a pretend cloud server works in, until it is stopped.
+    cloud_server: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl Room {
@@ -56,6 +59,7 @@ impl Room {
             told: Arc::default(),
             ears: Arc::default(),
             memory_off: Arc::default(),
+            cloud_server: Arc::default(),
             scratch,
         };
         // The scratch folder removes only what it made itself.
@@ -98,6 +102,12 @@ impl Room {
             git: {
                 let home = self.home();
                 Box::new(move || Ok(worktrees::git_of(home.clone())))
+            },
+            stop_cloud: {
+                let server = Arc::clone(&self.cloud_server);
+                Box::new(move |is_meant| {
+                    server.lock().unwrap().take_if(|folder| is_meant(folder));
+                })
             },
         }
     }

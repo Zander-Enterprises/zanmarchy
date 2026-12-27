@@ -1144,6 +1144,7 @@ fn chat_with(
         tell: Box::new(tell),
         save_every: Duration::ZERO,
         git: Box::new(|| Err("no worktree is made here".into())),
+        stop_cloud: Box::new(|_| {}),
     })
     .unwrap();
     (chats, id.0)

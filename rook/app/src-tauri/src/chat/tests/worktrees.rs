@@ -25,7 +25,7 @@ impl Room {
     }
 
     /// Turns the project "app" into a repository with one commit on `main`.
-    fn repository(&self) -> PathBuf {
+    pub(super) fn repository(&self) -> PathBuf {
         let config = "[user]\n\tname = Test\n\temail = test@example.com\n";
         self.scratch.file(&self.home().join(".gitconfig"), config);
         let app = self.scratch.project();

@@ -93,6 +93,23 @@ fn discarding_a_cloud_server_ends_it_and_its_relay() {
 }
 
 #[test]
+fn only_the_cloud_server_of_the_folder_meant_is_ended() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let runtime = &bench.runtime;
+    runtime.discard_cloud_opencode_where(&|_| panic!("there is no server"));
+    let (cloud, relay) = started(&bench);
+    assert!(cloud.is_ok());
+    let project = bench.home.join("project");
+    runtime.discard_cloud_opencode_where(&|folder| folder != project);
+    assert!(relay.answers());
+    runtime.discard_cloud_opencode_where(&|folder| folder == project);
+    assert!(!relay.answers());
+    assert!(!bench.is_running());
+    assert_eq!(bench.launch_folders(), 0);
+}
+
+#[test]
 fn a_local_start_leaves_nothing_of_the_cloud_server_to_use() {
     crate::test_wall::require();
     let bench = bench("");

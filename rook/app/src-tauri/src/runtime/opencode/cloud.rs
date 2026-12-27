@@ -242,6 +242,14 @@ impl Runtime {
         self.stop_if_current(self.is_current_cloud(launch), &launch.root, turn)
     }
 
+    /// Ends the cloud server, if `is_meant` says so of the folder it works in.
+    pub fn discard_cloud_opencode_where(&self, is_meant: &dyn Fn(&Path) -> bool) {
+        let current = lock(&self.cloud).as_ref().map(|l| l.launch.clone());
+        if let Some(launch) = current.filter(|launch| is_meant(&launch.folder)) {
+            self.discard_cloud_opencode(&launch);
+        }
+    }
+
     fn is_current_cloud(&self, launch: &CloudLaunch) -> bool {
         let launched = lock(&self.cloud);
         launched
