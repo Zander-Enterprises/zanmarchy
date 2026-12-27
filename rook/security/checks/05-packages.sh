@@ -60,7 +60,7 @@ run_check() {
   fi
 
   # Docker group membership = root without a password (any container can mount /).
-  if id -nG "$PRIMARY_USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
+  if id -nG "$PRIMARY_USER" 2>/dev/null | tr ' ' '\n' | grep -x docker >/dev/null; then
     result WARN docker-group "$PRIMARY_USER is in the docker group (root-equivalent)" \
       "Malware running as you could become root through Docker"
   fi

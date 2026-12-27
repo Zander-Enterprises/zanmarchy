@@ -123,7 +123,7 @@ headless_safe() {
   for file in "${ZM_FILES[@]}"; do
     dest=${file#*|}
     profiles=${ZM_ENTRIES[${file%%|*}]##*|}
-    zm_entry_profiles "$profiles" | grep -qx headless || continue
+    zm_entry_profiles "$profiles" | grep -x headless >/dev/null || continue
     case "$dest/" in
       '~/.config/'@(hypr|omarchy|quickshell|alacritty|ghostty|foot|kitty|wayland|xdg-desktop-portal|uwsm)/*|\
       '~/.local/share/'@(applications|wayland|wayland-sessions|xdg-desktop-portal|uwsm)/*)

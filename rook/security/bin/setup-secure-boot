@@ -55,7 +55,7 @@ verify_lines() {
 }
 
 limine_signed() {
-  verify_lines | grep -qiF "$LIMINE_EFI is signed"
+  verify_lines | grep -iF "$LIMINE_EFI is signed" >/dev/null
 }
 
 # Omarchy boots Linux as unified kernel images (UKIs) in /boot/EFI/Linux,

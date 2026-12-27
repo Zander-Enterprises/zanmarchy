@@ -49,7 +49,8 @@ done
 
 # Commit metadata (author/committer emails other than a noreply address)
 if [[ ${1:-} != --staged ]] && git rev-parse -q --verify HEAD >/dev/null; then
-  if git log --format='%ae%n%ce' | grep -vE "$allow" | grep -q .; then
+  # Not grep -q: under pipefail it can fail a pipe that matched.
+  if git log --format='%ae%n%ce' | grep -vE "$allow" | grep . >/dev/null; then
     echo "history: commit-email: a commit uses a non-noreply email"; fail=1
   fi
 fi

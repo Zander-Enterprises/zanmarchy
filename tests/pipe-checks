@@ -1,0 +1,85 @@
+#!/bin/bash
+# Under pipefail, `writer | grep -q` can miss a match: grep leaves early and the writer dies.
+# Each case gives a checked script a match followed by far more than a pipe holds.
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+
+checks=$REPO/rook/security/checks
+work=$(mktemp -d)
+failed=0
+check() { if [[ $2 == *"$3"* ]]; then echo "ok    $1"; else echo "FAIL  $1: expected [$3], got [$2]"; failed=1; fi; }
+
+# stub NAME LINE: a command that prints LINE first and then a few megabytes.
+mkdir "$work/bin"
+stub() {
+  printf '#!/bin/bash\nprintf "%%s\\n" %q\nexec seq 500000\n' "$2" >"$work/bin/$1"
+  chmod +x "$work/bin/$1"
+}
+stub sshd 'passwordauthentication yes'
+stub tailscale '"RunSSH": true,'
+stub efibootmgr 'Boot0000* Windows Boot Manager'
+stub sbctl '✓ /boot/EFI/limine/limine_x64.efi is signed'
+printf '#!/bin/bash\nprintf "docker "\nexec seq -s " " 500000\n' >"$work/bin/id"
+printf '#!/bin/bash\n[[ $1 == is-active && $2 == sshd ]]\n' >"$work/bin/systemctl"
+for name in ss pacman; do printf '#!/bin/bash\n' >"$work/bin/$name"; done
+chmod +x "$work"/bin/*
+export PATH=$work/bin:$PATH
+
+# run_one CHECK-FILE: its results, with everything it needs from security-audit faked.
+run_one() (
+  section() { :; }
+  result() { echo "$1 $2"; }
+  is_root() { [[ $root == yes ]]; }
+  has_pacman() { true; }
+  listed() { :; }
+  drop_ignored() { cat; }
+  root=$2 FIREWALL=none REQUIRE_SECURE_BOOT=no SSHD_ALLOWED=yes TAILSCALE_SSH_ALLOWED=no STATUS_REPO='' STATE_DIR=$work
+  ALLOWED_TCP_LISTEN=() ALLOWED_UDP_PORTS='' ALLOWED_EXTRA_REPOS='' APPS_DIR=$work PRIMARY_USER=user
+  source "$checks/$1"
+  run_check
+)
+network=$(run_one 08-network.sh yes)
+check 'password logins are reported' "$network" 'FAIL sshd'
+check 'Tailscale SSH is reported' "$network" 'WARN tailscale-ssh'
+check 'the docker group is reported' "$(run_one 05-packages.sh no)" 'WARN docker-group'
+if [[ -d /sys/firmware/efi ]]; then
+  check 'the Windows boot entry is reported' "$(run_one 06-boot-chain.sh no)" 'INFO dual-boot'
+else
+  echo 'skip  Windows boot entry: not a UEFI machine'
+fi
+
+# function_of FILE NAME: the text of one function, to run without the rest of its script.
+function_of() { sed -n "/^ *$2() {/,/^ *}/p" "$1"; }
+
+signed=$(
+  eval "$(function_of "$REPO/rook/security/bin/setup-secure-boot" verify_lines)"
+  eval "$(function_of "$REPO/rook/security/bin/setup-secure-boot" limine_signed)"
+  LIMINE_EFI=/boot/EFI/limine/limine_x64.efi
+  if limine_signed; then echo signed; else echo unsigned; fi
+)
+check 'a signed Limine is seen as signed' "[$signed]" '[signed]'
+
+headless=$(
+  shopt -s extglob
+  eval "$(function_of "$REPO/tests/profiles" headless_safe)"
+  zm_entry_profiles() { echo headless; seq 500000; }
+  declare -A ZM_ENTRIES=([entry]='|headless')
+  ZM_FILES=('entry|~/.config/hypr/example')
+  headless_safe
+)
+check 'tests/profiles looks at every headless file' "$headless" 'headless selects desktop file'
+
+# A history with a private email, long enough that git is still writing at the first match.
+mail="someone$(printf '\100')private.invalid"
+git init -q "$work/repo"
+for ((i = 0; i < 5000; i++)); do
+  printf 'commit refs/heads/main\ncommitter a <%s> %d +0000\ndata 0\n' "$mail" "$((i + 1))"
+done | git -C "$work/repo" fast-import --quiet
+git -C "$work/repo" symbolic-ref HEAD refs/heads/main
+history=$(cd "$work/repo" && HOME=$work XDG_CONFIG_HOME=$work "$REPO/tests/privacy-check" 2>&1)
+check 'a private commit email fails privacy-check' "$history" 'history: commit-email'
+
+rm -rf -- "${work:?}"
+exit "$failed"

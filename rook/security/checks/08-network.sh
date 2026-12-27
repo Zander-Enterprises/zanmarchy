@@ -73,7 +73,8 @@ run_check() {
     result FAIL sshd "OpenSSH server is running but not expected on this machine" \
       "Stop it, or set SSHD_ALLOWED=yes in the machine file"
   elif is_root; then
-    if sshd -T 2>/dev/null | grep -qx 'passwordauthentication yes'; then
+    # Not grep -q (here and below): under pipefail it can fail a pipe that matched.
+    if sshd -T 2>/dev/null | grep -x 'passwordauthentication yes' >/dev/null; then
       result FAIL sshd "OpenSSH server allows password logins" "Keys only: PasswordAuthentication no"
     else
       result PASS sshd "OpenSSH server running, key logins only"
@@ -83,7 +84,7 @@ run_check() {
   fi
 
   # Tailscale SSH: lets your other Tailscale devices open a shell here.
-  if command -v tailscale >/dev/null && tailscale debug prefs 2>/dev/null | grep -q '"RunSSH": true'; then
+  if command -v tailscale >/dev/null && tailscale debug prefs 2>/dev/null | grep '"RunSSH": true' >/dev/null; then
     if [[ $TAILSCALE_SSH_ALLOWED == yes ]]; then
       result INFO tailscale-ssh "Tailscale SSH is on (expected; access is controlled in the Tailscale admin console)"
     else
