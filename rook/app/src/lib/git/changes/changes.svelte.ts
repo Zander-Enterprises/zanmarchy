@@ -86,9 +86,8 @@ export class Changes extends Watched {
   /** Files a stopped Rook left behind. */
   leftovers = $state.raw<Name[]>([]);
   leftoversProblem = $state("");
-  /** They are asked for again while `#answered` is behind: at first, and after each change by Rook. */
-  #wanted = 1;
-  #answered = 0;
+  /** There is no answer yet, or a change that can leave one behind has failed since. */
+  #isLeftoversDue = true;
   /** The asking under way. It holds the repository, so Rook's actions wait for it. */
   #finding: Promise<void> = Promise.resolve();
 
@@ -102,7 +101,7 @@ export class Changes extends Watched {
     await this.#readLook();
     await this.#readFile();
     // Not waited for: it reads ignored folders too, which can be slow.
-    if (this.#answered < this.#wanted) this.#finding = this.#findLeftovers();
+    if (this.#isLeftoversDue) this.#finding = this.#findLeftovers();
   });
 
   #readLook = oneAtATime(() => this.#readStatus());
@@ -225,6 +224,7 @@ export class Changes extends Watched {
         });
         this.news = discardedWords(done, target.pick);
       } catch (error) {
+        this.askForLeftovers();
         if (kindOf(error) !== "ask_again") throw error;
         isStale = true;
         // The places of a part or of lines may mean others now, so they are not asked about again.
@@ -234,6 +234,11 @@ export class Changes extends Watched {
     });
     // The token is used up; a changed file needs a fresh question.
     if (isStale && target.pick.kind === "file") await this.askDiscard(target.area, target.pick, target.file, true);
+  }
+
+  /** A discard or a put aside that fails can leave a file, so the next look asks again. */
+  askForLeftovers(): void {
+    this.#isLeftoversDue = true;
   }
 
   /** Runs a change to the folder that is made elsewhere in this view, as Rook's own. */
@@ -247,7 +252,6 @@ export class Changes extends Watched {
       return done;
     } finally {
       end(isDone);
-      this.#wanted++;
       await this.again();
     }
   }
@@ -277,7 +281,6 @@ export class Changes extends Watched {
   async #thenLook(done: Promise<void>): Promise<void> {
     this.#clearMessages();
     await done;
-    this.#wanted++;
     await this.again();
   }
 
@@ -338,7 +341,6 @@ export class Changes extends Watched {
       this.#refuse(about ? `${about.shown}: ${reasonOf(error)}` : reasonOf(error));
     }
     end(isDone && isKnown);
-    this.#wanted++;
     await this.again();
   }
 
@@ -362,18 +364,17 @@ export class Changes extends Watched {
   }
 
   async #readLeftovers(): Promise<void> {
-    const turn = this.#wanted;
-    if (this.isClosed || this.#answered === turn) return;
+    if (this.isClosed || !this.#isLeftoversDue) return;
     try {
       const found = await invoke<Name[] | null>("git_changes_leftovers", { repository: this.repository });
       // Null while a change by Rook runs: the look after it asks again.
       if (!found) return;
       this.leftovers = found;
       this.leftoversProblem = "";
+      this.#isLeftoversDue = false;
     } catch (error) {
       this.leftoversProblem = reasonOf(error);
     }
-    this.#answered = turn;
   }
 
   async #readChosen(): Promise<void> {

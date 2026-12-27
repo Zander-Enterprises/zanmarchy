@@ -1607,33 +1607,64 @@ test("says nothing about left files when there are none", async () => {
   expect(page()).not.toContain(STOPPED);
 });
 
-test("asks for left files on opening and after Rook's own change, not on every look", async () => {
-  await openWithLeftovers(() => [LEFT]);
+test("asks for left files once, not again after a look or after staging twice", async () => {
+  await openWithLeftovers(() => [LEFT], lookOf([changeOf("a.ts"), changeOf("b.ts")]));
+  backend.replies.git_changes_file = ({ file }) => {
+    const name = file === named("a.ts").id ? "a.ts" : "b.ts";
+    return fileOf(5, diffOf(name, textOf(["+1"])));
+  };
   await backend.tell(repository);
   await settle();
-  expect(backend.given("git_changes_look").length).toBe(2);
-  expect(asked()).toBe(1);
-
-  backend.replies.git_changes_leftovers = () => [];
-  backend.replies.git_changes_file = () => fileOf(5, diffOf("a.ts", textOf(["+1"])));
   act("a.ts").click();
-  await vi.waitFor(() => expect(leftoverList()).toBeNull());
+  await vi.waitFor(() => expect(statuses()).toContain("Staged a.ts."));
+  await settle();
+  act("b.ts").click();
+  await vi.waitFor(() => expect(statuses()).toContain("Staged b.ts."));
+  await settle();
+  expect(asked()).toBe(1);
+});
+
+test("asks for left files again after a discard that failed", async () => {
+  await openWithLeftovers(() => []);
+  backend.replies.git_changes_discard = () => Promise.reject({ kind: "other", message: "It could not be put back." });
+  backend.replies.git_changes_leftovers = () => [LEFT];
+  nameButton("a.ts").focus();
+  press("F10", { shiftKey: true });
+  await settle();
+  button("Discard changes…").click();
+  await vi.waitFor(() => expect($("dialog")).not.toBeNull());
+  button("Discard changes").click();
+  await vi.waitFor(() => expect(leftoverList()).not.toBeNull());
   expect(asked()).toBe(2);
 });
 
-test("asks for left files again after a commit and after putting changes aside", async () => {
-  await openWithLeftovers(() => [], STAGED);
-  type(title(), "t");
-  commitButton().click();
-  await vi.waitFor(() => expect(asked()).toBe(2));
-  await settle();
+const PUT = { stash: { commit: "s", title: "wip", time: 0 }, copies: [], private: [], still_staged: null };
+
+test.each([
+  ["that went well asks no", () => ({ ...PUT, stayed: [] }), 1],
+  ["that left a file asks", () => ({ ...PUT, stayed: ["a.ts: it stayed"] }), 2],
+  ["that failed asks", () => Promise.reject({ kind: "other", message: "No." }), 2],
+])("a put aside %s again for left files", async (_, reply, times) => {
+  await openWithLeftovers(() => []);
+  backend.replies.git_stash_put_aside = reply;
   button("Put changes aside…").click();
   await settle();
   const field = $<HTMLInputElement>("[aria-label=Stashes] input") as HTMLInputElement;
   type(field, "wip");
   field.focus();
   press("Enter");
-  await vi.waitFor(() => expect(asked()).toBe(3));
+  await vi.waitFor(() => expect(backend.given("git_stash_put_aside").length).toBe(1));
+  await settle();
+  await settle();
+  expect(asked()).toBe(times);
+});
+
+test("after a failure the next look asks for left files again", async () => {
+  await openWithLeftovers(() => Promise.reject({ kind: "other", message: "No." }));
+  backend.replies.git_changes_leftovers = () => [LEFT];
+  await backend.tell(repository);
+  await vi.waitFor(() => expect(leftoverList()).not.toBeNull());
+  expect(page()).not.toContain("can't look for files");
 });
 
 test("asks for left files again once a change by Rook has ended", async () => {
@@ -1664,7 +1695,7 @@ test("a late answer about left files is not shown for another repository", async
   expect(page()).not.toContain(STOPPED);
 });
 
-test("Rook's own action waits until the left files have been looked for", async () => {
+test("an action during the first question for left files waits, and then works", async () => {
   const slow = later<Name[]>();
   backend = new ChangesBackend(lookOf([changeOf("a.ts")]));
   backend.replies.git_changes_leftovers = () => slow.promise;
@@ -1675,7 +1706,8 @@ test("Rook's own action waits until the left files have been looked for", async 
   await settle();
   // The backend would refuse it now, because the asking holds the repository.
   expect(backend.given("git_changes_stage")).toEqual([]);
-  backend.replies.git_changes_leftovers = () => [];
   slow.resolve([]);
-  await vi.waitFor(() => expect(backend.given("git_changes_stage").length).toBe(1));
+  await vi.waitFor(() => expect(statuses()).toContain("Staged a.ts."));
+  expect(backend.given("git_changes_stage").length).toBe(1);
+  expect(alerts()).toBe("");
 });

@@ -1328,11 +1328,13 @@ in `capabilities/default.json`.
 
 Files a stopped Rook left (`replace::leftovers`, through `git_changes_leftovers`) are
 named in full above the list (`Leftovers.svelte`), with the advice to look before
-deleting. Rook offers no way to delete or open them there. They are asked for when the
-view opens and after each action made in it, not on every look, because ignored folders
-are read too. An answer of `Busy` is null, and the next look asks again. The question
-holds the repository's lock, so the view's own actions wait for it; an action from
-elsewhere on the page (branch, sync, merge) in that moment is refused as busy.
+deleting. Rook offers no way to delete or open them there. Only a Rook that was killed,
+or a change that failed, leaves such files, and ignored folders are read for them, so
+they are asked for once when the view opens. The next look asks again while there is no
+answer (null for `Busy`, or a failure), and after a discard or a put aside that failed.
+A restore is Git's own and leaves none. The question holds the repository's lock, so the
+view's own actions wait for one under way; an action from elsewhere on the page (branch,
+sync, merge) in that moment is refused as busy.
 
 **Not built here:** one question for several files at once ("discard all"), which the
 page does not offer yet.
