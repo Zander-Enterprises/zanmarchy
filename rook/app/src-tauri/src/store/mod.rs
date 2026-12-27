@@ -15,6 +15,7 @@
 //! versions of the file.
 
 pub mod changes;
+pub mod cloud;
 mod error;
 pub mod file;
 pub mod notes;
@@ -174,6 +175,8 @@ pub struct Session {
     pub pinned_model: Option<String>,
     /// The owner turned memory off for this chat (#211).
     pub memory_off: bool,
+    /// The chat answers with the cloud model (#253). No chat does yet.
+    pub cloud: bool,
     /// Milliseconds since 1970.
     pub created_ms: i64,
     /// When the last message was added, in milliseconds since 1970.
@@ -199,6 +202,8 @@ pub struct Message {
     pub notes: notes::NotesUsed,
     /// Of the owner's: what became of its asking to be remembered.
     pub remembered: Option<notes::Remembered>,
+    /// Its chat was a cloud chat when it was added (#253).
+    pub cloud: bool,
     pub created_ms: i64,
 }
 
@@ -220,6 +225,7 @@ impl Session {
             folder: Folder::from_row(row)?,
             pinned_model: row.get("pinned_model")?,
             memory_off: row.get("memory_off")?,
+            cloud: row.get("cloud")?,
             created_ms: row.get("created_ms")?,
             updated_ms: row.get("updated_ms")?,
         })
@@ -240,6 +246,7 @@ impl Message {
             problem: row.get("problem")?,
             notes: notes::NotesUsed::from_row(row)?,
             remembered: notes::Remembered::from_row(row)?,
+            cloud: row.get("cloud")?,
             created_ms: row.get("created_ms")?,
         })
     }
@@ -261,10 +268,10 @@ pub struct Store {
 }
 
 const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, engine, state, problem, \
-     notes, notes_left_out, memory_note, memory_refused, created_ms";
+     notes, notes_left_out, memory_note, memory_refused, cloud, created_ms";
 
 const SESSION_COLUMNS: &str =
-    "id, title, folder_kind, folder_path, pinned_model, memory_off, created_ms, updated_ms";
+    "id, title, folder_kind, folder_path, pinned_model, memory_off, cloud, created_ms, updated_ms";
 
 /// The settings row that holds the model chosen for all chats (#60).
 const CHOSEN_MODEL: &str = "chosen_model";
@@ -358,8 +365,9 @@ impl Store {
     }
 
     /// The newest session bound to `folder` that nothing was done with: it has no
-    /// title, messages, pinned model or memory switched off, and isn't one of `except`. Marks it as
-    /// just used, as if it had been created now.
+    /// title, messages, pinned model or memory switched off, isn't a cloud chat
+    /// and isn't one of `except`. Marks it as just used, as if it had been
+    /// created now.
     pub fn take_unused(
         &mut self,
         folder: &Folder,
@@ -368,7 +376,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id FROM sessions
              WHERE folder_kind = ?1 AND folder_path = ?2 AND title = '' AND pinned_model IS NULL
-                 AND memory_off = 0 AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
+                 AND memory_off = 0 AND cloud = 0 AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
              ORDER BY id DESC",
         )?;
         let path = folder.path().as_os_str().as_bytes();
@@ -619,17 +627,26 @@ fn insert_message(
     state: Progress,
 ) -> Result<Message, StoreError> {
     let now = now_ms();
-    let touched = conn.execute(
-        "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
-        params![id.0, now],
-    )?;
-    if touched == 0 {
-        return Err(StoreError::NoSuchSession(id));
-    }
+    let cloud: bool = conn
+        .query_row(
+            "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1 RETURNING cloud",
+            params![id.0, now],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::NoSuchSession(id))?;
     conn.execute(
-        "INSERT INTO messages (session_id, role, content, model, state, created_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id.0, role.as_str(), content, model, state.as_str(), now],
+        "INSERT INTO messages (session_id, role, content, model, state, cloud, created_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id.0,
+            role.as_str(),
+            content,
+            model,
+            state.as_str(),
+            cloud,
+            now
+        ],
     )?;
     Ok(Message {
         id: MessageId(conn.last_insert_rowid()),
@@ -642,6 +659,7 @@ fn insert_message(
         problem: None,
         notes: notes::NotesUsed::default(),
         remembered: None,
+        cloud,
         created_ms: now,
     })
 }

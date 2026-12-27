@@ -217,6 +217,7 @@ mod tests {
             problem: None,
             notes: NotesUsed::default(),
             remembered: None,
+            cloud: false,
             created_ms: 0,
         }
     }
