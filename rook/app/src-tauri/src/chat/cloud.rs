@@ -35,11 +35,12 @@ impl Chats {
         let (session, project) = inner.cloud_chat(SessionId(id))?;
         inner.usable(&session.folder)?;
         let seen = identity(&project)?;
+        // Held from the check on, so that a withdrawal can't come between them.
+        let mut now = inner.lock();
         inner
             .asked
             .check(token, &project, &allowing(&project), &folder_state(seen))
             .map_err(unconfirmed)?;
-        let mut now = inner.lock();
         now.store(&inner.desk)?.allow_cloud(&project, seen)?;
         Ok(())
     }
@@ -49,23 +50,27 @@ impl Chats {
     pub fn withdraw_cloud(&self, id: i64) -> Result<(), ChatError> {
         let inner = &self.inner;
         let (_, project) = inner.cloud_chat(SessionId(id))?;
+        // A folder that can't be looked at doesn't keep a server running.
+        let real = project.canonicalize().ok();
+        let is_theirs = |folder: &Path| {
+            real.as_ref()
+                .is_none_or(|real| project_of_folder(folder) == *real)
+        };
+        // First, as all that follows may have to wait.
+        (inner.desk.close_cloud)(&is_theirs);
         let mut now = inner.lock();
         inner.asked.forget(&project, &allowing(&project));
         let kept = now
             .store(&inner.desk)
-            .and_then(|store| Ok(store.withdraw_cloud(&project)?));
+            .and_then(|store| Ok(store.withdraw_cloud(&project)?))
+            .map_err(still_allowed);
         // Even if the store failed: nothing is sent for an answer that ended.
         self.end_all(
             now,
             |writing| writing.cloud_project.as_ref() == Some(&project),
             "you stopped sending this project to the cloud",
         );
-        // A folder that can't be looked at doesn't keep a server running.
-        let real = project.canonicalize().ok();
-        (inner.desk.stop_cloud)(&|folder| {
-            real.as_ref()
-                .is_none_or(|real| project_of_folder(folder) == *real)
-        });
+        (inner.desk.stop_cloud)(&is_theirs);
         kept.map(drop)
     }
 
@@ -116,6 +121,12 @@ fn allowing(project: &Path) -> Action {
         kind: Dangerous::CloudAllow,
         target: project.to_string_lossy().into_owned(),
     }
+}
+
+/// The store would not give the yes up, and the owner has to know that.
+fn still_allowed(mut error: ChatError) -> ChatError {
+    error.message = format!("the project is still allowed; try again. {}", error.message);
+    error
 }
 
 fn folder_state((inode, born_ns): (i64, i64)) -> State {

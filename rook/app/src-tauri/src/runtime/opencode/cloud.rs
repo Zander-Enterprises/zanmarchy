@@ -242,10 +242,20 @@ impl Runtime {
         self.stop_if_current(self.is_current_cloud(launch), &launch.root, turn)
     }
 
-    /// Ends the cloud server, if `is_meant` says so of the folder it works in.
+    /// Closes the relay of the cloud server, if `is_meant` says so of the folder
+    /// it works in, so that no request still goes out. It waits for no turn.
+    /// Returns that server, which runs on.
+    pub fn close_cloud_relay_where(&self, is_meant: &dyn Fn(&Path) -> bool) -> Option<CloudLaunch> {
+        let mut launched = lock(&self.cloud);
+        let meant = launched.as_mut().filter(|l| is_meant(&l.launch.folder))?;
+        // Closed under the lock, as in `keep_relay`.
+        meant.relay = None;
+        Some(meant.launch.clone())
+    }
+
+    /// Ends that server: its relay at once, the rest when the turn is free.
     pub fn discard_cloud_opencode_where(&self, is_meant: &dyn Fn(&Path) -> bool) {
-        let current = lock(&self.cloud).as_ref().map(|l| l.launch.clone());
-        if let Some(launch) = current.filter(|launch| is_meant(&launch.folder)) {
+        if let Some(launch) = self.close_cloud_relay_where(is_meant) {
             self.discard_cloud_opencode(&launch);
         }
     }

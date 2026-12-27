@@ -125,6 +125,9 @@ struct Pending {
 pub struct Confirmations {
     pending: Mutex<HashMap<String, Pending>>,
     time_to_answer: Duration,
+    /// Run by each `check`, for a test of where it is called.
+    #[cfg(test)]
+    watch: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for Confirmations {
@@ -142,7 +145,14 @@ impl Confirmations {
         Confirmations {
             pending: Mutex::new(HashMap::new()),
             time_to_answer,
+            #[cfg(test)]
+            watch: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_each_check(&self, watch: impl Fn() + Send + Sync + 'static) {
+        let _ = self.watch.set(Box::new(watch));
     }
 
     /// Records what the owner is being asked to confirm. An older question for
@@ -200,6 +210,10 @@ impl Confirmations {
         action: &Action,
         state_now: &State,
     ) -> Result<(), Refused> {
+        #[cfg(test)]
+        if let Some(watch) = self.watch.get() {
+            watch();
+        }
         let token = token.ok_or(Refused::NotConfirmed)?;
         let pending = self.lock().remove(token).ok_or(Refused::Unknown)?;
         if pending.asked.elapsed() > self.time_to_answer {

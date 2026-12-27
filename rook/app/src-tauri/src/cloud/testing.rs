@@ -23,7 +23,12 @@ pub(crate) fn gateway() -> Stand {
 /// Sends `relay` one request for an answer, as its OpenCode does, and returns
 /// the status.
 pub(crate) fn ask(relay: &Relay) -> u16 {
-    let body = json!({ "model": MODEL, "messages": [{ "role": "user", "content": "made up" }] });
+    let body = json!({
+        "model": MODEL,
+        "messages": [{ "role": "user", "content": "made up" }],
+        // Without one the relay takes it for a title request.
+        "tools": [{ "type": "function", "function": { "name": "read", "parameters": {} } }],
+    });
     let body = body.to_string();
     let host = relay.address().socket();
     let mut stream = TcpStream::connect(host).unwrap();

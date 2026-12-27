@@ -149,6 +149,24 @@ fn the_question_of_one_project_is_no_yes_for_another() {
     assert!(!is_allowed(&room, &other) && !is_allowed(&room, &room.scratch.project()));
 }
 
+/// Between the check and the record a withdrawal could end, and the yes would
+/// be written after it. So both happen under the lock that it takes.
+#[test]
+fn a_yes_is_checked_under_the_lock_that_a_withdrawal_takes() {
+    let room = Room::new("yes-locked");
+    let chats = room.chats();
+    let id = room.session();
+    let question = chats.ask_cloud(id).unwrap();
+    let locked = Arc::new(Mutex::new(Vec::new()));
+    let (seen, inner) = (Arc::clone(&locked), Arc::downgrade(&chats.inner));
+    chats.inner.asked.at_each_check(move || {
+        let inner = inner.upgrade().unwrap();
+        seen.lock().unwrap().push(inner.now.try_lock().is_err());
+    });
+    chats.allow_cloud(id, Some(&question.token)).unwrap();
+    assert_eq!(*locked.lock().unwrap(), [true]);
+}
+
 #[test]
 fn a_late_yes_is_refused() {
     let room = Room::new("yes-late");
@@ -311,6 +329,8 @@ fn withdrawing_mid_answer_ends_it_and_nothing_more_is_sent() {
     assert_eq!(stand.seen.lock().unwrap().len(), 1);
     assert_eq!(server(&room), None);
     assert!(!is_allowed(&room, &app));
+    // The relay was closed while the yes still stood: before all the rest.
+    assert_eq!(*room.cloud_closed.lock().unwrap(), [1]);
     let kept: Vec<Message> = room.saved(id).into_iter().map(Message::from).collect();
     assert_eq!(kept.last().unwrap().state, State::Stopped);
 }
@@ -377,7 +397,8 @@ fn a_store_that_fails_still_ends_the_answer_and_says_so() {
     server_in(&room, app);
 
     sql(&room, "DROP TABLE cloud_allowed");
-    refused(chats.withdraw_cloud(id), ErrorKind::Store, "");
+    let failed = chats.withdraw_cloud(id);
+    refused(failed, ErrorKind::Store, "the project is still allowed");
     assert_eq!(room.end_of(answer).0, State::Stopped);
     assert_eq!(server(&room), None);
     assert!(!chats.may_send_to_cloud(id));

@@ -49,6 +49,15 @@ pub struct Room {
     memory_off: Arc<AtomicBool>,
     /// The folder a pretend cloud server works in, until it is stopped.
     cloud_server: Arc<Mutex<Option<PathBuf>>>,
+    /// How many yeses the store held each time its relay was closed.
+    cloud_closed: Arc<Mutex<Vec<i64>>>,
+}
+
+/// How many projects the store at `db` holds a yes for.
+fn yeses(db: &Path) -> i64 {
+    let db = rusqlite::Connection::open(db).unwrap();
+    let count = "SELECT count(*) FROM cloud_allowed";
+    db.query_row(count, [], |row| row.get(0)).unwrap_or(-1)
 }
 
 impl Room {
@@ -60,6 +69,7 @@ impl Room {
             ears: Arc::default(),
             memory_off: Arc::default(),
             cloud_server: Arc::default(),
+            cloud_closed: Arc::default(),
             scratch,
         };
         // The scratch folder removes only what it made itself.
@@ -102,6 +112,19 @@ impl Room {
             git: {
                 let home = self.home();
                 Box::new(move || Ok(worktrees::git_of(home.clone())))
+            },
+            close_cloud: {
+                let (server, closed, db) = (
+                    Arc::clone(&self.cloud_server),
+                    Arc::clone(&self.cloud_closed),
+                    self.db(),
+                );
+                Box::new(move |is_meant| {
+                    let server = server.lock().unwrap();
+                    if server.as_ref().is_some_and(|folder| is_meant(folder)) {
+                        closed.lock().unwrap().push(yeses(&db));
+                    }
+                })
             },
             stop_cloud: {
                 let server = Arc::clone(&self.cloud_server);

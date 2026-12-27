@@ -127,10 +127,12 @@ model does either.
 - **Before each request** `may_send_to_cloud` wants an answer of that chat being
   written in the cloud, the chat's folder leading where it did when it was asked,
   and the yes. Anything that can't be read means no.
-- **`withdraw_cloud`** removes the yes, ends that project's cloud answers as
-  stopped, and stops the cloud server with its relay if it works in that
-  project. A request already at the gateway has been sent; stopping ends the
-  rest of its answer.
+- **`withdraw_cloud`** first closes the relay of a cloud server that works in
+  that project, without waiting for the graphics card, so that no request still
+  goes out. Then it removes the yes, ends that project's cloud answers as
+  stopped, and stops that server. A request already at the gateway has been
+  sent; closing ends the rest of its answer. If the yes can't be removed, you
+  are told that the project is still allowed.
 
 ## OpenCode for the cloud model
 

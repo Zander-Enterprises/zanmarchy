@@ -54,7 +54,8 @@ use roles::first_prompt;
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
 use view::{Private, ReadFile, Refused, by_answer};
 
-/// Stops the cloud server, if it works in a folder that this says yes to.
+/// Does something to the cloud server, if it works in a folder that this says
+/// yes to.
 type StopCloud = dyn Fn(&dyn Fn(&Path) -> bool) + Send + Sync;
 
 /// The longest answer. A longer one is ended there.
@@ -84,6 +85,9 @@ pub struct Desk {
     pub memory_on: Box<dyn Fn() -> bool + Send + Sync>,
     /// Git, for a chat's new worktree.
     pub git: Box<dyn Fn() -> Result<Arc<Git>, String> + Send + Sync>,
+    /// Closes the relay of the cloud server, so that nothing more goes out. It
+    /// waits for nothing.
+    pub close_cloud: Box<StopCloud>,
     /// Ends the OpenCode of the cloud model, with its relay. May wait for it.
     pub stop_cloud: Box<StopCloud>,
     /// Gets every event, one at a time and in order. It may be slow.
