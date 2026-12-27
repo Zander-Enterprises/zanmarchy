@@ -54,6 +54,23 @@ test("the switch asks the backend, and shows what the backend then holds", async
   ]);
 });
 
+test("nothing can be sent until the switch is saved", async () => {
+  const backend = await show();
+  let save = (_: null) => {};
+  backend.replies.chat_set_memory = () => new Promise((done) => (save = done));
+  const box = $<HTMLTextAreaElement>("textarea")!;
+  box.value = "What do you know about me?";
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  button("Don't use notes")?.click();
+  await vi.waitFor(() => expect(sent(backend)).toHaveLength(1));
+  flushSync();
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  expect(button("Don't use notes")?.disabled).toBe(true);
+  expect(backend.count("chat_send")).toBe(0);
+  save(null);
+  await vi.waitFor(() => expect(button("Don't use notes")?.disabled).toBe(false));
+});
+
 test("a change that is refused is said, and the chat stays as it was", async () => {
   const backend = await show();
   backend.replies.chat_set_memory = () => Promise.reject({ kind: "busy", message: "wait for the answer" });

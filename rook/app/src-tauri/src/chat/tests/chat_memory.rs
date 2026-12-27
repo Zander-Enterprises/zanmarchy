@@ -85,6 +85,25 @@ fn switching_off_ends_the_use_of_the_conversation_that_has_the_notes() {
 }
 
 #[test]
+fn a_retry_gets_no_notes_once_the_chats_memory_is_off() {
+    let room = Room::new("chat-memory-retry");
+    room.a_note("Use tabs");
+    let chats = room.chats();
+    let id = room.session();
+    room.stage.plays([Does::Say("a bad part"), Does::Crash]);
+    let failed = chats.send(id, "why?".into()).unwrap();
+    assert_eq!(room.end_of(failed).0, State::Failed);
+    assert!(room.stage.log().prompts[0].2.contains("Use tabs"));
+    chats.set_memory(id, false).unwrap();
+    room.stage.plays(complete("good"));
+    let again = chats.retry(id).unwrap();
+    assert_eq!(room.end_of(again).0, State::Complete);
+    let (_, _, prompt) = room.stage.log().prompts.pop().unwrap();
+    assert!(prompt.contains("why?"), "{prompt}");
+    assert!(!prompt.contains("Use tabs"), "{prompt}");
+}
+
+#[test]
 fn with_the_chats_memory_off_nothing_is_saved_or_said_when_asked_to_remember() {
     let room = Room::new("chat-memory-remember");
     let chats = room.chats();

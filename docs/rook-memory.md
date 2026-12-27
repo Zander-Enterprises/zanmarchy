@@ -137,8 +137,9 @@ of it. The notes that exist stay, also those saved from that chat.
 
 - It is saved with the chat in `rook.db` and outlives a restart, unlike the
   chat's mode: forgetting it would send notes the owner had held back.
-- It changes only between answers. The next question then starts a new
-  conversation with the engine, if the one before has notes.
+- It changes only between answers, and nothing can be sent until the change is
+  saved. The next question then starts a new conversation with the engine, if
+  that changes which notes it gets.
 - If it can't be read, nothing is sent.
 - Turning it off takes nothing back: what an earlier answer quoted, and the
   owner's own messages, are still repeated to the engine.

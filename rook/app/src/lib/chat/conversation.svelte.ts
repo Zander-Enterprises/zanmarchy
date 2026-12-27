@@ -75,6 +75,8 @@ export class Conversation {
   /** Whether memory is on for all chats, and whether this one has it off (#211). */
   memoryOn = $state(false);
   memoryOff = $state(false);
+  /** The chat whose mode or memory is being changed: nothing goes out before that is saved. */
+  #changing = $state<number | null>(null);
   /** What is being done to the model, in words; empty when nothing is. */
   switching = $state("");
 
@@ -110,6 +112,7 @@ export class Conversation {
       !this.folder?.missing &&
       !this.running &&
       !this.asking &&
+      this.#changing !== this.session &&
       this.switching === "",
   );
 
@@ -296,6 +299,7 @@ export class Conversation {
     const { session } = this;
     if (session === null) return;
     this.#forget(session);
+    this.#changing = session;
     try {
       await invoke(command, { session, ...args });
     } catch (error) {
@@ -306,6 +310,7 @@ export class Conversation {
         why: reasonOf(error),
       };
     }
+    if (this.#changing === session) this.#changing = null;
     if (this.#wanted === session) await this.open();
   }
 
