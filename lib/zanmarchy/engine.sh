@@ -116,7 +116,8 @@ zm_check_link() {
 ZM_JOURNAL_HEADER='# zanmarchy journal 1'
 zm_load_journal() {
   local file=${XDG_STATE_HOME:-$HOME/.local/state}/zanmarchy/journal hash flag dest header="" bad=0
-  ZM_JOURNAL=() ZM_JOURNAL_PRIVATE=() ZM_JOURNAL_ERROR=''
+  declare -gA ZM_JOURNAL=() ZM_JOURNAL_PRIVATE=()
+  ZM_JOURNAL_ERROR=''
   [[ -e $file || -L $file ]] || return 0
   if [[ -L $file || ! -f $file ]]; then ZM_JOURNAL_ERROR="the journal $file is not a plain file"; return 1; fi
   if ! { IFS= read -r header || [[ -n $header ]]; } 2>/dev/null <"$file"; then

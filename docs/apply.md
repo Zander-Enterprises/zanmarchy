@@ -2,7 +2,7 @@
 
 `zanmarchy apply` installs this repository onto a PC as real files. This page
 defines the manifest it reads, who owns each file, what it must never touch, and
-[how it writes](#apply). `verify` and `rollback` (#42) are not written yet.
+[how it writes](#apply), and how [`verify` and `rollback`](#verify-and-rollback) check and undo it.
 Omarchy facts were read from 4.6.1.
 
 ## Manifest
@@ -60,6 +60,8 @@ the user and refuses to run as root, so it never uses sudo.
 | `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, and every manifest checked against the rules above. No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
+| `verify` | Names each file apply wrote that is now missing, changed or not a real file. Changes nothing. [Below](#verify-and-rollback) |
+| `rollback` | Undoes the newest run that isn't undone, and keeps every file edited since. [Below](#verify-and-rollback) |
 | `plan --only NAME`, `apply --only NAME` | The same for one built program's files and nothing else, such as `--only rook`. [Below](#only-one-program---only) |
 | `help` | This list. `--help` after any subcommand shows it too. With `--json`, `data` holds `commands` and the `usage` text. Any other subcommand prints the list on stderr and exits 2 |
 
@@ -296,6 +298,13 @@ These cases have no fully safe outcome:
   can't see one in another file, or one that builds the name.
 - **A power cut** is only imitated in the tests, by killing apply. That the disk keeps the
   order relies on `sync`.
+- **`verify` doesn't compare modes**, because the journal holds none, and doesn't say when
+  Omarchy changed the commands `editor.bash` replaces (#22).
+- **After apply takes the marked line out** of `hyprland.lua`, the journal keeps the older
+  hash, so `verify` calls the file changed.
+- **`rollback` can't see every lost line.** The record has no checksum. A line without a
+  backup or a journal line, at the end of the record of a run that was cut short, can be
+  lost unnoticed.
 
 #### Links into `~/dotfiles`
 
@@ -320,11 +329,38 @@ usual rules decide each file in it. From then on, edits in `~/dotfiles` no longe
   folder, or anything but files, folders and links.
 - A link inside a linked folder is copied as the link it is, and nothing is written behind it.
 
+### `verify` and `rollback`
+
+**`verify`** compares each file in the journal with its recorded hash, and writes nothing. It
+prints each that differs, as `missing`, `changed`, `not-a-file` (a link, or something else, is
+in its place or above it) or `unreadable`, and each run of apply or of an undo that was cut
+short. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
+told then. `verify --json`'s `data` is `files`, each with `destination` and `status`
+(`unchanged` or one of the above), and `unfinished`, the runs' names.
+
+**`rollback`** undoes the newest run that isn't undone, by running that run's
+[`restore.sh`](#undo-by-hand), and then notes it in the journal as a `# rollback <run>` line.
+Run it again to undo the run before. A file edited since is named and kept, the rest goes
+back, and it exits 1. Cut short, it is finished by running it again. It never stops, disables
+or changes login-guard.
+
+Before anything is written it checks the run, and refuses, changing nothing, when:
+
+- the record, `restore.sh`, `swap.sh`, a backup, a folder listing or `journal.before` is
+  missing, damaged, half written or a link;
+- the record names a path that isn't plainly below HOME, or one on the never-manage list;
+- the record and the journal don't agree, or the record of a newer run is gone;
+- the never-manage list can't be read (it needs the checkout), or apply is running.
+
+It never takes an older run in place of a damaged one. `rollback --json`'s `data` is `run`,
+`finished`, `restored`, `removed`, `kept` (each a list of the script's lines) and `output`,
+all it printed.
+
 #### Undo by hand
 
-`rollback` is #42. Until then every backup folder holds a script, `restore.sh`, that undoes
-its run, and `apply` prints the command. It needs neither the checkout nor a desktop. When
-the desktop doesn't start:
+Every backup folder holds a script, `restore.sh`, that undoes its run, and `apply` prints the
+command. It needs neither the checkout nor a desktop, so use it when `zanmarchy rollback`
+can't run. It checks less than `rollback` does. When the desktop doesn't start:
 
 1. Press Ctrl+Alt+F3 for a text console, and log in with your name and password.
 2. List the runs, oldest first. The names are UTC times; `-2` is a second run in the same second.
