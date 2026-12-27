@@ -4,6 +4,7 @@
 //! it doesn't expect ends the request, and with it every call that waits. See
 //! "OpenCode" in docs/rook-engines.md.
 
+pub mod cloud;
 mod reply;
 mod server;
 
@@ -23,9 +24,9 @@ use super::{
     Answer, Discarder, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper,
 };
 use crate::policy::{Action, Field, Refusal, Tool, plain};
-use crate::runtime::opencode::refuse_mercurial;
 #[cfg(test)]
 use crate::runtime::Turn;
+use crate::runtime::opencode::refuse_mercurial;
 use crate::runtime::{Runtime, RuntimeError};
 
 /// The tools Rook's OpenCode config offers, and no other. A chat that holds the

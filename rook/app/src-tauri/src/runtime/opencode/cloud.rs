@@ -54,6 +54,16 @@ impl CloudLaunch {
         json!({ "providerID": PROVIDER, "id": MODEL })
     }
 
+    /// The tokens OpenCode plans with in this start.
+    pub(crate) fn context(&self) -> u32 {
+        CONTEXT
+    }
+
+    /// Refused once another folder stands at the path of the session's.
+    pub(crate) fn check_folder(&self) -> Result<(), RuntimeError> {
+        check_same_folder(&self.folder, self.folder_id)
+    }
+
     /// Why the latest refused request got no answer, once.
     pub fn take_failure(&self) -> Option<Failure> {
         self.failures.take()
@@ -105,7 +115,17 @@ impl Runtime {
         start: &Start,
         ended: &dyn Fn() -> bool,
     ) -> Result<CloudLaunch, RuntimeError> {
-        let request = self.next_request();
+        self.opencode_cloud_for(self.next_request(), upstream, start, ended)
+    }
+
+    /// The same for the request numbered `request`, as `opencode_for` is.
+    pub(crate) fn opencode_cloud_for(
+        self: &Arc<Self>,
+        request: u64,
+        upstream: Upstream,
+        start: &Start,
+        ended: &dyn Fn() -> bool,
+    ) -> Result<CloudLaunch, RuntimeError> {
         self.opencode_cloud_through(Relay::start(upstream), request, start, ended)
     }
 
@@ -181,7 +201,7 @@ impl Runtime {
     /// It never starts one. One that only didn't answer in time runs on; any
     /// other fault of it stops it.
     pub fn cloud_opencode_again(&self, launch: &CloudLaunch) -> Result<(), RuntimeError> {
-        check_same_folder(&launch.folder, launch.folder_id)?;
+        launch.check_folder()?;
         self.cloud_opencode_runs(launch)?;
         let checked = refuse_system_config(&self.config.opencode_system_config)
             .and_then(|()| self.check_cloud_offer(launch));
