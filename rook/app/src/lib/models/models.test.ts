@@ -57,7 +57,7 @@ test("each model shows its name, purpose, runner, size, state and fit", async ()
   ]);
   expect(calls).toEqual(["zanmarchy_models"]);
   // Nothing is missing, so nothing is said about installing.
-  expect(page()).not.toContain("install models");
+  expect(page()).not.toContain("Rook installs no models.");
   expect(buttons()).toEqual(["Check again"]);
 });
 
@@ -65,7 +65,7 @@ test("for a missing model it offers only the preview command, which it copies", 
   const copy = vi.fn().mockResolvedValue(undefined);
   vi.spyOn(navigator, "clipboard", "get").mockReturnValue({ writeText: copy } as unknown as Clipboard);
   await open(report([model({ state: "missing" })]));
-  expect(page()).toContain("zanmarchy can't install models yet.");
+  expect(page()).toContain("Rook installs no models.");
   expect(all("code").map(textIn)).toEqual(["zanmarchy models install --all --dry-run"]);
   expect(buttons()).toEqual(["Check again", "Copy the command"]);
   await use("Copy the command");

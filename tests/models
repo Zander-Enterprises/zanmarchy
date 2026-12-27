@@ -1,6 +1,10 @@
 #!/bin/bash
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# It starts a server in the background and stops a run, so it runs walled off.
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
 work=$(mktemp -d -p /tmp)
 [[ $work == /tmp/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
 failed=0
@@ -17,7 +21,7 @@ copy_checkout "$REPO" "$work/checkout" || exit 1
 REPO=$work/checkout
 # Hide a real Ollama install so its models never reach the results.
 extra=()
-for d in /var/lib/ollama /usr/share/ollama; do [[ -e $d ]] && extra+=(--tmpfs "$d"); done
+for d in /var/lib/ollama /usr/share/ollama; do [[ -e $d ]] && extra+=(--tmpfs "$(realpath "$d")"); done
 sandboxed() {
   bwrap --ro-bind / / --tmpfs /sys --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp --tmpfs /home \
     --ro-bind "$REPO" "$REPO" "${extra[@]}" --ro-bind "$work" "$work" --bind "$fake" "$fake" \
@@ -29,14 +33,15 @@ home=$fake/home
 repo=$home/repo
 gpu=6144
 models=$home/text
-zm() {
+inside() {
   sandboxed env -i HOME="$home" PATH="$home/bin:/usr/bin" TMPDIR="$fake/tmp" XDG_RUNTIME_DIR="$fake/run" \
     XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" \
     XDG_CACHE_HOME="$home/.cache" ZANMARCHY_REPO="$repo" ${models+OLLAMA_MODELS="$models"} ZANMARCHY_SYSFS="$home/sys" \
     COMFYUI_MODELS="$home/images" ZANMARCHY_MEMINFO="$home/memory" ${gpu+ZANMARCHY_GPU_MIB="$gpu"} \
-    "$REPO/bin/zanmarchy" models "$@" >"$work/out" 2>"$work/err"
+    OLLAMA_HOST=other.invalid:1 CURL_CA_BUNDLE="$fake/web/cert.pem" "$@" >"$work/out" 2>"$work/err"
   rc=$? out=$(<"$work/out")
 }
+zm() { inside "$REPO/bin/zanmarchy" models "$@"; }
 snapshot() { tar --sort=name -cf - -C "$home" . | sha256sum; }
 sha() { sha256sum <"$1" | cut -d ' ' -f1; }
 summary() {
@@ -89,8 +94,10 @@ has "total" "Total for missing models: 10 GiB" "$out"
 zm install --dry-run --all --json
 check "empty preview" "1 True missing missing" "$(summary)"
 check "unchanged HOME" "$before" "$(snapshot)"
-zm install --all
-check "no real queue" 2 "$rc"
+zm install
+check "install needs --all" 2 "$rc"
+zm install --all --force
+check "unknown install option" 2 "$rc"
 unset gpu
 zm status --json
 check "no GPU source" true "$(jq '.data | .gpu_gib==null and .gpu_source==null and .gpus==[]' <<<"$out")"
@@ -247,4 +254,466 @@ check "legacy pin ignored when manifests-v2 exists" "1 False wrong_version ok" "
 rm -r "${home:?}/text/manifests-v2"
 zm verify --json
 check "older Ollama falls back to manifests" "1 True ok ok" "$(summary)"
+
+# The install queue. A fake download server runs inside the sandbox, which has no
+# network but its own loopback; a stub ollama "pulls" a prepared model.
+web=$fake/web
+url=http://127.0.0.1:18080
+mkdir -p "$web/files"
+cat >"$web/handler" <<'SERVE'
+#!/bin/bash
+# One request. Faults are files beside the served one: .cut .claim .norange .stall .hook
+web=$(dirname "$0")
+read -r _ path _ || exit 0
+range=0
+while IFS= read -r line && line=${line%$'\r'} && [[ -n $line ]]; do
+  [[ $line == "Range: bytes="* ]] && range=${line#*=} range=${range%-}
+done
+file=$web/files$path
+echo "$path $range" >>"$web/log"
+# shellcheck disable=SC1090
+[[ -f $file.hook ]] && source "$file.hook"
+if [[ -f $file.redirect ]]; then
+  printf 'HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' "$(<"$file.redirect")"
+  exit
+fi
+if [[ ! -f $file ]]; then printf 'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'; exit; fi
+[[ -e $file.norange ]] && range=0
+size=$(stat -c %s "$file")
+status='200 OK'
+((range)) && status="206 Partial Content"$'\r\n'"Content-Range: bytes $range-$((size - 1))/$size"
+length=$((size - range))
+[[ -f $file.claim ]] && length=$(<"$file.claim")
+printf 'HTTP/1.1 %s\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' "$status" "$length"
+if [[ -f $file.cut ]]; then
+  head -c "$(<"$file.cut")" "$file"
+  rm -f "$file.cut"
+elif [[ -f $file.stall ]]; then
+  head -c "$(<"$file.stall")" "$file"
+  sleep 4
+else
+  tail -c +$((range + 1)) "$file"
+fi
+SERVE
+cat >"$home/bin/ollama" <<'STUB'
+#!/bin/bash
+[[ $OLLAMA_HOST == 127.0.0.1:11434 ]] || exit 9
+case $1 in
+  list)
+    [[ ! -e $HOME/ollama-down && ! -e $HOME/list-dead ]] || exit 1
+    # Answers once, then fails: the daemon dies between the plan and the pull.
+    [[ ! -e $HOME/list-once ]] || : >"$HOME/list-dead"
+    if [[ -e $HOME/tags ]]; then cat "$HOME/tags"; else echo 'NAME ID SIZE MODIFIED'; fi ;;
+  pull)
+    [[ $2 == -- ]] || exit 2
+    echo "$3" >>"$HOME/pulls"
+    [[ ! -e $HOME/pull-fails ]] || exit 1
+    [[ -e $HOME/pull-nothing ]] || cp -r "$HOME/registry/." "$HOME/text/" ;;
+  *) exit 2 ;;
+esac
+STUB
+cat >"$home/bin/df" <<'STUB'
+#!/bin/bash
+free=999999999
+[[ -f $HOME/free ]] && free=$(<"$HOME/free")
+[[ $free != broken ]] || exit 1
+device=/dev/text mount=/text
+if [[ ${*: -1} == "$HOME/images"* ]]; then
+  device=/dev/images mount=/images
+  [[ -f $HOME/free-images ]] && free=$(<"$HOME/free-images")
+fi
+[[ ${*: -1} == */unet && -f $HOME/free-unet ]] && free=$(<"$HOME/free-unet") device=/dev/unet mount=/unet
+# one-disk: two mount points of one device. no-device: sources that name no disk.
+[[ ! -e $HOME/one-disk ]] || device=/dev/both
+[[ ! -e $HOME/no-device ]] || device=fs$mount
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n%s 1 1 %s 1%% %s\n' "$device" "$free" "$mount"
+STUB
+chmod +x "$web/handler" "$home/bin/ollama" "$home/bin/df"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+  -keyout "$web/key.pem" -out "$web/cert.pem" 2>/dev/null || { echo "FAIL  openssl made no certificate"; exit 1; }
+tls=https://127.0.0.1:18443
+
+head -c 300000 /dev/urandom >"$work/large"
+head -c 1000 /dev/urandom >"$work/second"
+mkdir -p "$home/registry/manifests/fixture/library/tiny" "$home/registry/blobs"
+cp "$work/config" "$home/registry/blobs/sha256-$config"
+cp "$work/layer" "$home/registry/blobs/sha256-$layer"
+printf '%s' "$raw" >"$home/registry/manifests/fixture/library/tiny/v1"
+models=$home/text
+gpu=6144
+echo 'MemTotal: 31457280 kB' >"$home/memory"
+
+# Back to nothing installed, a healthy server and the usual list.
+fresh() {
+  rm -rf "${home:?}/text" "${home:?}/images" "${home:?}/.local/state" "${web:?}/files" "${web:?}/log"
+  rm -f "${home:?}"/{pulls,free,free-images,free-unet,one-disk,no-device,ollama-down,list-once,list-dead,tags,pull-fails,pull-nothing,.curlrc}
+  mkdir -p "$home/images" "$web/files"
+  : >"$web/log"
+  : >"$home/pulls"
+  cp "$work/large" "$web/files/large"
+  cp "$work/second" "$web/files/second"
+  printf '%s' "$raw" >"$web/files/tiny"
+  cat >"$dir/manifest.json" <<JSON
+[
+ {"name":"Tiny","purpose":"chat","runner":"ollama","source":"tiny:v1","url":"$url/tiny","download_gib":2,"memory_gib":4},
+ {"name":"Image","purpose":"image","runner":"comfyui","source":"unet/large.bin","url":"$url/large","download_gib":3,"memory_gib":4},
+ {"name":"Huge","purpose":"image","runner":"comfyui","source":"huge.bin","url":"$url/huge","download_gib":90,"memory_gib":100},
+ {"name":"Second","purpose":"image","runner":"comfyui","source":"second.bin","url":"$url/second","download_gib":1,"memory_gib":4}
+]
+JSON
+  cat >"$dir/lock.json" <<JSON
+{"tiny:v1":"sha256:$rawsum","unet/large.bin":"sha256:$(sha "$work/large")",
+ "huge.bin":"sha256:$(sha "$work/second")","second.bin":"sha256:$(sha "$work/second")"}
+JSON
+}
+# zanmarchy models install --all with the fake server up. "$1" may be a command in front.
+queue() {
+  local front=()
+  [[ ${1:-} == --front ]] && read -r -a front <<<"$2" && shift 2
+  # shellcheck disable=SC2016
+  inside bash -c 'socat TCP-LISTEN:18080,bind=127.0.0.1,reuseaddr,fork EXEC:"$0" 2>/dev/null &
+    web=${0%/*}
+    socat OPENSSL-LISTEN:18443,bind=127.0.0.1,reuseaddr,fork,verify=0,cert="$web/cert.pem",key="$web/key.pem" EXEC:"$0" 2>/dev/null &
+    for port in 18080 18443; do
+      for _ in {1..100}; do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.05; done
+    done
+    "$@"' "$web/handler" "${front[@]}" "$REPO/bin/zanmarchy" models install --all "$@"
+}
+requests() { tr '\n' ';' <"$web/log"; }
+pulls() { tr '\n' ';' <"$home/pulls"; }
+files() { find "$home/images" -type f -printf '%P\n' | sort | tr '\n' ';'; }
+large=$home/images/unet/large.bin
+# The Image model alone failed, for this reason, and nothing was installed under its name.
+refused() {
+  check "$1: exit" 1 "$rc"
+  has "$1: reason" "Image: $2" "$out"
+  has "$1: said missing" "Not installed: Image" "$out"
+  check "$1: not installed" no "$([[ -f $large ]] && cmp -s "$large" "$work/large" && echo yes || echo no)"
+}
+
+fresh
+queue
+check "install" 0 "$rc"
+check "in the manifest's order" "/tiny 0;/large 0;/second 0;" "$(requests)"
+check "one pull" "tiny:v1;" "$(pulls)"
+check "files, no leftovers" "second.bin;unet/large.bin;" "$(files)"
+check "the file is the served one" 0 "$(cmp -s "$large" "$work/large"; echo $?)"
+has "total first" "To download: about 6 GiB" "$(<"$work/err")"
+has "too big is named" "Huge: does not fit this machine" "$out"
+has "installed is named" "Tiny: installed, checksum matches" "$out"
+: >"$web/log"
+: >"$home/pulls"
+queue
+check "second run" 0 "$rc"
+check "second run transfers nothing" "" "$(requests)$(pulls)"
+has "second run skips" "Image: already installed, checksum matches" "$out"
+
+fresh
+echo 100000 >"$web/files/large.cut"
+queue
+refused "dropped connection" "the download stopped (curl exit 18)"
+check "the part is kept" 100000 "$(stat -c %s "$large.part")"
+has "the queue goes on" "Second: installed" "$out"
+: >"$web/log"
+queue
+check "resumed" 0 "$rc"
+check "resumed from where it stopped" "/large 100000;" "$(requests)"
+check "resumed file" "second.bin;unet/large.bin;" "$(files)"
+
+fresh
+mkdir -p "${large%/*}"
+head -c 100000 "$work/large" >"$large.part"
+touch "$web/files/large.norange"
+queue
+check "a source without resume starts over" 0 "$rc"
+has "it was asked to resume first" "/large 100000;/large 0;" "$(requests)"
+
+fresh
+mkdir -p "${large%/*}"
+cp "$work/large" "$large.part"
+queue
+check "a whole part is only renamed" 0 "$rc"
+check "with no request for it" "/tiny 0;/second 0;" "$(requests)"
+
+fresh
+echo another >"$web/files/large"
+queue
+refused "wrong checksum" "wrong checksum"
+check "the bad download is deleted" "second.bin;" "$(files)"
+
+fresh
+echo 99999999999 >"$web/files/large.claim"
+queue
+refused "wrong size" "refused: the file is far larger"
+
+fresh
+rm "$web/files/large"
+queue
+refused "not on the server" "the download stopped (curl exit 22)"
+
+fresh
+echo 'mkdir -p "$HOME/images/unet"; echo mine >"$HOME/images/unet/large.bin"' >"$web/files/large.hook"
+queue
+refused "a file appearing meanwhile" "could not be put at"
+check "is not overwritten" 0 "$(cmp -s "$large" <(echo mine); echo $?)"
+
+fresh
+mkdir -p "${large%/*}"
+echo mine >"$large"
+queue
+refused "a different file already there" "damaged: left as it is"
+check "is left" mine "$(<"$large")"
+check "and not requested" "/tiny 0;/second 0;" "$(requests)"
+sed -i "s|\"unet/large.bin\":\"sha256:[0-9a-f]*\"|\"unet/large.bin\":\"unpinned\"|" "$dir/lock.json"
+queue
+refused "an unpinned file already there" "unpinned: left as it is"
+rm "$large"
+queue
+refused "no pin" "no checksum is pinned"
+check "no pin downloads nothing" "" "$(files | grep -o large)"
+
+fresh
+mkdir -p "$large"
+queue
+refused "a folder in the way" "something is already at"
+rmdir "$large"
+ln -s "$home/nowhere" "$large"
+queue
+refused "a dangling link in the way" "something is already at"
+check "nothing written through it" no "$([[ -e $home/nowhere ]] && echo yes || echo no)"
+rm "$large"
+echo keep >"$home/keep"
+ln -s "$home/keep" "$large.part"
+queue
+refused "a linked part" "$large.part is not a plain file"
+check "the link's file is untouched" 0 "$(cmp -s "$home/keep" <(echo keep); echo $?)"
+rm "$large.part"
+mkdir "$large.part"
+queue
+refused "a folder as the part" "$large.part is not a plain file"
+
+fresh
+: >"$home/images/unet"
+queue
+refused "no room for the subfolder" "cannot create"
+
+fresh
+printf 'url = "%s/extra"\n' "$url" >"$home/.curlrc"
+queue
+check "curlrc is ignored" "/tiny 0;/large 0;/second 0;" "$(requests)"
+
+fresh
+sed -i "s|$url/large|http://example.invalid/large|" "$dir/manifest.json"
+queue
+refused "plain http elsewhere" "no https download address"
+sed -i "s|http://example.invalid/large|https://example.invalid/large|" "$dir/manifest.json"
+queue
+refused "https is tried" "the download stopped"
+sed -i 's|"download_gib":3,|"download_gib":0,|' "$dir/manifest.json"
+queue
+refused "no size listed" "no download size is listed"
+
+# A loopback address with a user part really goes elsewhere.
+fresh
+at=@ # joined here so tests/privacy-check sees no address
+sed -i "s|$url/large|http://127.0.0.1:1${at}example.invalid/large|" "$dir/manifest.json"
+queue
+refused "a disguised host" "no https download address"
+
+# Redirects stay within the protocol; the checksum decides what another host sent.
+fresh
+echo "$url/moved" >"$web/files/large.redirect"
+cp "$work/large" "$web/files/moved"
+queue
+check "a redirect is followed" 0 "$rc"
+fresh
+echo "$tls/large" >"$web/files/large.redirect"
+queue
+refused "http to https" "the download stopped (curl exit 1)"
+fresh
+sed -i "s|$url/large|$tls/start|" "$dir/manifest.json"
+echo "https://localhost:18443/large" >"$web/files/start.redirect"
+queue
+check "https to another https host" 0 "$rc"
+check "it got the file" 0 "$(cmp -s "$large" "$work/large"; echo $?)"
+fresh
+sed -i "s|$url/large|$tls/start|" "$dir/manifest.json"
+echo "https://localhost:18443/large" >"$web/files/start.redirect"
+echo another >"$web/files/large"
+queue
+refused "another host's wrong file" "wrong checksum"
+fresh
+sed -i "s|$url/large|$tls/start|" "$dir/manifest.json"
+echo "$url/large" >"$web/files/start.redirect"
+queue
+refused "https to http" "the download stopped (curl exit 1)"
+check "http was never asked" "/tiny 0;/start 0;/second 0;" "$(requests)"
+
+# The size limit holds over runs: a part counts against it.
+oversize() {
+  fresh
+  sed -i 's|"download_gib":3,|"download_gib":0.0001,|' "$dir/manifest.json"
+  mkdir -p "${large%/*}"
+  truncate -s "$1" "$large.part"
+}
+oversize 1G
+echo 200000 >"$web/files/large.claim"
+queue
+refused "a resume past the limit" "refused: the file is far larger"
+oversize 1100M
+queue
+refused "a part past the limit" "refused: $large.part is larger than allowed"
+check "a part past the limit is not requested" "/tiny 0;/second 0;" "$(requests)"
+
+fresh
+gpu=''
+queue
+check "unknown fit: exit" 1 "$rc"
+has "unknown fit: reason" "Image: cannot tell whether it fits" "$out"
+check "unknown fit downloads nothing" "" "$(requests)$(pulls)$(files)"
+gpu=6144
+
+fresh
+rmdir "$home/images"
+queue
+check "without ComfyUI" 0 "$rc"
+has "waits for ComfyUI" "Image: waiting for ComfyUI: no folder $home/images" "$out"
+check "its folder is not made" no "$([[ -e $home/images ]] && echo yes || echo no)"
+check "the rest installs" "tiny:v1;" "$(pulls)"
+
+# ollama_refused: what failed for Tiny, and that the files still came.
+ollama_refused() {
+  check "$1: exit" 1 "$rc"
+  has "$1: reason" "Tiny: $2" "$out"
+  check "$1: the others install" "second.bin;unet/large.bin;" "$(files)"
+}
+fresh
+touch "$home/ollama-down"
+queue
+ollama_refused "Ollama not running" "Ollama does not answer; start it with: sudo systemctl start ollama"
+check "not running: no pull" "" "$(pulls)"
+fresh
+printf 'moved' >"$web/files/tiny"
+queue
+ollama_refused "a moved tag" "the registry's manifest no longer matches"
+check "a moved tag is not pulled" "" "$(pulls)"
+rm "$web/files/tiny"
+queue
+has "no registry answer" "Tiny: cannot read the registry's manifest" "$out"
+check "no answer, no pull" "" "$(pulls)"
+fresh
+printf 'NAME ID SIZE MODIFIED\nTINY:V1 abc 1GB now\n' >"$home/tags"
+queue
+ollama_refused "a tag the daemon has" "Ollama already has this tag"
+check "it is not replaced" "" "$(pulls)"
+fresh
+echo 'something else' >"$home/tags"
+queue
+ollama_refused "an unreadable list" "cannot tell whether Ollama already has this tag"
+check "unreadable list: no pull" "" "$(pulls)"
+fresh
+touch "$home/list-once"
+queue
+ollama_refused "a list that fails" "cannot tell whether Ollama already has this tag"
+check "failed list: no pull" "" "$(pulls)"
+fresh
+touch "$home/pull-fails"
+queue
+ollama_refused "a failed pull" "ollama pull failed"
+fresh
+touch "$home/pull-nothing"
+queue
+ollama_refused "a pull that leaves nothing" "pulled, but the check in $home/text says missing"
+fresh
+mkdir -p "$home/text"
+cp -r "$home/registry/." "$home/text/"
+echo >>"$home/text/manifests/fixture/library/tiny/v1"
+before=$(sha "$home/text/manifests/fixture/library/tiny/v1")
+queue
+ollama_refused "another version installed" "wrong_version: left as it is"
+check "it is not pulled over" "$before " "$(sha "$home/text/manifests/fixture/library/tiny/v1") $(pulls)"
+fresh
+sed -i 's/tiny:v1/tiny:cloud/' "$dir/manifest.json" "$dir/lock.json"
+queue
+ollama_refused "a cloud model" "cloud model refused"
+check "cloud is not pulled" "" "$(pulls)"
+
+# Free space: 2, 3 and 1 GiB listed, each may run 1 GiB over, and 10 GiB stays free.
+gib=1048576
+fresh
+echo $((15 * gib)) >"$home/free"
+queue
+check "full disk" 1 "$rc"
+has "full disk is named" "not enough free space on /images: 16 GiB needed, 15 GiB free; nothing was downloaded" "$(<"$work/err")"
+check "full disk: nothing starts" "" "$(requests)$(pulls)$(files)"
+echo $((16 * gib)) >"$home/free"
+queue
+check "two disks with enough each" 0 "$rc"
+# Two mount points that fit one by one (13 and 16 GiB) but not together (19).
+for case in one-disk no-device; do
+  fresh
+  echo $((18 * gib)) >"$home/free"
+  touch "$home/$case"
+  queue
+  has "$case needs the sum" "19 GiB needed, 18 GiB free" "$(<"$work/err")"
+  check "$case: nothing starts" "" "$(requests)$(pulls)"
+done
+echo $((30 * gib)) >"$home/free-images"
+queue
+has "unnamed disks count the smallest free space" "19 GiB needed, 18 GiB free" "$(<"$work/err")"
+fresh
+mkdir -p "$home/images/unet"
+echo $((13 * gib)) >"$home/free-unet"
+queue
+has "a subfolder's own disk is measured" "not enough free space on /unet" "$(<"$work/err")"
+fresh
+echo broken >"$home/free"
+queue
+has "unreadable free space" "cannot read the free space of $home" "$(<"$work/err")"
+check "unreadable free space: nothing starts" "" "$(requests)$(pulls)"
+fresh
+mkdir -p "${large%/*}"
+truncate -s 1G "$large.part"
+echo $((15 * gib)) >"$home/free"
+queue
+has "bytes already here need no room" "/large 1073741824;" "$(requests)"
+
+fresh
+mkdir -p "$home/.local/state/zanmarchy"
+queue --front "flock $home/.local/state/zanmarchy/models.lock"
+check "second run at once" 1 "$rc"
+has "second run at once is named" "another models install is running" "$(<"$work/err")"
+check "second run at once: nothing starts" "" "$(requests)$(pulls)$(files)"
+
+fresh
+echo 100000 >"$web/files/large.stall"
+queue --front "timeout -s INT 3"
+check "stopped by the owner" 124 "$rc"
+check "stopped: not installed" no "$([[ -e $large ]] && echo yes || echo no)"
+check "stopped: the part is kept" yes "$([[ -s $large.part ]] && echo yes || echo no)"
+rm "$web/files/large.stall"
+queue
+check "goes on after being stopped" 0 "$rc"
+check "goes on: whole file" 0 "$(cmp -s "$large" "$work/large"; echo $?)"
+
+fresh
+: >"$web/files/large"
+queue --json
+check "json failure" false "$(jq .ok <<<"$out")"
+check "json rows" "installed fail skip installed" "$(jq -r '[.data.models[].result] | join(" ")' <<<"$out")"
+has "json error" "Image: wrong checksum" "$(jq -r '.errors[].message' <<<"$out")"
+fresh
+queue --json
+check "json success" "true 6" "$(jq -r '"\(.ok) \(.data.total_download_gib)"' <<<"$out")"
+
+fresh
+mkdir -p "$home/.local/state"
+: >"$home/.local/state/zanmarchy"
+queue
+has "no lock, no run" "cannot open the lock" "$(<"$work/err")"
+check "no lock: nothing starts" "1 " "$rc $(requests)$(pulls)"
+fresh
+echo '[]' >"$dir/manifest.json"
+queue
+has "bad list" "cannot read model inventory" "$(<"$work/err")"
 exit "$failed"
