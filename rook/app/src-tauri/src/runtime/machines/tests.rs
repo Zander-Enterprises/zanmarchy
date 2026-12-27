@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::port;
 use crate::runtime::children::lock;
 use crate::runtime::testing::{self, FakeOllama};
 
@@ -154,6 +155,7 @@ fn a_closed_link_leaves_no_port_and_no_connection_open() {
     let net = Net::new();
     let link = net.link();
     let address = link.address();
+    let held = port::testing::second_hold(address);
     // Passed on, and waiting for the rest of a request.
     let mut waiting = TcpStream::connect(address).unwrap();
     let limit = Some(Duration::from_secs(10));
@@ -162,7 +164,7 @@ fn a_closed_link_leaves_no_port_and_no_connection_open() {
         std::thread::sleep(Duration::from_millis(5));
     }
     drop(link);
-    assert!(TcpStream::connect(address).is_err());
+    port::testing::assert_not_listening(&held);
     // Closed, and not only silent until the limit.
     match waiting.read(&mut [0]) {
         Ok(read) => assert_eq!(read, 0),

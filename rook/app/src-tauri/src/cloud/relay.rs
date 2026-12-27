@@ -18,6 +18,7 @@ pub use self::translate::Unfit;
 use super::SLICE;
 use super::client::{Client, CloudError, MAX_REQUEST, Request};
 use super::key::{KeyError, Keyring};
+use crate::port;
 use crate::random::random_hex;
 
 mod translate;
@@ -156,7 +157,7 @@ impl Relay {
         let theirs = Arc::clone(&shared);
         let acceptor = thread::Builder::new()
             .name("cloud-relay".into())
-            .spawn(move || accept(&theirs, &listener))?;
+            .spawn(move || accept(&theirs, listener))?;
         Ok(Relay {
             shared,
             acceptor: Some(acceptor),
@@ -189,7 +190,7 @@ impl Relay {
 impl Drop for Relay {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);
-        // It holds the listener, so the port is closed once it has ended.
+        // It closes the port before it ends.
         if let Some(acceptor) = self.acceptor.take() {
             let _ = acceptor.join();
         }
@@ -212,7 +213,7 @@ impl Shared {
 }
 
 /// Takes connections until the relay closes, each on a thread of its own.
-fn accept(shared: &Arc<Shared>, listener: &TcpListener) {
+fn accept(shared: &Arc<Shared>, listener: TcpListener) {
     let mut number = 0;
     while !shared.closed.load(Ordering::SeqCst) {
         let Ok((stream, _)) = listener.accept() else {
@@ -222,6 +223,7 @@ fn accept(shared: &Arc<Shared>, listener: &TcpListener) {
         number += 1;
         admit(shared, stream, number);
     }
+    port::close(listener);
 }
 
 fn admit(shared: &Arc<Shared>, mut stream: TcpStream, number: u64) {
