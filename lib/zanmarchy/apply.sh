@@ -529,9 +529,10 @@ zm_save_repo() {
 zm_audit_outdated() {
   local copy=${ZANMARCHY_ZEMPIRE_DIR:-/usr/local/lib/zempire} list
   [[ -f $ZANMARCHY_REPO_DIR/rook/security/bin/install-zempire ]] || return
-  diff -rq -- "$ZANMARCHY_REPO_DIR/rook/security" "$copy/rook/security" >/dev/null 2>&1 || return 0
-  for list in packages aur ignore manifest; do
-    cmp -s -- "$ZANMARCHY_REPO_DIR/apps/$list" "$copy/apps/$list" || return 0
+  # The installed machines/ also holds the owner's private files, so only its template counts.
+  diff -rq -x machines -- "$ZANMARCHY_REPO_DIR/rook/security" "$copy/rook/security" >/dev/null 2>&1 || return 0
+  for list in apps/{packages,aur,ignore,manifest} rook/security/machines/_template.conf; do
+    cmp -s -- "$ZANMARCHY_REPO_DIR/$list" "$copy/$list" || return 0
   done
   return 1
 }

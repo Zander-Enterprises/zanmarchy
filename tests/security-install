@@ -1,0 +1,738 @@
+#!/bin/bash
+# Test install-zempire and security-publish as root of a fake root folder: tmpfs
+# over /etc, /var/lib and /usr/local/lib in a mount namespace inside the wall.
+set -euo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh"
+# The fake root is a second pass, already walled: a second wall would drop its mount rights.
+[[ ${1:-} == fake-root ]] || pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+if [[ ${1:-} != fake-root ]]; then
+  unshare --user --map-root-user --mount -- /bin/bash "${BASH_SOURCE[0]}" fake-root
+  exit
+fi
+((EUID == 0)) || { echo "FAIL  not root of the fake root" >&2; exit 1; }
+for dir in /etc /var/lib /usr/local/lib; do
+  mount -t tmpfs -o mode=0755 fake-root "$dir"
+done
+echo 'root:x:0:0::/root:/bin/bash' >/etc/passwd
+echo 'root:x:0:' >/etc/group
+umask 022
+
+fail() {
+  echo "FAIL  $*" >&2
+  cat /tmp/out >&2 || true
+  exit 1
+}
+ok() { echo "ok    $*"; }
+
+# --- Stand-ins -------------------------------------------------------------------
+
+mkdir /tmp/stubs
+# The owner "alex" has the only ids this namespace maps (0), unless a case says otherwise.
+cat >/tmp/stubs/getent <<'EOF'
+#!/bin/bash
+line="alex:x:${FAKE_UID:-0}:${FAKE_GID-0}::${FAKE_HOME-/tmp/owner}:/bin/bash"
+case "$1:${2-}" in
+  passwd:alex) echo "$line" ;;
+  passwd:) [[ ${FAKE_FAIL-} != accounts ]] || exit 2; echo "$line"; [[ -z ${FAKE_OTHER-} ]] || echo "$FAKE_OTHER" ;;
+  group:*) [[ ${FAKE_FAIL-} != group ]] || exit 2; echo "alex:x:$2:${FAKE_MEMBERS-}" ;;
+  *) exit 2 ;;
+esac
+EOF
+cat >/tmp/stubs/systemctl <<'EOF'
+#!/bin/bash
+echo "$*" >>/tmp/systemctl
+[[ "$*" != "${FAKE_SYSTEMCTL_HOLD-}" ]] || hold 1
+[[ "$*" != "${FAKE_SYSTEMCTL_FAIL-}" ]]
+EOF
+# Waits at a numbered point until the test has signalled the installer.
+cat >/tmp/stubs/hold <<'EOF'
+#!/bin/bash
+: >"/tmp/reached.$1"
+for ((i = 0; i < 100; i++)); do
+  [[ ! -e /tmp/go.$1 ]] || exit 0
+  sleep 0.1
+done
+exit 1
+EOF
+# Holds the first delete after point 1, which is on_exit's.
+cat >/tmp/stubs/rm <<'EOF'
+#!/bin/bash
+[[ -z ${FAKE_RM_HOLD-} || ! -e /tmp/reached.1 || -e /tmp/reached.2 ]] || hold 2
+exec /usr/bin/rm "$@"
+EOF
+# The group a test gives the owner isn't mapped here, so record the call.
+cat >/tmp/stubs/chgrp <<'EOF'
+#!/bin/bash
+echo "$*" >>/tmp/chgrp
+[[ $2 != /usr/local/lib/zempire.new.* ]] || echo "top $(stat -c %a "${2%/rook/*}")" >>/tmp/chgrp
+[[ $1 != 0 ]] || exec /usr/bin/chgrp "$@"
+EOF
+printf '%s\n' '#!/bin/bash' ': >/tmp/ran' >/tmp/stubs/fsmonitor
+cat >/tmp/stubs/curl <<'EOF'
+#!/bin/bash
+echo "$*" >>/tmp/network
+case ${FAKE_CURL-} in
+  fail) exit 22 ;;
+  empty) echo '{"ssh_keys":[]}' ;;
+  *) echo '{"ssh_keys":["ssh-ed25519 AAAAHOSTKEY"]}' ;;
+esac
+EOF
+cat >/tmp/stubs/ssh-keygen <<'EOF'
+#!/bin/bash
+while (($#)); do
+  if [[ $1 == -f ]]; then
+    echo private >"$2"
+    echo 'ssh-ed25519 AAAAPUBLIC' >"$2.pub"
+  fi
+  shift
+done
+EOF
+chmod +x /tmp/stubs/*
+export PATH=/tmp/stubs:/usr/bin SUDO_USER=alex
+
+# --- A checkout, an owner and an empty root ------------------------------------------
+
+host=$(</proc/sys/kernel/hostname)
+host=${host,,}
+tree=/tmp/repo
+installer=$tree/rook/security/bin/install-zempire
+publish=$tree/rook/security/bin/security-publish
+owner=/tmp/owner
+private=$owner/.config/zanmarchy/security
+dest=/usr/local/lib/zempire
+machines=$dest/rook/security/machines
+public=/var/lib/zempire-public
+copy=$public/status.json
+mounted=()
+
+git_() { git -c safe.directory="$tree" -c user.name=test -c user.email=test@example.com -C "$tree" "$@"; }
+
+# Stand something owned by the real root (not mapped here) over a path.
+foreign() {
+  mount --bind "$1" "$2"
+  mounted+=("$2")
+}
+
+reset() {
+  local path
+  for path in "${mounted[@]}"; do umount "$path"; done
+  mounted=()
+  rm -rf /etc/zempire /etc/systemd /var/lib/zempire /var/lib/zempire-public
+  rm -rf /usr/local/lib/zempire /usr/local/lib/zempire.previous
+  rm -rf /tmp/repo /tmp/owner
+  rm -f /tmp/systemctl /tmp/network /tmp/ran /tmp/chgrp
+
+  mkdir -p "$tree/rook" "$tree/apps" "$private"
+  # Public inputs only, never a private file that may sit in this checkout.
+  mkdir -p "$tree/rook/security/machines"
+  cp -r "$REPO"/rook/security/{BASELINE.md,baseline.conf,bin,checks,lib,systemd} "$tree/rook/security/"
+  cp "$REPO/rook/security/machines/_template.conf" "$tree/rook/security/machines/"
+  for path in packages aur ignore manifest; do echo "# $path" >"$tree/apps/$path"; done
+  git_ init -q
+  git_ add -A
+  git_ commit -qm test
+  chmod 0700 "$private"
+  echo 'DESCRIPTION=test' >"$private/$host.conf"
+  chmod 0600 "$private/$host.conf"
+}
+
+signers() {
+  echo "$1 ssh-ed25519 AAAA$1" >"$private/allowed_signers"
+  chmod 0600 "$private/allowed_signers"
+}
+
+# Every path, mode, group, link and content the installer could change.
+state() {
+  # Some of these don't exist yet, which find reports as a failure.
+  find /etc/zempire /etc/systemd /var/lib /usr/local/lib -printf '%p %y %m %g %l\n' 2>/dev/null | sort || true
+  find /etc/zempire /etc/systemd /var/lib /usr/local/lib -type f -exec md5sum {} + 2>/dev/null | sort || true
+}
+
+# run ANSWER...: the installer, with these answers on its input.
+run() {
+  rc=0
+  { (($# == 0)) || printf '%s\n' "$@"; } | "$installer" >/tmp/out 2>&1 || rc=$?
+}
+
+said() { grep -Fq -- "$1" /tmp/out || fail "${case_name-}: missing '$1'"; }
+
+# refused NAME TEXT [ANSWER...]: stops with TEXT and leaves the root as it was.
+refused() {
+  local before text=$2
+  case_name=$1
+  shift 2
+  before=$(state)
+  run "$@"
+  ((rc != 0)) || fail "$case_name: was not refused"
+  said "$text"
+  [[ $(state) == "$before" ]] || fail "$case_name: changed something"
+}
+
+installed() {
+  run y
+  ((rc == 0)) || fail "${case_name-}: install failed ($rc)"
+}
+
+# signalled SIGNAL...: the installer gets each signal while a stand-in holds it.
+signalled() {
+  local run signal point=0 i
+  # Not the stand-in, which may be told to hold.
+  /usr/bin/rm -f /tmp/reached.* /tmp/go.*
+  echo y >/tmp/answers
+  env --default-signal=INT,TERM,HUP "$installer" </tmp/answers >/tmp/out 2>&1 &
+  run=$!
+  for signal; do
+    point=$((point + 1))
+    for ((i = 0; i < 100; i++)); do
+      [[ ! -e /tmp/reached.$point ]] || break
+      sleep 0.1
+    done
+    [[ -e /tmp/reached.$point ]] || fail "$signal: never reached point $point"
+    pid_ok "$run" && child_ok "$run" && kill -s "$signal" "$run"
+    : >"/tmp/go.$point"
+  done
+  rc=0
+  wait "$run" || rc=$?
+}
+
+# --- Arguments, root and the owner -------------------------------------------------
+
+reset
+for args in --unknown '--uninstall extra' 'a b' ''; do
+  case_name="args '$args'"
+  before=$(state)
+  rc=0
+  if [[ -z $args ]]; then
+    "$installer" '' >/tmp/out 2>&1 || rc=$?
+  else
+    # shellcheck disable=SC2086
+    "$installer" $args </dev/null >/tmp/out 2>&1 || rc=$?
+  fi
+  [[ $rc == 64 && $(state) == "$before" ]] || fail "$case_name: $rc"
+  said Usage
+done
+rc=0
+unshare --user --map-user=1000 --map-group=1000 -- "$installer" >/tmp/out 2>&1 || rc=$?
+((rc == 1)) || fail "non-root: $rc"
+said 'Run with sudo'
+ok "unknown arguments and a non-root run are refused"
+
+SUDO_USER='' refused "no SUDO_USER" 'SUDO_USER is not set'
+SUDO_USER=root refused "root" 'must be a normal user'
+SUDO_USER=nobody-here refused "unknown user" "No account named"
+FAKE_UID=x refused "bad uid" 'no usable ids'
+FAKE_GID=x refused "bad gid" 'no usable ids'
+FAKE_HOME=owner refused "relative home" 'no usable ids'
+FAKE_HOME=/tmp/absent refused "missing home" 'no usable ids'
+FAKE_FAIL=group refused "group lookup" "Couldn't look up"
+FAKE_FAIL=accounts refused "account listing" "Couldn't look up"
+FAKE_OTHER='sam:x:5:0::/x:/bin/sh' refused "shared primary group" 'other members'
+FAKE_MEMBERS=sam refused "group member" 'other members'
+FAKE_MEMBERS=alex run n
+said 'This will:'
+ok "a missing, odd or shared owner account is refused; the owner alone in the group passes"
+
+# --- What is already there ------------------------------------------------------------
+
+mkdir /tmp/tools
+ln -s /usr/bin/* /tmp/tools/ 2>/dev/null || true
+rm /tmp/tools/jq
+PATH=/tmp/stubs:/tmp/tools refused "missing command" 'jq is not installed'
+ok "a missing command is refused"
+
+for path in "$dest" /etc/zempire /var/lib/zempire "$public"; do
+  reset
+  mkdir -p /tmp/elsewhere "${path%/*}"
+  ln -s /tmp/elsewhere "$path"
+  refused "linked $path" "$path is not a folder" y
+  reset
+  mkdir -p "$path"
+  chmod 0775 "$path"
+  refused "writable $path" "$path is not a folder" y
+done
+reset
+mkdir -p "$public"
+foreign /usr/share "$public"
+refused "foreign folder" "$public is not a folder" y
+for path in /etc/zempire/{primary-user,known_hosts,status_key,status_key.pub} "$machines/allowed_signers" \
+  /etc/systemd/system/zempire-audit.{service,timer} /etc/systemd/user/zempire-update.{service,timer}; do
+  reset
+  mkdir -p "${path%/*}"
+  ln -s /dev/null "$path"
+  refused "linked $path" "$path is not a file" y
+done
+reset
+mkdir -p /etc/zempire
+ln -s /tmp/absent /etc/zempire/known_hosts
+refused "dangling link" "/etc/zempire/known_hosts is not a file" y
+reset
+mkdir -p /usr/local/lib/zempire.previous
+refused "left-over copy" 'is left from a run that stopped' y
+reset
+mkdir -p /etc/zempire
+echo sam >/etc/zempire/primary-user
+refused "other owner" 'names another user' y
+for half in status_key status_key.pub; do
+  reset
+  mkdir -p /etc/zempire
+  echo x >"/etc/zempire/$half"
+  refused "only $half" 'only half of the deploy key' y
+done
+ok "links, odd owners and modes, left-overs and another owner stop it before any change"
+
+# --- The checkout -------------------------------------------------------------------
+
+reset
+ln -s /dev/null "$tree/rook/security/checks/99-link.sh"
+refused "link in security" 'is a link' y
+reset
+ln -sf /dev/null "$tree/apps/aur"
+refused "linked app list" 'is a link' y
+reset
+rm "$tree/apps/aur"
+refused "missing app list" 'checkout is incomplete' y
+reset
+echo x >"$tree/rook/security/machines/old.conf"
+refused "private file in checkout" 'is in the checkout' y
+reset
+rm -r "${tree:?}/rook/security/machines"
+refused "no machines folder" 'machines is missing' y
+reset
+mv "$tree/.git" /tmp/git-away
+refused "no repository" 'is not a Git checkout' y
+rm -rf /tmp/git-away
+reset
+echo garbage >"$tree/.git/index"
+refused "broken repository" "couldn't check for uncommitted" y
+ok "the checkout must be a Git checkout of real files, without private ones"
+
+# The machine file runs after the checks and before the copy, so it can swap a file late.
+for late in apps/aur rook/security/checks/99-late.sh; do
+  reset
+  echo "ln -sfn /dev/null $tree/$late" >>"$private/$host.conf"
+  refused "late link $late" 'became a link' y
+done
+ok "a link added after the checks is not followed"
+
+reset
+git_ config core.fsmonitor /tmp/stubs/fsmonitor
+touch -d 2000-01-01 "$tree/apps/aur"
+index=$(md5sum <"$tree/.git/index")
+refused "git settings" 'Nothing was changed' n
+[[ ! -e /tmp/ran ]] || fail "git ran the checkout's monitor as root"
+[[ $(md5sum <"$tree/.git/index") == "$index" ]] || fail "git rewrote the index as root"
+ok "looking at the checkout runs nothing of its and writes nothing"
+
+# --- The owner's private files ------------------------------------------------------
+
+reset
+rm -r "${private:?}"
+refused "no private folder" 'must be a folder of alex' y
+reset
+rm -r "${private:?}"
+echo x >"$private"
+chmod 0600 "$private"
+refused "a file as the private folder" 'must be a folder of alex' y
+reset
+chmod 0750 "$private"
+refused "open folder" 'must be a folder of alex' y
+reset
+FAKE_UID=1000 refused "someone else's folder" 'must be a folder of alex' y
+reset
+rm "$private/$host.conf"
+refused "no machine file" 'security-machine create' y
+reset
+mv "$private/$host.conf" "$owner/real.conf"
+ln -s "$owner/real.conf" "$private/$host.conf"
+refused "linked machine file" 'is not a plain file' y
+reset
+rm "$private/$host.conf"
+mkdir "$private/$host.conf"
+refused "folder as machine file" 'is not a plain file' y
+reset
+chmod 0640 "$private/$host.conf"
+refused "open machine file" 'mode 0600' y
+reset
+echo 'if' >"$private/$host.conf"
+refused "broken machine file" 'not valid Bash' y
+reset
+signers one
+mv "$private/allowed_signers" "$owner/real"
+ln -s "$owner/real" "$private/allowed_signers"
+refused "linked signers" 'is not a plain file' y
+reset
+signers one
+chmod 0644 "$private/allowed_signers"
+refused "open signers" 'mode 0600' y
+reset
+signers one
+installed
+rm "$private/allowed_signers"
+refused "signers gone" 'has none' y
+ok "private files must be real, the owner's alone, and complete"
+
+# --- A linked private folder, the questions and the installed modes ------------------
+
+reset
+mv "$private" "$owner/dotfiles"
+ln -s "$owner/dotfiles" "$private"
+echo 'touch /tmp/ran; echo noise' >>"$private/$host.conf"
+refused "answering no" 'Nothing was changed' n
+refused "no answer" 'Nothing was changed'
+[[ ! -e /tmp/ran ]] || fail "the machine file ran before the yes"
+ok "nothing runs or changes before the yes"
+
+signers one
+installed
+[[ -e /tmp/ran ]] || fail "the machine file never ran"
+[[ $(stat -c '%a %u %g' "$machines/$host.conf") == '640 0 0' ]] || fail "machine file mode"
+[[ $(stat -c '%a %u' "$machines/allowed_signers") == '644 0' ]] || fail "signers mode"
+[[ $(stat -c '%a %g' "$public") == '750 0' ]] || fail "public folder mode"
+[[ $(stat -c '%a' /etc/zempire) == 700 && $(</etc/zempire/primary-user) == alex ]] || fail "settings"
+cmp -s "$machines/$host.conf" "$private/$host.conf" || fail "installed another machine file"
+[[ ! -e $copy && ! -e /tmp/network && ! -e /etc/zempire/status_key ]] || fail "did more than asked"
+[[ ! -e /usr/local/lib/zempire.previous && -z $(find /usr/local/lib -name 'zempire.new.*') ]] || fail "left-overs"
+[[ -f /etc/systemd/system/zempire-audit.service ]] || fail "no unit"
+grep -qx 'enable --now zempire-audit.timer' /tmp/systemctl || fail "timer not enabled"
+said 'Done. Run the first audit now'
+ok "an install sets the modes, and the Wall stays off"
+
+reset
+FAKE_GID=1000 installed
+grep -Eqx "1000 /usr/local/lib/zempire\.new\.[^/]+/rook/security/machines/$host\.conf" /tmp/chgrp ||
+  fail "the machine file didn't get the owner's group"
+grep -qx "1000 $public" /tmp/chgrp || fail "the public folder didn't get the owner's group"
+grep -qx 'top 700' /tmp/chgrp || fail "the new copy was open before the machine file was closed"
+[[ $(stat -c %a "$dest") == 755 ]] || fail "installed copy mode"
+ok "the owner's group is set, on a copy still closed to others"
+reset
+echo 'touch /tmp/ran' >>"$private/$host.conf"
+signers one
+installed
+
+! grep -q 'would change' /tmp/out || fail "asked about signers on a first install"
+installed
+! grep -q 'would change' /tmp/out || fail "asked about unchanged signers"
+signers two
+run y n
+((rc == 0)) || fail "answering no failed"
+said '-one ssh-ed25519'
+said '+two ssh-ed25519'
+grep -q '^one ' "$machines/allowed_signers" || fail "no did not keep the old signers"
+run y
+((rc == 0)) || fail "no answer to the diff failed"
+grep -q '^one ' "$machines/allowed_signers" || fail "silence replaced the signers"
+printf 'three\033[2K key\n' >"$private/allowed_signers"
+run y y
+((rc == 0)) || fail "answering yes failed"
+said 'three^['
+grep -q '^three' "$machines/allowed_signers" || fail "yes did not replace the signers"
+printf '%s\n' '#!/bin/bash' 'exit 2' >/tmp/stubs/diff
+chmod +x /tmp/stubs/diff
+signers four
+refused "diff fails" "couldn't compare" y y
+rm /tmp/stubs/diff
+ok "a change to allowed_signers is shown, and only a yes replaces it"
+
+reset
+installed
+signers one
+run y
+((rc == 0)) && grep -q '^one ' "$machines/allowed_signers" || fail "first signers not installed"
+echo '# changed' >>"$tree/rook/security/BASELINE.md"
+run n
+said 'uncommitted changes'
+ok "new signers need no question, and uncommitted files are named"
+
+# --- Machine settings and the Wall ----------------------------------------------------
+
+for bad in 'false' 'echo "$UNSET"; exit 3' 'CONF_DIR=/tmp/x' 'STATE_DIR=/tmp/x' \
+  'STATUS_REPO=https://example.com/x' 'STATUS_REPO="git@github.com:a/b c"'; do
+  reset
+  echo "$bad" >>"$private/$host.conf"
+  case $bad in
+    CONF* | STATE*) text="moves CONF_DIR or STATE_DIR" ;;
+    STATUS*) text="not of the form" ;;
+    *) text="machine file failed" ;;
+  esac
+  refused "setting $bad" "$text" y
+done
+ok "a failing or odd machine file stops it before any change"
+
+# Every line here must be refused, and never run, by the installer and by the
+# installed scripts alike. Each is written with printf's %b.
+long=$(printf '%*s' 100000 '')
+bad_lines=('touch /tmp/ran' 'STATUS_REPO=$(touch /tmp/ran)' 'STATUS_REPO="$(touch /tmp/ran)"'
+  'STATUS_REPO=`touch /tmp/ran`' 'STATUS_REPO=git@github.com:a/b; touch /tmp/ran'
+  'CONF_DIR=/tmp/x' 'STATE_DIR=/tmp/x' 'STATUS_REPO=https://example.com/x'
+  'STATUS_REPO="git@github.com:a/b' "STATUS_REPO='git@github.com:a/b'" 'STATUS_REPO=""git@github.com:a/b""'
+  '\f#; touch /tmp/ran' '\v#; touch /tmp/ran' '\r' '# Windows\r' 'STATUS_REPO=\r' '#\0; touch /tmp/ran'
+  '\0touch /tmp/ran' '# bell\a' '# delete\0177' '\0342\0200\0203#; touch /tmp/ran'
+  "${long// /x}; touch /tmp/ran" "${long}touch /tmp/ran")
+# A locale in which more characters count as space.
+export LC_ALL=C.UTF-8
+for bad in "${bad_lines[@]}"; do
+  reset
+  printf '%b\n' "$bad" >"$tree/rook/security/local.conf"
+  refused "local.conf ${bad:0:60}" 'local.conf' y
+  [[ ! -e /tmp/ran ]] || fail "the installer ran: ${bad:0:60}"
+done
+reset
+printf '#\tmine\n \t\n# caf\xc3\xa9\n#%s\nSTATUS_REPO=\n' "$long" >"$tree/rook/security/local.conf"
+installed
+for bad in "${bad_lines[@]}"; do
+  printf '%b\n' "$bad" >"$dest/rook/security/local.conf"
+  for script in security-report security-audit; do
+    rm -f /tmp/ran
+    rc=0
+    "$dest/rook/security/bin/$script" >/tmp/out 2>&1 || rc=$?
+    ((rc == 3)) || fail "$script took ${bad:0:60}: $rc"
+    said 'local.conf'
+    [[ ! -e /tmp/ran ]] || fail "$script ran: ${bad:0:60}"
+  done
+done
+printf '# mine\nSTATUS_REPO="git@github.com:someone/wall.git"\n' >"$dest/rook/security/local.conf"
+[[ $(bash -c 'SECURITY_DIR=$1; source "$1/lib/settings.sh"; load_settings; echo "$STATUS_REPO"' \
+  bash "$dest/rook/security") == git@github.com:someone/wall.git ]] || fail "installed scripts missed STATUS_REPO"
+unset LC_ALL
+ok "no local.conf line runs, in the installer or the installed scripts"
+reset
+mkdir "$tree/rook/security/local.conf"
+refused "local.conf a folder" 'local.conf is not a plain file' y
+reset
+printf '# mine\n\n  # indented\nSTATUS_REPO="git@github.com:someone/wall.git"' >"$tree/rook/security/local.conf"
+cp "$tree/rook/security/local.conf" /tmp/local.conf
+echo "echo 'touch /tmp/ran' >$tree/rook/security/local.conf" >>"$private/$host.conf"
+installed
+cmp -s "$dest/rook/security/local.conf" /tmp/local.conf || fail "installed an unchecked local.conf"
+said 'Two steps left'
+said '-R someone/wall '
+reset
+echo "echo 'touch /tmp/ran' >$tree/rook/security/local.conf" >>"$private/$host.conf"
+installed
+[[ ! -e $dest/rook/security/local.conf ]] || fail "installed a local.conf that appeared late"
+reset
+echo 'STATUS_REPO=' >"$tree/rook/security/local.conf"
+installed
+said 'Done. Run the first audit now'
+ok "local.conf is read as data, and only the checked file is installed"
+
+reset
+echo 'STATUS_REPO=git@github.com:someone/wall.git' >"$tree/rook/security/local.conf"
+FAKE_CURL=fail refused "no host keys" "couldn't fetch" y
+FAKE_CURL=empty refused "empty host keys" 'sent no host keys' y
+installed
+grep -q AAAAHOSTKEY /etc/zempire/known_hosts || fail "host keys"
+[[ $(stat -c %a /etc/zempire/status_key) == 600 && -f /etc/zempire/status_key.pub ]] || fail "deploy key"
+said 'Two steps left'
+said 'chmod 600'
+echo kept >/etc/zempire/status_key
+installed
+[[ $(</etc/zempire/status_key) == kept ]] || fail "replaced the deploy key"
+ok "the Wall: host keys first, one deploy key, never replaced"
+
+# --- A step that fails ----------------------------------------------------------------
+
+reset
+FAKE_SYSTEMCTL_FAIL='enable --now zempire-audit.timer' run y
+((rc != 0)) || fail "a failed step passed"
+said 'STOPPED part way'
+said "the installed copy in $dest"
+said 'the zempire systemd units'
+said '--uninstall'
+! grep -q 'installed before' /tmp/out || fail "named an older copy on a first install"
+reset
+installed
+echo old >"$dest/VERSION"
+FAKE_SYSTEMCTL_FAIL=daemon-reload run y
+((rc != 0)) || fail "a failed update passed"
+said 'The copy installed before is kept'
+[[ $(</usr/local/lib/zempire.previous/VERSION) == old ]] || fail "old copy not kept"
+refused "run again" 'is left from a run that stopped' y
+ok "a failed step names what changed and how to go back"
+
+hold='enable --now zempire-audit.timer'
+for case in INT:130 TERM:143 HUP:143; do
+  reset
+  FAKE_SYSTEMCTL_HOLD=$hold signalled "${case%:*}"
+  [[ $rc == "${case#*:}" ]] || fail "${case%:*} part way: exit $rc"
+  grep -q 'STOPPED part way' /tmp/out || fail "${case%:*} part way said nothing"
+  said 'the zempire systemd units'
+  ! grep -qx -- '--global enable zempire-update.timer' /tmp/systemctl || fail "${case%:*}: went on"
+done
+reset
+FAKE_SYSTEMCTL_HOLD=$hold FAKE_RM_HOLD=1 signalled TERM TERM
+[[ $rc == 143 ]] || fail "second signal: exit $rc"
+grep -q 'STOPPED part way' /tmp/out || fail "a second signal cut the message short"
+ok "a signal part way stops with the list and a failure, also when sent twice"
+
+case_name=uninstall
+rc=0
+echo y | "$installer" --uninstall >/tmp/out 2>&1 || rc=$?
+((rc == 0)) || fail "uninstall failed"
+[[ ! -e $dest && ! -e /usr/local/lib/zempire.previous && ! -e $public && -d /etc/zempire ]] || fail "uninstall left the wrong things"
+ok "uninstall removes the copies and the redacted folder, and keeps the key"
+
+# --- The redacted copy ------------------------------------------------------------------
+
+report=/var/lib/zempire/latest.json
+secrets='secret-host|AAAAC3SECRETKEY|/home/user|secretuser|192\.0\.2\.7|secret-package'
+good() {
+  local text='secret-host AAAAC3SECRETKEY /home/user/.ssh/idsecretuser 192.0.2.7 secret-package'
+  jq -n --arg t "$text" '{host: $t, description: $t, time: "2026-01-02T03:04:05+00:00", root: true,
+    baseline_commit: $t, summary: {($t): 1},
+    results: [{status: "WARN", section: $t, id: "open-port", message: $t, hint: $t},
+              {status: "WARN", section: $t, id: "open-port", message: $t, hint: $t},
+              {status: "PASS", section: $t, id: "firewall", message: $t, hint: $t, extra: $t}]}'
+}
+ready() {
+  reset
+  mkdir -p /etc/zempire /var/lib/zempire "$public"
+  chmod 0700 /var/lib/zempire
+  chmod 0750 "$public"
+  echo alex >/etc/zempire/primary-user
+  good >"$report"
+}
+publish_() {
+  rc=0
+  "$publish" "$@" >/tmp/out 2>&1 || rc=$?
+}
+
+ready
+publish_
+((rc == 0)) || fail "publish failed"
+[[ $(stat -c '%a %u %g' "$copy") == '640 0 0' ]] || fail "copy mode"
+! grep -Eq "$secrets" "$copy" || fail "the copy holds private text"
+[[ $(jq -c '[.version, .time, .counts, (.results | map([.id, .status, .count, .summary]))]' "$copy") == \
+  '[1,"2026-01-02T03:04:05+00:00",{"PASS":1,"WARN":2},[["firewall","PASS",1,"Firewall"],["open-port","WARN",2,"Unexpected listening port"]]]' ]] ||
+  fail "wrong copy: $(<"$copy")"
+[[ $(jq -c '[keys, (.results[0] | keys)]' "$copy") == \
+  '[["counts","results","time","version"],["count","id","status","summary"]]' ]] || fail "extra fields"
+publish_
+((rc == 0)) && [[ $(find "$public" -mindepth 1) == "$copy" ]] || fail "second write"
+ok "the copy holds ids, results, counts, the time and fixed titles only"
+
+[[ -e /tmp/chgrp ]] || fail "no group was set"
+grep -Eqx "0 $public/\.status\.[A-Za-z0-9]+" /tmp/chgrp || fail "the copy didn't get the owner's group"
+
+# The real audit writes the report, from one check that says two lines.
+ready
+rm -f "$tree"/rook/security/checks/*.sh
+cat >"$tree/rook/security/checks/05-test.sh" <<'EOF'
+run_check() {
+  section Test
+  result FAIL signatures $'weak secret-host\nweak\tsecret-package' $'hint\nsecret-host'
+}
+EOF
+rc=0
+"$tree/rook/security/bin/security-audit" --offline --json "$report" >/tmp/out 2>&1 || rc=$?
+((rc == 2)) || fail "audit: $rc"
+[[ $(jq -r '.results[] | select(.id == "signatures") | .message' "$report") == 'weak secret-host weak secret-package' ]] ||
+  fail "a message of two lines was not kept as one"
+publish_
+((rc == 0)) || fail "a message of two lines stopped the copy"
+! grep -Eq "$secrets" "$copy" || fail "the copy holds private text"
+[[ $(jq -c '[.results[] | select(.id == "signatures") | .count]' "$copy") == '[1]' ]] || fail "not one finding"
+ok "a finding of several lines counts once, and none of its text is copied"
+
+# kept NAME TEXT: refuses, leaving the earlier copy and no temporary file.
+kept() {
+  publish_
+  case_name=$1
+  [[ $rc == 3 ]] || fail "$case_name: $rc"
+  said "$2"
+  [[ $(<"$copy") == earlier && $(find "$public" -mindepth 1) == "$copy" ]] || fail "$case_name: touched the copy"
+}
+old() {
+  ready
+  echo earlier >"$copy"
+}
+
+old
+publish_ extra
+[[ $rc == 3 && $(<"$copy") == earlier ]] || fail "publish took an argument"
+rc=0
+unshare --user --map-user=1000 --map-group=1000 -- "$publish" >/tmp/out 2>&1 || rc=$?
+((rc == 3)) || fail "non-root publish: $rc"
+said 'only root'
+old
+rm /etc/zempire/primary-user
+kept "no owner" 'primary-user is missing'
+old
+FAKE_MEMBERS=sam kept "shared group" "owner can't be trusted"
+old
+rm "$report"
+kept "no report" 'latest.json is missing'
+old
+mv "$report" /tmp/report
+ln -s /tmp/report "$report"
+kept "linked report" 'latest.json is missing'
+old
+chmod 0666 "$report"
+kept "writable report" 'latest.json is missing'
+old
+foreign /usr/lib/os-release "$report"
+kept "foreign report" 'latest.json is missing'
+for change in '.time = 5' '.time = "today secret-host"' '.time += "\nsecret-host"' 'del(.results)' '.results = []' \
+  '.results = {a: .results[0]}' '.results[0].status = "secret-host"' '.results[0].id = 5' \
+  '.results[0].id = "forged-report-secret-host"' '.results[0] = "secret-host"'; do
+  old
+  good | jq "$change" >"$report"
+  kept "report $change" 'not a report'
+done
+old
+echo 'secret-host {' >"$report"
+kept "not JSON" 'not a report'
+! grep -q secret-host /tmp/out || fail "a refusal printed the report"
+old
+: >"$report"
+kept "empty report" 'is empty'
+ok "an odd report writes nothing and prints none of it"
+
+old
+chmod 0755 "$public"
+kept "open folder" 'mode 0750'
+old
+chmod 0770 "$public"
+kept "writable folder" 'mode 0750'
+old
+FAKE_GID=1000 kept "wrong group" 'mode 0750'
+ready
+mv "$public" /tmp/public
+ln -s /tmp/public "$public"
+publish_
+[[ $rc == 3 && -z $(find /tmp/public -mindepth 1) ]] || fail "wrote through a linked folder"
+rm -r /tmp/public
+ready
+foreign /usr/share "$public"
+publish_
+((rc == 3)) || fail "foreign folder"
+ready
+echo untouched >/tmp/victim
+ln -s /tmp/victim "$copy"
+publish_
+[[ $rc == 3 && $(</tmp/victim) == untouched && -L $copy ]] || fail "wrote through a link"
+ready
+mkdir "$copy"
+publish_
+[[ $rc == 3 && -z $(find "$copy" -mindepth 1) ]] || fail "wrote into a folder"
+ok "it never writes through a link or into an unexpected folder"
+
+# A check added without a title would stop every copy.
+ids=$(grep -ohE '(result (PASS|WARN|FAIL|SKIP|INFO)|stamp_check) [a-z0-9-]+' \
+  "$REPO"/rook/security/checks/*.sh "$REPO/rook/security/bin/security-audit" | awk '{print $NF}' | sort -u)
+(($(wc -l <<<"$ids") > 40)) || fail "found too few check ids"
+for id in $ids; do
+  grep -q "^  \"$id\": \"" "$publish" || fail "no title for check id $id"
+done
+ok "every check id has a title"
+
+unit=$REPO/rook/security/systemd/zempire-audit.service
+grep -qx "ReadWritePaths=$public" "$unit" || fail "the unit can't write the copy"
+[[ $(sed -n 's/^ExecStartPost=.*\///p' "$unit" | xargs) == 'security-publish security-report' ]] ||
+  fail "the unit doesn't publish before reporting"
+grep -qx 'ExecStartPost=-/usr/local/lib/zempire/rook/security/bin/security-publish' "$unit" ||
+  fail "a refused copy would silence the report"
+ok "the unit writes the copy before delivering the report, and a refusal can't stop that"

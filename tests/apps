@@ -64,7 +64,7 @@ audit=$(
 )
 check "audit accepts excluded packages" "WARN unexpected-packages Installed but not in apps: unlisted" \
   "$(grep ' unexpected-packages ' <<<"$audit")"
-if grep -q '^cp "$REPO_DIR"/apps/{[^}]*\bmanifest\b[^}]*} "$staging/apps/"$' "$ZANMARCHY_REPO/rook/security/bin/install-zempire"; then
+if grep -q '^ *cp -P "$REPO_DIR"/apps/{[^}]*\bmanifest\b[^}]*} "$staging/apps/"$' "$ZANMARCHY_REPO/rook/security/bin/install-zempire"; then
   echo "ok    installed audit gets the manifest"
 else fail "installed audit gets the manifest" "install-zempire does not copy apps/manifest"
 fi
