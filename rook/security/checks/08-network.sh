@@ -24,7 +24,12 @@ run_check() {
   # Process names are only visible for your own processes unless run as root.
   local state recv send local_addr peer proc pattern
   local unexpected=0
+  # A list that couldn't be read is not an empty one.
+  local tcp udp ran=yes
+  tcp=$(ss -tlnpH 2>/dev/null) || ran=no
+  udp=$(ss -ulnpH 2>/dev/null) || ran=no
   while read -r state recv send local_addr peer proc; do
+    [[ -n $state ]] || continue
     for pattern in "${ALLOWED_TCP_LISTEN[@]}"; do
       [[ $local_addr =~ $pattern ]] && continue 2
     done
@@ -32,28 +37,32 @@ run_check() {
     result WARN open-port "Unexpected listening TCP port: $local_addr${proc:+ ($proc)}" \
       "Reachable from your network unless the firewall blocks it. Stop it, or allow it in the machine file."
     ((unexpected++))
-  done < <(ss -tlnpH 2>/dev/null)
+  done <<<"$tcp"
 
   # Low UDP ports (under 1024) are server-style services; higher ones are
   # mostly browser/app traffic and are ignored.
   local port
   while read -r state recv send local_addr peer proc; do
+    [[ -n $state ]] || continue
     port=${local_addr##*:}
     ((port < 1024)) || continue
     [[ $local_addr =~ ^127\.|^\[::1\]|%lo: ]] && continue
     [[ " $ALLOWED_UDP_PORTS " == *" $port "* ]] && continue
     result WARN open-port "Unexpected listening UDP port: $local_addr"
     ((unexpected++))
-  done < <(ss -ulnpH 2>/dev/null)
-  if ((unexpected == 0)); then
+  done <<<"$udp"
+  if [[ $ran == no ]]; then
+    result SKIP open-ports "Couldn't list the listening ports"
+  elif ((unexpected == 0)); then
     result PASS open-ports "No unexpected listening ports"
   fi
 
   # Docker publishes container ports through its own firewall rules, past ufw.
   if is_root && systemctl is-active docker &>/dev/null; then
     local published
-    published=$(docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E '0\.0\.0\.0:|\[::\]:|:::' || true)
-    if [[ -n $published ]]; then
+    if ! published=$(docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null); then
+      result SKIP docker-ports "Couldn't list Docker's containers"
+    elif published=$(grep -E '0\.0\.0\.0:|\[::\]:|:::' <<<"$published"); then
       result WARN docker-ports "Docker containers published to the network (ufw doesn't block these): $published" \
         "Publish on 127.0.0.1 instead, e.g. -p 127.0.0.1:8080:80"
     else
@@ -67,23 +76,21 @@ run_check() {
   local sshd_unit=""
   systemctl is-active sshd &>/dev/null && sshd_unit=sshd
   systemctl is-active ssh &>/dev/null && sshd_unit=ssh
-  if [[ -z $sshd_unit ]]; then
+  if [[ -z $sshd_unit && -z $(systemctl is-active sshd 2>/dev/null) ]]; then
+    result SKIP sshd "Couldn't tell whether the OpenSSH server is running"
+  elif [[ -z $sshd_unit ]]; then
     result PASS sshd "OpenSSH server is off"
   elif [[ $SSHD_ALLOWED != yes ]]; then
     result FAIL sshd "OpenSSH server is running but not expected on this machine" \
       "Stop it, or set SSHD_ALLOWED=yes in the machine file"
   elif is_root; then
-    # Not grep -q (here and below): under pipefail it can fail a pipe that matched.
-    if sshd -T 2>/dev/null | grep -x 'passwordauthentication yes' >/dev/null; then
-      result FAIL sshd "OpenSSH server allows password logins" "Keys only: PasswordAuthentication no"
-    else
-      result PASS sshd "OpenSSH server running, key logins only"
-    fi
+    check_sshd_logins
   else
     result SKIP sshd "OpenSSH server running; login settings need sudo to check"
   fi
 
   # Tailscale SSH: lets your other Tailscale devices open a shell here.
+  # Not grep -q: under pipefail it can fail a pipe that matched.
   if command -v tailscale >/dev/null && tailscale debug prefs 2>/dev/null | grep '"RunSSH": true' >/dev/null; then
     if [[ $TAILSCALE_SSH_ALLOWED == yes ]]; then
       result INFO tailscale-ssh "Tailscale SSH is on (expected; access is controlled in the Tailscale admin console)"
@@ -107,6 +114,18 @@ run_check() {
     return
   fi
   check_wall
+}
+
+# "Key logins only" needs sshd to have said so.
+check_sshd_logins() {
+  local settings
+  if ! settings=$(sshd -T 2>/dev/null) || ! grep -qE '^passwordauthentication (yes|no)$' <<<"$settings"; then
+    result SKIP sshd "Couldn't tell which logins the OpenSSH server allows" "Run: sudo sshd -T"
+  elif grep -qx 'passwordauthentication yes' <<<"$settings"; then
+    result FAIL sshd "OpenSSH server allows password logins" "Keys only: PasswordAuthentication no"
+  else
+    result PASS sshd "OpenSSH server running, key logins only"
+  fi
 }
 
 # Central reporting and delivery errors only apply with the Wall enabled.

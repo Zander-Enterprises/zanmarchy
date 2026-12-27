@@ -19,8 +19,14 @@ rules=(
   'private-key|-----BEGIN [A-Z ]*PRIVATE KEY-----'
 )
 if [[ -f $denylist ]]; then
+  number=0
   while IFS= read -r line; do
-    [[ -z $line || $line == \#* ]] || rules+=("denylist|$line")
+    ((number++))
+    [[ -z $line || $line == \#* ]] && continue
+    # grep exits above 1 on a pattern it can't read, which would match nothing below.
+    grep -qE -- "$line" </dev/null 2>/dev/null
+    (($? < 2)) || { echo "privacy-denylist:$number: bad-pattern" >&2; exit 2; }
+    rules+=("denylist|$line")
   done <"$denylist"
 fi
 # Placeholders that are fine to ship
@@ -33,6 +39,8 @@ else
   mapfile -t files < <(git ls-files)
   show() { cat -- "$1"; }
 fi
+# $! is the git command that listed the files.
+wait $! || { echo "privacy-check: couldn't list the files" >&2; exit 2; }
 
 fail=0
 for f in "${files[@]}"; do
@@ -49,8 +57,10 @@ done
 
 # Commit metadata (author/committer emails other than a noreply address)
 if [[ ${1:-} != --staged ]] && git rev-parse -q --verify HEAD >/dev/null; then
-  # Not grep -q: under pipefail it can fail a pipe that matched.
-  if git log --format='%ae%n%ce' | grep -vE "$allow" | grep . >/dev/null; then
+  # Read the history first: a failed git log must not look like a clean one.
+  if ! emails=$(git log --format='%ae%n%ce'); then
+    echo "history: commit-email: couldn't read the history"; fail=1
+  elif grep -vE "$allow" <<<"$emails" >/dev/null; then
     echo "history: commit-email: a commit uses a non-noreply email"; fail=1
   fi
 fi

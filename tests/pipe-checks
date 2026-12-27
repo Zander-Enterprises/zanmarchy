@@ -1,6 +1,6 @@
 #!/bin/bash
-# Under pipefail, `writer | grep -q` can miss a match: grep leaves early and the writer dies.
-# Each case gives a checked script a match followed by far more than a pipe holds.
+# A check must not miss what is there, or give a good verdict when its command failed.
+# `writer | grep -q` misses under pipefail, so those stand-ins print far more than a pipe holds.
 set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 source "$REPO/tests/pidns.sh"
@@ -27,7 +27,7 @@ for name in ss pacman; do printf '#!/bin/bash\n' >"$work/bin/$name"; done
 chmod +x "$work"/bin/*
 export PATH=$work/bin:$PATH
 
-# run_one CHECK-FILE: its results, with everything it needs from security-audit faked.
+# run_one CHECK-FILE ROOT [STAND-INS]: its results, with security-audit's part faked.
 run_one() (
   section() { :; }
   result() { echo "$1 $2"; }
@@ -37,6 +37,10 @@ run_one() (
   drop_ignored() { cat; }
   root=$2 FIREWALL=none REQUIRE_SECURE_BOOT=no SSHD_ALLOWED=yes TAILSCALE_SSH_ALLOWED=no STATUS_REPO='' STATE_DIR=$work
   ALLOWED_TCP_LISTEN=() ALLOWED_UDP_PORTS='' ALLOWED_EXTRA_REPOS='' APPS_DIR=$work PRIMARY_USER=user
+  REQUIRE_LUKS_ROOT=no WINDOWS_MIN_SIZE_GB=10
+  findmnt() { echo /dev/example; }
+  swapon() { :; }
+  eval "${3:-}"
   source "$checks/$1"
   run_check
 )
@@ -80,6 +84,48 @@ done | git -C "$work/repo" fast-import --quiet
 git -C "$work/repo" symbolic-ref HEAD refs/heads/main
 history=$(cd "$work/repo" && HOME=$work XDG_CONFIG_HOME=$work "$REPO/tests/privacy-check" 2>&1)
 check 'a private commit email fails privacy-check' "$history" 'history: commit-email'
+
+# --- Commands that fail or say nothing --------------------------------------------
+
+# unsure NAME CHECK-FILE ID STAND-INS: run as root, the verdict must be "couldn't tell".
+unsure() { check "$1" "$(run_one "$2" yes "$4")" "SKIP $3"; }
+# good NAME CHECK-FILE ID STAND-INS: a command that works still earns its PASS.
+good() { check "$1" "$(run_one "$2" yes "$4")" "PASS $3"; }
+
+unsure 'sshd -T fails' 08-network.sh sshd 'sshd() { echo "passwordauthentication no"; return 255; }'
+unsure 'sshd -T says nothing' 08-network.sh sshd 'sshd() { :; }'
+unsure 'systemctl says nothing about sshd' 08-network.sh sshd 'systemctl() { return 1; }'
+good 'key logins only' 08-network.sh sshd 'sshd() { echo "passwordauthentication no"; }'
+good 'sshd is off' 08-network.sh sshd 'systemctl() { echo inactive; return 3; }'
+unsure 'ss fails for TCP' 08-network.sh open-ports 'ss() { [[ $1 != -tlnpH ]]; }'
+unsure 'ss fails for UDP' 08-network.sh open-ports 'ss() { [[ $1 != -ulnpH ]]; }'
+good 'nothing listens' 08-network.sh open-ports 'ss() { :; }'
+docker_on='systemctl() { [[ $2 == docker ]]; }'
+unsure 'docker ps fails' 08-network.sh docker-ports "$docker_on; docker() { return 1; }"
+good 'docker publishes nothing' 08-network.sh docker-ports "$docker_on; docker() { :; }"
+
+unsure 'pacman settings cannot be read' 05-packages.sh signatures 'grep() { return 2; }'
+good 'signed packages' 05-packages.sh signatures ''
+unsure 'repositories cannot be read' 05-packages.sh repos 'sed() { return 2; }'
+unsure 'pacman -Qqe fails' 05-packages.sh unexpected-packages 'pacman() { echo extra; [[ $1 != -Qqe ]]; }'
+unsure 'pacman -Qqe says nothing' 05-packages.sh unexpected-packages 'pacman() { :; }'
+good 'packages match' 05-packages.sh unexpected-packages 'pacman() { echo same; }; listed() { echo same; }'
+
+unsure 'lsblk fails' 01-disk-encryption.sh bitlocker 'lsblk() { return 1; }'
+unsure 'lsblk says nothing' 01-disk-encryption.sh bitlocker 'lsblk() { :; }'
+check 'no Windows partition' "$(run_one 01-disk-encryption.sh yes 'lsblk() { echo "/dev/example ext4 1"; }')" 'INFO bitlocker'
+
+# privacy [STAND-INS]: privacy-check's output in the small repository.
+privacy() (
+  cd "$work/repo" || exit
+  eval "${1:-}"
+  HOME=$work XDG_CONFIG_HOME=$work "$REPO/tests/privacy-check" 2>&1
+)
+check 'git ls-files fails' "$(privacy 'git() { [[ $1 != ls-files ]] && command git "$@"; }; export -f git')" "couldn't list the files"
+check 'git log fails' "$(privacy 'git() { [[ $1 != log ]] && command git "$@"; }; export -f git')" "couldn't read the history"
+mkdir "$work/zanmarchy"
+echo '[' >"$work/zanmarchy/privacy-denylist"
+check 'a broken denylist pattern' "$(privacy)" 'privacy-denylist:1: bad-pattern'
 
 rm -rf -- "${work:?}"
 exit "$failed"
