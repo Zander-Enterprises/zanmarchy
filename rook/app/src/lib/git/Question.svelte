@@ -67,10 +67,7 @@
 
   onMount(() => {
     dialog.showModal();
-    // So Enter on a new question confirms nothing.
-    safePlace.querySelector("button")?.focus({ preventScroll: true });
-    // A long question is read from its top, not from the buttons under it.
-    dialog.scrollTop = 0;
+    toSafe();
     if (!repository) return;
     void lookAtChats();
     return followChats(() => void lookAtChats());
@@ -101,9 +98,12 @@
     onalso?.();
   }
 
-  /** Puts the focus back on the safe choice, for a question that now says more. */
+  /** Focuses the safe choice, for a new question or one that now says something else. */
   export function toSafe() {
-    safePlace.querySelector("button")?.focus();
+    // So Enter on it confirms nothing.
+    safePlace.querySelector("button")?.focus({ preventScroll: true });
+    // A long question is read from its top, not from the buttons under it.
+    dialog.scrollTop = 0;
   }
 
   /** Not while the yes is on its way: it would count after a "Cancel". */

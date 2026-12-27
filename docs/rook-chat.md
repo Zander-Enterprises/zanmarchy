@@ -924,8 +924,8 @@ folder. Cancel has the focus, and Enter never says yes. The code is in
   that backups and disk snapshots made earlier may still hold the chat. Rust
   counts in the store, not from what the window has loaded.
 - **The yes is for that number.** If the chat holds another number of messages by
-  then, nothing is deleted: the question shows the new number, puts the focus
-  back on Cancel and asks again. Without a count there is no "Delete chat"
+  then, nothing is deleted: the question reads the counts and the files again,
+  puts the focus back on Cancel and asks again. Without a count there is no "Delete chat"
   button, and Rust deletes nothing it can't count.
 
 - **Refused while the chat answers or waits for a permission** ("stop the answer

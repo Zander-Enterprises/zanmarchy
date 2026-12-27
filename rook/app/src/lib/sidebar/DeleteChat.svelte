@@ -59,9 +59,7 @@
         if (!isOld) kept = files;
       },
       (error) => {
-        if (isOld) return;
-        unsaid = reasonOf(error);
-        kept = [];
+        if (!isOld) cantLook(error);
       },
     );
     return () => {
@@ -69,8 +67,17 @@
     };
   });
 
-  /** Asks again, with what the chat holds now. */
+  function cantLook(error: unknown) {
+    unsaid = reasonOf(error);
+    kept = [];
+  }
+
+  /** Asks again, with what the chat holds now and the files it may have left. */
   async function recount() {
+    await sessions.keptFiles(session).then((files) => {
+      kept = files;
+      unsaid = "";
+    }, cantLook);
     try {
       holds = await sessions.holds(session);
     } catch (error) {
@@ -126,7 +133,9 @@
       {#if uncounted}
         <p role="alert">Rook couldn't count this chat's messages, so it can't delete it: {visible(uncounted)}</p>
       {/if}
-      <p>The old versions Rook kept of files changed in it are deleted too. The files in its folder stay as they are.</p>
+      {#if !uncounted}
+        <p>The old versions Rook kept of files changed in it are deleted too. The files in its folder stay as they are.</p>
+      {/if}
       {#if holds?.notes === 1}<p>1 note saved from this chat stays in Memory.</p>{/if}
       {#if holds && holds.notes > 1}<p>{holds.notes} notes saved from this chat stay in Memory.</p>{/if}
       <p>Backups and disk snapshots made earlier may still hold this chat.</p>

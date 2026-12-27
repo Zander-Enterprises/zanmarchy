@@ -853,6 +853,7 @@ test("a chat that can't be counted can't be deleted, and the question says why",
     "Rook couldn't count this chat's messages, so it can't delete it: no \\u{202e}store",
   );
   expect(button("Delete chat")).toBeUndefined();
+  expect(dialogText()).not.toContain("are deleted too");
 
   // The next look, after an answer, can succeed.
   backend.replies.session_holds = () => ({ messages: 4, notes: 0 });
@@ -887,7 +888,7 @@ test.each<[string, (old: ReturnType<typeof later<Counted>>) => void]>([
 });
 
 /** A backend whose first delete finds that messages were added since the question. */
-async function showChanged(recount: () => unknown) {
+async function showChanged(recount: () => unknown, look: () => unknown = () => []) {
   const { backend } = await showDeletable();
   const drop = backend.replies.session_delete;
   const count = vi.fn((): unknown => ({ messages: 2, notes: 0 }));
@@ -895,19 +896,36 @@ async function showChanged(recount: () => unknown) {
   backend.replies.session_delete = () => {
     backend.replies.session_delete = drop as NonNullable<typeof drop>;
     count.mockImplementation(recount);
+    backend.replies.session_kept_files = look;
     return Promise.reject({ kind: "changed", message: "messages were added" });
   };
   await askToDelete("Read this");
   button("Delete chat")?.focus();
+  // As if the owner had scrolled down to the buttons.
+  ($("dialog") as HTMLDialogElement).scrollTop = 50;
   click("Delete chat");
   return { backend, count };
 }
+
+test.each<[string, () => unknown, string]>([
+  ["names a file left meanwhile", () => ["/p/.rook-write-late"], "/p/.rook-write-late"],
+  [
+    "says that it can't look for files",
+    () => Promise.reject({ kind: "store", message: "no \u202estore" }),
+    "couldn't look for files it may have left there: no \\u{202e}store",
+  ],
+])("a question that is asked again %s", async (_, look, said) => {
+  await showChanged(() => ({ messages: 4, notes: 0 }), look);
+  await vi.waitFor(() => expect(dialogText()).toContain(said));
+  expect(button("Delete chat")).toBeDefined();
+});
 
 test("a yes for messages that were added since asks again, from Cancel", async () => {
   const { backend } = await showChanged(() => ({ messages: 4, notes: 0 }));
   await vi.waitFor(() => expect(dialogText()).toContain("Its 4 messages are deleted"));
   expect($("dialog [role=alert]")?.textContent).toContain("Nothing was deleted: messages were added");
   await vi.waitFor(() => expect(document.activeElement).toBe(button("Cancel")));
+  expect($("dialog")?.scrollTop).toBe(0);
   expect(rows().length).toBe(2);
 
   click("Delete chat");
