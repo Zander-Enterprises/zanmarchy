@@ -292,12 +292,13 @@ fn a_shape_that_is_not_the_publishers_is_damaged() {
 }
 
 #[test]
-fn a_copy_is_old_after_two_days_and_ahead_past_the_clocks_slack() {
-    assert_eq!(age_of(AT, AT + OLD), Age::Fresh);
-    assert_eq!(age_of(AT, AT + OLD + 1), Age::Old);
+fn a_copy_is_old_after_36_hours_and_ahead_past_the_clocks_slack() {
+    // 36 hours is 129 600 seconds.
+    assert_eq!(age_of(AT, AT + 129_599), Age::Fresh);
+    assert_eq!(age_of(AT, AT + 129_600), Age::Fresh);
+    assert_eq!(age_of(AT, AT + 129_601), Age::Old);
     assert_eq!(age_of(AT, AT - AHEAD), Age::Fresh);
     assert_eq!(age_of(AT, AT - AHEAD - 1), Age::Ahead);
-    assert_eq!(OLD, 172_800);
 }
 
 #[test]

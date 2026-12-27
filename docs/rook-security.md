@@ -21,7 +21,7 @@ another version or damaged. Nothing from such a file is shown.
 
 - Each result, worst first: Failed, Warning, Not checked, Note, Passed. The
   copy holds a title per check, not the audit's messages.
-- A copy more than two days old is called old, with its date. One dated more
+- A copy more than 36 hours old is called old, with its date. One dated more
   than ten minutes ahead of the clock is said to be in the future.
 - **Nothing found** appears only when the copy is current, nothing failed,
   warned or was skipped, and something passed. It can't speak for checks the

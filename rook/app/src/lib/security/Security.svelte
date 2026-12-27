@@ -49,6 +49,8 @@
       // Unchanged words are not announced again, so the timer stays quiet.
       said = report.state === "report" ? verdict(report.age, report.results) : problemOf(report).title;
     } catch (error) {
+      // The last verdict must not stand under a read that failed.
+      said = "";
       unread = reasonOf(error);
     } finally {
       reading = false;

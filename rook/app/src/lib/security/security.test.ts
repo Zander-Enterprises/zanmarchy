@@ -168,6 +168,23 @@ test.each([
   expect(said()).toBe("This copy can't say how things are now.");
 });
 
+test.each([
+  ["focus", () => window.dispatchEvent(new Event("focus"))],
+  ["the hourly timer", () => vi.advanceTimersByTime(HOUR)],
+])("a read started by %s that fails takes the verdict away", async (_, happen) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let fails = false;
+  await show(() =>
+    fails ? Promise.reject("gone") : { state: "report", age: "fresh", time: TIME, results: [result("PASS")] },
+  );
+  expect(text()).toContain("Nothing found.");
+  fails = true;
+  happen();
+  await settle();
+  expect(text()).toContain("The copy was not read");
+  expect(text()).not.toContain("Nothing found");
+});
+
 test("does not read while hidden, before the hour, or after it is left", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   await show(() => ({ state: "none" }));

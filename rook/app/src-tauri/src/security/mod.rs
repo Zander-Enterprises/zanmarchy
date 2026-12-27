@@ -23,8 +23,9 @@ const MODE: u32 = 0o640;
 /// A real copy is a few kilobytes.
 const MOST_BYTES: u64 = 64 * 1024;
 const VERSION: u64 = 1;
-/// The audit runs daily and catches up on a missed run, so two days is late.
-const OLD: i64 = 48 * 60 * 60;
+/// The audit runs daily, up to an hour late, and catches up after a start, so a
+/// copy this old means a run is missing.
+const OLD: i64 = 36 * 60 * 60;
 /// How far ahead of this PC's clock a copy may be dated.
 const AHEAD: i64 = 10 * 60;
 
