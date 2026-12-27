@@ -1569,3 +1569,113 @@ test("changes are put aside under a name, and a stash is looked into, restored a
   press(" ");
   await vi.waitFor(() => expect(statuses()).toContain("Deleted the stash"));
 });
+
+const LEFT = named("build/.rook-discard-0a");
+const leftoverList = () => $("ul[aria-label='Files Rook left behind']");
+const asked = () => backend.given("git_changes_leftovers").length;
+const STOPPED = "Rook was stopped earlier";
+
+/** Opens a view whose backend answers the question for left files with `reply`. */
+async function openWithLeftovers(reply: () => unknown, look = lookOf([changeOf("a.ts")])) {
+  backend = new ChangesBackend(look);
+  backend.replies.git_changes_leftovers = reply;
+  show();
+  await vi.waitFor(() => expect(asked()).toBe(1));
+  await settle();
+}
+
+test("names every file a stopped Rook left, above the list, and offers no deleting", async () => {
+  const other = named("\u202ex/.rook-write-1b");
+  await openWithLeftovers(() => [LEFT, other]);
+  const list = leftoverList() as HTMLElement;
+  expect([...list.querySelectorAll("li")].map(textIn)).toEqual([LEFT.shown, "\\u{202e}x/.rook-write-1b"]);
+  // Tab reaches it, so that it scrolls by keyboard.
+  expect(list.tabIndex).toBe(0);
+  expect(list.compareDocumentPosition($("[aria-label='Changed files']") as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(list.closest("section")?.querySelector("button")).toBeNull();
+  // Said by one live region, without the list, so that it is not read out twice.
+  const live = all("[role=status]").filter((one) => textIn(one).includes(STOPPED));
+  expect(live.map(textIn)).toEqual([
+    "! Rook was stopped earlier and left these 2 files. Each may be your old version of a file, so look before you delete any.",
+  ]);
+  expect(live[0]?.contains(list)).toBe(false);
+});
+
+test("says nothing about left files when there are none", async () => {
+  await openWithLeftovers(() => []);
+  expect(leftoverList()).toBeNull();
+  expect(page()).not.toContain(STOPPED);
+});
+
+test("asks for left files on opening and after Rook's own change, not on every look", async () => {
+  await openWithLeftovers(() => [LEFT]);
+  await backend.tell(repository);
+  await settle();
+  expect(backend.given("git_changes_look").length).toBe(2);
+  expect(asked()).toBe(1);
+
+  backend.replies.git_changes_leftovers = () => [];
+  backend.replies.git_changes_file = () => fileOf(5, diffOf("a.ts", textOf(["+1"])));
+  act("a.ts").click();
+  await vi.waitFor(() => expect(leftoverList()).toBeNull());
+  expect(asked()).toBe(2);
+});
+
+test("asks for left files again after a commit and after putting changes aside", async () => {
+  await openWithLeftovers(() => [], STAGED);
+  type(title(), "t");
+  commitButton().click();
+  await vi.waitFor(() => expect(asked()).toBe(2));
+  await settle();
+  button("Put changes aside…").click();
+  await settle();
+  const field = $<HTMLInputElement>("[aria-label=Stashes] input") as HTMLInputElement;
+  type(field, "wip");
+  field.focus();
+  press("Enter");
+  await vi.waitFor(() => expect(asked()).toBe(3));
+});
+
+test("asks for left files again once a change by Rook has ended", async () => {
+  await openWithLeftovers(() => null);
+  expect(leftoverList()).toBeNull();
+  expect(alerts()).toBe("");
+  backend.replies.git_changes_leftovers = () => [LEFT];
+  await backend.tell(repository);
+  await vi.waitFor(() => expect(leftoverList()).not.toBeNull());
+  expect(asked()).toBe(2);
+});
+
+test("says in one line that left files can't be looked for, and still shows the changes", async () => {
+  await openWithLeftovers(() => Promise.reject({ kind: "other", message: "Git took\ntoo long" }));
+  expect(page()).toContain("Rook can't look for files left by a stop: Git took\\u{a}too long");
+  expect(row("a.ts")).toBeDefined();
+});
+
+test("a late answer about left files is not shown for another repository", async () => {
+  const slow = later<Name[]>();
+  await openWithLeftovers(() => slow.promise);
+  await close();
+  backend.replies.git_changes_leftovers = () => [];
+  show(`${repository}-other`);
+  await vi.waitFor(() => expect($("h1")).not.toBeNull());
+  slow.resolve([LEFT]);
+  await settle();
+  expect(page()).not.toContain(STOPPED);
+});
+
+test("Rook's own action waits until the left files have been looked for", async () => {
+  const slow = later<Name[]>();
+  backend = new ChangesBackend(lookOf([changeOf("a.ts")]));
+  backend.replies.git_changes_leftovers = () => slow.promise;
+  backend.replies.git_changes_file = () => fileOf(5, diffOf("a.ts", textOf(["+1"])));
+  show();
+  await vi.waitFor(() => expect(asked()).toBe(1));
+  act("a.ts").click();
+  await settle();
+  // The backend would refuse it now, because the asking holds the repository.
+  expect(backend.given("git_changes_stage")).toEqual([]);
+  backend.replies.git_changes_leftovers = () => [];
+  slow.resolve([]);
+  await vi.waitFor(() => expect(backend.given("git_changes_stage").length).toBe(1));
+});

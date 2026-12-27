@@ -54,6 +54,7 @@ impl Room {
                 crate::git::changes::git_changes_discard_ask,
                 crate::git::changes::git_changes_discard,
                 crate::git::changes::git_stash_list,
+                crate::git::changes::git_changes_leftovers,
                 crate::git::changes::git_stash_contents,
                 crate::git::changes::git_stash_file,
                 crate::git::changes::git_stash_put_aside,
@@ -520,6 +521,23 @@ fn a_repository_that_was_left_is_not_watched_any_more() {
     assert_eq!(event, json!({ "repository": id }));
 }
 
+#[test]
+fn files_a_stopped_rook_left_are_listed_also_in_ignored_folders() {
+    let room = Room::new("changes-leftovers");
+    let name = "build\n\u{1b}/.rook-discard-0a";
+    room.r.write(".gitignore", "build*\n");
+    room.r.write(name, "1\n");
+    let ask = || room.call("git_changes_leftovers", json!({})).unwrap();
+    let shown = "build\\n\\u{1b}/.rook-discard-0a";
+    assert_eq!(
+        ask(),
+        json!([{ "shown": shown, "id": hex(name.as_bytes()) }])
+    );
+    // While a change by Rook runs there is no answer, and that is no failure.
+    let _held = room.r.git.hold(&room.r.repo).unwrap();
+    assert_eq!(ask(), Value::Null);
+}
+
 /// A page can't point a command at any folder it likes.
 #[test]
 fn only_a_listed_repository_is_taken() {
@@ -537,6 +555,7 @@ fn only_a_listed_repository_is_taken() {
         "git_changes_open",
         "git_changes_look",
         "git_changes_file",
+        "git_changes_leftovers",
         "git_changes_stage",
         "git_changes_stage_all",
         "git_commit",

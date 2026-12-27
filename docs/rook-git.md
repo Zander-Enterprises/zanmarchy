@@ -1326,9 +1326,16 @@ when uncommitted changes are the reason, and offers nothing when an ignored file
 is in the way. Their commands are registered in `src-tauri/src/lib.rs` and listed
 in `capabilities/default.json`.
 
-**Not built here:** `replace::leftovers` at the top of the list, which needs a
-command of its own; and one question for several files at once ("discard all"),
-which the page does not offer yet.
+Files a stopped Rook left (`replace::leftovers`, through `git_changes_leftovers`) are
+named in full above the list (`Leftovers.svelte`), with the advice to look before
+deleting. Rook offers no way to delete or open them there. They are asked for when the
+view opens and after each action made in it, not on every look, because ignored folders
+are read too. An answer of `Busy` is null, and the next look asks again. The question
+holds the repository's lock, so the view's own actions wait for it; an action from
+elsewhere on the page (branch, sync, merge) in that moment is refused as busy.
+
+**Not built here:** one question for several files at once ("discard all"), which the
+page does not offer yet.
 
 ### Not tested
 
@@ -1684,6 +1691,7 @@ it is staged, shows a dash when part of it is, and is empty when none is.
 | `git_changes_refresh` | asks the watch to tell the page, when the window gets the focus |
 | `git_changes_look` | the whole `Status`, what would be committed or why nothing can be, whether this is the default branch, and the last commit |
 | `git_changes_file` | both sides of one file, found by its ID in a new status; null if it has no changes any more |
+| `git_changes_leftovers` | the files a stopped Rook left, in ignored folders too; null while a change by Rook runs |
 | `git_changes_stage` | stages or unstages the file, a hunk or lines |
 | `git_changes_stage_all` | stages every file of a look, and returns those it left out |
 | `git_commit`, `git_commit_stop` | commits what a look showed as staged; asks that commit, or an amend, to stop |
@@ -1751,8 +1759,8 @@ emptied only once its commit is made.
   upstream, which can be another branch than the one Rook pulls and pushes. For those,
   `git_sync_look` (G14, below) has the step.
 - **#112:** discard is built, away from the tick box that stages (a right-click menu on a
-  file, and buttons in the diff). The `replace::leftovers` list at the top is still left
-  for another issue.
+  file, and buttons in the diff). The list of files a stopped Rook left is above the
+  changed files.
 - **#117:** the message at the bottom of the page is drawn over what is behind it. A
   control reached with Tab must not end up under it, or the owner can't see where the
   focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is

@@ -26,6 +26,12 @@ export const count = (number: number, one: string, many = `${one}s`) =>
 export const files = (number: number) => count(number, "file");
 export const lines = (number: number) => count(number, "line");
 
+/** What is said about the files a stopped Rook left. */
+export const leftoverWords = (number: number) =>
+  number === 1
+    ? "Rook was stopped earlier and left this file. It may be your old version of a file, so look before you delete it."
+    : `Rook was stopped earlier and left these ${files(number)}. Each may be your old version of a file, so look before you delete any.`;
+
 const KINDS: Record<Kind, string> = {
   added: "new",
   modified: "changed",

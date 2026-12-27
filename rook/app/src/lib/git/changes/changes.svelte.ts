@@ -83,6 +83,15 @@ export class Changes extends Watched {
   /** Ends with the last of them. */
   #last: Promise<void> = Promise.resolve();
 
+  /** Files a stopped Rook left behind. */
+  leftovers = $state.raw<Name[]>([]);
+  leftoversProblem = $state("");
+  /** They are asked for again while `#answered` is behind: at first, and after each change by Rook. */
+  #wanted = 1;
+  #answered = 0;
+  /** The asking under way. It holds the repository, so Rook's actions wait for it. */
+  #finding: Promise<void> = Promise.resolve();
+
   constructor(repository: string) {
     super(repository);
     this.box = boxOf(repository);
@@ -92,10 +101,13 @@ export class Changes extends Watched {
   again = oneAtATime(async () => {
     await this.#readLook();
     await this.#readFile();
+    // Not waited for: it reads ignored folders too, which can be slow.
+    if (this.#answered < this.#wanted) this.#finding = this.#findLeftovers();
   });
 
   #readLook = oneAtATime(() => this.#readStatus());
   #readFile = oneAtATime(() => this.#readChosen());
+  #findLeftovers = oneAtATime(() => this.#readLeftovers());
 
   choose(name: Name): Promise<void> {
     if (this.chosen?.id !== name.id) this.#clearMessages();
@@ -226,6 +238,7 @@ export class Changes extends Watched {
 
   /** Runs a change to the folder that is made elsewhere in this view, as Rook's own. */
   async asOwn<T>(work: () => Promise<T>): Promise<T> {
+    await this.#finding;
     const end = this.box.beginOwn();
     let isDone = false;
     try {
@@ -234,6 +247,7 @@ export class Changes extends Watched {
       return done;
     } finally {
       end(isDone);
+      this.#wanted++;
       await this.again();
     }
   }
@@ -245,7 +259,9 @@ export class Changes extends Watched {
   async commit(): Promise<void> {
     if (!this.look) return;
     const { number } = this.look;
-    if (await gate.pass(this.repository, "Commit")) await this.#thenLook(this.box.commit(number));
+    if (!(await gate.pass(this.repository, "Commit"))) return;
+    await this.#finding;
+    await this.#thenLook(this.box.commit(number));
   }
 
   /** `look` is the one the question was about, which may be old by now. */
@@ -261,6 +277,7 @@ export class Changes extends Watched {
   async #thenLook(done: Promise<void>): Promise<void> {
     this.#clearMessages();
     await done;
+    this.#wanted++;
     await this.again();
   }
 
@@ -308,6 +325,7 @@ export class Changes extends Watched {
 
   /** Afterwards the page shows what is true then. */
   async #act(about: Name | null, work: () => Promise<void>): Promise<void> {
+    await this.#finding;
     // What something else has staged until now is not this action's doing.
     await this.#readLook();
     const isKnown = this.problem === "";
@@ -320,6 +338,7 @@ export class Changes extends Watched {
       this.#refuse(about ? `${about.shown}: ${reasonOf(error)}` : reasonOf(error));
     }
     end(isDone && isKnown);
+    this.#wanted++;
     await this.again();
   }
 
@@ -340,6 +359,21 @@ export class Changes extends Watched {
     } catch (error) {
       this.problem = reasonOf(error);
     }
+  }
+
+  async #readLeftovers(): Promise<void> {
+    const turn = this.#wanted;
+    if (this.isClosed || this.#answered === turn) return;
+    try {
+      const found = await invoke<Name[] | null>("git_changes_leftovers", { repository: this.repository });
+      // Null while a change by Rook runs: the look after it asks again.
+      if (!found) return;
+      this.leftovers = found;
+      this.leftoversProblem = "";
+    } catch (error) {
+      this.leftoversProblem = reasonOf(error);
+    }
+    this.#answered = turn;
   }
 
   async #readChosen(): Promise<void> {
