@@ -203,3 +203,23 @@ export interface Drives {
 }
 
 export type DrivesReading = Reading<Drives>;
+
+/** `hub_ask_backup`. Nothing has started. */
+export type BackupQuestion =
+  | {
+      kind: "question";
+      /** Goes back as `confirmation` to `hub_back_up`, once. */
+      token: string;
+      name: string;
+      last_good_at: string | null;
+    }
+  | { kind: "blocked"; blocked: Blocked };
+
+/** `hub_back_up`. A rejection instead means that nothing started. */
+export type BackedUp =
+  | { kind: "started"; requested_at: string }
+  | { kind: "blocked"; blocked: Blocked }
+  /** The yes came too late to count. */
+  | { kind: "expired" }
+  /** The request may have arrived; no answer says what came of it. */
+  | { kind: "unknown" };

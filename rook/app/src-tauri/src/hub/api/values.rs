@@ -37,6 +37,14 @@ shaped!(
 );
 shaped!(Id, is_id);
 shaped!(
+    /// The server's one-use yes to one backup. It never reaches the window.
+    Confirmation,
+    |text| (32..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+);
+shaped!(
     /// `HH:MM`, in UTC.
     TimeOfDay,
     |text| has_shape(text, "00:00") && number(text, 0..2) < 24 && number(text, 3..5) < 60

@@ -179,6 +179,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             hub::commands::hub_app_remove,
             hub::commands::hub_server,
             hub::commands::hub_drives,
+            hub::commands::backup::hub_ask_backup,
+            hub::commands::backup::hub_back_up,
             editor::app::editor_list,
             editor::app::editor_open,
             editor::app::editor_save,

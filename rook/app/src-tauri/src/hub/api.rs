@@ -1,7 +1,8 @@
-//! Rook's one way to read the server API (docs/hub-api.md). It only reads, and
-//! trusts nothing in an answer. See docs/rook-hub.md.
+//! Rook's one way to the server API (docs/hub-api.md). It reads, and writes only
+//! for Back up now. It trusts nothing in an answer. See docs/rook-hub.md.
 
 pub mod answers;
+pub mod backup;
 pub(crate) mod curl;
 pub mod values;
 
@@ -62,7 +63,7 @@ impl<'a> Api<'a> {
         Api::over(files, curl::SHIPPED)
     }
 
-    fn over(files: &'a Files, curl: Curl) -> Result<Self, ApiError> {
+    pub(crate) fn over(files: &'a Files, curl: Curl) -> Result<Self, ApiError> {
         let saved = files.connection().map_err(ApiError::Hub)?;
         // The token is never sent unencrypted.
         if saved.server.scheme() != curl.scheme() {
@@ -168,4 +169,4 @@ impl fmt::Display for ApiError {
 impl std::error::Error for ApiError {}
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

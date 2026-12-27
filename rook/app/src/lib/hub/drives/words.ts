@@ -200,7 +200,7 @@ export interface Detail {
   value: string;
 }
 
-function reasonWords(reason: Reason | null): string {
+export function reasonWords(reason: Reason | null): string {
   return reason === null ? "No reason was reported." : REASONS[reason];
 }
 

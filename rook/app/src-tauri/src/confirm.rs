@@ -37,6 +37,8 @@ pub enum Dangerous {
     DisconnectServer,
     /// Taking back a file Rook wrote in a chat (`chat::undo`).
     UndoChange,
+    /// Starting the server's backup to one drive (`hub`).
+    BackUpNow,
 }
 
 /// One action on one thing: a branch, a stash, a file.
@@ -188,7 +190,8 @@ impl Confirmations {
     /// `discard`, `stash`, `merge` and `commit::last` call it, holding the
     /// repository's lock until the action has run, and `sync` before a pull,
     /// which compares the branch and commit again once it holds that lock. The
-    /// hub's disconnect calls it holding the hub's own lock. `Chats::undo` calls
+    /// hub's disconnect and Back up now call it holding the hub's own lock.
+    /// `Chats::undo` calls
     /// it holding no lock: its chat is marked as undoing, and the writer looks at
     /// the file again before it changes it.
     pub(crate) fn check(
