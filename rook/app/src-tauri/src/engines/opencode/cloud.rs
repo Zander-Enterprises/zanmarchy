@@ -137,6 +137,8 @@ impl Server for Cloud {
     }
 
     fn interrupt(&self, session: &str) -> Result<(), RuntimeError> {
+        // Rook's side first: a paid request must not depend on OpenCode.
+        self.runtime.stop_cloud_answers(&self.launch);
         self.runtime.interrupt_cloud_opencode(&self.launch, session)
     }
 

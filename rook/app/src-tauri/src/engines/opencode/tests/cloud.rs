@@ -1,11 +1,12 @@
 //! The adapter for the cloud model against the stand-in server, with a real
 //! relay and stand-ins in the gateway's and the keyring's places.
 
+use std::net::TcpStream;
 use std::sync::Arc;
 
 use super::*;
 use crate::cloud::client::MODEL;
-use crate::cloud::testing::{gateway, upstream};
+use crate::cloud::testing::{Stand, gateway, open, silent_gateway, upstream};
 use crate::engines::Engine;
 use crate::engines::opencode::cloud::Adapter as CloudAdapter;
 use crate::runtime::Config;
@@ -170,6 +171,53 @@ fn a_stop_reaches_the_cloud_server_and_ends_only_that_request() {
     let next = json!({ "calls": [] }).to_string();
     talk.send(MODEL, &next).ok().unwrap();
     answered(&mut talk);
+}
+
+/// Sends the cloud server's relay a request, as its OpenCode does, and waits
+/// until the gateway has it.
+fn held_request(cloud: &Cloud, gateway: &Stand) -> TcpStream {
+    let (relay, token) = cloud.bench.runtime.cloud_relay_seen().unwrap();
+    let before = gateway.seen.lock().unwrap().len();
+    let stream = open(relay, &token);
+    let began = Instant::now();
+    while gateway.seen.lock().unwrap().len() == before {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "nothing was sent"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stream
+}
+
+/// The stand-in OpenCode takes the interrupt and keeps its connection, so only
+/// Rook ends the paid request.
+#[test]
+fn a_stop_ends_the_request_to_the_gateway_by_itself() {
+    let cloud = Cloud::new("cloud-stop-paid");
+    let (stand, left) = silent_gateway();
+    let stand = Arc::new(stand);
+    let gateway = Arc::clone(&stand);
+    let upstream = Box::new(move || upstream(&gateway, true));
+    let mut engine = CloudAdapter::new(Arc::clone(&cloud.bench.runtime), upstream);
+    let hangs = json!({ "calls": [], "hangs": true }).to_string();
+
+    let mut talk = cloud.start_by(&mut engine, Mode::AskAlways, &[], &|| false);
+    let talk = talk.as_mut().ok().unwrap();
+    let stopper = talk.send(MODEL, &hangs).ok().unwrap();
+    let _held = held_request(&cloud, &stand);
+    assert!(left.try_recv().is_err());
+    stopper();
+    left.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // A later server's requests are not an older conversation's to end.
+    let mut older = cloud.start_by(&mut engine, Mode::AskAlways, &[], &|| false);
+    let older = older.as_mut().ok().unwrap();
+    let stopper = older.send(MODEL, &hangs).ok().unwrap();
+    let _later = cloud.start_by(&mut engine, Mode::AskAlways, &[], &|| false);
+    let _held = held_request(&cloud, &stand);
+    stopper();
+    assert!(left.recv_timeout(Duration::from_secs(1)).is_err());
 }
 
 #[test]

@@ -253,6 +253,27 @@ impl Runtime {
         answer.map(drop)
     }
 
+    /// Ends the answers that the relay of `launch` is getting, if that server is
+    /// still the one. Its OpenCode need not do anything, and no turn is waited
+    /// for.
+    pub fn stop_cloud_answers(&self, launch: &CloudLaunch) {
+        let launched = lock(&self.cloud);
+        let authorization = &launch.client.authorization;
+        let meant = launched.as_ref().filter(|l| l.launch.is(authorization));
+        if let Some(relay) = meant.and_then(|l| l.relay.as_ref()) {
+            relay.stop_answers();
+        }
+    }
+
+    /// Where the relay of the cloud server listens and its token, so that a test
+    /// can send what OpenCode would.
+    #[cfg(test)]
+    pub(crate) fn cloud_relay_seen(&self) -> Option<(std::net::SocketAddr, String)> {
+        let launched = lock(&self.cloud);
+        let relay = launched.as_ref()?.relay.as_ref()?;
+        Some((relay.address().socket(), relay.token().to_string()))
+    }
+
     /// Ends the server of `launch`, if it is still the one, with its relay and
     /// folder. False if the folder stays.
     pub fn discard_cloud_opencode(&self, launch: &CloudLaunch) -> bool {

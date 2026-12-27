@@ -184,6 +184,8 @@ takes no turn of the graphics card. No chat uses it yet.
 - The server is checked again before each follow-up and after a card, and a
   folder put in the place of the chat's gets no yes.
 - A follow-up longer than the 128,000 of the context is not sent.
+- Stop ends the request to the gateway in Rook's own relay, then asks OpenCode
+  to stop, so the paid request ends also if OpenCode does nothing.
 
 ## What a first real request has to prove
 
