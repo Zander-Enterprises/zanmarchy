@@ -227,17 +227,21 @@ build_copy() {
   machines=$staging/rook/security/machines
   mkdir -p "$staging/rook" "$staging/apps"
   cp -r "$SECURITY_DIR" "$staging/rook/security"
-  cp "$REPO_DIR"/apps/{packages,aur,ignore,manifest} "$staging/apps/"
+  cp -P "$REPO_DIR"/apps/{packages,aur,ignore,manifest} "$staging/apps/"
+  # The checkout was checked before the question; a link added since must not be followed.
+  [[ -z $(find "$staging" -type l -print -quit) ]] || refuse "a file in the checkout became a link"
   echo "$commit${uncommitted:+-uncommitted}" >"$staging/VERSION"
   cp "$work/$HOST.conf" "$machines/"
   if [[ -f $work/allowed_signers ]]; then
     cp "$work/allowed_signers" "$machines/"
   fi
   chown -R root:root "$staging"
-  chmod -R u=rwX,go=rX "$staging"
+  # The top stays closed to others until the machine file is.
+  chmod -R u=rwX,go=rX "$staging"/*
   chmod 0755 "$staging"/rook/security/bin/*
   chgrp "$OWNER_GID" "$machines/$HOST.conf"
   chmod 0640 "$machines/$HOST.conf"
+  chmod 0755 "$staging"
 }
 
 # Everything that needs the network or can fail for outside reasons, before the first change.
@@ -258,6 +262,8 @@ changed=()
 staging=""
 on_exit() {
   local status=$?
+  # A second Ctrl+C must not cut the message short.
+  trap '' INT TERM HUP
   rm -rf "${work:?}"
   if [[ -n $staging && -d $staging ]]; then
     rm -rf "${staging:?}"
@@ -321,12 +327,16 @@ private=$OWNER_HOME/.config/zanmarchy/security
 
 work=$(mktemp -d)
 trap on_exit EXIT
+# Without these, on_exit can see status 0 on a signal and say nothing.
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 check_commands
 check_installed
 check_checkout
 read_private_files
 
-git_() { git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" "$@"; }
+# As root in your checkout, git must neither run its configured monitor nor rewrite its index.
+git_() { git --no-optional-locks -c core.fsmonitor=false -c safe.directory="$REPO_DIR" -C "$REPO_DIR" "$@"; }
 commit=$(git_ rev-parse --short HEAD) || refuse "$REPO_DIR is not a Git checkout"
 uncommitted=$(git_ status --porcelain -- rook/security apps/packages apps/aur apps/ignore apps/manifest) ||
   refuse "git couldn't check for uncommitted changes"
@@ -366,7 +376,7 @@ Done. Two steps left the first time this machine is set up:
   sudo cat $CONF_DIR/status_key.pub | gh repo deploy-key add /dev/stdin -R $repo_path --allow-write -t $HOST
 
 2. Register its key for report signatures: add this line to
-   ~/.config/zanmarchy/security/allowed_signers on every machine:
+   ~/.config/zanmarchy/security/allowed_signers on every machine (chmod 600 it):
 
   $HOST namespaces="$SIGN_NAMESPACE" $(cat "$CONF_DIR/status_key.pub")
 

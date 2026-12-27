@@ -11,8 +11,9 @@ ExecStart=/usr/local/lib/zempire/rook/security/bin/security-audit --json /var/li
 # The audit exits 1 for warnings and 2 for failures; those are results, not errors.
 SuccessExitStatus=1 2
 # Only run if the audit itself completed. The redacted copy comes first, so a
-# failed delivery can't leave it stale.
-ExecStartPost=/usr/local/lib/zempire/rook/security/bin/security-publish
+# failed delivery can't leave it stale; "-" means a refused copy, which the
+# journal records, can't silence the report either.
+ExecStartPost=-/usr/local/lib/zempire/rook/security/bin/security-publish
 ExecStartPost=/usr/local/lib/zempire/rook/security/bin/security-report
 
 # Read-only enforced by the OS: the whole filesystem is read-only to this

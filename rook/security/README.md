@@ -63,8 +63,8 @@ The installer stops, before changing anything, if:
 - `STATUS_REPO` is not a `git@github.com:owner/repo.git` address.
 
 It shows how `allowed_signers` would change and keeps the installed one unless
-you answer yes. If a step fails after the first change, it names what was
-changed and how to undo it.
+you answer yes. If a step fails, or you press Ctrl+C, after the first change,
+it names what was changed and how to undo it.
 
 ## The copy you can read without root
 
@@ -74,7 +74,8 @@ read. After each audit the service writes
 holds check ids, results, counts, the time and a fixed title per check, and
 nothing the audit printed. A new check needs a title in
 `bin/security-publish`. If anything is unexpected, no copy is written and an
-earlier one stays, with its older time.
+earlier one stays, with its older time. The Wall report still runs, and the
+journal says why there is no new copy.
 
 ## Layout
 
