@@ -194,12 +194,18 @@ nothing counts as the cloud (`Engine::kind`, `policy/mod.rs`).
   the name as written or where it leads, and a file with a second name. This
   also holds for an `AGENTS.md` that comes along with a read, and for the
   project's rules that Rook puts before a first message.
+- **Nor a list of passwords,** such as `passwords.csv`, `password.txt` or a
+  password manager's export (`PASSWORD_LISTS`), and their copies. A local chat
+  treats these as ordinary files, as before.
 - **Every other read gets a card, each time.** A cloud chat is not offered the
   mode that reads without asking, and a mode picked before counts for nothing.
 - Nothing is written or searched. The deny list and the chat's folder hold as
   in a local chat. All of it is judged again at the yes.
-- **What this does not do:** nothing looks into a file, so a password kept in a
-  file with an ordinary name goes once you approve it. A card for a folder sends
+- **What this does not do:** the list is of names and is not complete, and
+  nothing looks into a file, so a password kept in a file with another name (a
+  key called `github_rsa`, a copy of a whole `.ssh` folder under a new name)
+  goes once you approve it. A program that swaps a file between your yes and the
+  engine's read wins, as in a local chat. A card for a folder sends
   the names in it, also of files that are never read. Notes go by their own yes,
   whatever they were made from.
 

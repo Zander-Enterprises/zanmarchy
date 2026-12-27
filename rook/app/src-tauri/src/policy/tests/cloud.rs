@@ -96,6 +96,81 @@ fn what_may_hold_a_password_is_refused_by_its_name_and_not_carded() {
 }
 
 #[test]
+fn a_copy_of_a_sign_in_file_is_refused_like_the_file() {
+    let s = Scratch::new("cloud-copies");
+    let project = s.project();
+    let policy = s.policy();
+    for name in [
+        ".netrc~",
+        ".netrc.old",
+        ".pgpass.orig",
+        ".git-credentials.save",
+        ".git-credentials.bak",
+        "sub/.NETRC.backup",
+        "#.netrc#",
+    ] {
+        s.file(&project.join(name), "x");
+        cloud_refuses(&policy, &project, "read", name, BY_NAME);
+        // A local chat now asks for them too.
+        assert!(local_asks(&policy, &project, "read", name), "{name}");
+    }
+}
+
+#[test]
+fn a_list_of_passwords_is_refused_and_a_program_about_them_is_not() {
+    let s = Scratch::new("cloud-passwords");
+    let project = s.project();
+    let policy = s.policy();
+    for name in [
+        "password.txt",
+        "PASSWORDS.TXT",
+        "my password.csv",
+        "password.json",
+        "Chrome Passwords.csv",
+        "old-passwords.json",
+        "sub/passwords.csv.bak",
+        "passwords.txt~",
+        "Passwords (1).csv",
+        "logins.csv",
+        "bitwarden_export_20260101.csv",
+        "bitwarden_org_export_20260101.json",
+        "lastpass_export.csv",
+        "1PasswordExport.csv",
+        "vault.1pux",
+        "vault.1pif",
+        "Dashlane export.csv",
+        "nordpass.csv",
+        "Proton Pass_export.csv",
+        "Proton Pass_export.json",
+    ] {
+        s.file(&project.join(name), "x");
+        cloud_refuses(&policy, &project, "read", name, BY_NAME);
+        // Local chats are as before.
+        assert!(!local_asks(&policy, &project, "read", name), "{name}");
+    }
+    for name in [
+        "password.rs",
+        "password_reset.py",
+        "passwords.ts",
+        "auth/passwords/reset.html",
+        "password-policy.md",
+    ] {
+        s.file(&project.join(name), "x");
+        carded(&policy, &project, name);
+    }
+    // By the name as written and by where it leads.
+    s.file(&project.join("plain.txt"), "x");
+    s.link(&project.join("password.txt"), &project.join("innocent.txt"));
+    s.link(
+        &project.join("plain.txt"),
+        &project.join("our passwords.txt"),
+    );
+    for name in ["innocent.txt", "our passwords.txt"] {
+        cloud_refuses(&policy, &project, "read", name, BY_NAME);
+    }
+}
+
+#[test]
 fn every_other_read_gets_a_card_each_time() {
     let s = Scratch::new("cloud-cards");
     let project = s.project();

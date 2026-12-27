@@ -65,7 +65,7 @@ pub(super) const HOME_ONLY: [&str; 33] = [
 
 /// Below the home folder, and refused in any folder as well, so that a copy of
 /// a home folder is covered. No project uses these names for something else.
-const HOME_AND_COPIES: [&str; 42] = [
+pub(super) const HOME_AND_COPIES: [&str; 42] = [
     ".ssh",
     ".gnupg",
     ".password-store",

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use super::git_side;
 use super::paths;
-use super::secrets::{ENGINE_SETTINGS, HOME_ONLY, Runs};
+use super::secrets::{ENGINE_SETTINGS, HOME_AND_COPIES, HOME_ONLY, Runs};
 
 /// Names of files that can hold a sign-in or personal data, which a project may
 /// have. A name with `*` is matched against the file's own name. Any other
@@ -116,6 +116,32 @@ const NAMES_THAT_ASK: &[&str] = &[
     "*.dmp",
 ];
 
+/// Names of password lists, also as password managers name their exports. A
+/// cloud chat never reads one. They are not in `NAMES_THAT_ASK`, which would
+/// change what a local chat may write.
+const PASSWORD_LISTS: &[&str] = &[
+    "*password.txt",
+    "*password.csv",
+    "password.json",
+    "*passwords.txt",
+    "*passwords.csv",
+    "*passwords.json",
+    // A browser's second download of one.
+    "*passwords (*).csv",
+    // Firefox, Bitwarden, LastPass, 1Password, Dashlane, NordPass, Proton Pass.
+    "logins.csv",
+    "bitwarden*export*.csv",
+    "bitwarden*export*.json",
+    "lastpass*.csv",
+    "1password*.csv",
+    "*.1pux",
+    "*.1pif",
+    "dashlane*.csv",
+    "nordpass*.csv",
+    "proton pass*.csv",
+    "proton pass*.json",
+];
+
 /// What the name of a copy ends in.
 const COPY_ENDINGS: &[&str] = &["~", ".bak", ".old", ".orig", ".save", ".backup"];
 
@@ -137,7 +163,12 @@ const SOURCE_ENDINGS: &[&str] = &[
 pub(super) fn matchers(listed: &[&str]) -> (Runs, Vec<String>) {
     let (patterns, names): (Vec<&str>, Vec<&str>) =
         listed.iter().partition(|name| name.contains('*'));
-    let usual = HOME_ONLY.into_iter().chain(ENGINE_SETTINGS);
+    // `HOME_AND_COPIES` are refused by their exact names; here their copies
+    // are found too.
+    let usual = HOME_ONLY
+        .into_iter()
+        .chain(HOME_AND_COPIES)
+        .chain(ENGINE_SETTINGS);
     let folded = |pattern: &str| paths::fold(OsStr::new(pattern));
     (
         Runs::new(usual.chain(names)),
@@ -162,6 +193,15 @@ pub fn needs_card_by_name(path: &Path) -> bool {
         || is_env_file(file)
         || is_unnamed_backup(&own)
         || is_git_settings(path, &names, file)
+}
+
+/// Whether the file at `path`, or the one it is a copy of, is named as a list of
+/// passwords.
+pub fn is_password_list(path: &Path) -> bool {
+    paths::folded_names(path).last().is_some_and(|own| {
+        let file = original_of(own);
+        PASSWORD_LISTS.iter().any(|pattern| fits(file, pattern))
+    })
 }
 
 /// `name` less one mark of a copy or of a file beside another, and that mark.

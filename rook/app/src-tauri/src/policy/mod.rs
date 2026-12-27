@@ -42,7 +42,7 @@ use git_side::GitSide;
 pub(crate) use git_side::shared_by_worktree;
 use paths::{Budget, Found, Id, Lost, Node};
 use secrets::{EngineSettings, Places, Secrets};
-use sign_ins::needs_card_by_name;
+use sign_ins::{is_password_list, needs_card_by_name};
 
 /// Why something is refused, for the owner and the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -621,9 +621,11 @@ impl Named {
         self.has_asking_name() || self.links() > 1
     }
 
-    /// What a local chat asks about for `may_leak`, a cloud one never reads.
+    /// What a local chat asks about for `may_leak`, a cloud one never reads,
+    /// nor a list of passwords.
     fn refuse_for_cloud(&self, written: &str) -> Result<(), Refusal> {
-        let why = match (self.has_asking_name(), self.links()) {
+        let listed = is_password_list(&self.plain) || is_password_list(&self.found.real);
+        let why = match (self.has_asking_name() || listed, self.links()) {
             (true, _) => "may hold a password, a key or personal data, going by its name",
             (false, 2..) => "has a second name, which may be that of a file with a password or key",
             (false, _) => return Ok(()),
