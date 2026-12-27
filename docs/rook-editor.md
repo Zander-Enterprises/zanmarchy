@@ -8,6 +8,15 @@ chat and a chat whose folder is gone have none. The button opens the editor
 If the open chat has no files to show, "Editor" asks for a chat that has.
 "‹ Chat" and Ctrl+J lead back.
 
+The button at the end of the top bar, and Ctrl+Shift+J, show the same chat beside
+the code, and close it again. It is closed until the owner opens it. Escape in its
+text box goes back to the code. In a window under 1100 px the button leads to the
+chat page. What this means for approval cards is in
+[rook-chat.md](rook-chat.md#the-screen). The column is laid out by
+`shell/Shell.svelte`; its width is `--editor-chat` in `tokens.css`. No test lays a
+window out. By eye, in Rook's own window, a card that asks to read a file fits the
+column down to a window 600 px high.
+
 All logic is in `editor/files.svelte.ts`: tabs, unsaved text, saving, the
 questions and "changed on disk". It outlives the page, so leaving loses nothing.
 Open files are kept by chat and folder. If the chat gets another folder, tabs with
@@ -30,9 +39,24 @@ shorter paths. The first 50 matches are drawn.
 Ctrl+F searches in the open file (`editor/FindBar.svelte`), whatever the case of
 the letters, and counts up to 10,000 places. It only reads the text.
 
-A Rust file has an outline under the file tree (`editor/outline.ts`): its functions,
-types, constants and modules with their lines, from the parser that also colours the
-code. Rust blocks fold too, but not in Compare, where a fold could hide a marked line.
+A file is coloured by its name (`editor/language.ts`), with CodeMirror's list of
+languages (`@codemirror/language-data`); `.svelte` is coloured as HTML. The list and
+each language are loaded from Rook's own files only when a file needs them. The text
+shows at once, plain, and the status bar names the language once it is there, or says
+that it did not load. Only the colouring, indenting and folding of a language are
+used, not its own keys or typing habits.
+
+Blocks fold where the language can tell them apart, but not in Compare, where a fold
+could hide a marked line. A Rust file has an outline under the file tree
+(`editor/outline.ts`): its functions, types, constants and modules with their lines,
+from the parser that also colours the code.
+
+The look is the owner's choice (`editor/look.svelte.ts`), and open editors follow it
+at once: a colour theme, the size of code, a tab's width, wrapping, line numbers and
+indent guides. The usual theme is "Dark"; "Rook" is the earlier look. A theme is a
+set of tokens at the end of `tokens/tokens.css`, and a test holds every code colour
+to a contrast of 4.5 to 1. Guides (`editor/guides.ts`) step by the smallest indent in
+the file's first 200 lines. The bracket beside the cursor and its partner are marked.
 
 "Compare" marks each line that only one side has: a `+` beside it, a frame round
 it, and "Only in yours:" or "Only on the disk:" for a screen reader. The lines
@@ -43,6 +67,14 @@ differ or the search would take too long. Then nothing is marked and Compare
 says why. A line's ending is part of the line, so a line that differs only in
 that is marked.
 
+Beside the line numbers, marks show what differs from the last commit
+(`editor/gitMarks.ts`): a solid bar for an added line, a broken bar for a changed
+one, and an arrowhead where lines were removed, each also in words for a screen
+reader. They compare the text in the editor, saved or not, and follow typing
+after a short pause, a tab switch and the window getting the focus. Where there
+is nothing to compare with, there are no marks and no message
+(`editor_marks` below). Compare has its own marks and none of these.
+
 On the Git page, a chosen changed file has "Open in the editor" when a chat's
 project folder holds it and the file is there. It shows that chat's files with
 the file open; if several chats hold it, the one used last. A deleted file, a
@@ -51,11 +83,24 @@ it (`editor/fromGit.ts`).
 
 Keys are in `rook/app/src/lib/shell/interaction.md`.
 
+### Settings
+
+"Editor look" in the Settings group sets the theme, the size of code, the tab width,
+wrapping, line numbers and indent guides, shows them on a made-up sample, and has
+"Back to the usual". The look is kept in Rook's `settings.json` under `editor`
+(`editor/look.rs`, commands `editor_look` and `editor_look_set`); a value that
+makes no sense gives the usual one for that setting alone. The window reads it
+once as it opens (`settings/lookSettings.svelte.ts`). A save that fails is said,
+and the choice holds until Rook closes.
+
 ### Limits
 
 - Unsaved text is only in memory. Closing Rook's window asks first, but a crash, a
   signal or a restart of the PC loses it.
-- Only Rust files are coloured. Another language needs a package.
+- A file whose name the list of languages doesn't know is plain text.
+- Only Rust files have an outline.
+- How fast typing is in a large file has not been measured. CodeMirror parses in
+  steps and the guides are worked out only for the lines in sight.
 - Compare marks whole lines only, not what differs inside one. When the disk's
   version asks first, Compare only says it can't show it; "Take the disk's" asks.
 - After taking a disk version with other line breaks (Windows or Unix), the text
@@ -67,7 +112,7 @@ Keys are in `rook/app/src/lib/shell/interaction.md`.
   one has unsaved text under the same name; it shows again only there. A save already
   sent before the folder changed can still reach the backend; one that has not yet
   been sent is refused once its folder is no longer the chat's.
-- Not tried in the built app or with a screen reader. Scroll place is kept by
+- Not tried with a screen reader. Scroll place is kept by
   CodeMirror's own snapshot and no test covers it, since the test window has no
   layout.
 
@@ -137,6 +182,34 @@ out. Files that would ask first, such as `.env`, are named; opening one asks.
 - The file is opened from the judged identity without following a last link
   or blocking on a pipe. Files of exactly 2 MiB open; text is returned byte for
   byte, including Windows line endings.
+
+## `editor_marks(session, path, text)`
+
+- The answer is `{ added, changed, removed }`, lists of line numbers of `text`
+  from 1, or `null`. `removed` names the line that committed lines were removed
+  just before, one past the last line at the end. A block that both removes and
+  adds lines counts its added lines as changed. No committed text is returned.
+- `path` is judged as `editor_open` judges it, with no yes: a file that is
+  refused or asks first gives `null`. So do a missing file and a folder. For a
+  link within the project, the file it leads to is compared.
+- The committed text is read by `git/committed.rs` with `ls-tree` and
+  `cat-file`, under the rules in `docs/rook-git.md`: no hook, filter or text
+  converter runs, nothing is fetched, and a repository whose own config names a
+  program is not read.
+- `null` also when the project's folder is not itself the top of a repository
+  (Git is not let look above it, and repositories inside the project are not
+  entered); the path isn't a plain file in `HEAD` (new, renamed or not yet
+  committed); either side is over 2 MiB; the committed file holds a NUL byte or
+  is a Git LFS pointer; more than 2,000 lines differ; or Git is missing, fails,
+  or takes more than 3 seconds. The first request also looks for Git, which may
+  take up to 10 seconds of its own; the Git found is kept while Rook runs.
+- Where the committed file has no Windows line breaks, `\r\n` in `text` counts
+  as `\n`, since Git may check files out that way. Other conversions that Git
+  would make (`working-tree-encoding`, filters set for the whole PC) are not
+  made, so such a file can show every line as changed.
+- As on the Git page, a `.git` file in the project that names a repository
+  elsewhere is followed, which is how a linked working tree works. Only line
+  numbers of the given text come back from it.
 
 ## `editor_save(session, path, text, stamp, confirmed)`
 

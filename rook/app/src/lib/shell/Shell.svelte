@@ -2,7 +2,8 @@
   Rook's frame: sidebar, breadcrumb, content, approvals, composer and status
   line, in the design that rook/design/README.md names. Every colour and size comes
   from ../tokens. Keys and focus: interaction.md. The chat (conversation, approvals,
-  composer) is mounted once and only hidden while another page is open.
+  composer) is mounted once. Another page hides it, and the editor's page can
+  have it beside the code: only its styles change, never its place in the page.
   Later views fill the snippets:
     sessions         the new session, the search and the list, in a dialog
     chat             the chat view, shown for the open session (#58)
@@ -20,7 +21,15 @@
   import { OPEN_SETTINGS } from "../hub/protocol";
   import Breadcrumb from "./Breadcrumb.svelte";
   import Composer from "./Composer.svelte";
-  import { breadcrumb, type ChatPlace, findSection, type Location, type SessionFolder } from "./location";
+  import {
+    type BesideChat,
+    breadcrumb,
+    type ChatPlace,
+    findSection,
+    type Location,
+    type SessionFolder,
+    TO_CODE,
+  } from "./location";
   import { sections as defaultSections, filesPage, type Section } from "./navigation";
   import SectionView from "./SectionView.svelte";
   import SessionsDialog from "./SessionsDialog.svelte";
@@ -108,6 +117,14 @@
   let dialog = $state<ReturnType<typeof SessionsDialog>>();
   let isChoosing = $state(false);
 
+  /** The least window, in CSS pixels, that has room for the chat beside the code. */
+  const BESIDE_LEAST = 1100;
+  let windowWidth = $state(window.innerWidth);
+  const isWide = $derived(windowWidth >= BESIDE_LEAST);
+  /** Only the owner opens it; it lasts while Rook runs. */
+  let isChatOpen = $state(false);
+  let pane = $state<HTMLElement>();
+
   /** Where focus goes when a control of the chat that had it goes away. */
   export function focusComposer() {
     composer?.focus();
@@ -132,14 +149,22 @@
   const section = $derived(location.kind === "files" ? filesPage : findSection(location, sections));
   const here: Location = $derived(section ? location : { kind: "session" });
   const trail = $derived(breadcrumb(section, folder));
-  const place: ChatPlace = $derived(section ? "hidden" : "page");
+  const place: ChatPlace = $derived.by(() => {
+    if (!section) return "page";
+    return location.kind === "files" && isChatOpen && isWide ? "beside" : "hidden";
+  });
+  const besideChat: BesideChat = $derived({
+    isOpen: isWide ? isChatOpen : undefined,
+    toggle: () => void toggleChat(),
+    hasFocus: () => pane?.contains(document.activeElement) ?? false,
+  });
   const WAITS = "Rook waits for your permission. Open the chat to answer.";
   // What the mark on Chat stands for. A card that waits wins.
   const activity = $derived.by(() => {
     if (waiting || waitingElsewhere) return { mark: "waiting" as const, says: WAITS };
     if (answering) return { mark: "answering" as const, says: "Rook is answering." };
-    // On the chat page the text is in sight.
-    if (drafted && section) return { mark: "draft" as const, says: "Text in the chat was not sent." };
+    // Where the chat is in sight, so is the text.
+    if (drafted && place === "hidden") return { mark: "draft" as const, says: "Text in the chat was not sent." };
     return undefined;
   });
   // Said only while the chat is out of sight: its page says it all itself.
@@ -150,9 +175,9 @@
   const elsewhere = $derived(
     waitingElsewhere ? `Rook waits for your permission in the chat “${waitingElsewhere.title}”.` : "",
   );
-  // The bar over every page. Its button only shows the chat; it answers nothing.
+  // The bar over every page without the chat. Its button only shows the chat; it answers nothing.
   const banner = $derived.by(() => {
-    if (waiting && section) {
+    if (waiting && place === "hidden") {
       const says = `Rook waits for your permission in “${sessionTitle}”.`;
       return { says, button: "Open the chat", open: openChatPage };
     }
@@ -184,18 +209,41 @@
     else onnoeditor?.();
   }
 
-  // Ctrl+J. A dialog that is open keeps the keys.
+  const toCode = () => window.dispatchEvent(new Event(TO_CODE));
+
+  /** A window that gets too narrow hides the column. A chat in use then goes to its page, where typing goes on. */
+  function resized() {
+    const wasBeside = place === "beside";
+    windowWidth = window.innerWidth;
+    const isInUse = pane?.contains(document.activeElement) || pane?.querySelector("dialog[open]");
+    if (wasBeside && !isWide && isInUse) location = { kind: "session" };
+  }
+
+  /** Opens or closes the chat beside the code. Opening goes to the text box, never to a card. */
+  async function toggleChat() {
+    if (!isWide) return openChatPage();
+    const hadFocus = pane?.contains(document.activeElement);
+    isChatOpen = !isChatOpen;
+    await tick();
+    if (isChatOpen) composer?.focus();
+    else if (hadFocus) toCode();
+  }
+
+  // Ctrl+J, and with Shift the chat beside the code. A dialog that is open keeps the keys.
   function shortcut(event: KeyboardEvent) {
-    const isChord = event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey;
+    const isChord = event.ctrlKey && !event.altKey && !event.metaKey;
     if (!isChord || event.key.toLowerCase() !== "j") return;
     // Also with the focus on the body. Rook's dialogs are all modal.
     if (document.querySelector("dialog[open]")) return;
+    // The sessions panel is no dialog, and what it covers takes no focus.
+    if (event.shiftKey && (location.kind !== "files" || isChoosing)) return;
     event.preventDefault();
-    if (!event.repeat) void openChatPage();
+    if (event.repeat) return;
+    void (event.shiftKey ? toggleChat() : openChatPage());
   }
 </script>
 
-<svelte:window onkeydown={shortcut} />
+<svelte:window onresize={resized} onkeydown={shortcut} />
 
 <div class="shell">
   <!-- First, so that its search and questions are met before what it covers. -->
@@ -220,7 +268,7 @@
         <Button form="primary" onclick={banner.open}>{banner.button}</Button>
       </div>
     {/if}
-    <main class={{ filled: section?.fills }}>
+    <main class={{ filled: section?.fills, split: place === "beside" }}>
       {#if !section?.fills}
         <header>
           <Breadcrumb {trail} />
@@ -246,13 +294,13 @@
         <section class="content" aria-label={section.label}>
           <SectionView
             {section}
-            given={location.kind === "files" ? filesGiven : undefined}
+            given={location.kind === "files" ? { ...filesGiven, chat: besideChat } : undefined}
             onretry={() => sidebar?.focusCurrent()}
           />
         </section>
       {/if}
       <!-- Always there, so that nothing in it is made anew. -->
-      <div class={["pane", place]}>
+      <div class={["pane", place]} bind:this={pane}>
         <section class="content" aria-label={sessionTitle}>
           {#if heading}<h1>{heading}</h1>{/if}
           {@render chat?.(place)}
@@ -269,6 +317,7 @@
               showsAll={showsWholeDraft}
               {place}
               {onsend}
+              onescape={place === "beside" ? toCode : undefined}
               notice={composerNotice}
               tools={composerTools}
               actions={composerActions}
@@ -398,6 +447,30 @@
   }
   .controls > section {
     margin-bottom: var(--b);
+  }
+  /* The chat beside the code: a column of its own, the conversation over the composer. */
+  main.split {
+    grid-template-columns: minmax(0, 1fr) var(--editor-chat);
+  }
+  .pane.beside {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) minmax(0, auto);
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    border-left: var(--line);
+  }
+  .beside > .content {
+    padding: var(--c);
+  }
+  .beside h1 {
+    font-size: var(--lead);
+  }
+  .beside > .dock {
+    width: auto;
+    margin: 0;
+    padding: var(--a) var(--b) 0;
+    font-size: var(--sm);
   }
   /* No card, no region. */
   .controls > section:not(:has(:global(*))) {

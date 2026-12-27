@@ -43,6 +43,7 @@ export const sections: Section[] = [
   { id: "hub", group: "Hub", label: "Web apps", icon: "apps", view: () => import("../hub/WebApps.svelte") },
   { id: "notifications", label: "Notifications", icon: "bell", view: () => import("../settings/Notifications.svelte") },
   { id: "appearance", group: "Settings", label: "Appearance", icon: "moon", view: () => import("../settings/Appearance.svelte") },
+  { id: "editor", group: "Settings", label: "Editor look", icon: "editor", view: () => import("../settings/EditorSettings.svelte") },
   { id: "settings", group: "Settings", label: "Accounts", icon: "person", view: () => import("../settings/Settings.svelte") },
   { id: "team", group: "Settings", label: "Team", icon: "team", view: () => import("../team/Team.svelte") },
   { id: "memory", group: "Settings", label: "Memory", icon: "bookmark", view: () => import("../memory/Memory.svelte") },

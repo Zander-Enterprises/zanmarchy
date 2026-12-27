@@ -15,11 +15,12 @@
     mine: string;
     /** Null if Rook could not read it without asking. */
     disk: string | null;
-    isRust: boolean;
+    /** The compared file, which says what it is coloured as. */
+    path: string;
     onclose: () => void;
   }
 
-  let { mine, disk, isRust, onclose }: Props = $props();
+  let { mine, disk, path, onclose }: Props = $props();
 
   let head = $state<HTMLElement>();
   onMount(() => head?.querySelector("button")?.focus());
@@ -65,7 +66,7 @@
           <CodeEditor
             label="Your text"
             text={mine}
-            {isRust}
+            {path}
             isReadOnly
             marked={marks ? { lines: marks.mine, words: "Only in yours:" } : undefined}
           />
@@ -78,7 +79,7 @@
             <CodeEditor
               label="The disk's text"
               text={disk}
-              {isRust}
+              {path}
               isReadOnly
               marked={marks ? { lines: marks.disk, words: "Only on the disk:" } : undefined}
             />

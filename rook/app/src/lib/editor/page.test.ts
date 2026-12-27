@@ -165,7 +165,8 @@ test("switching tabs keeps each one's text, cursor and undo, and leaving the pag
   press("PageUp", { ctrlKey: true }, view().contentDOM);
   await vi.waitFor(() => expect(text()).toBe("alpha one"));
   expect(view().state.selection.main.head).toBe(9);
-  expect(foot()).toContain("Rust");
+  // The language is named once it is there, after the text.
+  await vi.waitFor(() => expect(foot()).toContain("Rust"));
   undo(view());
   flushSync();
   expect(text()).toBe("alpha");

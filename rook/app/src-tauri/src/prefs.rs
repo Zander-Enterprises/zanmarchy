@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tauri::plugin::TauriPlugin;
 use tauri::{Manager, State};
 
+use crate::editor::look::Look;
 use crate::store::file::{self, DIR_NAME};
 use crate::text_size::{NORMAL, STEPS};
 
@@ -24,6 +25,8 @@ pub struct Prefs {
     pub text_size: u16,
     /// Whether chats may use and make notes. See `memory`.
     pub memory: bool,
+    /// How the editor looks. See `editor::look`.
+    pub editor: Look,
 }
 
 impl Default for Prefs {
@@ -32,6 +35,7 @@ impl Default for Prefs {
             notify: true,
             text_size: NORMAL,
             memory: true,
+            editor: Look::default(),
         }
     }
 }
@@ -83,6 +87,7 @@ impl Store {
                 .and_then(|stored| STEPS.into_iter().find(|step| u64::from(*step) == stored))
                 .unwrap_or(usual.text_size),
             memory,
+            editor: Look::from_value(&value["editor"]),
         }
     }
 
@@ -94,6 +99,7 @@ impl Store {
             "notify": prefs.notify,
             "text_size": prefs.text_size,
             "memory": prefs.memory,
+            "editor": prefs.editor,
         })
         .to_string();
         file::replace(&real, text.as_bytes()).map_err(|error| error.to_string())
@@ -256,6 +262,27 @@ mod tests {
         symlink(scratch.root.join("nowhere"), &dangling).unwrap();
         assert!(!memory(&dangling), "a link to nothing");
         assert!(!memory(&scratch.root), "a folder");
+    }
+
+    #[test]
+    fn the_editors_look_and_the_other_settings_keep_each_other() {
+        let scratch = Scratch::new();
+        let file = scratch.root.join("settings.json");
+        let chosen = Look::from_value(&json!({"theme": "dim", "wrap": true}));
+        let store = Store::new(Some(file.clone()));
+        store.change(off()).unwrap();
+        store.change(|prefs| prefs.editor = chosen).unwrap();
+        store.change(|prefs| prefs.text_size = 150).unwrap();
+        let kept = Store::new(Some(file.clone())).now();
+        assert_eq!(
+            (kept.editor, kept.notify, kept.text_size),
+            (chosen, false, 150)
+        );
+
+        // A look that makes no sense costs no other setting.
+        fs::write(&file, r#"{"notify":false,"editor":7}"#).unwrap();
+        let kept = Store::new(Some(file)).now();
+        assert_eq!((kept.editor, kept.notify), (Look::default(), false));
     }
 
     #[test]

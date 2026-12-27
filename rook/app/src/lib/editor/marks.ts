@@ -16,7 +16,8 @@ class Sign extends GutterMarker {
   }
 }
 
-class Words extends WidgetType {
+/** Words only a screen reader gets, at a line's start. */
+export class Words extends WidgetType {
   constructor(readonly words: string) {
     super();
   }
@@ -30,6 +31,19 @@ class Words extends WidgetType {
     span.className = "cm-markWords";
     span.textContent = `${this.words} `;
     return span;
+  }
+
+  /**
+   * As high as the line's first row. CodeMirror measures the cursor's place here on
+   * a blank line, and by the words' own one pixel the arrow keys would skip it.
+   */
+  coordsAt(dom: HTMLElement) {
+    const line = dom.closest(".cm-line");
+    if (!line) return null;
+    const { top, bottom } = line.getBoundingClientRect();
+    const row = parseFloat(getComputedStyle(line).lineHeight) || bottom - top;
+    const { left } = dom.getBoundingClientRect();
+    return { left, right: left, top, bottom: top + row };
   }
 }
 

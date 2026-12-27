@@ -54,6 +54,21 @@ export function compareTexts(mine: string, disk: string): Promise<Compared> {
   return invoke<Compared>("editor_compare", { mine, disk });
 }
 
+/**
+ * Lines of the given text, from 1, that differ from the last commit. `removed`
+ * names the line that lines were removed just before, one past the last at the end.
+ */
+export interface LineMarks {
+  added: number[];
+  changed: number[];
+  removed: number[];
+}
+
+/** Null where there is nothing to mark. */
+export function lineMarks(session: number, path: string, text: string): Promise<LineMarks | null> {
+  return invoke<LineMarks | null>("editor_marks", { session, path, text });
+}
+
 /** Opens one file, with the confirmation for a question if there was one. */
 export function openFile(session: number, path: string, confirmed: string | null): Promise<OpenAnswer> {
   return invoke<OpenAnswer>("editor_open", { session, path, confirmed });

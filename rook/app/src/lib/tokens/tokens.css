@@ -257,6 +257,140 @@
   --syntax-text: #b6dc98;
   --syntax-number: #f5bb88;
   --syntax-comment: #8a8a8a;
+
+  /* The gutter's marks of what changed since the last commit. */
+  --editor-mark-added: #4ca96b;
+  --editor-mark-changed: #5c9ce6;
+  --editor-mark-removed: #e5737a;
+  --editor-mark-width: 3px;
+  --editor-mark-space: 7px;
+}
+
+/* The editor's colour themes (editor/look.svelte.ts). The values here and above are "rook";
+   each other theme sets its own. A test (colours.svelte.test.ts) holds every code colour to 4.5:1. */
+:root {
+  --editor-bg: #000;
+  --editor-guide: #ffffff24;
+  --editor-guide-width: 1px;
+  --editor-bracket: #ffffff2b;
+  --syntax-property: #c9d4ff;
+  --syntax-attribute: #e5c890;
+  --syntax-tag: #f2a6b3;
+  --syntax-heading: #9ac9ff;
+  --syntax-link: #7dc4e4;
+  --syntax-regexp: #f0a8d8;
+  --syntax-constant: #f5bb88;
+  --syntax-punctuation: #a8a8a8;
+}
+[data-editor-theme="dark"] {
+  --editor-bg: #181818;
+  --canvas: #181818;
+  --surface: #1a1a1a;
+  --soft: #1f1f1f;
+  --hover: #262626;
+  --edge: #2a2a2a;
+  --line: 1px solid var(--edge);
+  --chosen: inset 0 0 0 1px var(--edge);
+  --primary: #e4e4e4;
+  --secondary: #a8a8a8;
+  --editor-side: #141414;
+  --editor-gutter: #858585;
+  --editor-line: #ffffff12;
+  --editor-selection: #264060;
+  --editor-guide: #ffffff1c;
+  --syntax-keyword: #82d2ce;
+  --syntax-type: #87c3ff;
+  --syntax-name: #efb080;
+  --syntax-text: #e394dc;
+  --syntax-number: #ebc88d;
+  --syntax-comment: #929292;
+  --syntax-property: #aaa0fa;
+  --syntax-attribute: #a8cc7c;
+  --syntax-tag: #7fd1b0;
+  --syntax-heading: #87c3ff;
+  --syntax-link: #88c0d0;
+  --syntax-regexp: #d6a0d6;
+  --syntax-constant: #f8c762;
+  --syntax-punctuation: #b0b0b0;
+}
+[data-editor-theme="dim"] {
+  --editor-bg: #22272e;
+  --canvas: #22272e;
+  --surface: #262c34;
+  --soft: #2d333b;
+  --hover: #333a44;
+  --edge: #3a424d;
+  --line: 1px solid var(--edge);
+  --chosen: inset 0 0 0 1px var(--edge);
+  --primary: #cdd3db;
+  --secondary: #adb5c0;
+  --control: #7d8590;
+  --outline: 1px solid var(--control);
+  --editor-side: #1c2128;
+  --editor-gutter: #8d96a0;
+  --editor-line: #ffffff0f;
+  --editor-selection: #2e4a6b;
+  --editor-guide: #ffffff1f;
+  --syntax-keyword: #ff8a80;
+  --syntax-type: #6cb6ff;
+  --syntax-name: #dcbdfb;
+  --syntax-text: #96d0ff;
+  --syntax-number: #f0b37e;
+  --syntax-comment: #9aa3ad;
+  --syntax-property: #b8c7f0;
+  --syntax-attribute: #d8c07a;
+  --syntax-tag: #8ddb8c;
+  --syntax-heading: #6cb6ff;
+  --syntax-link: #96d0ff;
+  --syntax-regexp: #eaaccc;
+  --syntax-constant: #f0b37e;
+  --syntax-punctuation: #adb7c3;
+}
+[data-editor-theme="contrast"] {
+  --editor-bg: #000;
+  --canvas: #000;
+  --surface: #0a0a0a;
+  --soft: #141414;
+  --hover: #262626;
+  --edge: #6b6b6b;
+  --line: 1px solid var(--edge);
+  --chosen: inset 0 0 0 1px var(--edge);
+  --primary: #fff;
+  --secondary: #d9d9d9;
+  --control: #a0a0a0;
+  --outline: 1px solid var(--control);
+  --editor-side: #000;
+  --editor-gutter: #c4c4c4;
+  --editor-line: #ffffff1f;
+  --editor-selection: #0a4a9e;
+  --editor-guide: #ffffff52;
+  --editor-bracket: #ffffff47;
+  --syntax-keyword: #d8b4ff;
+  --syntax-type: #7ff0e4;
+  --syntax-name: #9fd4ff;
+  --syntax-text: #c6f59a;
+  --syntax-number: #ffc58f;
+  --syntax-comment: #b8b8b8;
+  --syntax-property: #cfdcff;
+  --syntax-attribute: #ffdf8a;
+  --syntax-tag: #ff9fb2;
+  --syntax-heading: #9fd4ff;
+  --syntax-link: #7fdcff;
+  --syntax-regexp: #ffa8e4;
+  --syntax-constant: #ffc58f;
+  --syntax-punctuation: #d0d0d0;
+}
+
+/* The sample on the Editor look page in Settings. */
+:root {
+  --editor-preview: 340px;
+  --editor-choices: 200px;
+  --editor-sample: 440px;
+}
+
+/* The chat beside the code: its width. */
+:root {
+  --editor-chat: clamp(320px, 30vw, 440px);
 }
 
 /* The Storage page (lib/storage): the map's height, the gap in a block, each part's two colours

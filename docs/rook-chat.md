@@ -1228,6 +1228,17 @@ focus are in `rook/app/src/lib/shell/interaction.md`.
   Refuse, on screen as in the document, so that Shift+Tab from the text box reaches
   Refuse first. Allow this once is off for the card's first second. A card shows
   the session on the screen; another session that waits says so in the list.
+- **Beside the code.** On the editor's page the owner can have this chat in a
+  column to the right of the code (the button at the end of the editor's top bar,
+  or Ctrl+Shift+J). It is the one chat of the chat page: only its styles change, so
+  the text, the scroll place and an open review stay. It never opens by itself, and
+  whether it is open lasts while Rook runs. A window under 1100 px has no room for
+  it: the button then leads to the chat page, and a chat that is in use when the
+  window gets that narrow goes there by itself. A card there follows the same rules,
+  and every move between the page, the column and out of sight starts the second of
+  Allow this once, Review changes and the yes to a change again. Opening it puts the
+  focus in the text box, never on a card. While it is in sight, no bar says that
+  its card waits (`shell/chatBeside.test.ts`).
 - **The mode** of the chat on the screen is written under the text box, in every
   location, with the button that switches it. A Home chat has no button.
 - **The typed text** leaves the box only once `chat_send` has worked. It belongs to

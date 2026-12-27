@@ -10,7 +10,9 @@
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import IconButton from "../components/IconButton.svelte";
   import Spinner from "../components/Spinner.svelte";
-  import { hasNoFocus } from "../git/focus";
+  import Icon from "../components/Icon.svelte";
+  import { dropRepeat, hasNoFocus } from "../git/focus";
+  import { type BesideChat, TO_CODE } from "../shell/location";
   import CodeEditor from "./CodeEditor.svelte";
   import Compare from "./Compare.svelte";
   import EditorIcon from "./EditorIcon.svelte";
@@ -18,6 +20,7 @@
   import { filesOf, type Tab } from "./files.svelte";
   import FileTree from "./FileTree.svelte";
   import FindBar from "./FindBar.svelte";
+  import { look } from "./look.svelte";
   import OpenByName from "./OpenByName.svelte";
   import Outline from "./Outline.svelte";
   import { itemAt, type Outline as Items, type OutlineItem } from "./outline";
@@ -33,10 +36,12 @@
     project: string;
     /** Back to the chat page. */
     onback: () => void;
+    /** The chat beside the code, which the shell holds. */
+    chat?: BesideChat;
   }
 
   // The name has a default: on the way to another section the page can lose what it was given first.
-  let { session, folder, project = "", onback }: Props = $props();
+  let { session, folder, project = "", onback, chat }: Props = $props();
 
   // Then the files that were shown stay, as nothing else tells what they are of.
   let known = untrack(() => filesOf(session, folder));
@@ -58,10 +63,14 @@
   let place = $state(0);
   /** The outline of the file that was read last. */
   let outlined = $state.raw<{ tab: Tab; outline: Items } | null>(null);
+  /** What the file that was read last is coloured as. */
+  let coloured = $state.raw<{ tab: Tab; name: string; problem?: string } | null>(null);
   /** The file that is searched in, while the search is open. */
   let searched = $state.raw<Tab | null>(null);
   /** The file whose editor takes the focus as soon as it is there. */
   let wanted = $state<string | null>(null);
+  /** What had the focus when a file was asked for. */
+  let focusAtOpen: Element | null = null;
   let comparison = $state.raw<{ tab: Tab; disk: string | null; diskVersion: number } | null>(null);
   let comparisonSeq = 0;
   let bar = $state<HTMLElement>();
@@ -70,7 +79,7 @@
   let beforeFinding: Element | null = null;
 
   const tab = $derived(files.tabs.find((one) => one.path === files.active));
-  const isRust = $derived(tab?.path.endsWith(".rs") ?? false);
+  const language = $derived(coloured && coloured.tab === tab ? coloured : null);
   const isComparing = $derived(comparison !== null && comparison.tab === tab && tab.isChangedOnDisk);
   const isShowingText = $derived(tab !== undefined && tab.stamp !== null && !isComparing);
   const outline = $derived(isShowingText && outlined && outlined.tab === tab ? outlined.outline : null);
@@ -142,11 +151,16 @@
     if (wanted === null || !editor || tab?.path !== wanted || tab.stamp === null) return;
     const target = editor;
     wanted = null;
-    void tick().then(() => target.focus());
+    void tick().then(() => {
+      // A file that opened late must not take the focus from a chat the owner has gone to.
+      if (chat?.hasFocus() && document.activeElement !== focusAtOpen) return;
+      target.focus();
+    });
   });
 
   function open(path: string) {
     wanted = path;
+    focusAtOpen = document.activeElement;
     void files.open(path);
   }
 
@@ -162,6 +176,17 @@
     files.close(path);
     void keepFocus();
   }
+
+  /** Back from the chat beside: to the text, or to the tree where no text is shown. */
+  function takeFocus() {
+    if (editor && !isComparing) editor.focus();
+    else tree?.focus();
+  }
+
+  onMount(() => {
+    window.addEventListener(TO_CODE, takeFocus);
+    return () => window.removeEventListener(TO_CODE, takeFocus);
+  });
 
   async function save() {
     if (tab) await files.save(tab.path);
@@ -269,7 +294,7 @@
 <!-- Files are changed in other programs too. -->
 <svelte:window onkeydown={shortcut} onfocus={() => files.checkDisk()} />
 
-<div class="page" bind:this={page}>
+<div class="page" data-editor-theme={look.theme} bind:this={page}>
   <h1 class="sr-only">Files of {visible(project)}</h1>
   <p role="status" class="sr-only">{news}</p>
 
@@ -291,6 +316,24 @@
           onclick={save}><EditorIcon name="save" /></Button
         >
       </div>
+    {/if}
+    {#if chat}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <span
+        class="chat"
+        onclickcapture={dropRepeat}
+        onkeydowncapture={dropRepeat}
+        title={chat.isOpen === undefined
+          ? "Open the chat page: this window is too narrow to show it here"
+          : "Chat beside the code (Ctrl+Shift+J)"}
+        ><Button
+          form="ghost"
+          square
+          label="Chat beside the code"
+          expanded={chat.isOpen}
+          onclick={chat.toggle}><Icon name="chat" /></Button
+        ></span
+      >
     {/if}
   </div>
 
@@ -362,15 +405,17 @@
               file={tab}
               text={tab.text}
               version={tab.version}
-              {isRust}
+              path={tab.path}
+              committed={{ session: files.session, path: tab.path }}
               label="Code of {visible(tab.path)}"
               onchange={(file, text) => files.edit((file as Tab).path, text)}
               onplace={(atLine, atColumn, at) => ([line, column, place] = [atLine, atColumn, at])}
+              onlanguage={(next) => tab && (coloured = { tab, ...next })}
               onoutline={(next) => tab && (outlined = { tab, outline: next })}
             />
           </div>
           {#if isComparing && comparison}
-            <Compare mine={tab.text} disk={comparison.disk} {isRust} onclose={endComparison} />
+            <Compare mine={tab.text} disk={comparison.disk} path={tab.path} onclose={endComparison} />
           {/if}
         {/if}
       </div>
@@ -382,7 +427,13 @@
       <p class="state">{saveState}</p>
       {#if tab.stamp !== null}
         <p>Ln {line}, Col {column}</p>
-        <p>{isRust ? "Rust" : "Plain text"}</p>
+        <p role="status">
+          {#if language?.problem}
+            <span aria-hidden="true">{"! "}</span>Plain text: {visible(language.problem)}
+          {:else}
+            {language?.name ?? "Plain text"}
+          {/if}
+        </p>
         <!-- Rook opens no other text. -->
         <p>UTF-8</p>
       {/if}
@@ -405,6 +456,7 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
+    color: var(--primary);
     background: var(--canvas);
   }
   /* As high as the bar over the other pages. */
@@ -451,9 +503,13 @@
     font: inherit;
     white-space: nowrap;
   }
-  .save {
+  .save,
+  .chat {
     flex: none;
     margin-left: auto;
+  }
+  .save + .chat {
+    margin-left: 0;
   }
   .middle {
     display: flex;

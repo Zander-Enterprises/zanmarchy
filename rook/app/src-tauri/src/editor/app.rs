@@ -7,6 +7,7 @@ use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, State};
 
 use super::compare::{Compared, compare};
+use super::marks::LineMarks;
 use super::names::Names;
 use super::save::SaveAnswer;
 use super::{Desk, Editor, Listing, OpenAnswer};
@@ -67,6 +68,17 @@ pub async fn editor_compare(
     disk: String,
 ) -> Result<Compared, String> {
     off_main(editor, move |_| Ok(compare(&mine, &disk))).await
+}
+
+/// `Editor::marks`.
+#[tauri::command]
+pub async fn editor_marks(
+    editor: State<'_, Arc<Editor>>,
+    session: i64,
+    path: String,
+    text: String,
+) -> Result<Option<LineMarks>, String> {
+    off_main(editor, move |editor| editor.marks(session, &path, &text)).await
 }
 
 /// `Editor::open`.
@@ -131,6 +143,7 @@ mod tests {
                 crate::editor::app::editor_save,
                 crate::editor::app::editor_files,
                 crate::editor::app::editor_compare,
+                crate::editor::app::editor_marks,
             ])
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -173,6 +186,15 @@ mod tests {
             compared,
             json!({ "kind": "marked", "mine": [1], "disk": [1] })
         );
+
+        // No repository here, so nothing to mark and no error.
+        let marked = call(
+            &window,
+            "editor_marks",
+            json!({ "session": session, "path": "hello.txt", "text": "x" }),
+        )
+        .unwrap();
+        assert_eq!(marked, json!(null));
 
         let asked = call(
             &window,

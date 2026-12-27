@@ -16,6 +16,8 @@
     showsAll?: boolean;
     /** Enter was pressed to send. Without it, Enter makes a new line. */
     onsend?: () => void;
+    /** Escape was pressed in the text box. Without it, Escape is left alone. */
+    onescape?: () => void;
     /** Shown above the text box. */
     notice?: Snippet;
     tools?: Snippet;
@@ -23,7 +25,8 @@
     actions?: Snippet<[ChatPlace]>;
   }
 
-  let { draft = $bindable(""), place = "page", hint, showsAll = false, onsend, notice, tools, actions }: Props = $props();
+  let { draft = $bindable(""), place = "page", hint, showsAll = false, onsend, onescape, notice, tools, actions }: Props =
+    $props();
 
   const hintId = $props.id();
   let box: HTMLTextAreaElement;
@@ -40,10 +43,14 @@
   });
 
   function pressed(event: KeyboardEvent) {
-    if (!onsend || event.key !== "Enter" || event.shiftKey) return;
-    // This Enter picks an input method's word. WebKit sends it after the
+    // This key belongs to an input method's word. WebKit sends it after the
     // composition has ended, and then only the key code 229 tells.
     if (event.isComposing || event.keyCode === 229) return;
+    if (onescape && event.key === "Escape") {
+      event.preventDefault();
+      return onescape();
+    }
+    if (!onsend || event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     // Held down, only the first press counts.
     if (!event.repeat) onsend();

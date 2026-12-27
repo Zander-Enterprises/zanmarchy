@@ -8,5 +8,5 @@ export default defineConfig(({ mode }) => ({
   clearScreen: false,
   // Must match devUrl in src-tauri/tauri.conf.json.
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/target/**"] } },
-  test: { environment: "happy-dom", include: ["src/**/*.test.ts"] },
+  test: { environment: "happy-dom", include: ["src/**/*.test.ts"], setupFiles: ["src/lib/fixtures/browser.ts"] },
 }));

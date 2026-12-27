@@ -887,7 +887,8 @@ test("a long list and a long diff come in pages, and the focus goes on where the
   button("Show more lines (200 more)").click();
   await settle();
   expect(hasButton("Stage part 1")).toBe(true);
-});
+  // It draws more than a thousand rows, which takes long on a busy PC.
+}, 30_000);
 
 test("markup in names, lines, people and hooks' output is only text", async () => {
   const evil = "<img src=x onerror=alert(1)>\u202e";

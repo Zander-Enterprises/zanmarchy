@@ -654,7 +654,7 @@ fn submodule_commit(patch: &Patch, side: LineKind) -> Result<Option<String>, Git
 
 /// The size in a Git LFS pointer, the small text Git holds in place of the
 /// file.
-fn pointer_size(blob: &[u8]) -> Option<u64> {
+pub(super) fn pointer_size(blob: &[u8]) -> Option<u64> {
     let text = std::str::from_utf8(blob).ok()?;
     if !text.starts_with("version https://git-lfs.github.com/spec/") {
         return None;

@@ -97,7 +97,7 @@ test.each([
   ["This PC", ["Overview", "Apps", "Models", "Storage"]],
   ["Systems", ["Server", "Drives"]],
   ["Hub", ["Web apps"]],
-  ["Settings", ["Appearance", "Accounts", "Team", "Memory"]],
+  ["Settings", ["Appearance", "Editor look", "Accounts", "Team", "Memory"]],
 ])("%s opens its first page and its list, with a way back", async (group, pages) => {
   show();
   choose(group);

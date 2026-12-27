@@ -13,8 +13,19 @@ export type Location = { kind: "session" } | { kind: "section"; id: string } | {
  */
 export type SessionFolder = { kind: "home" } | { kind: "project"; path: string };
 
-/** Where the chat is: on its page, or out of sight while another page is open. */
-export type ChatPlace = "page" | "hidden";
+/** Where the chat is: on its page, beside the code, or out of sight. */
+export type ChatPlace = "page" | "beside" | "hidden";
+
+/** What the editor's page needs for the button of the chat beside the code. */
+export interface BesideChat {
+  /** Undefined where it does not fit, and the button leads to the chat page. */
+  isOpen: boolean | undefined;
+  toggle: () => void;
+  hasFocus: () => boolean;
+}
+
+/** The window event that sends the focus back to the code. */
+export const TO_CODE = "rook-to-code";
 
 /** The section a location names, if it is in the list. */
 export function findSection(location: Location, list: readonly Section[]): Section | undefined {

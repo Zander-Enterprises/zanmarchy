@@ -4,6 +4,8 @@
 
 pub mod app;
 pub mod compare;
+pub mod look;
+pub mod marks;
 pub mod names;
 pub mod save;
 #[cfg(test)]
@@ -15,12 +17,13 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::chat::folders::check_project;
+use crate::git::run::Git;
 use crate::policy::{EditorFolder, EditorTarget, EditorVerdict, Policy, Refusal, plain};
 use crate::store::{Folder, Session, SessionId, Store, StoreError};
 
@@ -48,6 +51,8 @@ pub struct Editor {
     store: Mutex<Option<Store>>,
     /// Files with text that isn't saved, over all chats.
     unsaved: AtomicUsize,
+    /// Kept once found, as finding it runs it. For the marks.
+    git: OnceLock<Git>,
 }
 
 /// What one entry directly in a folder is.
@@ -100,6 +105,7 @@ impl Editor {
             desk,
             store: Mutex::new(None),
             unsaved: AtomicUsize::new(0),
+            git: OnceLock::new(),
         }
     }
 

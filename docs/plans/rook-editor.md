@@ -182,7 +182,7 @@ runtime dependency, `@tauri-apps/api`.
 | Step | Package | License |
 |---|---|---|
 | ED1 | Added: `@codemirror/state`, `view`, `commands`, `language`, `lang-rust`, and `@lezer/highlight`, which names the parts of code to style | MIT |
-| ED4 | One `@codemirror/lang-…` package for each further language | To check |
+| ED4 | Added: `@codemirror/language-data`, CodeMirror's list of languages, which brings 36 more packages. Chosen over one `@codemirror/lang-…` package at a time, which would leave many files plain | MIT |
 | ED5 | `@codemirror/search`; `diff` only if moon-ide's Git change marks are used | MIT; `diff` is BSD-3-Clause |
 | ED6–ED7 | `@codemirror/lsp-client`, `lint`, `autocomplete`; the rust-analyzer program | MIT for the first three; the program still to check |
 
@@ -206,6 +206,9 @@ ED0 is done: on 2026-12-23 the owner approved the recommendation on all five.
 4. **The look:** decision 10 says ChatGPT designs and Claude builds. ED4 is built
    plain with Rook's existing tokens, and ED8 restyles it.
 5. **ED1's CodeMirror packages:** approved. Later packages still need a yes each.
+6. **The new look, on 2026-12-26:** like the editor Cursor, with colours for many
+   languages and settings for them. Approved with it: `@codemirror/language-data`,
+   and the chat beside the code, closed until the owner opens it.
 
 ## What the trial showed (ED1)
 
