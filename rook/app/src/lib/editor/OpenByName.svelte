@@ -155,6 +155,7 @@
   ul {
     min-height: 0;
     overflow-y: auto;
+    padding: 0;
     font-size: var(--sm);
     list-style: none;
   }

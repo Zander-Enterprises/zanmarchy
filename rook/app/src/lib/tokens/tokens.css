@@ -169,7 +169,8 @@
 }
 @container git (max-width: 900px) {
   .git > * {
-    --git-side: min(var(--git-wish, 220px), 40cqi);
+    /* Never narrower than the three tabs, which would lie over each other. */
+    --git-side: max(min(var(--git-wish, 220px), 40cqi), 220px);
     --git-repository: 150px;
     --git-host: 120px;
     --git-segment: 130px;

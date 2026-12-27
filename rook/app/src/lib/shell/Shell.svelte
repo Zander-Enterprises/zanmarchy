@@ -349,6 +349,10 @@
   .sectioned > .content {
     grid-column: 1;
   }
+  /* What a page stacks inside itself stays under a tray that lies over it. */
+  .sectioned > .content {
+    isolation: isolate;
+  }
   /* A view that fills has the space to itself and scrolls its own parts. */
   .filled {
     grid-template-rows: minmax(0, 1fr);

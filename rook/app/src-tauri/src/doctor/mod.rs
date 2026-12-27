@@ -36,6 +36,7 @@ const IDENTITY_LIMIT: Duration = Duration::from_secs(10);
 #[serde(rename_all = "snake_case")]
 pub enum Program {
     Ollama,
+    #[serde(rename = "opencode")]
     OpenCode,
     #[serde(rename = "comfyui")]
     ComfyUi,

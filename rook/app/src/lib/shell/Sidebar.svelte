@@ -68,10 +68,11 @@
   .logo {
     padding: var(--a) var(--nav-inset);
   }
-  /* Takes the free height, which puts the sections at the bottom as designed. */
+  /* Takes the free height, which puts the sections at the bottom as designed. In
+     a short window it keeps room for a few chats and the sidebar scrolls. */
   section {
     flex: 1;
-    min-height: 0;
+    min-height: calc(var(--hit) * 4);
     padding: var(--a);
     overflow: auto;
     font-size: var(--sm);

@@ -154,6 +154,16 @@ test.each(sources)("%s uses only tokens that exist", (file) => {
   expect(used.filter((name) => !tokens.has(name))).toEqual([]);
 });
 
+// A list keeps the browser's indent after its markers are taken away.
+test.each(sources)("%s gives every list without markers its own indent", (file) => {
+  const rules = withoutComments(read(src, file)).match(/\{[^{}]*list-style:\s*none[^{}]*\}/g) ?? [];
+  for (const rule of rules) expect(rule).toMatch(/[\s;{]padding(-left|-inline|-inline-start)?:/);
+});
+
+test("on a narrow Git page the left pane stays wide enough for its tabs", () => {
+  expect(tokensCss).toContain("--git-side: max(min(var(--git-wish, 220px), 40cqi), 220px);");
+});
+
 test("every token the handoff names has the handoff's value", () => {
   const handoff = properties(handoffCss);
   expect(handoff.size).toBeGreaterThan(30);

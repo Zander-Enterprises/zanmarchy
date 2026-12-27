@@ -1,5 +1,7 @@
 // Tests for the Doctor page: every state's words, the whole list when
 // everything is missing, a copy that runs nothing, and unfiltered program text.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
@@ -40,6 +42,14 @@ async function show(backend: DoctorBackend) {
 
 test("Doctor is a section of the sidebar, with a known icon", () => {
   expect(sections.find((section) => section.id === "doctor")).toMatchObject({ label: "Doctor", icon: "security" });
+});
+
+// The tests have no layout, so the rule itself is read: beside a long state, a
+// column that can't wrap left the program's name one letter wide.
+test("a program's state may go under its name", () => {
+  const source = readFileSync(join(import.meta.dirname, "Doctor.svelte"), "utf8");
+  const row = source.match(/\.checks > li \{[^}]*\}/)?.[0] ?? "";
+  expect(row).toContain("flex-wrap: wrap");
 });
 
 test("every state has its own words, icon and next step", () => {

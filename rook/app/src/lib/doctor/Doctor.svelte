@@ -109,9 +109,11 @@
     padding: 0;
     list-style: none;
   }
+  /* A long state goes under the name; beside it, it would squeeze the name away. */
   .checks > li {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: var(--b) var(--d);
     padding: var(--d);
     border: var(--line);
@@ -121,8 +123,8 @@
   }
   .about {
     display: grid;
+    flex: 1 1 auto;
     gap: var(--a);
-    min-width: 0;
   }
   .about h2 {
     font-size: var(--base);
@@ -157,10 +159,11 @@
     border-radius: var(--pill);
     color: var(--secondary);
     font-size: var(--xs);
+    white-space: nowrap;
   }
   .next {
     display: grid;
-    grid-column: 1 / -1;
+    flex-basis: 100%;
     gap: var(--b);
   }
   .command {

@@ -1,5 +1,7 @@
 // Component tests for the shell: each region, section switching, the folder
 // notice and the places later views fill.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionFolder } from "./location";
@@ -19,6 +21,20 @@ const otherSection: Section = {
 };
 
 let shell: ReturnType<typeof mount> | undefined;
+
+// The tests have no layout, so these rules themselves are read.
+const styleRule = (file: string, selector: string) => {
+  const source = readFileSync(join(import.meta.dirname, file), "utf8");
+  return source.slice(source.lastIndexOf(`\n  ${selector} {`)).split("}")[0];
+};
+
+test("a short window leaves room for the chats in the sidebar", () => {
+  expect(styleRule("Sidebar.svelte", "section")).toContain("min-height: calc(var(--hit) * 4);");
+});
+
+test("a page's own layers stay under the chat tray", () => {
+  expect(styleRule("Shell.svelte", ".sectioned > .content")).toContain("isolation: isolate;");
+});
 
 afterEach(async () => {
   if (shell) await unmount(shell);

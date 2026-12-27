@@ -36,6 +36,26 @@ fn serialized(program: Program, state: CheckState) -> String {
     serde_json::to_string(&Check { program, state }).unwrap()
 }
 
+/// The page looks each program up by this name, and breaks on one it lacks.
+#[test]
+fn every_program_is_sent_under_a_name_the_page_knows() {
+    let page = include_str!("../../../src/lib/doctor/protocol.ts");
+    for program in [
+        Program::Ollama,
+        Program::OpenCode,
+        Program::ComfyUi,
+        Program::Git,
+        Program::Gh,
+        Program::ForgejoApi,
+        Program::Claude,
+        Program::Codex,
+        Program::ClamAv,
+    ] {
+        let name = serde_json::to_string(&program).unwrap();
+        assert!(page.contains(&format!("| {name}")), "{name}");
+    }
+}
+
 /// Every check is spawned before the first one is waited for.
 #[test]
 fn all_checks_start_at_the_same_time() {
