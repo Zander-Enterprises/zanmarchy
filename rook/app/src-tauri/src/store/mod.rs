@@ -200,6 +200,14 @@ pub struct Message {
     pub created_ms: i64,
 }
 
+/// How much of a chat the store holds, for the question before a delete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Holds {
+    pub messages: u32,
+    /// Notes saved from it, which stay when it is deleted.
+    pub notes: u32,
+}
+
 /// What `Store::save_answer` writes.
 pub struct Answer<'a> {
     pub content: &'a str,
@@ -575,6 +583,20 @@ impl Store {
             ],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Counts a session's messages and the notes saved from it. Both are 0 for
+    /// one that does not exist.
+    pub fn holds(&self, id: SessionId) -> Result<Holds, StoreError> {
+        let sql = "SELECT (SELECT COUNT(*) FROM messages WHERE session_id = ?1) AS messages,
+             (SELECT COUNT(*) FROM notes WHERE session_id = ?1) AS notes";
+        let holds = self.conn.query_row(sql, [id.0], |row| {
+            Ok(Holds {
+                messages: row.get("messages")?,
+                notes: row.get("notes")?,
+            })
+        })?;
+        Ok(holds)
     }
 
     /// A session's messages, oldest first.

@@ -260,6 +260,13 @@ export interface ChatView {
   chosen_model: string | null;
 }
 
+/** How much of a chat the store holds, for the question before a delete. */
+export interface Holds {
+  messages: number;
+  /** Notes saved from it, which stay when it is deleted. */
+  notes: number;
+}
+
 /** The part of a rejected command the owner reads. */
 export function reasonOf(error: unknown): string {
   const message = (error as { message?: unknown } | null | undefined)?.message;

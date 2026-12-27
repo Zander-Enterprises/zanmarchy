@@ -532,6 +532,8 @@ pub enum ErrorKind {
     OtherChat,
     /// No model can be asked.
     NoModel,
+    /// What the owner said yes to is no longer what is there.
+    Changed,
     /// The conversations can't be read or saved.
     Store,
     /// Rook is closing.

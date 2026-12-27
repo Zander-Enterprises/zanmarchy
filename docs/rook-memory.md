@@ -48,6 +48,7 @@ and saves to them.
   the note reads otherwise by then, nothing is allowed. A changed text is for
   local models only again.
 - A note from a chat **stays when the chat is deleted**, and says the chat is gone.
+  A note asked for again counts for the chat that saved it first.
 - A deleted or replaced text is overwritten in the database file, the same way a
   deleted chat is (`secure_delete`). As there, that does not reach the removed
   rollback journal, filesystem snapshots or other copies of the file.

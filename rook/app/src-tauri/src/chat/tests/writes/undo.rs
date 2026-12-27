@@ -476,7 +476,7 @@ fn while_a_change_is_undone_no_answer_begins_and_the_chat_stays() {
         let undo = scope.spawn(|| chats.undo(id, change, &question.token));
         waits.recv_timeout(PATIENCE).unwrap();
         assert_eq!(kind(chats.send(id, "hi".into())), ErrorKind::Busy);
-        assert_eq!(kind(chats.delete(id)), ErrorKind::Busy);
+        assert_eq!(kind(chats.delete_seen(id)), ErrorKind::Busy);
         assert_eq!(kind(chats.undo(id, change, "x")), ErrorKind::Busy);
         // Its temporary file is one a delete would have to name.
         assert_eq!(chats.kept_files(id).unwrap().len(), 1);
@@ -911,7 +911,7 @@ fn a_chat_with_an_undone_change_is_deleted_and_the_file_stays() {
     let asking = replaced("undo-delete");
     undo(&asking, newest(&asking)).unwrap();
 
-    asking.chats.delete(asking.id).unwrap();
+    asking.chats.delete_seen(asking.id).unwrap();
 
     assert!(numbers(&asking).is_empty());
     assert_eq!(text(&asking).as_deref(), Some(OLD));

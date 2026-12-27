@@ -21,7 +21,7 @@ use crate::git::worktrees::Start;
 use crate::policy::Mode;
 use crate::prefs;
 use crate::runtime::{ModelEntry, Runtime, RuntimeError};
-use crate::store::Store;
+use crate::store::{Holds, Store};
 use crate::team::{Role, RoleView};
 
 /// Every `ChatEvent` is sent to the window under this name.
@@ -356,13 +356,20 @@ pub async fn session_kept_files(
     off_main(chats, move |chats| chats.kept_files(session)).await
 }
 
+/// `Chats::holds`.
+#[tauri::command]
+pub async fn session_holds(chats: State<'_, Arc<Chats>>, session: i64) -> Result<Holds, ChatError> {
+    off_main(chats, move |chats| chats.holds(session)).await
+}
+
 /// `Chats::delete`.
 #[tauri::command]
 pub async fn session_delete(
     chats: State<'_, Arc<Chats>>,
     session: i64,
+    messages: u32,
 ) -> Result<Option<String>, ChatError> {
-    off_main(chats, move |chats| chats.delete(session)).await
+    off_main(chats, move |chats| chats.delete(session, messages)).await
 }
 
 /// `Chats::undo_ask`.
@@ -562,6 +569,7 @@ mod tests {
                 crate::chat::app::session_new,
                 crate::chat::app::session_relink,
                 crate::chat::app::session_delete,
+                crate::chat::app::session_holds,
                 crate::chat::app::session_search,
                 crate::chat::app::session_rename,
             ])
@@ -625,9 +633,14 @@ mod tests {
         // Without a folder there is no session, least of all in Home.
         let error = call(&window, "session_new", json!({ "drafts": [] })).unwrap_err();
         assert!(error.to_string().contains("invalid args"), "{error}");
+        let held = call(&window, "session_holds", json!({ "session": moved }));
+        assert_eq!(held, Ok(json!({ "messages": 0, "notes": 0 })));
+        let stale = json!({ "session": moved, "messages": 1 });
+        let refused = call(&window, "session_delete", stale).unwrap_err();
+        assert_eq!(refused["kind"], "changed");
         // A second time it is gone already, which is no error.
         for _ in 0..2 {
-            let delete = json!({ "session": moved });
+            let delete = json!({ "session": moved, "messages": 0 });
             assert_eq!(call(&window, "session_delete", delete), Ok(Value::Null));
         }
         assert_eq!(listed(), json!([view(&new, "home", room.home())]));

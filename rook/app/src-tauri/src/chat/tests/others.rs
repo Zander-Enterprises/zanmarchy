@@ -139,7 +139,7 @@ fn stop_and_delete_leave_nothing_in_the_way() {
     let next = chats.send(second, "now".into()).unwrap();
     assert_eq!(room.end_of(next).0, State::Complete);
     let began = Instant::now();
-    while chats.delete(first).is_err() {
+    while chats.delete_seen(first).is_err() {
         assert!(began.elapsed() < Duration::from_secs(10), "it never ended");
         thread::sleep(Duration::from_millis(10));
     }
