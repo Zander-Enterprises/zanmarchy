@@ -163,6 +163,16 @@ pub async fn chat_set_mode(
     off_main(chats, move |chats| chats.set_mode(session, mode)).await
 }
 
+/// `Chats::set_memory`.
+#[tauri::command]
+pub async fn chat_set_memory(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    on: bool,
+) -> Result<(), ChatError> {
+    off_main(chats, move |chats| chats.set_memory(session, on)).await
+}
+
 /// `Chats::roles`.
 #[tauri::command]
 pub async fn team_roles(chats: State<'_, Arc<Chats>>) -> Result<Vec<RoleView>, ChatError> {

@@ -98,6 +98,9 @@ pub const MIGRATIONS: &[&str] = &[
         path     BLOB    NOT NULL UNIQUE,
         added_ms INTEGER NOT NULL
     ) STRICT;",
+    // 11: the memory switch of one chat (#211). Chats from before keep memory.
+    "ALTER TABLE sessions ADD COLUMN memory_off INTEGER NOT NULL DEFAULT 0
+        CHECK (memory_off IN (0, 1));",
 ];
 
 /// Runs each migration the store has not had, one transaction per
