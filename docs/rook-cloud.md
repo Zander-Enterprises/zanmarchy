@@ -98,6 +98,14 @@ a stream has the code 400, after which OpenCode 2.6.6 does not retry. An answer
 too large or a request too large is never reported as 413, after which OpenCode
 would summarize the conversation by another paid request.
 
+**Why it refused.** The relay keeps the kind of the latest refusal (permission,
+key, gateway, or what was wrong with the request) until Rook takes it, and
+nothing of the request. It keeps nothing for a request without its token, which
+anyone on this PC can send, and nothing for a stop. Nor for a request that
+offers no tools, as OpenCode's title request beside an answer does: its reason
+would be mistaken for the answer's. A request refused before it can be read is
+kept.
+
 The relay is not a local model: it is its own type, and it answers nothing that
 could describe one, so the locality check never counts it as local.
 
@@ -124,6 +132,10 @@ It uses the same launch folders, password, sandbox and checks as a local start
   start takes the `Turn` only so that one start at a time replaces the server.
 - It gives a `CloudLaunch`, a type of its own. Nothing that takes a local
   `Launch` takes it, and no chat or engine takes it yet.
+- With a `CloudLaunch` the runtime can send the server the requests it may send
+  a local one, check it again, interrupt a session and discard it. A check that
+  finds the server not as Rook set it stops it; a replaced folder or a late
+  answer is refused and leaves it running.
 
 Rook still runs one OpenCode server. A cloud start stops a local one, and a local
 start stops a cloud one; a request made earlier never replaces the server of a

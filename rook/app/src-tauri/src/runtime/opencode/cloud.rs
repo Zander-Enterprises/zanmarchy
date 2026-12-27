@@ -4,12 +4,13 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::*;
 use crate::cloud::client::MODEL;
-use crate::cloud::relay::{Relay, RelayAddress, Upstream};
+use crate::cloud::relay::{Failure, Failures, Relay, RelayAddress, Upstream};
 
 /// The name in OpenCode of the one provider, which is the relay.
 const PROVIDER: &str = "rook-cloud";
@@ -23,8 +24,13 @@ const OUTPUT: u32 = 8_192;
 pub struct CloudLaunch {
     client: Client,
     relay: RelayAddress,
-    /// The session's folder.
+    /// The session's folder, and which folder was there.
     folder: PathBuf,
+    folder_id: (u64, u64),
+    /// The folder of this start, with OpenCode's copy of the chat.
+    root: PathBuf,
+    /// Why this start's relay refused.
+    failures: Failures,
 }
 
 /// The cloud server Rook started last, with what ends with it.
@@ -48,6 +54,11 @@ impl CloudLaunch {
         json!({ "providerID": PROVIDER, "id": MODEL })
     }
 
+    /// Why the latest refused request got no answer, once.
+    pub fn take_failure(&self) -> Option<Failure> {
+        self.failures.take()
+    }
+
     /// Whether both are the same start. The password is new for each one.
     fn is(&self, other: &str) -> bool {
         self.client.authorization == other
@@ -59,6 +70,14 @@ impl CloudLaunch {
             model: MODEL,
             base_url: self.relay.base_url(),
         }
+    }
+}
+
+/// Nothing of a cloud server was ever meant to be local.
+fn never_local(error: RuntimeError) -> RuntimeError {
+    match error {
+        RuntimeError::NotLocal(why) => RuntimeError::Start(why),
+        error => error,
     }
 }
 
@@ -104,11 +123,15 @@ impl Runtime {
         self.refuse_if_overtaken(request)?;
         let (address, token) = (relay.address(), relay.token().to_string());
         let port = address.socket().port();
+        let folder_id = identity(start.folder())?;
         let server = self.prepare_server(&config(address, &token), port, start, ended)?;
         let launch = CloudLaunch {
             client: Client::new(server.program.addr, &server.password),
             relay: address,
             folder: start.folder().to_path_buf(),
+            folder_id,
+            root: server.root.clone(),
+            failures: relay.failures(),
         };
         // Only so that one start at a time replaces the server: this one uses
         // no graphics card.
@@ -127,27 +150,96 @@ impl Runtime {
             .and_then(|()| self.watch_cloud(&launch))
             .map_err(|error| {
                 self.stop_opencode();
-                match error {
-                    // Nothing here was ever meant to be local.
-                    RuntimeError::NotLocal(why) => RuntimeError::Start(why),
-                    error => error,
-                }
+                never_local(error)
             })?;
         Ok(launch)
     }
 
     /// The checks of `wait_until_checked`, for the cloud model's one provider.
     fn check_cloud(&self, launch: &CloudLaunch) -> Result<(), RuntimeError> {
+        self.wait_until_settled(|| self.check_cloud_offer(launch))?;
+        let get = |path: &str| self.ask_cloud(launch, path);
+        self.wait_until_settled(|| launch.offer().check_in_folder(&launch.folder, get))
+            .map_err(|error| refused_folder(&launch.folder, error))
+    }
+
+    /// Checks once that the server is a known version and offers the relay's
+    /// model and nothing else.
+    fn check_cloud_offer(&self, launch: &CloudLaunch) -> Result<(), RuntimeError> {
+        check_version(&self.ask_cloud(launch, "/api/info")?)?;
+        launch.offer().check(|path| self.ask_cloud(launch, path))
+    }
+
+    /// One of the checks' questions.
+    fn ask_cloud(&self, launch: &CloudLaunch, path: &str) -> Result<Value, RuntimeError> {
         let limit = self.config.opencode_check_limit;
         let current = || self.is_current_cloud(launch);
-        let get = |path: &str| self.send_to(&launch.client, &current, ("GET", path), None, limit);
-        let offer = launch.offer();
-        self.wait_until_settled(|| {
-            check_version(&get("/api/info")?)?;
-            offer.check(get)
-        })?;
-        self.wait_until_settled(|| offer.check_in_folder(&launch.folder, get))
-            .map_err(|error| refused_folder(&launch.folder, error))
+        self.send_to(&launch.client, &current, ("GET", path), None, limit)
+    }
+
+    /// Checks the server of `launch` again, before a conversation goes on in it.
+    /// It never starts one. One that only didn't answer in time runs on; any
+    /// other fault of it stops it.
+    pub fn cloud_opencode_again(&self, launch: &CloudLaunch) -> Result<(), RuntimeError> {
+        check_same_folder(&launch.folder, launch.folder_id)?;
+        self.cloud_opencode_runs(launch)?;
+        let checked = refuse_system_config(&self.config.opencode_system_config)
+            .and_then(|()| self.check_cloud_offer(launch));
+        match checked {
+            Ok(()) => Ok(()),
+            Err(error @ RuntimeError::TimedOut(_)) => Err(error),
+            Err(error) => {
+                self.discard_cloud_opencode(launch);
+                Err(never_local(error))
+            }
+        }
+    }
+
+    /// Numbers a new request in a cloud conversation that runs already, as
+    /// `opencode_asked_again` does, and forgets why an older one was refused.
+    pub fn cloud_asked_again(&self, launch: &CloudLaunch) -> u64 {
+        launch.failures.take();
+        let request = self.next_request();
+        let mut launched = lock(&self.cloud);
+        let authorization = &launch.client.authorization;
+        if let Some(launched) = launched.as_mut().filter(|l| l.launch.is(authorization)) {
+            launched.latest_request = launched.latest_request.max(request);
+        }
+        request
+    }
+
+    /// Sends one of the requests in `ROUTES` to the server of `launch`.
+    pub fn cloud_call(
+        &self,
+        launch: &CloudLaunch,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        limit: Duration,
+    ) -> Result<Value, RuntimeError> {
+        refuse_unless_route(method, path)?;
+        let current = || self.is_current_cloud(launch);
+        self.send_to(&launch.client, &current, (method, path), body, limit)
+    }
+
+    /// Ends what `session` does now, as `interrupt_opencode` does.
+    pub fn interrupt_cloud_opencode(
+        &self,
+        launch: &CloudLaunch,
+        session: &str,
+    ) -> Result<(), RuntimeError> {
+        let path = format!("/api/session/{session}/interrupt");
+        let answer = self.cloud_call(launch, "POST", &path, None, INTERRUPT_LIMIT);
+        answer.map(drop)
+    }
+
+    /// Ends the server of `launch`, if it is still the one, with its relay and
+    /// folder. False if the folder stays.
+    pub fn discard_cloud_opencode(&self, launch: &CloudLaunch) -> bool {
+        let Ok(turn) = self.turn_unless(&|| !self.is_current_cloud(launch)) else {
+            return is_folder_gone(&launch.root);
+        };
+        self.stop_if_current(self.is_current_cloud(launch), &launch.root, turn)
     }
 
     fn is_current_cloud(&self, launch: &CloudLaunch) -> bool {
