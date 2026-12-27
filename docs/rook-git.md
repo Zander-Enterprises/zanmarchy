@@ -157,8 +157,8 @@ is explained in one sentence.
 
 ### Confirmations
 
-`confirm.rs`. Force-push, discarding, deleting a branch or a stash,
-merging into the default branch, and amending or undoing the last commit always
+`confirm.rs`. Force-push, discarding, deleting a branch or a stash, removing a
+chat's worktree, merging into the default branch, and amending or undoing the last commit always
 ask. There is no "don't ask again".
 
 1. The first call records the repository, the action (kind and target) and the
@@ -934,6 +934,46 @@ brings it back.
   cleans up.
   By default that is no sooner than two weeks after the commit was written, but an
   old commit can go with the next clean-up.
+
+### Removing a chat's worktree
+
+A chat can work in a worktree of its own (`rook-chat.md`). On the Git page, "Remove
+this worktree…" removes its folder. **The branch always stays**, so every commit on a
+branch does. A commit made on a detached HEAD and left before is on no branch, and this
+does not keep it.
+`git_worktree_ask_remove` returns the question, and `git_worktree_remove` needs its
+token (`git/worktrees/remove.rs`).
+
+- **The question** names the folder, the branch, its last commit's title, and the
+  ignored files and folders that are deleted for good: at most 20 by name, then how
+  many more. A folder that holds only ignored files is named as one. **A repository
+  inside such a folder goes with it, commits included**, and only the folder is named.
+- **Refused,** at the question and again right before the removal: any other folder
+  than a chat's worktree; a chat that answers, waits for a yes or is still ending
+  there, a Home chat included; a change being undone in any chat; HEAD on no branch or
+  on one with no commit; a merge, rebase, series of patches, cherry-pick, revert or
+  bisect under way; changes that are not committed and untracked files; a file marked
+  `--assume-unchanged` or `--skip-worktree`; and a locked worktree. A sparse worktree
+  marks the files it leaves out, so bring them back with `git sparse-checkout disable`
+  first.
+- **The token is void** when the branch, its commit or the list of ignored names
+  changed. A new content of an ignored file that was named, or a new file in an
+  ignored folder that was named, does not ask again.
+- **No chat starts work** in the folder, or above it, from the check until Git is done,
+  and no change is undone meanwhile. A conversation Rook kept for it is ended first.
+- **Git removes it,** with `git worktree remove` from the project's own checkout, never
+  with `--force`, and no hook runs. Rook deletes nothing itself. Git's refusals, such as
+  for submodules, are shown in Git's words. Git's own last look counts untracked files,
+  whatever `status.showUntrackedFiles` says.
+- **If Git stops halfway,** it may forget the worktree all the same. What it had not
+  deleted is then an ordinary folder that the page no longer offers to remove. The
+  message names it: look in it, and delete it yourself.
+- **The page** has no yes while the editor holds unsaved text of a file in the folder.
+  The backend does not check this. What came of a yes is said on the page whichever
+  repository is chosen by then, until another one is chosen.
+- **Not covered:** whatever is written into the folder after Git's last look is lost:
+  edits to tracked files, new files and ignored files, from another program or from
+  Rook's editor.
 
 ### History
 
@@ -1807,6 +1847,7 @@ an address, a path or the name of a remote.
 | `git_branch_create` | makes a branch and switches to it | nothing |
 | `git_branch_ask_delete`, `git_branch_delete` | the question, and the deletion with its token | the remotes, for up to 20 seconds, for the question |
 | `git_branch_stop` | stops that question to the remotes | nothing |
+| `git_worktree_ask_remove`, `git_worktree_remove` | the question, and the removal of a chat's worktree with its token (G5) | nothing |
 | `git_is_pushing`, `git_close_rook` | whether a push runs in any repository; closes the window without asking (`closing.rs`) | nothing |
 
 The event `rook://git-sync` tells of progress, and has `doing: null` at the end.

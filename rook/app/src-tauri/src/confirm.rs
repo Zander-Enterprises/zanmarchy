@@ -23,6 +23,8 @@ pub enum Dangerous {
     ForcePush,
     Discard,
     DeleteBranch,
+    /// A chat's worktree, with the ignored files in it.
+    RemoveWorktree,
     DeleteStash,
     MergeIntoDefault,
     /// From GitHub, while Forgejo gives no answer.

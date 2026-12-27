@@ -15,6 +15,7 @@ use super::repos::{common_dir, noted_default, reaches_dotfiles};
 use super::run::{Args, Git, GitError};
 use crate::chat::folders::WORKTREES;
 
+pub mod remove;
 #[cfg(test)]
 mod tests;
 

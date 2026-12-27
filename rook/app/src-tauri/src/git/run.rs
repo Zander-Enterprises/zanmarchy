@@ -517,6 +517,12 @@ impl Args {
         CHANGE_HOOKS.iter().fold(args, off)
     }
 
+    /// For `worktree remove`: Git's own last look counts untracked files, though
+    /// the owner's settings may hide them.
+    pub(super) fn sees_untracked(self) -> Args {
+        self.setting("status.showUntrackedFiles=all")
+    }
+
     /// Fetches the branches of a configured remote into `refs/remotes/`, and
     /// nothing else, whatever the settings say. Run it as `Kind::Fetch`.
     pub(super) fn fetch_from(remote: &str) -> Args {

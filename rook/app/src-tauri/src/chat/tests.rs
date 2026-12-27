@@ -12,6 +12,7 @@ mod modes;
 mod notes;
 mod others;
 mod remember;
+mod remove;
 mod rename;
 mod roles;
 mod search;
