@@ -16,6 +16,7 @@ use super::client_tests::{answering, at, event, holding, streamed, whole};
 use super::key::{KeyError, Keyring};
 use super::relay::{Bounds, Relay, Upstream};
 use crate::policy::testing::Scratch;
+use crate::port;
 use crate::runtime::locality::{self, Endpoint, Locality};
 
 const SECRET: &str = "made-up-gateway-key-123";
@@ -624,7 +625,7 @@ fn answer_on_after(mut stream: TcpStream, mut begun: String) -> (TcpStream, Stri
 fn the_end_of_the_relay_ends_curl_and_the_port() {
     let (stand, left) = holding(String::new());
     let relay = relay(at(&stand.address));
-    let address = relay.address().socket();
+    let held = port::testing::second_hold(relay.address().socket());
     let _stream = send(&relay, &request(&relay, &asking(true).to_string()));
     until(|| !stand.seen.lock().unwrap().is_empty());
     let _silent = send(&relay, b"POST ");
@@ -633,7 +634,7 @@ fn the_end_of_the_relay_ends_curl_and_the_port() {
     // Rook closes a relay on its main thread when it exits.
     assert!(ending.elapsed() < Duration::from_secs(1));
     left.recv_timeout(SOON).unwrap();
-    assert!(TcpStream::connect(address).is_err());
+    port::testing::assert_not_listening(&held);
 }
 
 /// A request that waits for the permission or the keyring can't be stopped.
@@ -649,13 +650,13 @@ fn the_end_of_the_relay_waits_only_so_long_for_a_request_that_hangs() {
         false
     });
     let relay = Relay::start_within(upstream, BOUNDS).unwrap();
-    let address = relay.address().socket();
+    let held = port::testing::second_hold(relay.address().socket());
     let _stream = send(&relay, &request(&relay, &asking(true).to_string()));
     until(|| waiting.load(Ordering::SeqCst));
     let ending = Instant::now();
     drop(relay);
     assert!(ending.elapsed() < Duration::from_secs(3));
-    assert!(TcpStream::connect(address).is_err());
+    port::testing::assert_not_listening(&held);
     assert!(stand.seen.lock().unwrap().is_empty());
 }
 

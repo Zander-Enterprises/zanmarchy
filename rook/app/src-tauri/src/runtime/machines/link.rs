@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::tailnet::Tailnet;
+use crate::port;
 use crate::runtime::children::lock;
 use crate::runtime::ollama;
 
@@ -58,7 +59,7 @@ impl Link {
         let theirs = Arc::clone(&shared);
         let acceptor = thread::Builder::new()
             .name("machine-link".into())
-            .spawn(move || accept(&theirs, &listener))?;
+            .spawn(move || accept(&theirs, listener))?;
         Ok(Link {
             shared,
             address,
@@ -79,7 +80,7 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);
-        // It holds the listener, so the port is closed once it has ended.
+        // It closes the port before it ends.
         if let Some(acceptor) = self.acceptor.take() {
             let _ = acceptor.join();
         }
@@ -95,7 +96,7 @@ fn close(ends: &[TcpStream; 2]) {
     }
 }
 
-fn accept(shared: &Arc<Shared>, listener: &TcpListener) {
+fn accept(shared: &Arc<Shared>, listener: TcpListener) {
     let mut number = 0;
     while !shared.closed.load(Ordering::SeqCst) {
         let Ok((here, _)) = listener.accept() else {
@@ -117,6 +118,7 @@ fn accept(shared: &Arc<Shared>, listener: &TcpListener) {
                 lock(&theirs.open).remove(&number);
             });
     }
+    port::close(listener);
 }
 
 /// Passes one connection on until both sides are done with it.
