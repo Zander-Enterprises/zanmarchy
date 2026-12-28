@@ -9,11 +9,14 @@ MAX_SIGNATURE_DAYS=7
 TIME_LIMIT=1h
 # clamscan reads its list in lines of about 1 KB: a cut path could name another.
 MAX_PATH=1000
+# A larger file is never passed: some scanners call a file they skipped "OK".
+MAX_MEGABYTES=100
 
 doubts=()   # why the folder can't be called clean
 files=()    # the paths passed to clamscan
+listing=()  # the folder as last listed
 declare -A state=()
-found=0 unscanned=0 work=
+found=0 unscanned=0 limited=0 work=
 
 trap '[[ -z $work ]] || rm -rf -- "${work:?}"' EXIT
 trap 'cannot_tell "the scan was stopped"' INT TERM HUP
@@ -54,33 +57,49 @@ check_signatures() {
 
 # Queue one file, unless its path can't be passed to clamscan or read.
 queue_file() {
-  local path=$1
+  local path=$1 size=$2
   if [[ $path == *[[:cntrl:]]* ]]; then
     not_scanned "$path" "control character in its name"
   elif ((${#path} > MAX_PATH)); then
     not_scanned "$path" "path too long"
   elif [[ ! -r $path ]]; then
     not_scanned "$path" "cannot be read"
+  elif ((size > MAX_MEGABYTES * 1024 * 1024)); then
+    not_scanned "$path" "over $MAX_MEGABYTES MB"
   else
     files+=("$path")
     state[$path]=waiting
   fi
 }
 
-# List the folder ourselves. Links are never followed.
+# Type, inode, size, change time and path of everything. Links are never followed.
+take_listing() {
+  mapfile -d '' -t listing < <(find "$root" -printf '%y %i %s %C@ %p\0' 2>/dev/null)
+  wait "$!"
+}
+
+# List the folder ourselves and queue its files.
 list_folder() {
-  local entries entry links=0
-  mapfile -d '' -t entries < <(find "$root" -printf '%y%p\0' 2>/dev/null)
-  wait "$!" || doubt "part of the folder could not be listed"
-  for entry in "${entries[@]}"; do
+  local entry path links=0
+  take_listing || doubt "part of the folder could not be listed"
+  for entry in "${listing[@]}"; do
+    [[ $entry =~ ^.\ [0-9]+\ ([0-9]+)\ [0-9.]+\ (.*)$ ]] || cannot_tell "the listing was not understood"
+    path=${BASH_REMATCH[2]}
     case ${entry:0:1} in
       d) ;;
       l) ((links++)) ;;
-      f) queue_file "${entry:1}" ;;
-      *) not_scanned "${entry:1}" "not an ordinary file" ;;
+      f) queue_file "$path" "${BASH_REMATCH[1]}" ;;
+      *) not_scanned "$path" "not an ordinary file" ;;
     esac
   done
   ((links == 0)) || echo "Links not followed: $links"
+}
+
+# What arrived or was written during the scan was not scanned.
+check_unchanged() {
+  local before=("${listing[@]}")
+  take_listing
+  [[ ${listing[*]@Q} == "${before[*]@Q}" ]] || doubt "the folder changed during the scan"
 }
 
 # Read one line of clamscan's report. A path is only ever one we passed: the
@@ -95,6 +114,7 @@ read_line() {
     OK | "Empty file") ;;
     Heuristics.Limits.*" FOUND" | Heuristics.Encrypted.*" FOUND")
       not_scanned "$path" "too large or encrypted to look inside"
+      ((limited++))
       ;;
     *)
       if [[ ! $answer =~ ^([^ ]+)\ FOUND$ ]]; then
@@ -117,7 +137,7 @@ scan_files() {
 
   timeout --foreground --kill-after=30s "$TIME_LIMIT" clamscan --stdout --no-summary \
     --follow-dir-symlinks=0 --follow-file-symlinks=0 \
-    --alert-exceeds-max=yes --alert-encrypted=yes \
+    --alert-exceeds-max=yes --alert-encrypted=yes --max-filesize="${MAX_MEGABYTES}M" \
     --file-list="$work/list" >"$work/report" 2>/dev/null
   code=$?
 
@@ -128,7 +148,7 @@ scan_files() {
 
   case $code in
     0) ;;
-    1) ((found)) || doubt "clamscan signalled a match but named no listed file" ;;
+    1) ((found || limited)) || doubt "clamscan signalled a match but named no listed file" ;;
     2) doubt "clamscan reported an error" ;;
     124 | 137) doubt "the scan ran out of time" ;;
     *) doubt "clamscan ended unexpectedly (code $code)" ;;
@@ -164,7 +184,12 @@ main() {
   open_folder "$1"
   check_signatures
   list_folder
-  if ((${#files[@]})); then scan_files; else doubt "there was no file to scan"; fi
+  if ((${#files[@]})); then
+    scan_files
+    check_unchanged
+  else
+    doubt "there was no file to scan"
+  fi
   give_result
 }
 

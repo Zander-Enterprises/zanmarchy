@@ -62,6 +62,8 @@ It passes the list to ClamAV and reads the output only for the exact paths it
 passed. It never takes a path from ClamAV's text. The
 [security README](../../rook/security/README.md#scan-a-folder) lists what
 makes a result "couldn't tell". The owner installs ClamAV and runs freshclam.
+It has only been tested with a stand-in; the same README lists the steps that
+prove it against a real ClamAV.
 
 **Planned** — S5 still has to write finding records and hand confirmed matches
 to layer 3, and no Rook screen starts a scan. S6 (#27) adds quick and full

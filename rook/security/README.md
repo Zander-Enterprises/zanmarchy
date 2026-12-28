@@ -30,8 +30,9 @@ rook/security/scan/scan-folder ~/Downloads    # one folder; -- FOLDER if it star
 
 It runs ClamAV's `clamscan` as you. Install it first, yourself:
 `omarchy pkg add clamav`, then `sudo freshclam` for the virus signatures.
-Nothing in the folder is moved, removed or changed, links are not followed,
-and nothing is saved: the result is printed.
+Nothing in the folder is moved, removed or changed, and nothing is saved: the
+result is printed. Links are not followed, unless one is swapped in during the
+scan.
 
 | Exit code | Result |
 |---|---|
@@ -41,9 +42,23 @@ and nothing is saved: the result is printed.
 
 "Couldn't tell" covers no scanner, no signatures, signatures more than 7 days
 old, an empty folder, a file that was not scanned (unreadable, a control
-character in its name, a path over 1000 bytes, too large or encrypted to look
-inside, not an ordinary file), a stopped scan, one over an hour, and anything
-unexpected from `clamscan`.
+character in its name, a path over 1000 bytes, over 100 MB, too large or
+encrypted to look inside, not an ordinary file), a folder that changed during
+the scan, a stopped scan, one over an hour, and anything unexpected from
+`clamscan`. Clean cannot speak for what `clamscan` could not unpack, such as
+a damaged archive.
+
+**Not yet tried with a real ClamAV.** The tests use a stand-in, so what
+`clamscan` prints is assumed. To prove it, after installing:
+
+1. Make a disposable folder with your own EICAR test file, a password-protected
+   zip, a symlink, a file with a non-ASCII name and an empty file.
+2. Scan it. Expect the EICAR file found, the zip not scanned, one link not
+   followed and no line that was "not understood".
+3. Delete the EICAR file and the zip, and scan again. Expect exit code 0.
+4. Add a file over 100 MB. Expect "couldn't tell".
+5. Keep the output of `clamscan --version` and of `clamscan` run on the step 1
+   folder, so a difference can be fixed from what it really printed.
 
 ## Private settings
 

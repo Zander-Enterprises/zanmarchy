@@ -25,7 +25,7 @@ write_stand_in() {
     'if [[ -e /tmp/instead ]]; then source /tmp/instead; fi' \
     'code=0' \
     'for file in "${files[@]}"; do' \
-    '  if [[ $(<"$file") == *made-up-marker* ]]; then echo "$file: Made.Up.Marker FOUND"; code=1; else echo "$file: OK"; fi' \
+    '  if grep -q made-up-marker "$file"; then echo "$file: Made.Up.Marker FOUND"; code=1; else echo "$file: OK"; fi' \
     'done' \
     'exit "$code"' >/tmp/bin/clamscan
   chmod +x /tmp/bin/clamscan
@@ -72,7 +72,7 @@ never_says "Links not followed"
 never_says "RAN-2"
 [[ $(snapshot) == "$before" ]] || fail "the folder changed"
 [[ -z $(find /tmp -maxdepth 1 -name 'rook-scan.*') ]] || fail "temporary folder left"
-for flag in --follow-dir-symlinks=0 --follow-file-symlinks=0 --alert-exceeds-max=yes --alert-encrypted=yes; do
+for flag in --follow-dir-symlinks=0 --follow-file-symlinks=0 --alert-exceeds-max=yes --alert-encrypted=yes --max-filesize=100M; do
   /usr/bin/grep -qxF -- "$flag" /tmp/calls || fail "missing $flag"
 done
 if /usr/bin/grep -qE -- '^--(move|remove|copy)' /tmp/calls; then fail "a flag that touches files"; fi
@@ -270,6 +270,33 @@ expect 2
 says "path too long"
 [[ $(</tmp/listed) == "$folder/inside" ]] || fail "passed the long path"
 
+setup "a file over the size limit"
+put inside
+truncate -s $((100 * 1024 * 1024)) "$folder/at-limit"
+scan "$folder"
+expect 0
+truncate -s $((100 * 1024 * 1024 + 1)) "$folder/over"
+scan "$folder"
+expect 2
+says "over 100 MB"
+says "1 not scanned"
+/usr/bin/grep -qxF "$folder/over" /tmp/listed && fail "passed the large file"
+
+# The scanner says "OK" while the folder changes under it.
+changes=(
+  'echo new >/tmp/case/folder/arrived'
+  'sleep 0.1; echo "other text" >"${files[0]}"'
+  'rm "${files[0]}"'
+)
+for change in "${changes[@]}"; do
+  setup "changed during the scan: $change"
+  put inside
+  instead "$change" 'echo "${files[0]}: OK"; exit 0'
+  scan "$folder"
+  expect 2
+  says "the folder changed during the scan"
+done
+
 setup "nothing to scan"
 scan "$folder"
 expect 2
@@ -321,6 +348,7 @@ for heuristic in Heuristics.Limits.Exceeded.MaxFileSize Heuristics.Encrypted.Zip
   expect 2
   says "too large or encrypted"
   never_says "Found:"
+  never_says "signalled a match"
 done
 report 'printf "%s: Made.Up.Marker FOUND" "${files[0]}"; exit 1' "a last line without a newline"
 expect 1
