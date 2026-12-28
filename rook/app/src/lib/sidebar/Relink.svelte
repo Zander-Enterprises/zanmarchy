@@ -7,7 +7,8 @@
   import Button from "../components/Button.svelte";
   import { type PickedProject, type Projects, reasonOf } from "../chat/protocol";
   import { visible } from "../chat/text";
-  import ProjectSelect, { NONE, offeredBy, pickedOf, pickedValue } from "./ProjectSelect.svelte";
+  import ForgetFolder from "./ForgetFolder.svelte";
+  import ProjectSelect, { NONE,offeredBy, pickedOf, pickedValue } from "./ProjectSelect.svelte";
   import type { Sessions } from "./sessions.svelte";
 
   interface Props {
@@ -101,6 +102,12 @@
     }
   }
 
+  async function forgotten() {
+    other = undefined;
+    await look();
+    select?.focus();
+  }
+
   function pressed(event: KeyboardEvent) {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     event.preventDefault();
@@ -120,6 +127,9 @@
     offersPicked
     {other}
   />
+  {#if picked}
+    <ForgetFolder {sessions} folder={picked} onforgotten={forgotten} />
+  {/if}
   <div class="facts" id={factsId}>
     <dl>
       <dt>Old folder</dt>

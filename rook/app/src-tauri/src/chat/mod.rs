@@ -13,6 +13,7 @@ mod claim;
 pub mod cloud;
 mod delete;
 pub mod folders;
+mod forget;
 mod ledger;
 mod mode;
 mod models;
@@ -129,6 +130,8 @@ struct Now {
     closing: bool,
     /// The number of the last card.
     cards: u64,
+    /// How many chosen folders were forgotten since Rook started.
+    forgotten: u64,
     /// Folders that are being removed, where no chat starts work (`claim`).
     claimed: Vec<PathBuf>,
 }
@@ -502,12 +505,12 @@ impl Inner {
     /// Begins an answer: to `text`, or to the last question again. Nothing is
     /// saved unless it begins.
     fn ask(inner: &Arc<Inner>, id: SessionId, text: Option<String>) -> Result<i64, ChatError> {
-        let (session, chosen_model) = {
+        let (session, chosen_model, forgotten) = {
             let mut now = inner.lock();
             let session = now.may_ask(&inner.desk, id)?;
             // The owner's choice for all chats, unless this chat has a pin.
             let chosen_model = now.store(&inner.desk)?.chosen_model()?;
-            (session, chosen_model)
+            (session, chosen_model, now.forgotten)
         };
         let is_memory_on = (inner.desk.memory_on)();
         // Looking at the folder may be slow, so without the lock.
@@ -521,6 +524,11 @@ impl Inner {
         // Another request, a relink, a delete or the end of Rook may have been quicker.
         // As it is now: the chat's memory switch may have been turned meanwhile.
         let session = now.may_ask_again(&inner.desk, id, &session)?;
+        // The folder was looked at without the lock: it may have been this one.
+        if now.forgotten != forgotten {
+            let why = "a folder was forgotten just now, so nothing was sent. Try again";
+            return Err(ChatError::new(ErrorKind::Refused, why));
+        }
         if session.cloud {
             now.may_go_to_cloud(&inner.desk, &session)?;
         }

@@ -97,6 +97,13 @@ export class Sessions {
     return invoke<Chosen | null>("project_choose");
   }
 
+  /** Takes back a chosen folder; `bound` are the chats the owner was told work there. */
+  async forget(project: number, bound: number[]): Promise<void> {
+    await invoke<void>("project_forget", { project, bound });
+    // Its chats now show that their folder can't be used.
+    await this.refresh();
+  }
+
   /** Has the owner choose a folder and starts a session there. Null if the chooser was closed. */
   async startChosen(): Promise<number | null> {
     const folder = await this.choose();

@@ -9,6 +9,7 @@ mod consent;
 mod delete;
 pub mod engine;
 mod folders;
+mod forget;
 mod git;
 mod models;
 mod modes;

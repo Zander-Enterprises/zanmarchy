@@ -726,6 +726,7 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 | `session_list` | none | a `SessionView[]`, the one used last first |
 | `project_list` | none | a `Projects` |
 | `project_choose` | none | a `Chosen`, or `null` if the owner closed the system's folder chooser. It takes no path: Rust opens the chooser and reads the folder from it |
+| `project_forget` | `project: number, bound: number[]` | nothing. Takes back a chosen folder. `bound` are the sessions the owner was told work there; with others it answers `changed`, and `busy` while one is at work. One forgotten already is no error |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `worktree_start` | `project: string` | `{ branch, title }`: what a new worktree would start from and that commit's title, or why there can be none |
 | `session_relink` | `session: number, from: string, folder: FolderPick` | nothing. `from` is the old path the owner saw. `folder` is of the kind `project` or `picked`; any other is refused |
@@ -796,8 +797,21 @@ session there by that number.
   chooser that can't be opened is an error, not a closed chooser.
 - **The plugin replaces `window.alert` and `window.confirm`** in the page with calls
   the window has no permission for, so both do nothing. Rook's page uses neither.
-- **Not done yet for a chosen folder:** more than one folder for a project,
-  forgetting a chosen folder, and the Git page's list of repositories, the Team page
+- **A chosen folder can be forgotten** (`chat/forget.rs`): "Forget this folder…",
+  under the list in "New session" and in the relink form when such a folder is picked.
+  It removes the row in `projects` and deletes no file and no chat. The question names
+  the chats bound to exactly that folder, starts on Cancel and takes no Enter for its
+  yes. `project_forget` refuses while one of those chats is at work, and if they are
+  no longer the chats it was told of. Their history stays readable, they say that the
+  folder can't be used and offer the relink, and nothing is sent in them unless the
+  folder is chosen again. An answer that was about to begin anywhere is refused and
+  has to be sent again. The engine's conversation for the folder is ended.
+- **What forgetting does not do.** A Home chat, or a chat in another chosen folder
+  that holds this one, still reaches the files. A yes for the cloud given to the
+  folder stays in the store and holds again if the same folder is chosen again. A
+  chosen folder that is not there is not listed, so it can't be forgotten until it is
+  back.
+- **Not done yet for a chosen folder:** more than one folder for a project, and the Git page's list of repositories, the Team page
   and Memory's choice of a project, which still offer only the folders in
   `~/Documents/Projects`.
 - **`~/Documents/Projects` may itself be a link**, for example to another disk, but
@@ -832,7 +846,7 @@ session there by that number.
   folder of `~/Documents/Projects` or to a chosen one, with the checks of a new session
   there. "Choose a folder…" in the form only picks: the relink is a press of its own,
   after both paths are shown. A folder picked in the chooser is a project from then
-  on, also if the form is cancelled, as none can be forgotten yet. A relink is
+  on, also if the form is cancelled, until it is forgotten. A relink is
   refused for a Home session, while the old folder works, and while an answer is written. It moves no files. Rook can't tell
   whether the new folder is the same project, so the owner sees both paths, and how
   many other sessions use the new one.
