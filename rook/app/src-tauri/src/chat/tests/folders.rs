@@ -267,7 +267,7 @@ fn after_a_relink_the_cloud_gets_nothing_said_before_it() {
 
     fs::remove_dir(&old).unwrap();
     room.makes("new");
-    chats.relink(id, &text(&old), "new").unwrap();
+    chats.relink(id, &text(&old), &named("new")).unwrap();
     super::cloud::goes_to_the_cloud(&room, id);
     let error = chats.retry(id).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Refused, "{}", error.message);
