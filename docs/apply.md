@@ -225,7 +225,9 @@ written, and the next `apply` finishes the work. After one, run `apply` from the
 **What it installs today.** The manifest `rook` holds [the Rook program](#rook-the-built-program),
 for laptops and desktops. The manifests `apps` and `profiles` hold the commands and
 `lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
-`shell.toml` and the settings of Alacritty, Ghostty and Foot. A headless PC gets only
+`shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
+the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
+A headless PC gets only
 `zanmarchy`, its library and `editor.bash`. No manifest has a file in
 `~/.config/hypr/zanmarchy/` yet, so until #49 apply adds no line to `hyprland.lua` and swaps
 no folder, on any PC. What this page says about them is for then.

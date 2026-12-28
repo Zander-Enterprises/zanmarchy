@@ -61,6 +61,18 @@ These have no package in the manifest:
   from a Python virtual environment. Installed by hand.
 - **Godot**: the official build, pinned and checked by `maintenance/bin/dev-tools`.
 
+## Launchers
+
+`zanmarchy apply` installs `launchers/` and its icons on PCs with a screen, as
+listed in [`config/apply.d/launchers`](../config/apply.d/launchers). A launcher
+or icon that is already there is never replaced.
+
+Every address here is a service's general one, so nothing needs filling in. To
+open your own page, edit the installed copy in `~/.local/share/applications/`;
+apply leaves it. Don't save such a copy back with `apps-sync save`: the
+repository is meant to be public. `tests/apps` fails on any command it doesn't
+list, so a new launcher needs a line there and one in the manifest.
+
 ## Editor
 
 `zanmarchy apply` adds this line once, immediately after Omarchy's
