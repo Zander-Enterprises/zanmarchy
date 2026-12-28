@@ -1,4 +1,5 @@
-# Compare the selected app manifest with pacman's local database. Never install or remove.
+# Compare the selected app manifest with pacman's local database. Never install or remove:
+# `apps install` only prints the commands for the owner to run.
 # shellcheck shell=bash
 
 zm_apps_error() {
@@ -25,9 +26,9 @@ zm_apps_profile() {
     profile=$(zm_detect_profile) || { zm_apps_error "$ZM_PROFILE_ERROR"; return 1; }
   elif (( $# == 2 )) && [[ $1 == --profile ]]; then profile=$2
   elif (( $# == 1 )) && [[ $1 == --profile=* ]]; then profile=${1#*=}
-  else usage_error "apps plan takes only --profile"
+  else usage_error "apps $verb takes only --profile, not: $*"
   fi
-  [[ $profile =~ ^(desktop|laptop|headless)$ ]] || usage_error "invalid profile"
+  [[ $profile =~ ^(desktop|laptop|headless)$ ]] || usage_error "invalid profile: $profile"
 }
 
 # Sets manifest, ignored and present. Refuses an incomplete checkout or failed query.
@@ -55,11 +56,14 @@ zm_apps_wanted() {
   zm_fits_card "$name"
 }
 
-# Adds one row's status to rows (text) or list (JSON).
+# Adds one row's status to rows (text) or list (JSON), and a missing name to its source.
 zm_apps_add() {
   local name=$1 kind=$2 source=$3 reason=$4 status=missing
   [[ -v present[$name] ]] && status=present
   [[ $source == excluded ]] && status=excluded
+  if [[ $status == missing ]]; then
+    if [[ $source == repo ]]; then from_repo+=("$name"); else from_aur+=("$name"); fi
+  fi
   if (( ! json )); then
     rows+="$status $kind $name${reason:+ — $reason}"$'\n'
     return
@@ -86,15 +90,38 @@ zm_apps_compare() {
   ((${#seen[@]})) || { zm_apps_error "empty apps/manifest"; return 1; }
 }
 
+# What the owner runs to add what is missing. Neither refreshes, upgrades or removes by itself,
+# and the manifest rules keep a name from being read as an option or as shell.
+zm_apps_install() {
+  local commands=() name login=false quoted='' command
+  ((${#from_repo[@]})) && commands+=("sudo pacman -S --needed -- ${from_repo[*]}")
+  ((${#from_aur[@]})) && commands+=("yay -S --aur --needed -- ${from_aur[*]}")
+  for name in "${from_repo[@]}" "${from_aur[@]}"; do
+    [[ $name != @(hypr*|sddm*|uwsm*|xdg-desktop-portal-hyprland) ]] || login=true
+  done
+  if ((json)); then
+    for command in "${commands[@]}"; do quoted+="${quoted:+,}\"$command\""; done
+    zm_envelope apps true "{\"profile\":\"$profile\",\"commands\":[$quoted],\"login_checks\":$login}"
+    return
+  fi
+  echo "Profile: $profile"
+  ((${#commands[@]})) || { echo "Nothing is missing."; return; }
+  echo "Nothing was installed. To add what is missing, run these yourself:"
+  [[ $login == false ]] || echo "First: login-guard status"
+  printf '  %s\n' "${commands[@]}"
+  [[ $login == false ]] || echo "Afterwards: hyprctl configerrors"
+}
+
 zm_apps() {
-  local profile manifest rows='' list='' ignored=()
+  local profile manifest rows='' list='' ignored=() from_repo=() from_aur=() verb=${1:-}
   local -A present=()
-  [[ ${1:-} == plan ]] || usage_error "expected apps plan"
+  [[ $verb == @(plan|install) ]] || usage_error "expected apps plan or apps install"
   shift
   zm_apps_profile "$@" || return 1
   zm_apps_load || return 1
   zm_apps_compare || return 1
-  if ((json)); then zm_envelope apps true "{\"profile\":\"$profile\",\"apps\":[$list]}"
+  if [[ $verb == install ]]; then zm_apps_install
+  elif ((json)); then zm_envelope apps true "{\"profile\":\"$profile\",\"apps\":[$list]}"
   else printf 'Profile: %s\n%s' "$profile" "$rows"
   fi
 }

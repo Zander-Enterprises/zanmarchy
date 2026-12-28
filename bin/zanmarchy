@@ -34,6 +34,8 @@ Commands:
             Only that built program's files: nothing else of Zanmarchy. It fails
             if nothing usable is packaged. Takes --profile, not --replace-links.
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
+  apps install [--profile laptop|desktop|headless]
+            Print the commands that add the missing packages. Installs nothing.
   models    status | verify | install --all --dry-run (offline estimates)
   help      Show this help.
 
