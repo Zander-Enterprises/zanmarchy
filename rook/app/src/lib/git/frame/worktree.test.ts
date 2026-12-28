@@ -83,6 +83,17 @@ test("names what stays and what goes, and starts on Cancel", async () => {
   expect(backend.count("git_worktree_remove")).toBe(0);
 });
 
+test("after Cancel the focus is on its button, also if the press never focused it", async () => {
+  await open();
+  (document.activeElement as HTMLElement).blur();
+  // As assistive technology presses: a click without focus.
+  button("Remove this worktree…")!.click();
+  await vi.waitFor(() => expect(document.querySelector("dialog")).not.toBeNull());
+  flushSync();
+  click("Cancel");
+  expect(document.activeElement).toBe(button("Remove this worktree…"));
+});
+
 test("says that there are no ignored files", async () => {
   const backend = await open();
   backend.replies.git_worktree_ask_remove = () => ({ ...ASKED, ignored: [], more: 0 });

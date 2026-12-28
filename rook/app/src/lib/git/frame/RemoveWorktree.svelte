@@ -27,6 +27,7 @@
   let asked = $state.raw<(AskedToRemove & { isAgain: boolean }) | null>(null);
   let busy = $state("");
   let failed = $state("");
+  let own = $state<HTMLElement>();
   const isUnsaved = $derived(asked !== null && unsavedBelow(`/.rook-worktrees/${asked.project}/${asked.name}/`));
 
   async function ask(isAgain = false) {
@@ -45,6 +46,8 @@
   async function answer(isConfirmed: boolean) {
     const question = asked;
     asked = null;
+    // Said here too: a press by assistive technology leaves the dialog nothing to go back to.
+    if (!isConfirmed) own?.querySelector("button")?.focus();
     if (!isConfirmed || !question) return;
     busy = "Removing the worktree…";
     // Read now: the answer may come after this has gone.
@@ -68,7 +71,7 @@
   }
 </script>
 
-<div class="remove">
+<div class="remove" bind:this={own}>
   <Button unavailable={busy !== ""} onclick={() => void ask()}>Remove this worktree…</Button>
   {#if busy}<Spinner>{busy}</Spinner>{/if}
   {#if failed}<p role="alert"><span aria-hidden="true">{"! "}</span>{visible(failed)}</p>{/if}
