@@ -189,10 +189,13 @@ pub fn hub_connect(
     address: String,
     token: Option<String>,
 ) -> Result<(), String> {
-    // Here alone: an `http://` one saved earlier is still read, for the apps.
-    // The tests' stand-in server is asked over plain http.
+    // Rook sends the token over `https://` alone. Without one, an `http://` server
+    // is for opening its apps. The tests' stand-in server is asked over plain http.
     let is_plain = address::server(&address).is_some_and(|url| url.scheme() == "http");
-    if is_plain && (hub.curl)().scheme() != "http" {
+    let has_token = token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty());
+    if is_plain && has_token && (hub.curl)().scheme() != "http" {
         return Err(text(HubError::PlainServerAddress));
     }
     let (mut connects, files) = hub.files()?;
@@ -548,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn an_http_server_address_is_refused_and_changes_nothing() {
+    fn an_http_server_address_is_refused_with_a_token_and_changes_nothing() {
         let home = Home::new();
         let (_app, window) = app(&home);
         for address in [
@@ -563,9 +566,22 @@ mod tests {
                 error.starts_with("The server address isn't valid"),
                 "{error}"
             );
-            assert!(error.contains("only talks to your server over https://"));
+            assert!(error.contains("sends an API token over https:// only"));
         }
         assert_eq!(status(&window), off());
+    }
+
+    #[test]
+    fn an_http_server_without_a_token_is_accepted_for_its_apps() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        for token in [Value::Null, json!("  ")] {
+            let address = "http://hub.example.invalid:8080";
+            let arguments = json!({ "address": address, "token": token });
+            assert_eq!(call(&window, "hub_connect", arguments), Ok(Value::Null));
+            assert_eq!(status(&window)["address"], json!(address));
+            assert_eq!(status(&window)["token_set"], json!(false));
+        }
     }
 
     #[test]

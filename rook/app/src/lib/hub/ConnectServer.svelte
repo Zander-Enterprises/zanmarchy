@@ -178,9 +178,8 @@
 {#snippet note()}
   {#if isUnencrypted}
     <p class="note" id="{id}-http">
-      {hasForm
-        ? "Rook only talks to your server over https://, so an http:// address is refused."
-        : "Rook only talks to your server over https://, so Drives and Server stay off until you change the address."}
+      With http://, the connection isn't encrypted.
+      {#if hasForm && token.trim()}Rook sends an API token over https:// only, so leave it empty here.{/if}
     </p>
   {/if}
 {/snippet}

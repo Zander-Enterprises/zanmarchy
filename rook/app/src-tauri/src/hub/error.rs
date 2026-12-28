@@ -48,7 +48,7 @@ pub enum HubError {
     TooLarge(Item),
     Io(Item, ErrorKind),
     BadServerAddress,
-    /// An `http://` server address, which the server API is never asked over.
+    /// An `http://` server address with a token, which is never sent over it.
     PlainServerAddress,
     BadAddress,
     BadToken,
@@ -118,14 +118,14 @@ impl fmt::Display for HubError {
             HubError::Io(item, kind) => write!(f, "{item}: {kind}"),
             HubError::BadServerAddress => write!(
                 f,
-                "The server address isn't valid. Use a full https:// address, \
+                "The server address isn't valid. Use a full https:// or http:// address, \
                  with no path, ? or # after the host."
             ),
             // Begins as the line above, so that the window marks the address field.
             HubError::PlainServerAddress => write!(
                 f,
-                "The server address isn't valid. Rook only talks to your server over \
-                 https://, so that the API token is never sent unencrypted."
+                "The server address isn't valid with an API token. Rook sends an API token \
+                 over https:// only. To only open apps over http://, leave the token empty."
             ),
             HubError::BadAddress => write!(
                 f,

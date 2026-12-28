@@ -22,11 +22,11 @@ after Rook has asked cancels the question.
 
 **Change connection** opens the form with the saved address filled in and the
 token empty. Saving with the token empty removes the saved one, on purpose: a
-token must never follow to another server. An `http://` server address is
-refused, with the reason, as Rook only talks to the server over `https://`. One
-saved by an earlier version stays: the apps open over it, and the Drives and
-Server screens say that they need `https://`
-([Reading the server](#reading-the-server-hb6)).
+token must never follow to another server. An `http://` address without a token
+is accepted, and the screen notes that the connection isn't encrypted. The apps
+open over it, but the Drives and Server screens say that they need `https://`
+([Reading the server](#reading-the-server-hb6)). With a token, an `http://`
+address is refused, with the reason, as the token is never sent over it.
 
 ### The files
 
@@ -127,7 +127,7 @@ empty keeps the saved one (see [What stays private](#what-stays-private)).
 
 ### Addresses
 
-The server's address is a full `https://` address with nothing
+The server's address is a full `https://` or `http://` address with nothing
 after the host and port: no path, no query and no `#` part. A `/` alone is
 fine.
 
