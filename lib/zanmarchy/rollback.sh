@@ -75,6 +75,75 @@ zm_unfinished_runs() {
   done
 }
 
+# Sets ZM_PANE_RULES, "command:text" for each editor command that editor.bash swaps in
+# Omarchy's layout functions. Read from the installed file: the list is written only there.
+zm_pane_rules() {
+  local line
+  ZM_PANE_RULES=()
+  line=$(grep -D skip -F ') arg=n' -- "$(zm_home_path "$ZM_EDITOR_DEST")" 2>/dev/null)
+  while [[ $line =~ \"([a-z]+):([^\"]+)\"(.*) ]]; do
+    ZM_PANE_RULES+=("${BASH_REMATCH[1]}:${BASH_REMATCH[2]}")
+    line=${BASH_REMATCH[3]}
+  done
+  ((${#ZM_PANE_RULES[@]}))
+}
+
+# Sets ZM_BODY, the last definition of NAME in Omarchy's fns/ files, which is the one a
+# shell keeps. The files are read, never run. Fails with ZM_LAYOUT saying why.
+zm_omarchy_function() {
+  local dir=${OMARCHY_PATH:-/usr/share/omarchy}/default/bash/fns
+  ZM_BODY='' ZM_LAYOUT=missing
+  [[ -e $dir ]] || return 1
+  ZM_BODY=$(awk -v head="$1() {" '
+    $0 == head { inside = 1; body = "" }
+    inside { body = body $0 "\n" }
+    $0 == "}" { inside = 0 }
+    END { printf "%s", body }' "$dir"/* 2>/dev/null) || { ZM_LAYOUT=unreadable; return 1; }
+  [[ -n $ZM_BODY ]]
+}
+
+# Sets ZM_LAYOUT for one "command:text" rule: does that command still type the text?
+zm_check_layout() {
+  local name=${1%%:*} text=${1#*:} tool=herdr line
+  [[ $name != td* ]] || tool=tmux
+  ZM_LAYOUT=not-checked
+  type -P "$tool" >/dev/null || return 0
+  zm_omarchy_function "$name" || return 0
+  ZM_LAYOUT=matches
+  while IFS= read -r line; do
+    [[ $(zm_trim "$line") != "$tool "*"\"$text\""* ]] || return 0
+  done <<<"$ZM_BODY"
+  ZM_LAYOUT=drifted
+}
+
+# Sets ZM_LAYOUTS (JSON, null if they could not be checked), ZM_LAYOUT_TEXT and
+# ZM_LAYOUT_ERRORS. A PC without editor.bash in its journal has nothing to check.
+zm_verify_layouts() {
+  local rule name why list=''
+  ZM_LAYOUTS='[]' ZM_LAYOUT_TEXT='' ZM_LAYOUT_ERRORS=()
+  [[ -n ${ZM_JOURNAL[$ZM_EDITOR_DEST]:-} ]] || return 0
+  zm_pane_rules || {
+    ZM_LAYOUTS=null
+    ZM_LAYOUT_TEXT="not checked  Omarchy's layout commands: $ZM_EDITOR_DEST can't be read, or has no list of them"$'\n'
+    return 0
+  }
+  for rule in "${ZM_PANE_RULES[@]}"; do
+    name=${rule%%:*}
+    zm_check_layout "$rule"
+    list+="${list:+,}{\"command\":\"$name\",\"status\":\"$ZM_LAYOUT\"}"
+    case $ZM_LAYOUT in
+      matches) continue ;;
+      not-checked) why="its tmux or herdr is not installed" ;;
+      drifted) why="Omarchy's no longer types \"${rule#*:}\", so its pane gets Omarchy's editor" ;;
+      missing) why="Omarchy has no such function that verify can read" ;;
+      unreadable) why="Omarchy's shell functions can't be read" ;;
+    esac
+    ZM_LAYOUT_TEXT+="$(printf '%-12s %s: %s' "${ZM_LAYOUT/-/ }" "$name" "$why")"$'\n'
+    [[ $ZM_LAYOUT == not-checked ]] || ZM_LAYOUT_ERRORS+=("$ZM_LAYOUT|$name: $why")
+  done
+  ZM_LAYOUTS="[$list]"
+}
+
 # zm_verify_command JSON ARGS...: returns 2 with ZM_USAGE set for a usage error.
 zm_verify_command() {
   local json=$1 dest run id total=0 differ=0 stricter=0 yours=0 files='' runs='' text=''
@@ -123,10 +192,13 @@ zm_verify_command() {
     text+="unfinished  the run $id was cut short: finish it with apply, or undo it with rollback"$'\n'
   done
 
+  zm_verify_layouts
+  errors+=("${ZM_LAYOUT_ERRORS[@]}")
+
   if ((json)); then
-    zm_envelope verify "$( ((${#errors[@]})) && echo false || echo true)" "{\"files\":[$files],\"unfinished\":[$runs]}" "${errors[@]}"
+    zm_envelope verify "$( ((${#errors[@]})) && echo false || echo true)" "{\"files\":[$files],\"unfinished\":[$runs],\"layouts\":$ZM_LAYOUTS}" "${errors[@]}"
   else
-    printf '%s' "$text"
+    printf '%s' "$text$ZM_LAYOUT_TEXT"
     local seeds=''
     ((!yours)) || seeds="$yours yours, "
     echo "$total recorded, $((total - differ - stricter - yours)) unchanged, $stricter kept stricter, $seeds$differ differ."

@@ -115,4 +115,5 @@ in #47. This does not configure visudo.
 
 `editor.bash` replaces the editor command that `tds`, `hds`, `tdl` and `hdl`
 send to a pane. If an Omarchy update changes that text, the pane gets
-Omarchy's command. `zanmarchy verify` does not report that yet (#22).
+Omarchy's command, and
+[`zanmarchy verify`](../docs/apply.md#omarchys-layout-commands) reports it.

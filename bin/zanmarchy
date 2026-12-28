@@ -33,8 +33,8 @@ Commands:
   plan --only rook, apply --only rook
             Only that built program's files: nothing else of Zanmarchy. It fails
             if nothing usable is packaged. Takes --profile, not --replace-links.
-  verify    Name each file apply wrote that is now missing, changed or not a real file.
-            Changes nothing.
+  verify    Name each file apply wrote that is now missing, changed or not a real file,
+            and Omarchy layout commands (tds, hds, tdl, hdl) that changed. Changes nothing.
   rollback  Undo the last apply that isn't undone. A file edited since is kept and named.
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
   apps install [--profile laptop|desktop|headless]
