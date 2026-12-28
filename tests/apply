@@ -314,6 +314,18 @@ manifest bad "own|files/g[1]|~/x|0644|copy|all"
 zm ZANMARCHY_REPO="$work/repo" doctor
 has "a source is a literal path" "source files/g[1] matches no file tracked by git" "$out"
 
+# No entry is lost when the check of its profile is unlucky in time: here `grep -qx` would
+# stop at once, and the list of profiles is written late.
+mkrepo
+late=('BASH_FUNC_grep%%=() { [[ $1 == -qx ]] && return 0; command grep "$@"; }'
+  'BASH_FUNC_printf%%=() { [[ $1 != "%s\n" ]] || sleep 0.05; builtin printf "$@"; }')
+manifest bad "own|files/a|~/x|0644|copy|all"
+zm ZANMARCHY_REPO="$work/repo" "${late[@]}" plan --profile laptop
+check "plan: a late list of profiles loses no entry" "0 1" "$rc $(grep -c '^create     ~/x ' <<<"$out")"
+manifest bad "never|-|~/x|-|-|all" "own|files/a|~/x|0644|copy|all"
+zm ZANMARCHY_REPO="$work/repo" "${late[@]}" doctor
+check "... and no never entry" "1 1" "$rc $(grep -c "~/x is 'never' at" <<<"$out")"
+
 # A byte that is not UTF-8 still gives JSON that parses.
 mkrepo
 printf 'own\377|files/a|~/x|0644|copy|all\n' >"$work/repo/config/apply.d/bad"
@@ -597,6 +609,8 @@ source "$REPO/tests/apply-cuts.sh"
 source "$REPO/tests/apply-folder.sh"
 source "$REPO/tests/apply-real.sh"
 source "$REPO/tests/apply-package.sh"
+source "$REPO/tests/apply-rollback.sh"
+source "$REPO/tests/apply-modes.sh"
 check "apply and undo never call sudo or touch the session" "" "$(cat "$fake/tmp/calls" 2>/dev/null)"
 rm -rf "${h:?}"
 rm -f "$fake/tmp/count" "$fake/tmp/count.reached" "$fake/tmp/moment"*

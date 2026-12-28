@@ -8,14 +8,15 @@
 # ~/destination between tabs.
 #   link    a link into ~/dotfiles becomes a real copy; old is its target, mode dir or file
 #   adopt   already the same as Zanmarchy's; only journaled
-#   seed    a seed that was already there; only noted in the journal
+#   seed    a seed, written by this run or found there; only noted in the journal
 #   dir     a folder made for a new file
 #   create, update   a file, with the hashes before and after; or, with mode dir, ZM_FOLDER
 #   unline  the marked line is taken out of hyprland.lua, as init.lua is missing
 #   line    a marked line is added
 # flag is private or -, as in the journal. A run with a step for ZM_FOLDER also has
 # folder.old and folder.new, what it held and holds (zm_folder_list), and folder.private,
-# the paths in folder.new with private content. Beside those are files/ (the old files by
+# the paths in folder.new with private content. "kept" lists the files a permission was
+# held back from, for verify. Beside those are files/ (the old files by
 # their path below ~), journal.before, restore.sh and the swap.sh it uses. "done" marks a
 # closed run, "undoing" a started undo, "restored" a finished one, and "swapped-update" and
 # "swapped-restore" that ZM_FOLDER's swap was about to happen (zm_swap_folder).
@@ -110,8 +111,8 @@ zm_collect() {
       zm_add link "$target" "$sha" file - "$link"
     fi
   done
-  zm_collect_files unchanged && zm_collect_seeds && zm_collect_dirs || return
-  zm_collect_files create && zm_collect_files update || return
+  zm_collect_files unchanged && zm_collect_dirs || return
+  zm_collect_files create && zm_collect_files update && zm_collect_seeds || return
   if [[ $ZM_LINE == remove* ]]; then zm_collect_line unline "$ZM_HYPR_DEST" || return; fi
   if [[ $ZM_EDITOR_LINE == create* ]]; then zm_collect_line line "$ZM_BASH_DEST" || return; fi
   if [[ $ZM_LINE == create* ]]; then zm_collect_line line "$ZM_HYPR_DEST" || return; fi
@@ -149,13 +150,13 @@ zm_collect_files() {
   return 0
 }
 
-# Notes each seed that was already there, so that removing it later is kept too.
+# Notes each seed that is written now or was already there: it is the owner's from then on.
 zm_collect_seeds() {
   local r outcome class dest source mode method private skipped _
   for r in "${ZM_PLAN[@]}"; do
     IFS=$ZM_SEP read -r outcome class dest source mode method private skipped _ <<<"$r"
-    [[ $outcome-$class-$skipped == leave-seed-0 && -f $(zm_home_path "$dest") ]] || continue
-    [[ -n ${ZM_JOURNAL[$dest]:-}${ZM_SEEDED[$dest]:-} ]] || zm_add seed - - - - "$dest"
+    [[ $class == seed && $skipped == 0 && $outcome == @(create|leave) && -z ${ZM_SEEDED[$dest]:-} ]] || continue
+    zm_add seed - - - - "$dest"
   done
   return 0
 }
@@ -215,8 +216,12 @@ zm_still() {
     create) [[ ! -e $home && ! -L $home ]] ;;
     dir) home=$(zm_place "$dest") && [[ -d $home && ! -L $home ]] ;; # zm_stage made it
     adopt) [[ $(zm_hash "$home") == "$new" ]] ;;
-    seed) ;; # whatever it holds now, it was there
-    *) [[ $(zm_hash "$home") == "$old" ]] ;;
+    seed) ;; # only a note: whatever is there now is the owner's
+    *)
+      [[ $(zm_hash "$home") == "$old" ]] || return 1
+      # A chmod since the decision must not be undone. A folder's hash holds its modes.
+      [[ $mode == dir || $(zm_kept_mode "$mode" "$(zm_mode_of "$home")") == "$mode" ]]
+      ;;
   esac
 }
 
@@ -229,19 +234,26 @@ zm_all_still() {
 
 # --- the backup
 
+# zm_private_paths HASH LISTING: the private files of a private ZM_FOLDER with that hash. The
+# run that wrote it knows which; without it, all of them count.
+zm_private_paths() {
+  local file private='' known=''
+  for file in "$ZM_STATE"/backups/*/folder.new; do
+    [[ -f $file && $(zm_sha <"$file") == "$1" ]] || continue
+    private+=$(<"${file%new}private")$'\n' && known=1 || return 1
+  done
+  [[ -n $known ]] || private=$(cut -f3- <<<"$2")
+  printf '%s\n' "$private"
+}
+
 # zm_backup_folder RUN KIND: what ZM_FOLDER held and will hold and, for an update, a copy of
 # its files. A private one is never copied.
 zm_backup_folder() {
-  local copy=$1/files/${ZM_FOLDER#\~/} home hash mode path file private='' known=''
+  local copy=$1/files/${ZM_FOLDER#\~/} home hash mode path file private=''
   home=$(zm_home_path "$ZM_FOLDER")
   if [[ $2 == update ]]; then
-    # The run that wrote the present folder knows which. Without it, all of them count.
     if [[ ${ZM_JOURNAL_PRIVATE[$ZM_FOLDER]:-} == private ]]; then
-      for file in "$ZM_STATE"/backups/*/folder.new; do
-        [[ -f $file && $(zm_sha <"$file") == "${ZM_JOURNAL[$ZM_FOLDER]}" ]] || continue
-        private+=$(<"${file%new}private")$'\n' && known=1 || return 1
-      done
-      [[ -n $known ]] || private=$(cut -f3- <<<"$ZM_FOLDER_OLD")
+      private=$(zm_private_paths "${ZM_JOURNAL[$ZM_FOLDER]}" "$ZM_FOLDER_OLD") || return
     fi
     printf '%s\n' "$ZM_FOLDER_OLD" >"$1/folder.old" && [[ $(<"$1/folder.old") == "$ZM_FOLDER_OLD" ]] || return
     mkdir -p -- "$copy" || return
@@ -292,7 +304,8 @@ zm_backup() {
   fi
   cp -- "$here/../lib/zanmarchy/restore.sh" "$partial/restore.sh" && cmp -s -- "$here/../lib/zanmarchy/restore.sh" "$partial/restore.sh" &&
     cp -- "$here/../lib/zanmarchy/swap.sh" "$partial/swap.sh" && cmp -s -- "$here/../lib/zanmarchy/swap.sh" "$partial/swap.sh" &&
-    printf '%s\n' "$text" >"$partial/actions" && [[ $(<"$partial/actions") == "$text" ]] ||
+    printf '%s\n' "$text" >"$partial/actions" && [[ $(<"$partial/actions") == "$text" ]] &&
+    { ((!${#ZM_KEPT[@]})) || printf '%s\n' "${ZM_KEPT[@]%: mode stays *}" >"$partial/kept"; } ||
     { zm_problem "the record of this run is not complete"; return; }
   bash -n "$partial/restore.sh" 2>/dev/null || { zm_problem "the undo script of this version has a syntax error, so this run could not be undone"; return; }
   sync -f -- "$partial" && mv --no-copy -T -- "$partial" "$ZM_RUN" && sync -- "$ZM_STATE/backups" ||
@@ -407,24 +420,33 @@ zm_clean() {
   [[ -z $ZM_EDIT ]] || ZM_NOTES+=("An edit made in $ZM_FOLDER while apply replaced it is in $ZM_EDIT now.")
 }
 
+# Sets ZM_RUN_INFO, the "# run" line of a run's record.
+zm_read_record() {
+  local header
+  ZM_RUN_INFO=''
+  { IFS= read -r header && IFS= read -r ZM_RUN_INFO; } 2>/dev/null <"$1/actions"
+  [[ ${header:-} == "$ZM_RUN_HEADER" && $ZM_RUN_INFO == "# run ${1##*/} "* ]] ||
+    zm_problem "$1/actions is not a record apply understands; look at that run, then move its folder away"
+}
+
 # Brings the journal in line with what a run really put in place, by the hashes, and closes
 # the run. The same code finishes a complete run and one that was cut short.
 zm_reconcile() {
-  local run=$1 header info kind old new mode flag dest lines=''
-  { IFS= read -r header && IFS= read -r info; } 2>/dev/null <"$run/actions"
-  if [[ ${header:-} != "$ZM_RUN_HEADER" || ${info:-} != "# run ${run##*/} "* ]]; then
-    zm_problem "$run/actions is not a record apply understands; look at that run, then move its folder away"
-    return
-  fi
+  local run=$1 info kind old new mode flag dest lines=''
+  zm_read_record "$run" || return
+  info=$ZM_RUN_INFO
   zm_clean "$run" || return
+  # What is journaled already. A damaged journal is reported where apply reads it next.
+  zm_load_journal || :
   while IFS=$'\t' read -r kind old new mode flag dest; do
-    case $kind in
-      adopt | create | update | line) ;;
-      seed) lines+=$'\n'"# seed $dest"; continue ;;
-      *) continue ;;
-    esac
+    case $kind in adopt | create | update | line | seed) ;; *) continue ;; esac
     zm_link_in "$dest" >/dev/null && continue
-    [[ $(zm_hash "$(zm_home_path "$dest")") == "$new" ]] && lines+=$'\n'"$new  $flag  $dest"
+    if [[ $kind == seed ]]; then
+      # Not one that the run was to write and never did.
+      [[ -e $(zm_home_path "$dest") || -n ${ZM_JOURNAL[$dest]:-} ]] && lines+=$'\n'"# seed $dest"
+    elif [[ $(zm_hash "$(zm_home_path "$dest")") == "$new" ]]; then
+      lines+=$'\n'"$new  $flag  $dest"
+    fi
   done <"$run/actions"
   if [[ -n $lines ]]; then zm_write_journal "$info$lines" || return; fi
   : >"$run/done" && sync -- "$run/done" "$run" || zm_problem "the run ${run##*/} could not be closed"
@@ -567,7 +589,7 @@ zm_apply_command() {
   fi
   # An --only run installs no zanmarchy command, so it records no checkout for one.
   if [[ $ok == true && -z $ZM_ONLY ]] && ! zm_save_repo; then ok=false errors+=("apply|$ZM_PROBLEM"); fi
-  next=("${ZM_NOTES[@]}")
+  next=("${ZM_NOTES[@]}" "${ZM_KEPT[@]}")
   if [[ -d $ZM_RUN ]]; then
     undo="bash $(printf '%q' "$ZM_RUN/restore.sh")"
     [[ " $ZM_DONE" != *" unline "* ]] ||
