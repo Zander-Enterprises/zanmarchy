@@ -1,7 +1,7 @@
 # Rules for every AI agent on Zan's machines
 
-Claude Code, Codex and Qwen Code all read this file. It lives in the dotfiles
-repo at `.config/agents/AGENTS.md`; edit it there.
+Claude Code, Codex and Qwen Code all read this file. It lives in the Zanmarchy
+repository at `agents/AGENTS.md`; edit it there, and `zanmarchy apply` installs it.
 
 ## Where code lives: Forgejo first, then GitHub
 
