@@ -75,7 +75,7 @@ run_check() {
     result INFO tpm "TPM2 chip present (can later tie disk unlocking to an untampered boot)"
   fi
 
-  if efibootmgr 2>/dev/null | grep -qi 'Windows Boot Manager'; then
+  if efibootmgr 2>/dev/null | grep -i 'Windows Boot Manager' >/dev/null; then
     result INFO dual-boot "Dual-boot with Windows: Windows can write to the shared boot partition" \
       "Secure Boot + BitLocker on Windows protect both sides: docs/runbooks/secure-boot-bitlocker.md"
   fi

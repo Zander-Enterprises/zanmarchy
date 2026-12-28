@@ -19,24 +19,33 @@ rules=(
   'private-key|-----BEGIN [A-Z ]*PRIVATE KEY-----'
 )
 if [[ -f $denylist ]]; then
+  number=0
   while IFS= read -r line; do
-    [[ -z $line || $line == \#* ]] || rules+=("denylist|$line")
+    ((number++))
+    [[ -z $line || $line == \#* ]] && continue
+    # grep exits above 1 on a pattern it can't read, which would match nothing below.
+    grep -qE -- "$line" </dev/null 2>/dev/null
+    (($? < 2)) || { echo "privacy-denylist:$number: bad-pattern" >&2; exit 2; }
+    rules+=("denylist|$line")
   done <"$denylist"
 fi
 # Placeholders that are fine to ship
 allow='(git@github\.com|example\.(com|org)|noreply|@users\.noreply\.github\.com|/home/user/|/home/[a-z]+/\.\.\.)'
 
 if [[ ${1:-} == --staged ]]; then
-  mapfile -t files < <(git diff --cached --name-only --diff-filter=ACMR)
+  listing=(git diff --cached --name-only --diff-filter=ACMR)
   show() { git show ":$1"; }
 else
-  mapfile -t files < <(git ls-files)
+  listing=(git ls-files)
   show() { cat -- "$1"; }
 fi
+# A list that couldn't be read is not an empty one.
+list=$("${listing[@]}") || { echo "privacy-check: couldn't list the files" >&2; exit 2; }
+mapfile -t files <<<"$list"
 
 fail=0
 for f in "${files[@]}"; do
-  [[ $f == tests/privacy-check ]] && continue
+  [[ -z $f || $f == tests/privacy-check ]] && continue
   for r in "${rules[@]}"; do
     id=${r%%|*}; re=${r#*|}
     # file names count too
@@ -49,7 +58,10 @@ done
 
 # Commit metadata (author/committer emails other than a noreply address)
 if [[ ${1:-} != --staged ]] && git rev-parse -q --verify HEAD >/dev/null; then
-  if git log --format='%ae%n%ce' | grep -vE "$allow" | grep -q .; then
+  # Read the history first: a failed git log must not look like a clean one.
+  if ! emails=$(git log --format='%ae%n%ce'); then
+    echo "history: commit-email: couldn't read the history"; fail=1
+  elif grep -vE "$allow" <<<"$emails" >/dev/null; then
     echo "history: commit-email: a commit uses a non-noreply email"; fail=1
   fi
 fi
