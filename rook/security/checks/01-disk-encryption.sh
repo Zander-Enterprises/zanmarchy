@@ -58,7 +58,11 @@ run_check() {
   # Windows partitions. BitLocker volumes show up with filesystem "BitLocker";
   # a plain "ntfs" partition is readable by anyone with the disk. NTFS
   # partitions under WINDOWS_MIN_SIZE_GB are Windows' recovery partition.
-  local name fstype size found=no
+  local name fstype size found=no partitions
+  if ! partitions=$(lsblk -bnrpo NAME,FSTYPE,SIZE 2>/dev/null) || [[ -z $partitions ]]; then
+    result SKIP bitlocker "Couldn't list the partitions to look for Windows"
+    return
+  fi
   while read -r name fstype size; do
     if [[ $fstype == BitLocker ]]; then
       found=yes
@@ -68,7 +72,7 @@ run_check() {
       result FAIL bitlocker "Windows partition $name ($((size / 1024 ** 3)) GB) is NOT encrypted" \
         "Turn on BitLocker from Windows (docs/runbooks/secure-boot-bitlocker.md). Linux can currently read all of it."
     fi
-  done < <(lsblk -bnrpo NAME,FSTYPE,SIZE 2>/dev/null)
+  done <<<"$partitions"
   if [[ $found == no ]]; then
     result INFO bitlocker "No Windows partition on this machine"
   fi

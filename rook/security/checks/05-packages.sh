@@ -11,23 +11,32 @@ run_check() {
   fi
 
   # Package signatures. "Never" or "TrustAll" would let a tampered package install.
-  local weak
-  weak=$(grep -hE '^\s*(SigLevel|RemoteFileSigLevel)\s*=.*(Never|TrustAll)' /etc/pacman.conf /etc/pacman.d/*.conf 2>/dev/null)
+  # Only drop-ins that exist: grep also fails on a pattern that matched no file.
+  local weak rc file files=(/etc/pacman.conf)
+  for file in /etc/pacman.d/*.conf; do [[ ! -e $file ]] || files+=("$file"); done
+  weak=$(grep -hE '^\s*(SigLevel|RemoteFileSigLevel)\s*=.*(Never|TrustAll)' "${files[@]}" 2>/dev/null)
+  rc=$?
   if [[ -n $weak ]]; then
     result FAIL signatures "pacman accepts unsigned or untrusted packages: $weak"
+  elif ((rc > 1)); then
+    result SKIP signatures "Couldn't read pacman's settings"
   else
     result PASS signatures "pacman requires signed packages"
   fi
 
   # Repositories. Each extra repo is another party that can ship code as root.
-  local repo extra=()
+  local repo repos extra=()
+  repos=$(sed -n 's/^\[\(.*\)\]$/\1/p' /etc/pacman.conf) || repos=""
   while read -r repo; do
     case $repo in
       options | core | extra | multilib) ;;
       *) [[ " $ALLOWED_EXTRA_REPOS " == *" $repo "* ]] || extra+=("$repo") ;;
     esac
-  done < <(sed -n 's/^\[\(.*\)\]$/\1/p' /etc/pacman.conf)
-  if ((${#extra[@]})); then
+  done <<<"$repos"
+  # pacman.conf always has sections, so none means it wasn't read.
+  if [[ -z $repos ]]; then
+    result SKIP repos "Couldn't read the package repositories"
+  elif ((${#extra[@]})); then
     result WARN repos "Unexpected package repositories: ${extra[*]}" "Add to ALLOWED_EXTRA_REPOS if intended"
   else
     result PASS repos "Only expected package repositories (core, extra, multilib, $ALLOWED_EXTRA_REPOS)"
@@ -49,10 +58,14 @@ run_check() {
 
   # Other explicitly installed packages not in the app lists. The manifest's excluded
   # rows are only left out of the defaults, so having one installed is fine.
-  local unexpected excluded
+  local unexpected excluded installed
   excluded=$(awk '$3 == "excluded" {print $1}' "$APPS_DIR/manifest" 2>/dev/null)
-  unexpected=$(comm -23 <(pacman -Qqe | drop_ignored | sort) <(sort -u <(listed packages) <(listed aur) <(echo "$excluded")) | paste -sd ' ')
-  if [[ -n $unexpected ]]; then
+  installed=$(pacman -Qqe) || installed=""
+  unexpected=$(comm -23 <(drop_ignored <<<"$installed" | sort) <(sort -u <(listed packages) <(listed aur) <(echo "$excluded")) | paste -sd ' ')
+  # Some package is always installed by name, so none means pacman failed.
+  if [[ -z $installed ]]; then
+    result SKIP unexpected-packages "Couldn't list the installed packages"
+  elif [[ -n $unexpected ]]; then
     result WARN unexpected-packages "Installed but not in apps: $unexpected" \
       "Remove them, or add them to apps/manifest and the matching list (apps/packages or apps/aur)"
   else
@@ -60,7 +73,7 @@ run_check() {
   fi
 
   # Docker group membership = root without a password (any container can mount /).
-  if id -nG "$PRIMARY_USER" 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
+  if id -nG "$PRIMARY_USER" 2>/dev/null | tr ' ' '\n' | grep -x docker >/dev/null; then
     result WARN docker-group "$PRIMARY_USER is in the docker group (root-equivalent)" \
       "Malware running as you could become root through Docker"
   fi
