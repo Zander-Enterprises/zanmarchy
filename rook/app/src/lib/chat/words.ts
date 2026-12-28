@@ -57,8 +57,13 @@ export function elapsed(milliseconds: number): string {
   return `${Math.floor(seconds / 3600)} h ${two(Math.floor(seconds / 60) % 60)} min`;
 }
 
-/** Which model wrote an answer: only what the engine reported. */
+/** Stands by the composer of a chat that answers in the cloud. */
+export const CLOUD_STANDING = "Cloud: text leaves this PC";
+
+/** Which model wrote an answer: only what the engine reported. A cloud answer
+ * is named by Rook's own mark, however far it got: there is one cloud model. */
 export function modelOf(answer: Message): string {
+  if (answer.cloud) return "Cloud: DeepSeek Flash";
   if (answer.model !== null) return answer.model;
   if (answer.state === "running") return "the model is shown when the answer ends";
   return answer.engine === null ? "model not reported" : `model not reported by ${answer.engine}`;

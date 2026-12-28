@@ -15,7 +15,7 @@
   import SendNotice from "./lib/chat/SendNotice.svelte";
   import { reasonOf, type SessionView } from "./lib/chat/protocol";
   import { visible } from "./lib/chat/text";
-  import { ASKED, hintFor, opened } from "./lib/chat/words";
+  import { ASKED, CLOUD_STANDING, hintFor, opened } from "./lib/chat/words";
   import { filesOf, forgetFiles, setFolder, unsavedOf } from "./lib/editor/files.svelte";
   import { chatHolding, OPEN_FROM_GIT, type OpenFromGit } from "./lib/editor/fromGit";
   import { chatOfRepository, GIT_CHAT, openOn, repositoryOfChat, type ChatOfRepository } from "./lib/git/frame/chats";
@@ -350,6 +350,7 @@
   folder={conversation.folder}
   sessionTitle={title}
   composerHint={hintFor(conversation, drafts.hasAsked, drafts.held)}
+  composerStanding={conversation.cloud ? CLOUD_STANDING : undefined}
   onsend={pressEnter}
   onfiles={filesPlace === null ? undefined : openFiles}
   filesUnsaved={filesPlace !== null && unsavedOf(filesPlace.session)}

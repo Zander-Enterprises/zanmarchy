@@ -30,6 +30,10 @@ pub const SLOW_WARNING: &str = "This model doesn't fit on the graphics card, so 
 pub const CUT_HISTORY: &str = "The model didn't get all of the earlier messages: this chat is too \
     long to repeat in full.";
 
+/// Kept under a cloud answer whose question went without what was said here.
+pub const LEFT_LOCAL: &str = "Earlier messages written on this PC, or before this chat was \
+                              relinked, were not sent to the cloud.";
+
 /// Under an answer whose model kept stopping at its longest length.
 pub const AT_LONGEST: &str = "The answer reached the longest length allowed and was stopped there, \
     so it may be incomplete. You can ask it to go on.";
@@ -90,6 +94,9 @@ pub struct Message {
     /// What became of the owner's asking to have something remembered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remembered: Option<Remembered>,
+    /// Asked in the cloud, or answered there. Left out otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cloud: bool,
     /// Milliseconds since 1970.
     pub created_ms: i64,
     /// Since when the model has been thinking, while it does. It is not saved.
@@ -112,6 +119,7 @@ impl From<store::Message> for Message {
             problem: message.problem.map(Private),
             notes: message.notes,
             remembered: message.remembered,
+            cloud: message.cloud,
             created_ms: message.created_ms,
             thinking_since_ms: None,
         }
@@ -478,6 +486,9 @@ pub struct ChatView {
     pub memory_on: bool,
     /// Whether the owner turned it off for this one.
     pub memory_off: bool,
+    /// What is sent next goes to the cloud model. Left out otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cloud: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -181,6 +181,8 @@ struct Writing {
     rules_note: Option<String>,
     /// Its engine got the chat again, and not all of it.
     cut: bool,
+    /// Its question went to the cloud without what was said on this PC.
+    left_out: bool,
     /// Since when its model has been thinking, while it does.
     thinking_since_ms: Option<i64>,
     /// The owner's answer, until the thread takes it.
@@ -192,14 +194,15 @@ struct Writing {
 
 impl Writing {
     /// What stands under the answer however it ends, as one text: that not all
-    /// of the chat was repeated, that its model is slow or didn't get the rules,
-    /// and what is owed of files.
+    /// of the chat was repeated or sent, that its model is slow or didn't get the
+    /// rules, and what is owed of files.
     fn owed_words(&self) -> Option<String> {
         let cut = self.cut.then(|| view::CUT_HISTORY.to_string());
+        let left = self.left_out.then(|| view::LEFT_LOCAL.to_string());
         let slow = self.slow.then(|| view::SLOW_WARNING.to_string());
         let files = (!self.owed.is_empty()).then(|| self.owed.join(" "));
         let about_model = sentences(slow, self.rules_note.clone());
-        sentences(cut, sentences(about_model, files))
+        sentences(sentences(cut, left), sentences(about_model, files))
     }
 }
 
@@ -222,6 +225,8 @@ struct Job {
     question: String,
     /// What was said before the question, for an engine that wasn't there.
     said: Vec<store::Message>,
+    /// Some of it was said on this PC, so it was taken out for the cloud.
+    left_out: bool,
     /// The words for this chat's role.
     words: String,
 }
@@ -484,6 +489,7 @@ impl Inner {
             chosen_model,
             memory_on,
             memory_off: session.memory_off,
+            cloud: session.cloud,
         })
     }
 
@@ -535,8 +541,8 @@ impl Inner {
                 if !prompt::may_go(&asked, kind) {
                     return Err(ChatError::new(
                         ErrorKind::Refused,
-                        "this question was asked on this PC, so Rook did not send it to the \
-                         cloud. To ask the cloud, send it again",
+                        "this question was asked on this PC or before this chat was relinked, \
+                         so Rook did not send it to the cloud. To ask the cloud, send it again",
                     ));
                 }
                 asked.content
@@ -554,7 +560,9 @@ impl Inner {
         let cloud_project = project.clone().filter(|_| answer.cloud);
         let after = said.last().map(|last| last.id).filter(|_| !is_retry);
         // All that goes before the question is from here on only what may go.
+        let before = said.len();
         said.retain(|message| prompt::may_go(message, kind));
+        let left_out = said.len() < before;
         // Only of the owner's new words: a retry has none.
         let own_note = asked.as_mut().and_then(|question| {
             let off = notes::switched_off(is_memory_on, &session);
@@ -568,6 +576,7 @@ impl Inner {
             own_note,
             after,
             said,
+            left_out,
             words,
             question,
             chosen,
@@ -590,6 +599,7 @@ impl Inner {
             slow: false,
             rules_note: None,
             cut: false,
+            left_out: false,
             thinking_since_ms: None,
             decision: None,
             stopper: None,
@@ -917,18 +927,27 @@ impl Inner {
         self.note_answer(id, answer, &given.used)?;
         self.can_stop(id, answer, stopper)?;
         self.lock().writing(id, answer)?.rules_note = rules_note;
-        if repeated.cut {
-            self.say_history_was_cut(id, answer)?;
-        }
+        self.say_what_was_not_sent(id, answer, repeated.cut, job.left_out)?;
         given.eligible.extend(own);
         Ok((conversation, given))
     }
 
-    /// Notes under the answer that its engine didn't get all of the chat, and
-    /// saves that at once. The window hears it when the answer ends.
-    fn say_history_was_cut(&self, id: SessionId, answer: MessageId) -> Result<(), EngineError> {
+    /// Notes under the answer that its engine didn't get all of the chat: `cut`
+    /// to size, or `left_out` as said on this PC. It saves that at once, and the
+    /// window hears it when the answer ends.
+    fn say_what_was_not_sent(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        cut: bool,
+        left_out: bool,
+    ) -> Result<(), EngineError> {
+        if !cut && !left_out {
+            return Ok(());
+        }
         let mut now = self.lock();
-        now.writing(id, answer)?.cut = true;
+        let writing = now.writing(id, answer)?;
+        (writing.cut, writing.left_out) = (cut, left_out);
         now.save_part(id);
         Ok(())
     }

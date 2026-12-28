@@ -108,6 +108,14 @@
     return `, and read the ${files} listed with it`;
   }
 
+  /** What a yes to a read in a cloud answer sends off this PC (#253). */
+  function sentOff({ files, also }: Card): string {
+    const named = { file: "this file", folder: "this folder's list of files", missing: "what is at this path" };
+    const along = also.length === 1 ? "file" : `${also.length} files`;
+    const listed = also.length === 0 ? "" : ` and the ${along} listed with it`;
+    return `${named[files[0]?.kind ?? "missing"]}${listed}`;
+  }
+
   function answer(decision: Decision) {
     void conversation.decide(decision);
     toTextBox();
@@ -224,6 +232,8 @@
           {#if shown.before}Rook keeps the old version until you delete this chat.{/if}
         {:else if shown}
           Nothing has been changed. To say yes, press "Review changes": the button is below the last line.
+        {:else if card.action === "read" && conversation.running?.cloud}
+          Allowing sends {sentOff(card)} to DeepSeek. {after}
         {:else if card.action === "read"}
           Allowing lets this one call run{readAlong(card.also.length)}. {after}
         {:else if card.action === "search"}

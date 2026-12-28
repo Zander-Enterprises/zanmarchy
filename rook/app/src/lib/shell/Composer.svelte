@@ -13,6 +13,8 @@
     place?: ChatPlace;
     /** What to know before typing; read out with the text box. */
     hint?: string;
+    /** What holds for everything typed here, above the hint; read out too. */
+    standing?: string;
     /** Enter was pressed to send. Without it, Enter makes a new line. */
     onsend?: () => void;
     /** Escape was pressed in the text box. Without it, Escape is left alone. */
@@ -24,9 +26,12 @@
     actions?: Snippet<[ChatPlace]>;
   }
 
-  let { draft = $bindable(""), place = "page", hint, onsend, onescape, notice, tools, actions }: Props = $props();
+  let { draft = $bindable(""), place = "page", hint, standing, onsend, onescape, notice, tools, actions }: Props =
+    $props();
 
   const hintId = $props.id();
+  const standingId = `${hintId}-standing`;
+  const described = $derived([standing && standingId, hint && hintId].filter(Boolean).join(" ") || undefined);
   let box: HTMLTextAreaElement;
 
   export function focus() {
@@ -67,7 +72,7 @@
         bind:value={draft}
         onkeydown={pressed}
         placeholder="Ask Rook"
-        aria-describedby={hint ? hintId : undefined}
+        aria-describedby={described}
       ></textarea>
     </label>
     {#if tools || actions}
@@ -82,6 +87,9 @@
     {/if}
   </div>
   <!-- Under the box, not in it: the box holds only what is typed and pressed. -->
+  {#if standing}
+    <p id={standingId} class="standing">{standing}</p>
+  {/if}
   {#if hint}
     <p id={hintId}>{hint}</p>
   {/if}
@@ -134,6 +142,11 @@
     padding: var(--a) var(--b);
     color: var(--secondary);
     font-size: var(--xs);
+  }
+  /* Stronger than the hint: it says where the text goes. */
+  .standing {
+    color: var(--primary);
+    font-weight: var(--strong-weight);
   }
   .row,
   .actions {

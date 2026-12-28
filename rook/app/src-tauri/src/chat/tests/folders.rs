@@ -253,6 +253,43 @@ fn a_relink_goes_on_in_the_new_folder_with_the_whole_history() {
 }
 
 #[test]
+fn after_a_relink_the_cloud_gets_nothing_said_before_it() {
+    let room = Room::new("relinkcloud");
+    let chats = room.chats();
+    let old = room.makes("old");
+    let id = chats.create(&named("old"), &[]).unwrap();
+    super::cloud::goes_to_the_cloud(&room, id);
+    room.stage.plays(complete("OLD-ANSWER"));
+    room.end_of(chats.send(id, "OLD-QUESTION".into()).unwrap());
+    // A question of the old folder that was left without an answer.
+    room.stage.plays([Does::Crash]);
+    room.end_of(chats.send(id, "OLD-UNANSWERED".into()).unwrap());
+
+    fs::remove_dir(&old).unwrap();
+    room.makes("new");
+    chats.relink(id, &text(&old), "new").unwrap();
+    super::cloud::goes_to_the_cloud(&room, id);
+    let error = chats.retry(id).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Refused, "{}", error.message);
+    // Said in the new folder, so it goes along.
+    let mut store = Store::open(&room.db()).unwrap();
+    let asked = crate::store::Role::User;
+    store
+        .add_message(SessionId(id), asked, "NEW-QUESTION", None)
+        .unwrap();
+
+    room.stage.plays(complete("ok"));
+    let answer = chats.send(id, "and now?".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    let prompt = room.stage.log().prompts.pop().unwrap().2;
+    assert!(!prompt.contains("OLD-"), "{prompt}");
+    assert!(prompt.contains("NEW-QUESTION"), "{prompt}");
+    // The old answers keep their label.
+    let view = chats.open(Some(id)).unwrap();
+    assert!(view.messages.iter().all(|m| m.cloud));
+}
+
+#[test]
 fn a_send_that_a_relink_overtakes_saves_and_asks_nothing() {
     let room = Room::new("relinksend");
     let old = room.makes("old");

@@ -30,8 +30,9 @@ answers that the limit is reached or that the credit is used up, Rook says so.
 - Pinning a model of this PC, or taking a pin off, makes the chat a local one
   again, and first stops a running cloud answer. A model chosen for all chats
   does not change a cloud chat.
-- A relink makes the chat a local one: what was said of the old project does not
-  go under the new one's yes.
+- A relink makes the chat a local one, and marks what was said so far as of
+  another folder (database version 13). No later cloud question takes it along.
+  The old answers keep their label.
 - Sending a cloud question loads no model on this PC and frees none. Team jobs,
   the Git page and the choice for all chats use local models only, also in an
   allowed project.
@@ -43,12 +44,24 @@ answers that the limit is reached or that the credit is used up, Rook says so.
 ## What a cloud question takes along
 
 Of the earlier messages, a question to a cloud engine takes only those marked
-cloud, filtered before the history is cut to size (`chat/prompt.rs`, `may_go`).
+cloud and said since the chat got the folder it has now, filtered before the
+history is cut to size (`chat/prompt.rs`, `may_go`).
 A conversation that a local engine holds is never continued by a cloud one. A
 question that was asked on this PC is not retried in the cloud: you send it
 again. The project's rules, your words for the chat role, notes you allowed for
 the cloud and the new question still go. Local chats take all earlier messages,
-as before.
+as before. When messages were left out this way, the answer says so in one
+line: "Earlier messages written on this PC, or before this chat was relinked,
+were not sent to the cloud."
+
+## What the window shows
+
+- Every cloud answer is named "Cloud: DeepSeek Flash", also while it is written
+  and when it failed or stopped. The name goes by the message's own cloud mark.
+- A cloud chat has a line by the composer: "Cloud: text leaves this PC". A screen
+  reader reads it with the text box.
+- The card for a read in a cloud answer says that allowing sends the file to
+  DeepSeek.
 
 ## One request
 

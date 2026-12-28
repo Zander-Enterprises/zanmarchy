@@ -1293,7 +1293,7 @@ fn a_yes_to_the_cloud_is_only_for_the_text_the_owner_saw() {
 fn messages_before_notes(store: &Store, id: SessionId) -> Vec<Message> {
     let sql = "SELECT id, session_id, role, content, model, engine, state, problem,
                    NULL AS notes, 0 AS notes_left_out, NULL AS memory_note,
-                   NULL AS memory_refused, 0 AS cloud, created_ms
+                   NULL AS memory_refused, 0 AS cloud, 0 AS other_folder, created_ms
                FROM messages WHERE session_id = ?1 ORDER BY id";
     let mut statement = store.conn.prepare(sql).unwrap();
     let rows = statement.query_map([id.0], Message::from_row).unwrap();
@@ -1471,7 +1471,10 @@ fn a_version_11_store_stays_all_local_and_an_older_rook_then_leaves_it_alone() {
     drop(old);
 
     let store = scratch.open();
-    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
     let sessions = store.sessions().unwrap();
     assert_eq!(sessions.len(), 2);
     assert!(sessions.iter().all(|session| !session.cloud));
@@ -1493,14 +1496,45 @@ fn a_version_11_store_stays_all_local_and_an_older_rook_then_leaves_it_alone() {
 
     let before = fs::read(scratch.db()).unwrap();
     let result = Store::open_with(&scratch.db(), version_11);
+    let newest = schema::MIGRATIONS.len() as u32;
     assert!(matches!(
         result,
-        Err(StoreError::TooNew {
-            found: 12,
-            known: 11
-        })
+        Err(StoreError::TooNew { found, known: 11 }) if found == newest
     ));
     assert_eq!(fs::read(scratch.db()).unwrap(), before);
+}
+
+#[test]
+fn a_version_12_store_keeps_its_marks_and_a_relink_then_marks_only_its_chat() {
+    let scratch = Scratch::new("version12");
+    let version_12 = &schema::MIGRATIONS[..12];
+    let mut old = Store::open_with(&scratch.db(), version_12).unwrap();
+    let chat = old.create_session(&project("a"), "moved").unwrap();
+    let other = old.create_session(&project("a"), "stays").unwrap();
+    assert!(old.set_session_cloud(chat, true).unwrap());
+    for id in [chat, other] {
+        old_message(&old, id, Role::User, "asked");
+    }
+    drop(old);
+
+    let mut store = scratch.open();
+    let marks = |store: &Store, id| -> Vec<bool> {
+        let messages = store.messages(id).unwrap();
+        messages.iter().map(|m| m.other_folder).collect()
+    };
+    assert_eq!(marks(&store, chat), [false]);
+    // One that doesn't relink marks nothing.
+    let (old_path, new) = (project("a"), project("new"));
+    assert!(!store.relink(chat, new.path(), old_path.path()).unwrap());
+    assert_eq!(marks(&store, chat), [false]);
+    assert!(store.relink(chat, old_path.path(), new.path()).unwrap());
+    store.add_message(chat, Role::User, "since", None).unwrap();
+    assert_eq!(marks(&store, chat), [true, false]);
+    assert_eq!(marks(&store, other), [false]);
+    let odd = store
+        .conn
+        .execute("UPDATE messages SET other_folder = 2", []);
+    assert!(odd.is_err());
 }
 
 #[test]

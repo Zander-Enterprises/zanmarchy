@@ -204,6 +204,8 @@ pub struct Message {
     pub remembered: Option<notes::Remembered>,
     /// Its chat was a cloud chat when it was added (#253).
     pub cloud: bool,
+    /// Added before its chat was relinked, so of another folder (#253).
+    pub other_folder: bool,
     pub created_ms: i64,
 }
 
@@ -257,6 +259,7 @@ impl Message {
             notes: notes::NotesUsed::from_row(row)?,
             remembered: notes::Remembered::from_row(row)?,
             cloud: row.get("cloud")?,
+            other_folder: row.get("other_folder")?,
             created_ms: row.get("created_ms")?,
         })
     }
@@ -278,7 +281,7 @@ pub struct Store {
 }
 
 const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, engine, state, problem, \
-     notes, notes_left_out, memory_note, memory_refused, cloud, created_ms";
+     notes, notes_left_out, memory_note, memory_refused, cloud, other_folder, created_ms";
 
 const SESSION_COLUMNS: &str =
     "id, title, folder_kind, folder_path, pinned_model, memory_off, cloud, created_ms, updated_ms";
@@ -447,14 +450,21 @@ impl Store {
     /// Binds a project session to the project folder `to`, if it is still bound
     /// to `from`. Returns false and changes nothing if it isn't, if it is a Home
     /// session, or if there is no such session. It never changes the kind, so no
-    /// relink can turn a project session into a Home session.
+    /// relink can turn a project session into a Home session. What was said so
+    /// far is marked as of another folder (#253).
     pub fn relink(&mut self, id: SessionId, from: &Path, to: &Path) -> Result<bool, StoreError> {
         Folder::Project(to.to_path_buf()).check()?;
-        let changed = self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE sessions SET folder_path = ?3
              WHERE id = ?1 AND folder_kind = 'project' AND folder_path = ?2",
             params![id.0, from.as_os_str().as_bytes(), to.as_os_str().as_bytes()],
         )?;
+        if changed > 0 {
+            let sql = "UPDATE messages SET other_folder = 1 WHERE session_id = ?1";
+            tx.execute(sql, [id.0])?;
+        }
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -686,6 +696,7 @@ fn insert_message(
         notes: notes::NotesUsed::default(),
         remembered: None,
         cloud,
+        other_folder: false,
         created_ms: now,
     })
 }
