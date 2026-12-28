@@ -272,7 +272,7 @@ zm_check_journal() {
   if ! grep -qxF -- "$ZM_RUN_INFO" <<<"$journal"; then
     # A stopped undo of a first run leaves a journal with only the header and its notes.
     [[ ! -f $ZM_STATE/journal ]] || before=${before:-$ZM_JOURNAL_HEADER}
-    [[ $journal == "$before" ]]|| zm_problem "the journal or journal.before is missing or damaged"
+    [[ $journal == "$before" ]] || zm_problem "the journal or journal.before is missing or damaged"
     return
   fi
   [[ ${journal%%$'\n'"$ZM_RUN_INFO"*} == "${before:-$ZM_JOURNAL_HEADER}" ]] ||
