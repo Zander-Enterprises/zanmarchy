@@ -269,6 +269,8 @@ export interface Holds {
   messages: number;
   /** Notes saved from it, which stay when it is deleted. */
   notes: number;
+  /** Old versions Rook keeps of files it replaced for the chat. */
+  old_versions: number;
 }
 
 /** The part of a rejected command the owner reads. */

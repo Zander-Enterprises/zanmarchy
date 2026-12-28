@@ -703,6 +703,15 @@ test("the question names the files Rook may have left, and offers no yes before 
   ]);
 });
 
+test("the question of a chat with no old version kept does not speak of old versions", async () => {
+  const { backend } = await showDeletable();
+  backend.replies.session_holds = () => ({ messages: 2, notes: 0, old_versions: 0 });
+  await askToDelete("Read this");
+  await vi.waitFor(() => expect(button("Delete chat")).toBeDefined());
+  expect($("dialog")?.textContent).not.toContain("old versions");
+  expect($("dialog")?.textContent).toContain("The files in its folder stay as they are.");
+});
+
 test("the question says so when Rook can't look for its files, and still takes a yes", async () => {
   const { backend } = await showDeletable();
   backend.replies.session_kept_files = () => Promise.reject({ kind: "store", message: "no \u202estore" });

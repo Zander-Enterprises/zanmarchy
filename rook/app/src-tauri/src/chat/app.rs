@@ -653,7 +653,10 @@ mod tests {
         let error = call(&window, "session_new", json!({ "drafts": [] })).unwrap_err();
         assert!(error.to_string().contains("invalid args"), "{error}");
         let held = call(&window, "session_holds", json!({ "session": moved }));
-        assert_eq!(held, Ok(json!({ "messages": 0, "notes": 0 })));
+        assert_eq!(
+            held,
+            Ok(json!({ "messages": 0, "notes": 0, "old_versions": 0 }))
+        );
         let stale = json!({ "session": moved, "messages": 1 });
         let refused = call(&window, "session_delete", stale).unwrap_err();
         assert_eq!(refused["kind"], "changed");

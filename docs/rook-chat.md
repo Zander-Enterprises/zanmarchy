@@ -726,7 +726,7 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 | `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
 | `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
 | `chat_undo` | `session: number, change: number, token: string` | nothing; a `changed` event says how the record is now |
-| `session_holds` | `session: number` | `{ messages, notes }`: the chat's messages and the notes saved from it, for the question before a delete |
+| `session_holds` | `session: number` | `{ messages, notes, old_versions }`: the chat's messages, the notes saved from it and the old versions kept for it, for the question before a delete |
 | `session_delete` | `session: number, messages: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
 | `session_rename` | `session: number, name: string` | nothing. With an empty `name` the title is automatic again |
 | `session_search` | `text: string` | a `SearchResult`: see [Searching the chats](#searching-the-chats) |

@@ -93,6 +93,7 @@ fn the_messages_and_the_notes_of_one_chat_are_counted() {
     let nothing = Holds {
         messages: 0,
         notes: 0,
+        old_versions: 0,
     };
     assert_eq!(holds(id), nothing);
     assert_eq!(holds(999), nothing);
@@ -114,14 +115,16 @@ fn the_messages_and_the_notes_of_one_chat_are_counted() {
         holds(id),
         Holds {
             messages: 4,
-            notes: 1
+            notes: 1,
+            old_versions: 0
         }
     );
     assert_eq!(
         holds(other),
         Holds {
             messages: 2,
-            notes: 1
+            notes: 1,
+            old_versions: 0
         }
     );
     // The notes of a deleted chat stay.

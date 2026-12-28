@@ -213,6 +213,8 @@ pub struct Holds {
     pub messages: u32,
     /// Notes saved from it, which stay when it is deleted.
     pub notes: u32,
+    /// Old versions kept of files replaced for it, which go with it.
+    pub old_versions: u32,
 }
 
 /// What `Store::save_answer` writes.
@@ -610,11 +612,13 @@ impl Store {
     /// one that does not exist.
     pub fn holds(&self, id: SessionId) -> Result<Holds, StoreError> {
         let sql = "SELECT (SELECT COUNT(*) FROM messages WHERE session_id = ?1) AS messages,
-             (SELECT COUNT(*) FROM notes WHERE session_id = ?1) AS notes";
+             (SELECT COUNT(*) FROM notes WHERE session_id = ?1) AS notes,
+             (SELECT COUNT(old_bytes) FROM changes WHERE session_id = ?1) AS old_versions";
         let holds = self.conn.query_row(sql, [id.0], |row| {
             Ok(Holds {
                 messages: row.get("messages")?,
                 notes: row.get("notes")?,
+                old_versions: row.get("old_versions")?,
             })
         })?;
         Ok(holds)

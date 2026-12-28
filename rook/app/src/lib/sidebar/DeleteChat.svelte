@@ -134,7 +134,10 @@
         <p role="alert">Rook couldn't count this chat's messages, so it can't delete it: {visible(uncounted)}</p>
       {/if}
       {#if !uncounted}
-        <p>The old versions Rook kept of files changed in it are deleted too. The files in its folder stay as they are.</p>
+        <p>
+          {#if holds?.old_versions}The old versions Rook kept of files changed in it are deleted too.{/if}
+          The files in its folder stay as they are.
+        </p>
       {/if}
       {#if holds?.notes === 1}<p>1 note saved from this chat stays in Memory.</p>{/if}
       {#if holds && holds.notes > 1}<p>{holds.notes} notes saved from this chat stay in Memory.</p>{/if}

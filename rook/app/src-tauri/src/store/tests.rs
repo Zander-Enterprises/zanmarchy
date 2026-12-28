@@ -781,6 +781,27 @@ fn record(store: &mut Store, session: SessionId, answer: MessageId, old: &[u8]) 
     recorded.unwrap().unwrap()
 }
 
+#[test]
+fn a_chat_counts_the_old_versions_kept_for_it_and_no_new_file() {
+    let scratch = Scratch::new("holds-versions");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    let new_file = Planned {
+        folder: Path::new("/p"),
+        path: Path::new("new.txt"),
+        temp: OsStr::new(".rook-write-1"),
+        old: None,
+        new_hash: [2; 32],
+        made_folders: &[],
+        added: 1,
+        removed: 0,
+    };
+    store.record_change(session, answer, &new_file).unwrap();
+    assert_eq!(store.holds(session).unwrap().old_versions, 0);
+    record(&mut store, session, answer, b"old");
+    assert_eq!(store.holds(session).unwrap().old_versions, 1);
+}
+
 /// Two chats whose folders are one inside the other can change the same file.
 #[test]
 fn an_undo_reaches_the_change_before_it_from_another_folder_of_the_chat() {
