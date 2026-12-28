@@ -21,6 +21,76 @@ for tool in default-app apps-sync close-app google-search hypr-errors-ai zanmarc
   fi
 done
 
+# Every launcher and icon is installed as a real file, and every icon has a launcher.
+for source in launchers/*.desktop launchers/icons/*; do
+  case $source in
+    *.desktop) path=$HOME/.local/share/applications/${source##*/} ;;
+    *) path=$HOME/.local/share/icons/hicolor/256x256/apps/${source##*/}
+      icon=${source##*/}
+      grep -qxF "Icon=${icon%.png}" launchers/*.desktop || fail "$source" "no launcher uses it" ;;
+  esac
+  [[ -f $path && ! -L $path ]] && cmp -s "$source" "$path" || fail "installed $source" "missing or not a copy"
+done
+
+# Seeded, so a launcher changed on a PC stays, and only on PCs with a screen.
+launcher_classes() {
+  local row class source
+  zm_plan "$1" || return 1
+  for row in "${ZM_PLAN[@]}"; do
+    IFS=$ZM_SEP read -r _ class _ source _ <<<"$row"
+    [[ $source != apps/launchers/* ]] || echo "$class"
+  done | sort | uniq -c | xargs
+}
+files=(launchers/*.desktop launchers/icons/*)
+check "laptop: every launcher and icon is seeded" "${#files[@]} seed" "$(launcher_classes laptop)"
+check "headless: no launchers" "" "$(launcher_classes headless)"
+
+# No second entry beside one Omarchy ships, however it is spelled. These are its names;
+# the ones in `shared` have the very same file name, so the menu holds one.
+omarchy=("Activity Monitor" Basecamp ChatGPT Discord Docker foot "Game Vibes" "Google Contacts"
+  "Google Maps" "Google Messages" "Google Photos" Herdr HEY Netflix Spotify WhatsApp X YouTube Zoom)
+shared=(Discord Docker "Google Contacts" "Google Maps" "Google Messages" Spotify WhatsApp YouTube Zoom)
+doubled=''
+for source in launchers/*.desktop; do
+  name=${source##*/} name=${name%.desktop}
+  printf '%s\n' "${shared[@]}" | grep -xF -- "$name" >/dev/null && continue
+  ! printf '%s\n' "${omarchy[@]}" | grep -ixF -- "$name" >/dev/null || doubled+=" $name"
+done
+check "no launcher doubles one that Omarchy ships" "" "$doubled"
+
+# Only reviewed commands ship: an address that names an account or a private space must
+# not (`apps-sync save` copies a PC's launchers here). Failures show no value.
+cat >/tmp/reviewed <<'EOF'
+Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Work && exec claude"
+Exec=omarchy-launch-webapp "https://claude.ai/"
+Exec=omarchy-launch-webapp https://discord.com/channels/@me
+Exec=xdg-terminal-exec --app-id=TUI.tile -e omarchy-launch-docker-tui
+Exec=omarchy-launch-webapp "https://drive.google.com/drive/my-drive"
+Exec=omarchy-launch-webapp "https://github.com/pulls/inbox"
+Exec=omarchy-launch-webapp "https://github.com/repos"
+Exec=omarchy-launch-webapp "https://mail.google.com/mail"
+Exec=omarchy-launch-webapp https://contacts.google.com/
+Exec=omarchy-launch-webapp "https://www.google.com/"
+Exec=omarchy-launch-webapp https://maps.google.com
+Exec=omarchy-launch-webapp https://messages.google.com/web/conversations
+Exec=omarchy-launch-webapp "https://mega.nz"
+Exec=omarchy-launch-webapp "https://app.notion.com/"
+Exec=omarchy-launch-webapp "https://inbox.purelymail.com/"
+Exec=omarchy-launch-webapp "https://open.spotify.com/"
+Exec=omarchy-launch-webapp "https://login.tailscale.com/admin/machines"
+Exec=omarchy-launch-webapp "https://vercel.com/"
+Exec=omarchy-launch-webapp https://web.whatsapp.com/
+Exec=omarchy-launch-webapp https://youtube.com/
+Exec=omarchy-webapp-handler-zoom %u
+EOF
+unreviewed=''
+for source in launchers/*.desktop; do
+  while IFS=: read -r number line; do
+    grep -qxF -- "$line" /tmp/reviewed || unreviewed+=" $source:$number"
+  done < <(grep -nE '^Exec|://' "$source")
+done
+check "launchers run only reviewed commands" "" "$unreviewed"
+
 unset DEFAULT_APPS_CONF
 stub pacman 'case "$*" in
   -Qq) printf "%s\n" firefox unlisted omawrite linux git; exit "${QUERY_ERROR:-0}" ;;

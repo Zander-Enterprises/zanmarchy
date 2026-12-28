@@ -344,5 +344,163 @@ rb
 check "rollback: an edit in a folder that was a link is in the saved folder" "0 own mine own" \
   "$rc $(cat "$h/.config/p.zanmarchy-${run##*/}/own" | xargs) $(cat "$h/.config/p/own")"
 
+# --- seeds: rollback and verify leave the owner's choices
+manifest base \
+  "seed | files/f | ~/.config/s/made one  | 0644 | copy | all" \
+  "seed | files/f | ~/.config/s/there one | 0644 | copy | all" \
+  "own  | files/x | ~/.local/bin/x        | 0755 | copy | all"
+made=$h/'.config/s/made one' there=$h/'.config/s/there one'
+# A home where apply wrote "made one" and found "there one".
+seed_home() { new_home; mkdir -p "$h/.config/s"; printf 'mine\n' >"$there"; ap apply --profile laptop; }
+# What is at each of the two.
+seeds() { local file got=''; for file in "$made" "$there"; do got+="$([[ -e $file ]] && cat "$file" || echo absent) "; done; echo "$got"; }
+
+seed_home
+ap verify
+check "seeds: verify is clean after apply" "0 1" "$rc $(grep -c ', 0 differ' <<<"$out")"
+rb
+check "seeds: rollback removes the one apply wrote, not the one it found" "0 absent mine " "$rc $(seeds)"
+ap apply --profile laptop
+check "seeds: ... and the next apply writes it again" "0 v1 mine " "$rc $(seeds)"
+
+seed_home; printf 'edited\n' >"$made"; printf 'edited too\n' >"$there"
+ap verify
+check "seeds: verify names an edited seed, and it is no fault" "0 1 1" \
+  "$rc $(grep -cxF 'yours       ~/.config/s/made one' <<<"$out") $(grep -c ', 1 yours, 0 differ' <<<"$out")"
+rb
+check "seeds: rollback keeps an edited seed, and says so" "1 1 edited edited too " \
+  "$rc $(grep -c '^kept  ~/.config/s/made one: edited' <<<"$out") $(seeds)"
+
+seed_home; rm "$made" "$there"
+ap verify
+check "seeds: a removed seed is no fault" 0 "$rc"
+ap verify --json
+check "seeds: ... also in JSON" "0 True ['yours'] []" \
+  "$rc $(json 'd["ok"], [f["status"] for f in d["data"]["files"] if f["destination"] == "~/.config/s/made one"], d["errors"]' | tr -d '()' | sed "s/,//g")"
+rb
+check "seeds: rollback with removed seeds succeeds" "0 absent absent " "$rc $(seeds)"
+ap apply --profile laptop
+check "seeds: ... and the next apply brings neither back" "0 absent absent " "$rc $(seeds)"
+ap verify
+check "seeds: ... verify is clean then" 0 "$rc"
+
+# The run that first knew of the seeds is rolled back after a later one.
+seed_home; rm "$made" "$there"
+manifest base \
+  "seed | files/f | ~/.config/s/made one  | 0644 | copy | all" \
+  "seed | files/f | ~/.config/s/there one | 0644 | copy | all" \
+  "own  | files/x | ~/.local/bin/x        | 0700 | copy | all"
+ap apply --profile laptop
+rb
+first_rc=$rc
+rb
+check "seeds: two rollbacks in a row succeed" "0 0" "$first_rc $rc"
+ap apply --profile laptop
+check "seeds: ... and nothing removed comes back" "0 absent absent " "$rc $(seeds)"
+manifest base \
+  "seed | files/f | ~/.config/s/made one  | 0644 | copy | all" \
+  "seed | files/f | ~/.config/s/there one | 0644 | copy | all" \
+  "own  | files/x | ~/.local/bin/x        | 0755 | copy | all"
+
+# The undo stops after it has taken the files away, before it puts the journal back.
+seed_home; rm "$there"
+printf '#!/bin/bash\n[[ $* != "-- "*/zanmarchy/journal ]] || exit 1\nexec /usr/bin/rm "$@"\n' >"$work/bin/rm"; chmod +x "$work/bin/rm"
+rb
+/usr/bin/rm "$work/bin/rm"
+check "seeds: a rollback stopped halfway says so" "1 1" "$rc $(grep -c 'This is not finished' <<<"$err")"
+rb
+check "seeds: ... and finishes when run again" 0 "$rc"
+ap apply --profile laptop
+check "seeds: ... then only the one the owner removed stays away" "0 v1 absent " "$rc $(seeds)"
+
+# An apply that stops before it has written a seed must not take it for removed.
+new_home; mkdir -p "$h/.config/s"
+# The first seed is put in place, so the run is journaled and not thrown away.
+printf '#!/bin/bash\n[[ ${!#} != */"there one" ]] || exit 1\nexec /usr/bin/ln "$@"\n' >"$work/bin/ln"; chmod +x "$work/bin/ln"
+ap apply --profile laptop
+rm "$work/bin/ln"
+check "seeds: an apply that stopped wrote only the first" "1 v1 absent " "$rc $(seeds)"
+ap apply --profile laptop
+check "seeds: ... and the next apply writes the other" "0 v1 v1 " "$rc $(seeds)"
+
+# A journal from before seeds were noted.
+seed_home; sed -i '/^# seed /d' "$state/journal"; rm "$made"
+ap apply --profile laptop
+ap verify
+check "seeds: one journaled without a note is noted, and stays removed" "0 absent mine " "$rc $(seeds)"
+
+# A file that stops being a seed is checked again.
+seed_home
+manifest base "own | files/f | ~/.config/s/made one | 0600 | copy | all"
+ap apply --profile laptop
+printf 'edited\n' >"$made"
+ap verify
+check "seeds: one that became an own file is a difference when edited" "1 1" \
+  "$rc $(grep -cxF 'changed     ~/.config/s/made one' <<<"$out")"
+
+# A seed that becomes an own file with the same content is checked again too.
+manifest base "seed | files/f | ~/.config/s/made one | 0644 | copy | all"
+seed_home
+manifest base "own | files/f | ~/.config/s/made one | 0644 | copy | all"
+ap apply --profile laptop
+printf 'edited\n' >"$made"
+ap verify
+check "seeds: ... also when its content did not change" "1 1" \
+  "$rc $(grep -cxF 'changed     ~/.config/s/made one' <<<"$out")"
+
+# A rollback that is stopped at any step after its first "# removed" note is finished by
+# running it again. faulted_rollback AT: one rollback, killed at the AT-th writing command.
+faulted_rollback() {
+  local -a line
+  zm_line ZANMARCHY_REPO="$work/repo" PATH="$work/faults:$work/bin:/usr/bin" FAULT_COUNT="$fake/tmp/count" FAULT_AT="$1" FAULT_MODE=cut rollback
+  cut_short "${line[@]}"
+}
+# What has to be the same in the end: the files, and the journal's notes of removals.
+ended() {
+  tree "$h"
+  grep -v '^# rollback ' "$state/journal" | sed 's/^# run .*/# run/'
+  [[ -e $(newest)/restored ]] && echo restored
+}
+manifest base \
+  "seed | files/f | ~/.config/s/made one  | 0644 | copy | all" \
+  "seed | files/f | ~/.config/s/there one | 0644 | copy | all" \
+  "own  | files/x | ~/.local/bin/x        | 0755 | copy | all"
+for start in first second; do
+  seed_home
+  if [[ $start == second ]]; then printf 'run 2\n' >"$work/repo/files/x"; git -C "$work/repo" add -A; ap apply --profile laptop; fi
+  rm "$made" "$there"
+  save_home removed
+  reset_home removed; faulted_rollback 0
+  want=$(ended)
+  # The notes are synced just before the journal note of the command itself.
+  from=$(grep -nE '^sync -- .*/journal\.new$' "$fake/tmp/count" | tail -n2 | head -n1 | cut -d: -f1)
+  to=$(wc -l <"$fake/tmp/count") bad=''
+  for ((at = from; at <= to; at++)); do
+    reset_home removed; faulted_rollback "$at"
+    reached=$([[ -e $fake/tmp/count.reached ]] && echo yes)
+    # Once it is marked as undone, another rollback would undo the run before.
+    rc=0
+    [[ -e $(newest)/restored ]] || rb
+    [[ $reached == yes && $rc == 0 && $(ended) == "$want" ]] || bad+=" $at"
+  done
+  check "seeds: a $start run's rollback stopped after its notes is finished by another" "some " \
+    "$( ((from > 0 && to > from)) && echo some) $bad"
+  # A journal that is damaged besides is still refused.
+  reset_home removed; faulted_rollback "$from"
+  printf '%064d  -  ~/.config/other\n' 0 >>"$state/journal"
+  rb
+  check "seeds: ... but not with a damaged journal" 1 "$rc"
+done
+printf 'run\n' >"$work/repo/files/x"; git -C "$work/repo" add -A
+
+# A note must not end the check of the journal against the record.
+manifest base "seed | files/f | ~/.config/s/there one | 0644 | copy | all" "own | files/x | ~/.local/bin/x | 0755 | copy | all"
+seed_home
+printf '%064d  -  ~/.config/other\n' 0 >>"$state/journal"
+before=$(whole)
+rb
+check "seeds: rollback refuses a journal naming, after a note, what the record does not" "1 1 same" \
+  "$rc $(grep -c 'and the record does not' <<<"$out") $(same "$before")"
+
 rm -rf "${h:?}" "${work:?}/first" "${work:?}/second"
 mkdir "$h"

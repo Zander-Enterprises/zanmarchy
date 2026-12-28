@@ -1,0 +1,23 @@
+# Web app and terminal launchers, seeded so one you changed stays yours.
+seed | apps/launchers/Claude Code.desktop | ~/.local/share/applications/Claude Code.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Claude Web.desktop | ~/.local/share/applications/Claude Web.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Discord.desktop | ~/.local/share/applications/Discord.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Docker.desktop | ~/.local/share/applications/Docker.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/GDrive.desktop | ~/.local/share/applications/GDrive.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Github PRs.desktop | ~/.local/share/applications/Github PRs.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Github Repos.desktop | ~/.local/share/applications/Github Repos.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Gmail.desktop | ~/.local/share/applications/Gmail.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Google Contacts.desktop | ~/.local/share/applications/Google Contacts.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Google.desktop | ~/.local/share/applications/Google.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Google Maps.desktop | ~/.local/share/applications/Google Maps.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Google Messages.desktop | ~/.local/share/applications/Google Messages.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/MegaWeb.desktop | ~/.local/share/applications/MegaWeb.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Notion.desktop | ~/.local/share/applications/Notion.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Purelymail.desktop | ~/.local/share/applications/Purelymail.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Spotify.desktop | ~/.local/share/applications/Spotify.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Tailscale.desktop | ~/.local/share/applications/Tailscale.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Vercel.desktop | ~/.local/share/applications/Vercel.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/WhatsApp.desktop | ~/.local/share/applications/WhatsApp.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/YouTube.desktop | ~/.local/share/applications/YouTube.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/Zoom.desktop | ~/.local/share/applications/Zoom.desktop | 0644 | copy | laptop,desktop
+seed | apps/launchers/icons/ | ~/.local/share/icons/hicolor/256x256/apps/ | 0644 | copy | laptop,desktop

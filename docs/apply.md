@@ -142,7 +142,8 @@ that one it adds why [it stays a link until #46](#links-into-dotfiles).
 [replace with a real copy](#links-into-dotfiles).
 
 **The journal.** `plan` reads `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/journal`.
-It has a hash for each file apply wrote, and a line for each run with the Omarchy version;
+It has a hash for each file apply wrote, a note for each seed it wrote or found there, and a
+line for each run with the Omarchy version;
 `zm_load_journal` in `lib/zanmarchy/engine.sh` describes the format. Only `apply` and its undo
 script write it. A journal plan can't read or doesn't understand stops the run with an error.
 
@@ -227,7 +228,9 @@ written, and the next `apply` finishes the work. After one, run `apply` from the
 **What it installs today.** The manifest `rook` holds [the Rook program](#rook-the-built-program),
 for laptops and desktops. The manifests `apps` and `profiles` hold the commands and
 `lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
-`shell.toml` and the settings of Alacritty, Ghostty and Foot. A headless PC gets only
+`shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
+the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
+A headless PC gets only
 `zanmarchy`, its library and `editor.bash`. No manifest has a file in
 `~/.config/hypr/zanmarchy/` yet, so until #49 apply adds no line to `hyprland.lua` and swaps
 no folder, on any PC. What this page says about them is for then.
@@ -355,9 +358,11 @@ prints each that differs, as `missing`, `changed`, `not-a-file` (a link, or some
 in its place or above it), `unreadable`, `mode` (the content is the same, the mode is not the
 one apply gave it) or `no-mode` (no record holds a mode, so a `chmod` can't be ruled out), and
 each run of apply or of an undo that was cut short. A stricter mode that apply [kept or would
-keep](#modes) is named `kept stricter` (`kept-stricter` in JSON) and is not a difference. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
+keep](#modes) is named `kept stricter` (`kept-stricter` in JSON) and is not a difference. A
+[seed](#who-owns-a-file) is yours: one you edited or removed is named `yours` and is no
+difference either. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
 told then. `verify --json`'s `data` is `files`, each with `destination` and `status`
-(`unchanged` or one of the above), and `unfinished`, the runs' names.
+(`unchanged`, `yours` or one of the above), and `unfinished`, the runs' names.
 
 **`rollback`** undoes the newest run that isn't undone, by running that run's
 [`restore.sh`](#undo-by-hand), and then notes it in the journal as a `# rollback <run>` line.
@@ -365,6 +370,10 @@ A file edited since, or with a new mode, is named and kept, the rest goes back, 
 Cut short, it is finished by running it again. Once it has printed `Undone`, also with files
 kept, running it again undoes the apply *before*. It never stops, disables or changes
 login-guard.
+
+A seed goes only if the run wrote it and it is still exactly that; one that was already there
+stays. A seed you had removed stays removed: the undo notes it in the journal as a
+`# removed <file>` line, so the next `apply` doesn't write it.
 
 When a link into `~/dotfiles` comes back, the real folder is kept beside it as
 `<name>.zanmarchy-<run>`. Edits and new modes made in that folder are in it, not behind the link.
@@ -543,7 +552,7 @@ or shouldn't build.
 | Class | Meaning |
 |---|---|
 | **Zanmarchy-owned** (`own`) | A whole file Zanmarchy adds. Replaced only while it is still what apply last wrote; otherwise the difference is shown and the file is kept |
-| **Seeded once** (`seed`) | Written if missing, never again |
+| **Seeded once** (`seed`) | Written if missing, never again: one that apply wrote, or found already there, stays gone when you remove it |
 | **Never touched** (`never`) | Omarchy, a program or the user owns it. Apply writes nothing there |
 
 An `own` file that already exists but isn't in the journal:

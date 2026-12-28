@@ -8,6 +8,7 @@
 # ~/destination between tabs.
 #   link    a link into ~/dotfiles becomes a real copy; old is its target, mode dir or file
 #   adopt   already the same as Zanmarchy's; only journaled
+#   seed    a seed, written by this run or found there; only noted in the journal
 #   dir     a folder made for a new file
 #   create, update   a file, with the hashes before and after; or, with mode dir, ZM_FOLDER
 #   unline  the marked line is taken out of hyprland.lua, as init.lua is missing
@@ -111,7 +112,7 @@ zm_collect() {
     fi
   done
   zm_collect_files unchanged && zm_collect_dirs || return
-  zm_collect_files create && zm_collect_files update || return
+  zm_collect_files create && zm_collect_files update && zm_collect_seeds || return
   if [[ $ZM_LINE == remove* ]]; then zm_collect_line unline "$ZM_HYPR_DEST" || return; fi
   if [[ $ZM_EDITOR_LINE == create* ]]; then zm_collect_line line "$ZM_BASH_DEST" || return; fi
   if [[ $ZM_LINE == create* ]]; then zm_collect_line line "$ZM_HYPR_DEST" || return; fi
@@ -133,7 +134,8 @@ zm_collect_files() {
     if [[ $outcome == unchanged ]]; then
       kind=adopt
       new=$(zm_hash "$(zm_home_path "$dest")") && [[ -n $new ]] || { zm_problem "$dest can't be read"; return; }
-      [[ ${ZM_JOURNAL[$dest]:-} == "$new" && ${ZM_JOURNAL_PRIVATE[$dest]:-} == "$flag" ]] && continue
+      # One that was a seed is journaled again, which ends its note.
+      [[ ${ZM_JOURNAL[$dest]:-} == "$new" && ${ZM_JOURNAL_PRIVATE[$dest]:-} == "$flag" && -z ${ZM_SEEDED[$dest]:-} ]] && continue
     elif [[ $dest == "$ZM_FOLDER" ]]; then
       new=$(zm_sha <<<"$ZM_FOLDER_NEW")
       [[ $outcome == create ]] || zm_can_swap "$dest" || return
@@ -145,6 +147,17 @@ zm_collect_files() {
     fi
     [[ $outcome != update ]] || old=${ZM_JOURNAL[$dest]}
     zm_add "$kind" "$old" "$new" "$mode" "$flag" "$dest" "$path" "$method"
+  done
+  return 0
+}
+
+# Notes each seed that is written now or was already there: it is the owner's from then on.
+zm_collect_seeds() {
+  local r outcome class dest source mode method private skipped _
+  for r in "${ZM_PLAN[@]}"; do
+    IFS=$ZM_SEP read -r outcome class dest source mode method private skipped _ <<<"$r"
+    [[ $class == seed && $skipped == 0 && $outcome == @(create|leave) && -z ${ZM_SEEDED[$dest]:-} ]] || continue
+    zm_add seed - - - - "$dest"
   done
   return 0
 }
@@ -204,6 +217,7 @@ zm_still() {
     create) [[ ! -e $home && ! -L $home ]] ;;
     dir) home=$(zm_place "$dest") && [[ -d $home && ! -L $home ]] ;; # zm_stage made it
     adopt) [[ $(zm_hash "$home") == "$new" ]] ;;
+    seed) ;; # only a note: whatever is there now is the owner's
     *)
       [[ $(zm_hash "$home") == "$old" ]] || return 1
       # A chmod since the decision must not be undone. A folder's hash holds its modes.
@@ -341,7 +355,7 @@ zm_stage() {
       continue
     fi
     case $kind in
-      adopt) continue ;;
+      adopt | seed) continue ;;
       dir) (umask "$ZM_UMASK" && mkdir -- "$home") || { zm_problem "can't make $dest"; return; } ;;
       link)
         real=$(zm_into_dotfiles "$dest") || { zm_problem "$dest changed while apply was running"; return; }
@@ -368,7 +382,7 @@ zm_stage() {
 zm_commit() {
   local kind old new mode flag dest rest home temp
   IFS=$ZM_SEP read -r kind old new mode flag dest rest <<<"$1"
-  [[ $kind == adopt || $kind == dir ]] && return
+  [[ $kind == @(adopt|seed|dir) ]] && return
   home=$(zm_home_path "$dest") temp=$(zm_temp "$(zm_home_path "$dest")" "$kind")
   zm_still "$1" after || { zm_problem "$dest changed while apply was running"; return; }
   case $kind-$mode in
@@ -423,10 +437,17 @@ zm_reconcile() {
   zm_read_record "$run" || return
   info=$ZM_RUN_INFO
   zm_clean "$run" || return
+  # What is journaled already. A damaged journal is reported where apply reads it next.
+  zm_load_journal || :
   while IFS=$'\t' read -r kind old new mode flag dest; do
-    case $kind in adopt | create | update | line) ;; *) continue ;; esac
+    case $kind in adopt | create | update | line | seed) ;; *) continue ;; esac
     zm_link_in "$dest" >/dev/null && continue
-    [[ $(zm_hash "$(zm_home_path "$dest")") == "$new" ]] && lines+=$'\n'"$new  $flag  $dest"
+    if [[ $kind == seed ]]; then
+      # Not one that the run was to write and never did.
+      [[ -e $(zm_home_path "$dest") || -n ${ZM_JOURNAL[$dest]:-} ]] && lines+=$'\n'"# seed $dest"
+    elif [[ $(zm_hash "$(zm_home_path "$dest")") == "$new" ]]; then
+      lines+=$'\n'"$new  $flag  $dest"
+    fi
   done <"$run/actions"
   if [[ -n $lines ]]; then zm_write_journal "$info$lines" || return; fi
   : >"$run/done" && sync -- "$run/done" "$run" || zm_problem "the run ${run##*/} could not be closed"
