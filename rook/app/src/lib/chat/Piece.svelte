@@ -1,6 +1,6 @@
 <!--
   One piece of an answer. Every word is text: there is no HTML and no image is loaded. A link
-  is a button that asks before anything opens. What is code or an address has the unseen
+  acts as a button that asks before anything opens. What is code or an address has the unseen
   characters written out.
 -->
 <script lang="ts">
@@ -21,6 +21,13 @@
   /** The address of the link that was pressed, while its question is open. */
   let asked = $state<string | null>(null);
 
+  /** A link is a span, so that the line goes on after it, which WebKit allows no button. */
+  function pressed(event: KeyboardEvent, address: string) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    if (!event.repeat) asked = address;
+  }
+
   // Each derived only passes a change on, so a piece that stays is not taken apart again.
   const own = $derived(source);
   const open = $derived(isOpen);
@@ -29,7 +36,7 @@
 
 <!-- On one line each, since the words keep their spaces and line breaks. -->
 <!-- A link within a link's words is drawn as text: a button can't stand in a button. -->
-{#snippet words(nodes: Inline[], isInLink = false)}{#each nodes as node}{#if typeof node === "string"}{node}{:else if node.type === "strong"}<strong>{@render words(node.children, isInLink)}</strong>{:else if node.type === "em"}<em>{@render words(node.children, isInLink)}</em>{:else if node.type === "code"}<code class="inline" dir="ltr">{visible(node.text)}</code>{:else if node.type === "link"}{#if isInLink}{@render link(node.children, node.address)}{:else}<button type="button" class="link" onclick={() => (asked = node.address)}>{@render link(node.children, node.address)}</button>{/if}{:else if node.type === "image"}<span class="image">Image, not loaded: <bdi>{node.alt}</bdi> (<bdi class="address" dir="ltr">{visibleLine(node.address)}</bdi>)</span>{/if}{/each}{/snippet}
+{#snippet words(nodes: Inline[], isInLink = false)}{#each nodes as node}{#if typeof node === "string"}{node}{:else if node.type === "strong"}<strong>{@render words(node.children, isInLink)}</strong>{:else if node.type === "em"}<em>{@render words(node.children, isInLink)}</em>{:else if node.type === "code"}<code class="inline" dir="ltr">{visible(node.text)}</code>{:else if node.type === "link"}{#if isInLink}{@render link(node.children, node.address)}{:else}<span role="button" tabindex="0" class="link" onclick={() => (asked = node.address)} onkeydown={(event) => pressed(event, node.address)}>{@render link(node.children, node.address)}</span>{/if}{:else if node.type === "image"}<span class="image">Image, not loaded: <bdi>{node.alt}</bdi> (<bdi class="address" dir="ltr">{visibleLine(node.address)}</bdi>)</span>{/if}{/each}{/snippet}
 
 {#snippet link(children: Inline[], address: string)}{#if wordsOf(children) !== address}<bdi class="label">{@render words(children, true)}</bdi>{" "}(<bdi class="address" dir="ltr">{visibleLine(address)}</bdi>){:else}<bdi class="address" dir="ltr">{visibleLine(address)}</bdi>{/if}{/snippet}
 
@@ -162,12 +169,6 @@
   /* In the line, as words that can also be selected. */
   .link {
     display: inline;
-    /* A button that wraps is drawn as a block in WebKit all the same. This leaves
-       room beside its last line, so that a full stop after it doesn't stand alone. */
-    max-width: calc(100% - var(--b));
-    vertical-align: bottom;
-    padding: 0;
-    text-align: start;
     text-decoration: underline;
     overflow-wrap: anywhere;
     cursor: pointer;

@@ -30,7 +30,7 @@ function show(text: string, browse: () => unknown = () => null) {
 }
 
 const $ = <E extends HTMLElement>(selector: string) => document.querySelector<E>(selector);
-const links = () => [...document.querySelectorAll<HTMLButtonElement>("button.link")];
+const links = () => [...document.querySelectorAll<HTMLElement>(".link")];
 const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find((b) => b.textContent?.trim() === label);
 
@@ -46,6 +46,18 @@ function keydown(target: HTMLElement | undefined, init: KeyboardEventInit): bool
   target?.dispatchEvent(event);
   return event.defaultPrevented;
 }
+
+test.each(["Enter", " "])("a link is reached by Tab and pressed by %j, once however long it is held", (key) => {
+  show("See [docs](https://evil.example/).");
+  // Not a button: WebKit would draw it as a block, and the full stop after it alone.
+  expect([links()[0]?.tagName, links()[0]?.getAttribute("role"), links()[0]?.tabIndex]).toEqual(["SPAN", "button", 0]);
+  keydown(links()[0], { key, repeat: true });
+  flushSync();
+  expect($("dialog")).toBeNull();
+  expect(keydown(links()[0], { key })).toBe(true);
+  flushSync();
+  expect($("dialog[open]")).not.toBeNull();
+});
 
 test("a press asks with the real address, starting on Cancel, and Enter never says yes", async () => {
   show("See [https://bank.example](https://evil.example/a?b=1).");
