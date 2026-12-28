@@ -37,6 +37,8 @@ Commands:
             Changes nothing.
   rollback  Undo the last apply that isn't undone. A file edited since is kept and named.
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
+  apps install [--profile laptop|desktop|headless]
+            Print the commands that add the missing packages. Installs nothing.
   models    status | verify | install --all --dry-run (offline estimates)
             install --all downloads the listed models that fit, one at a time.
   help      Show this help.

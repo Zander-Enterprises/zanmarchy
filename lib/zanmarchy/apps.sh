@@ -1,4 +1,5 @@
-# Compare the selected app manifest with pacman's local database. Never install or remove.
+# Compare the selected app manifest with pacman's local database. Never install or remove:
+# `apps install` only prints the commands for the owner to run.
 # shellcheck shell=bash
 
 zm_apps_error() {
@@ -25,9 +26,9 @@ zm_apps_profile() {
     profile=$(zm_detect_profile) || { zm_apps_error "$ZM_PROFILE_ERROR"; return 1; }
   elif (( $# == 2 )) && [[ $1 == --profile ]]; then profile=$2
   elif (( $# == 1 )) && [[ $1 == --profile=* ]]; then profile=${1#*=}
-  else usage_error "apps plan takes only --profile"
+  else usage_error "apps $verb takes only --profile, not: $*"
   fi
-  [[ $profile =~ ^(desktop|laptop|headless)$ ]] || usage_error "invalid profile"
+  [[ $profile =~ ^(desktop|laptop|headless)$ ]] || usage_error "invalid profile: $profile"
 }
 
 # Sets manifest, ignored and present. Refuses an incomplete checkout or failed query.
@@ -55,11 +56,14 @@ zm_apps_wanted() {
   zm_fits_card "$name"
 }
 
-# Adds one row's status to rows (text) or list (JSON).
+# Adds one row's status to rows (text) or list (JSON), and a missing name to its source.
 zm_apps_add() {
   local name=$1 kind=$2 source=$3 reason=$4 status=missing
   [[ -v present[$name] ]] && status=present
   [[ $source == excluded ]] && status=excluded
+  if [[ $status == missing ]]; then
+    if [[ $source == repo ]]; then from_repo+=("$name"); else from_aur+=("$name"); fi
+  fi
   if (( ! json )); then
     rows+="$status $kind $name${reason:+ — $reason}"$'\n'
     return
@@ -86,15 +90,86 @@ zm_apps_compare() {
   ((${#seen[@]})) || { zm_apps_error "empty apps/manifest"; return 1; }
 }
 
+# The server gets its own list later; until then nothing is offered there, as in apps-sync.
+zm_apps_screen() {
+  local detected
+  detected=$(zm_detect_profile) || { zm_apps_error "can't tell what kind of PC this is"; return 1; }
+  [[ $profile != headless && $detected != headless ]] ||
+    { zm_apps_error "This PC's profile is headless, and these lists are for PCs with a screen."; return 1; }
+}
+
+# The cards omarchy-install-gaming-gpu-lib32 has a driver for, as apps-sync checks them.
+zm_apps_known_card() {
+  zm_has_card 8086 || zm_has_card 1002 || zm_pci omarchy-hw-nvidia-gsp || zm_pci omarchy-hw-nvidia-without-gsp
+}
+
+# A line the owner reads, and a command the owner runs. zm_apps_install holds the arrays.
+zm_apps_say() { lines+=("$1") notes+=("$1"); }
+zm_apps_run() { lines+=("  $1") commands+=("$1"); }
+
+zm_apps_quoted() {
+  local item quoted=''
+  for item in "$@"; do quoted+="${quoted:+,}$(zm_json_str "$item")"; done
+  printf '[%s]' "$quoted"
+}
+
+# What the owner runs to add what is missing. No command refreshes, upgrades or removes by itself,
+# and the manifest rules keep a name from being read as an option or as shell.
+zm_apps_install() {
+  local lines=() notes=() commands=() repo=() aur=() name login=false no_card=false
+  for name in "${from_repo[@]}"; do
+    if [[ $name == steam ]] && ! zm_apps_known_card; then no_card=true
+    else repo+=("$name"); fi
+  done
+  # Resolve can't be built without its zip, so it never shares a command.
+  for name in "${from_aur[@]}"; do
+    [[ $name == davinci-resolve ]] || aur+=("$name")
+  done
+  # These can change graphics, input or sign-in.
+  for name in "${repo[@]}" "${from_aur[@]}"; do
+    [[ $name != @(hypr*|sddm*|uwsm*|xdg-desktop-portal-hyprland|steam|sunshine|davinci-resolve) ]] || login=true
+  done
+
+  [[ " ${repo[*]} " != *" sunshine "* ]] ||
+    zm_apps_say "Installing Sunshine reloads the input device rules and re-triggers your keyboard and mouse while you work. From then on, programs you run can create a virtual keyboard. Save your work first."
+  [[ $login == false ]] || zm_apps_say "First: login-guard status"
+  if [[ " ${repo[*]} " == *" steam "* ]]; then
+    zm_apps_say "Steam needs the 32-bit driver for this PC's graphics card, so that comes first."
+    zm_apps_run omarchy-install-gaming-gpu-lib32
+  fi
+  [[ $no_card == false ]] ||
+    zm_apps_say "Left out: steam. No known graphics card was found; install the right 32-bit driver first."
+  ((${#repo[@]})) && zm_apps_run "sudo pacman -S --needed -- ${repo[*]}"
+  ((${#aur[@]})) && zm_apps_run "yay -S --aur --needed -- ${aur[*]}"
+  if [[ " ${from_aur[*]} " == *" davinci-resolve "* ]]; then
+    zm_apps_say "DaVinci Resolve first needs its free Linux zip in ~/Downloads, from https://www.blackmagicdesign.com/support/family/davinci-resolve-and-fusion (same version as https://aur.archlinux.org/packages/davinci-resolve)."
+    zm_apps_say "It also needs the OpenCL driver for this PC's card: opencl-nvidia, intel-compute-runtime or rocm-opencl-runtime (AMD). Then:"
+    # shellcheck disable=SC2016 # The owner's shell expands HOME.
+    zm_apps_run 'SRCDEST="$HOME/Downloads" yay -S --aur --needed -- davinci-resolve'
+  fi
+  [[ $login == false ]] || zm_apps_say "Afterwards: hyprctl configerrors"
+
+  if ((json)); then
+    zm_envelope apps true "{\"profile\":\"$profile\",\"commands\":$(zm_apps_quoted "${commands[@]}"),\"notes\":$(zm_apps_quoted "${notes[@]}"),\"login_checks\":$login}"
+    return
+  fi
+  echo "Profile: $profile"
+  ((${#lines[@]})) || { echo "Nothing is missing."; return; }
+  echo "Nothing was installed. To add what is missing, run these yourself:"
+  printf '%s\n' "${lines[@]}"
+}
+
 zm_apps() {
-  local profile manifest rows='' list='' ignored=()
+  local profile manifest rows='' list='' ignored=() from_repo=() from_aur=() verb=${1:-}
   local -A present=()
-  [[ ${1:-} == plan ]] || usage_error "expected apps plan"
+  [[ $verb == @(plan|install) ]] || usage_error "expected apps plan or apps install"
   shift
   zm_apps_profile "$@" || return 1
+  [[ $verb == plan ]] || zm_apps_screen || return 1
   zm_apps_load || return 1
   zm_apps_compare || return 1
-  if ((json)); then zm_envelope apps true "{\"profile\":\"$profile\",\"apps\":[$list]}"
+  if [[ $verb == install ]]; then zm_apps_install
+  elif ((json)); then zm_envelope apps true "{\"profile\":\"$profile\",\"apps\":[$list]}"
   else printf 'Profile: %s\n%s' "$profile" "$rows"
   fi
 }

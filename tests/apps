@@ -227,6 +227,90 @@ if [[ -e /tmp/calls ]]; then fail "read-only plan" "expected no calls, got [$(< 
 else echo "ok    read-only plan"
 fi
 
+# apps install prints the owner's commands and runs nothing. A small manifest makes them exact.
+cp manifest /tmp/full-manifest || exit 1
+for tool in sudo yay omarchy omarchy-install-gaming-gpu-lib32 omarchy-pkg-add omarchy-pkg-aur-add; do
+  stub "$tool" 'echo "FAIL  ${0##*/} was called: $*" >&2; echo "${0##*/} $*" >>/tmp/calls; exit 97'
+done
+printf '%s\n' 'git system repo all' 'nano system repo all' 'firefox user repo laptop' 'vlc user repo desktop' \
+  'trilium user aur all' 'omawrite user excluded all Optional' 'mpv user excluded all Optional' \
+  'linux system repo all' >manifest || exit 1
+install() { zanmarchy apps install --profile "$@" 2>&1; }
+missing=$'Profile: laptop\nNothing was installed. To add what is missing, run these yourself:
+  sudo pacman -S --needed -- nano
+  yay -S --aur --needed -- trilium'
+check "install prints exactly the owner's commands" "$missing" "$(install laptop)"
+check "install twice says the same" "$missing" "$(install laptop)"
+json_data() { python3 -c 'import json, sys; d=json.load(sys.stdin); print(d["ok"], json.dumps(d["data"], sort_keys=True))'; }
+check "install JSON" 'True {"commands": ["sudo pacman -S --needed -- nano", "yay -S --aur --needed -- trilium"], "login_checks": false, "notes": [], "profile": "laptop"}' \
+  "$(install laptop --json | json_data)"
+printf '%s\n' 'git system repo all' >manifest || exit 1
+check "nothing missing" $'Profile: laptop\nNothing is missing.' "$(install laptop)"
+check "nothing missing, JSON" 'True {"commands": [], "login_checks": false, "notes": [], "profile": "laptop"}' \
+  "$(install laptop --json | json_data)"
+printf '%s\n' 'trilium user aur all' >manifest || exit 1
+check "only AUR" $'Profile: laptop\nNothing was installed. To add what is missing, run these yourself:
+  yay -S --aur --needed -- trilium' "$(install laptop)"
+for name in hyprland sddm uwsm xdg-desktop-portal-hyprland; do
+  printf '%s\n' "$name system repo all" >manifest || exit 1
+  check "login checks for $name" $'Profile: laptop\nNothing was installed. To add what is missing, run these yourself:
+First: login-guard status\n  sudo pacman -S --needed -- '"$name"$'\nAfterwards: hyprctl configerrors' "$(install laptop)"
+done
+printf '%s\n' 'sddm-theme user aur all' >manifest || exit 1
+check "login checks for an AUR package, JSON" 'True {"commands": ["yay -S --aur --needed -- sddm-theme"], "login_checks": true, "notes": ["First: login-guard status", "Afterwards: hyprctl configerrors"], "profile": "laptop"}' \
+  "$(install laptop --json | json_data)"
+head=$'Profile: laptop\nNothing was installed. To add what is missing, run these yourself:\n'
+after=$'\nAfterwards: hyprctl configerrors'
+printf '%s\n' 'sunshine user repo all' >manifest || exit 1
+check "Sunshine warns and checks login" "${head}Installing Sunshine reloads the input device rules and re-triggers your keyboard and mouse while you work. From then on, programs you run can create a virtual keyboard. Save your work first.
+First: login-guard status
+  sudo pacman -S --needed -- sunshine$after" "$(install laptop)"
+printf '%s\n' 'steam user repo all' >manifest || exit 1
+with_driver="${head}First: login-guard status
+Steam needs the 32-bit driver for this PC's graphics card, so that comes first.
+  omarchy-install-gaming-gpu-lib32
+  sudo pacman -S --needed -- steam$after"
+cards() { # which check answers yes: a PCI vendor, gsp, without-gsp or none
+  stub omarchy-hw-pci "[[ \$* == '--class 03 $1:*' ]]"
+  stub omarchy-hw-nvidia-gsp "[[ $1 == gsp ]]"
+  stub omarchy-hw-nvidia-without-gsp "[[ $1 == without-gsp ]]"
+}
+for card in 8086 1002 gsp without-gsp; do
+  cards "$card"
+  check "Steam's driver comes first, card $card" "$with_driver" "$(install laptop)"
+done
+cards none
+check "no known card: Steam left out, no guess" "${head}Left out: steam. No known graphics card was found; install the right 32-bit driver first." \
+  "$(install laptop)"
+printf '%s\n' 'davinci-resolve user aur all' 'trilium user aur all' >manifest || exit 1
+check "Resolve says what it needs before its own command" "${head}First: login-guard status
+  yay -S --aur --needed -- trilium
+DaVinci Resolve first needs its free Linux zip in ~/Downloads, from https://www.blackmagicdesign.com/support/family/davinci-resolve-and-fusion (same version as https://aur.archlinux.org/packages/davinci-resolve).
+It also needs the OpenCL driver for this PC's card: opencl-nvidia, intel-compute-runtime or rocm-opencl-runtime (AMD). Then:
+  SRCDEST=\"\$HOME/Downloads\" yay -S --aur --needed -- davinci-resolve$after" "$(install laptop)"
+check "Resolve's command survives JSON" 'SRCDEST="$HOME/Downloads" yay -S --aur --needed -- davinci-resolve' \
+  "$(install laptop --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["commands"][-1])')"
+refusal="zanmarchy: This PC's profile is headless, and these lists are for PCs with a screen."
+check "headless option is refused" "$refusal" "$(install headless)"
+echo headless >"$HOME/.config/zanmarchy/profile" || exit 1
+check "headless PC is refused" "$refusal" "$(zanmarchy apps install 2>&1)"
+check "headless PC is refused with another profile" "$refusal" "$(install laptop)"
+echo nonsense >"$HOME/.config/zanmarchy/profile" || exit 1
+check "unknown kind of PC is refused" "zanmarchy: can't tell what kind of PC this is" "$(install laptop | tail -1)"
+echo laptop >"$HOME/.config/zanmarchy/profile" || exit 1
+printf '%s\n' '--sysupgrade system repo all' >manifest || exit 1
+check "an option is no package name" "zanmarchy: invalid or duplicate apps/manifest entry: --sysupgrade" "$(install laptop)"
+cp /tmp/full-manifest manifest || exit 1
+usage_of() { install "$@" | tail -1; }
+check "unknown profile is named" "zanmarchy: invalid profile: tablet" "$(usage_of tablet)"
+check "unknown argument is named" "zanmarchy: apps install takes only --profile, not: --profile laptop steam" \
+  "$(usage_of laptop steam)"
+check "unknown verb" "zanmarchy: expected apps plan or apps install" "$(zanmarchy apps remove 2>&1 | tail -1)"
+check "install stops on a failed inventory" "zanmarchy: pacman -Qq failed" "$(QUERY_ERROR=1 install laptop)"
+if [[ -e /tmp/calls ]]; then fail "install runs nothing" "expected no calls, got [$(< /tmp/calls)]"
+else echo "ok    install runs nothing"
+fi
+
 reject() {
   if zanmarchy apps plan --profile desktop --json >/tmp/error; then
     fail "$1 exit" "expected failure, got success"
