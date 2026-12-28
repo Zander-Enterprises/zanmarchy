@@ -4,6 +4,9 @@ The app list, split into **user apps** (things you open) and **system apps** (th
 plumbing: drivers, desktop, terminal and dev tools). Also intentional exclusions and the
 default app for each role (browser, editor, terminal, file manager).
 
+Some launchers come from Omarchy, and the icons are other companies' logos.
+[`LICENSES/`](../LICENSES/README.md) has the details.
+
 `zanmarchy apps plan [--profile laptop|desktop|headless] [--json]` compares
 `manifest` with `pacman -Qq`. It detects the profile when omitted. Each row
 lists a package, class, source, profiles and an optional reason separated

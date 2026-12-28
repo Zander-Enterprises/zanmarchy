@@ -1,0 +1,39 @@
+#!/bin/bash
+# Check that LICENSES/README.md and the licence texts beside it agree (#78).
+# Reads this checkout only.
+
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd) || exit 2
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+cd "$REPO/LICENSES" || exit 2
+failed=0
+bad() { echo "FAIL  $*"; failed=1; }
+
+# Each work names its text file, or says that there is none yet
+listed=" README.md "
+works=0
+while IFS='|' read -r _ work _ _ _ text _; do
+  read -r work <<<"$work"
+  read -r text <<<"$text"
+  [[ -z $work || $work == Work || $work == ---* ]] && continue
+  works=$((works + 1))
+  [[ $text == missing || $text == unknown ]] && continue
+  file=${text//\`/}
+  [[ $text == \`*\` && -s $file ]] || bad "$work: no licence text at [$text]"
+  listed+="$file "
+done < <(grep '^|' README.md)
+((works)) || bad "README.md lists no work"
+
+# No text may go unlisted
+for file in *; do
+  [[ $listed == *" $file "* ]] || bad "$file is not listed in README.md"
+done
+
+# The copy here must stay the text that travels with the fonts
+for folder in rook/app/src/lib/tokens/fonts rook/design/assets; do
+  cmp -s Geist-OFL-1.1.txt "$REPO/$folder/OFL.txt" || bad "Geist-OFL-1.1.txt differs from $folder/OFL.txt"
+done
+
+((failed)) || echo "ok    $works works listed, texts and list agree"
+exit "$failed"
