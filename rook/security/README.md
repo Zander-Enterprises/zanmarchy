@@ -22,6 +22,29 @@ anything. Exit code 0 = all pass, 1 = warnings, 2 = failures.
 | SKIP | Couldn't check (needs sudo, unsupported OS, offline) |
 | INFO | Context, or a manual step a script can't verify |
 
+## Scan a folder
+
+```bash
+rook/security/scan/scan-folder ~/Downloads    # one folder; -- FOLDER if it starts with a dash
+```
+
+It runs ClamAV's `clamscan` as you. Install it first, yourself:
+`omarchy pkg add clamav`, then `sudo freshclam` for the virus signatures.
+Nothing in the folder is moved, removed or changed, links are not followed,
+and nothing is saved: the result is printed.
+
+| Exit code | Result |
+|---|---|
+| 0 | Clean: `clamscan` answered for every file |
+| 1 | Found something |
+| 2 | Couldn't tell |
+
+"Couldn't tell" covers no scanner, no signatures, signatures more than 7 days
+old, an empty folder, a file that was not scanned (unreadable, a control
+character in its name, a path over 1000 bytes, too large or encrypted to look
+inside, not an ordinary file), a stopped scan, one over an hour, and anything
+unexpected from `clamscan`.
+
 ## Private settings
 
 Run `rook/security/bin/security-machine create` as your normal user.
@@ -52,6 +75,7 @@ copy and do not reinstall until #26.
 | `machines/_template.conf` | Starting point for a private machine file |
 | `checks/NN-*.sh` | One read-only check per baseline item |
 | `bin/security-audit` | Runs the checks, prints the report |
+| `scan/scan-folder` | ClamAV scan of one folder you name; reads only |
 | `bin/security-report` | Signs and pushes the report to zempire-wall; checks everyone else's |
 | `bin/zempire-wall` | **Your verified view** of every machine |
 | `bin/install-zempire` | Sets up the timers on a machine (run with sudo; asks first) |
