@@ -22,6 +22,44 @@ anything. Exit code 0 = all pass, 1 = warnings, 2 = failures.
 | SKIP | Couldn't check (needs sudo, unsupported OS, offline) |
 | INFO | Context, or a manual step a script can't verify |
 
+## Scan a folder
+
+```bash
+rook/security/scan/scan-folder ~/Downloads    # one folder; -- FOLDER if it starts with a dash
+```
+
+It runs ClamAV's `clamscan` as you. Install it first, yourself:
+`omarchy pkg add clamav`, then `sudo freshclam` for the virus signatures.
+Nothing in the folder is moved, removed or changed, and nothing is saved: the
+result is printed. Links are not followed, unless one is swapped in during the
+scan.
+
+| Exit code | Result |
+|---|---|
+| 0 | Clean: `clamscan` answered for every file |
+| 1 | Found something |
+| 2 | Couldn't tell |
+
+"Couldn't tell" covers no scanner, no signatures, signatures more than 7 days
+old, an empty folder, a file that was not scanned (unreadable, a control
+character in its name, a path over 1000 bytes, over 100 MB, too large or
+encrypted to look inside, not an ordinary file), a folder that changed during
+the scan, a stopped scan, one over an hour, and anything unexpected from
+`clamscan`. Clean cannot speak for what `clamscan` could not unpack, such as
+a damaged archive.
+
+**Not yet tried with a real ClamAV.** The tests use a stand-in, so what
+`clamscan` prints is assumed. To prove it, after installing:
+
+1. Make a disposable folder with your own EICAR test file, a password-protected
+   zip, a symlink, a file with a non-ASCII name and an empty file.
+2. Scan it. Expect the EICAR file found, the zip not scanned, one link not
+   followed and no line that was "not understood".
+3. Delete the EICAR file and the zip, and scan again. Expect exit code 0.
+4. Add a file over 100 MB. Expect "couldn't tell".
+5. Keep the output of `clamscan --version` and of `clamscan` run on the step 1
+   folder, so a difference can be fixed from what it really printed.
+
 ## Private settings
 
 Run `rook/security/bin/security-machine create` as your normal user.
@@ -94,6 +132,7 @@ journal says why there is no new copy.
 | `checks/NN-*.sh` | One read-only check per baseline item |
 | `bin/security-audit` | Runs the checks, prints the report |
 | `bin/security-publish` | Writes the redacted copy of the root audit |
+| `scan/scan-folder` | ClamAV scan of one folder you name; reads only |
 | `bin/security-report` | Signs and pushes the report to zempire-wall; checks everyone else's |
 | `bin/zempire-wall` | **Your verified view** of every machine |
 | `bin/install-zempire` | Sets up the timers on a machine (run with sudo; asks first) |

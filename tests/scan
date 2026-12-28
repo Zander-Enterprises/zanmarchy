@@ -1,0 +1,396 @@
+#!/bin/bash
+# The folder scan reads only, and says "clean" only when everything was scanned (#18).
+# clamscan is a stand-in; every file is made up.
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+
+command=$REPO/rook/security/scan/scan-folder
+failures=0 name=
+fail() { echo "FAIL  $name: $*" >&2; failures=$((failures + 1)); }
+
+# The stand-in comes first on PATH, so a real clamscan is never run.
+mkdir -p /tmp/bin /tmp/empty
+export PATH=/tmp/bin:/usr/bin
+unset XDG_RUNTIME_DIR
+
+# The stand-in reports a made-up marker as a match. /tmp/instead replaces that.
+write_stand_in() {
+  printf '%s\n' '#!/bin/bash' \
+    'printf "%s\n" "$@" >>/tmp/calls' \
+    'if [[ $1 == --version ]]; then echo "$(</tmp/version)"; exit "$(</tmp/version-code)"; fi' \
+    'for arg; do if [[ $arg == --file-list=* ]]; then mapfile -t files <"${arg#*=}"; fi; done' \
+    'printf "%s\n" "${files[@]}" >/tmp/listed' \
+    'if [[ -e /tmp/instead ]]; then source /tmp/instead; fi' \
+    'code=0' \
+    'for file in "${files[@]}"; do' \
+    '  if grep -q made-up-marker "$file"; then echo "$file: Made.Up.Marker FOUND"; code=1; else echo "$file: OK"; fi' \
+    'done' \
+    'exit "$code"' >/tmp/bin/clamscan
+  chmod +x /tmp/bin/clamscan
+}
+
+signatures_from() { echo "ClamAV 1.4.0/27000/$(date -d "$1" '+%a %b %e %T %Y')" >/tmp/version; }
+
+# A fresh folder, fresh signatures and no leftovers from the case before.
+setup() {
+  name=$1
+  /usr/bin/chmod -R u+rwx /tmp/case 2>/dev/null
+  rm -rf /tmp/case /tmp/calls /tmp/listed /tmp/instead /tmp/bin/timeout
+  folder=/tmp/case/folder
+  /usr/bin/mkdir -p "$folder" /tmp/case/outside
+  write_stand_in
+  signatures_from now
+  echo 0 >/tmp/version-code
+}
+put() { printf '%s\n' "${2:-plain text}" >"$folder/$1"; }
+instead() { printf '%s\n' "$@" >/tmp/instead; }
+
+scan() { "$command" "$@" >/tmp/out 2>&1; code=$?; }
+expect() { [[ $code == "$1" ]] || { fail "exit $code, wanted $1"; /usr/bin/cat /tmp/out >&2; }; }
+says() { /usr/bin/grep -qF -- "$1" /tmp/out || fail "missing: $1"; }
+never_says() { if /usr/bin/grep -qF -- "$1" /tmp/out; then fail "printed: $1"; fi; }
+not_run() { [[ ! -e /tmp/listed ]] || fail "the scanner was run"; }
+snapshot() { find /tmp/case -printf '%y %m %s %T@ %p %l\n' | /usr/bin/sort; find /tmp/case -type f -exec /usr/bin/sha256sum {} + | /usr/bin/sort; }
+
+setup "clean folder, awkward names"
+put "with space"
+put "-leading-dash"
+put 'x$(echo RAN-$((1+1)) >&2)]'
+put "a: b"
+put 'back\slash'
+/usr/bin/mkdir "$folder/sub"
+put "sub/deep"
+: >"$folder/empty"
+before=$(snapshot)
+scan "$folder"
+expect 0
+says "Result: clean. Files scanned: 7."
+says "(0 days old)"
+never_says "Links not followed"
+never_says "RAN-2"
+[[ $(snapshot) == "$before" ]] || fail "the folder changed"
+[[ -z $(find /tmp -maxdepth 1 -name 'rook-scan.*') ]] || fail "temporary folder left"
+for flag in --follow-dir-symlinks=0 --follow-file-symlinks=0 --alert-exceeds-max=yes --alert-encrypted=yes --max-filesize=100M; do
+  /usr/bin/grep -qxF -- "$flag" /tmp/calls || fail "missing $flag"
+done
+if /usr/bin/grep -qE -- '^--(move|remove|copy)' /tmp/calls; then fail "a flag that touches files"; fi
+
+setup "a match"
+put good
+put bad made-up-marker
+before=$(snapshot)
+scan "$folder"
+expect 1
+says "Found: $folder/bad Made.Up.Marker"
+says "Result: found 1. Nothing was moved or removed."
+never_says "also incomplete"
+[[ $(snapshot) == "$before" ]] || fail "the folder changed"
+
+setup "a name that fakes a result line"
+put innocent
+/usr/bin/mkdir -p "$folder"/$'evil\n'
+printf 'made-up-marker\n' >"$folder"/$'evil\n'/anything
+put $'x\n'"innocent: Made.Up.Marker FOUND" made-up-marker
+put $'esc\033[2J'
+scan "$folder"
+expect 2
+says "control character in its name"
+says "3 not scanned"
+never_says "Found:"
+never_says $'\033'
+[[ $(</tmp/listed) == "$folder/innocent" ]] || fail "listed more than the ordinary file"
+
+setup "links are not followed"
+put inside
+printf 'made-up-marker\n' >/tmp/case/outside/secret
+/usr/bin/ln -s /tmp/case/outside/secret "$folder/file-link"
+/usr/bin/ln -s /tmp/case/outside "$folder/folder-link"
+scan "$folder"
+expect 0
+says "Links not followed: 2"
+[[ $(</tmp/listed) == "$folder/inside" ]] || fail "listed through a link"
+
+setup "the named folder is a link"
+put inside
+/usr/bin/ln -s "$folder" /tmp/case/link
+for named in /tmp/case/link /tmp/case/link// ; do
+  scan "$named"
+  expect 2
+  says "you named a link"
+done
+not_run
+
+setup "arguments"
+put inside
+for arguments in "" "--remove" "--move=/tmp/case/outside" "-r"; do
+  scan $arguments
+  expect 2
+done
+scan "$folder" --remove
+expect 2
+says "exactly one folder"
+scan --remove "$folder"
+expect 2
+says "no options are taken"
+scan --remove
+says "no options are taken"
+cd "$folder" || exit 1
+scan ""
+expect 2
+says "no folder was named"
+cd /tmp || exit 1
+not_run
+
+setup "a relative folder starting with a dash"
+/usr/bin/mkdir /tmp/case/-dash /tmp/case/-
+printf 'plain\n' >/tmp/case/-dash/file
+printf 'plain\n' >/tmp/case/-/file
+cd /tmp/case || exit 1
+scan -dash
+expect 2
+for named in -dash -; do
+  scan -- "$named"
+  expect 0
+  [[ $(</tmp/listed) == "/tmp/case/$named/file" ]] || fail "listed another folder for $named"
+done
+cd /tmp || exit 1
+
+setup "not a folder that can be scanned"
+put file
+scan "$folder/file"
+expect 2
+says "that is not a folder"
+/usr/bin/chmod 000 "$folder"
+scan "$folder"
+expect 2
+says "cannot be opened"
+/usr/bin/chmod 700 "$folder"
+/usr/bin/mkdir $'/tmp/case/two\nlines'
+scan $'/tmp/case/two\nlines'
+expect 2
+says "folder's path holds a control character"
+not_run
+
+setup "root is refused"
+put inside
+unshare=(/usr/bin/unshare --user --map-root-user --)
+"${unshare[@]}" "$command" "$folder" >/tmp/out 2>&1
+code=$?
+expect 2
+says "not as root"
+not_run
+
+setup "no scanner"
+put inside
+# An empty PATH, so an installed ClamAV can't answer either.
+PATH=/tmp/empty "$command" "$folder" >/tmp/out 2>&1
+code=$?
+expect 2
+says "ClamAV is not installed"
+
+setup "the scanner can't give its version"
+put inside
+echo 2 >/tmp/version-code
+scan "$folder"
+expect 2
+says "did not give its version"
+not_run
+
+setup "no signatures"
+put inside
+echo "ClamAV 1.4.0" >/tmp/version
+scan "$folder"
+expect 2
+says "no virus signatures"
+not_run
+
+setup "unreadable signature date"
+put inside
+echo "ClamAV 1.4.0/27000/not a date" >/tmp/version
+scan "$folder"
+expect 2
+says "signature date cannot be read"
+not_run
+
+setup "signature age"
+put inside
+signatures_from "6 days ago"
+scan "$folder"
+expect 0
+says "(6 days old)"
+signatures_from "8 days ago"
+scan "$folder"
+expect 2
+says "(8 days old)"
+says "more than 7 days old"
+put bad made-up-marker
+scan "$folder"
+expect 1
+says "also incomplete: the signatures are more than 7 days old"
+rm "$folder/bad"
+signatures_from "3 days"
+scan "$folder"
+expect 2
+says "in the future"
+
+setup "a file that can't be read"
+put inside
+put closed
+/usr/bin/chmod 000 "$folder/closed"
+scan "$folder"
+expect 2
+says "cannot be read"
+[[ $(</tmp/listed) == "$folder/inside" ]] || fail "passed the unreadable file"
+
+setup "a folder that can't be listed"
+put inside
+/usr/bin/mkdir "$folder/closed"
+/usr/bin/chmod 000 "$folder/closed"
+scan "$folder"
+expect 2
+says "part of the folder could not be listed"
+
+setup "a pipe"
+put inside
+/usr/bin/mkfifo "$folder/pipe"
+scan "$folder"
+expect 2
+says "not an ordinary file"
+
+setup "a path too long to pass"
+put inside
+long=$folder
+for _ in 1 2 3 4 5; do long=$long/$(printf '%0200d' 0); done
+/usr/bin/mkdir -p "$long"
+printf 'plain\n' >"$long/file"
+scan "$folder"
+expect 2
+says "path too long"
+[[ $(</tmp/listed) == "$folder/inside" ]] || fail "passed the long path"
+
+setup "a file over the size limit"
+put inside
+truncate -s $((100 * 1024 * 1024)) "$folder/at-limit"
+scan "$folder"
+expect 0
+truncate -s $((100 * 1024 * 1024 + 1)) "$folder/over"
+scan "$folder"
+expect 2
+says "over 100 MB"
+says "1 not scanned"
+/usr/bin/grep -qxF "$folder/over" /tmp/listed && fail "passed the large file"
+
+# The scanner says "OK" while the folder changes under it.
+changes=(
+  'echo new >/tmp/case/folder/arrived'
+  'sleep 0.1; echo "other text" >"${files[0]}"'
+  'rm "${files[0]}"'
+)
+for change in "${changes[@]}"; do
+  setup "changed during the scan: $change"
+  put inside
+  instead "$change" 'echo "${files[0]}: OK"; exit 0'
+  scan "$folder"
+  expect 2
+  says "the folder changed during the scan"
+done
+
+setup "nothing to scan"
+scan "$folder"
+expect 2
+says "there was no file to scan"
+/usr/bin/ln -s /tmp/case/outside "$folder/link"
+scan "$folder"
+expect 2
+not_run
+
+setup "no place for the file list"
+put inside
+XDG_RUNTIME_DIR=/tmp/case/missing scan "$folder"
+expect 2
+says "no private folder"
+not_run
+
+# What clamscan prints and how it ends, for one passed file.
+report() {
+  setup "report: $2"
+  put inside
+  instead "$1"
+  scan "$folder"
+}
+report 'exit 0' "no result"
+expect 2
+says "clamscan gave no result"
+report 'echo "${files[0]}: OK"; echo "LibClamAV noise"; exit 0' "an extra line"
+expect 2
+says "matches no listed file"
+report 'echo "${files[0]}: OK"; echo ": OK"; exit 0' "a line with no path"
+expect 2
+says "matches no listed file"
+never_says "bad array"
+report 'echo "${files[0]}: OK"; echo "/tmp/case/outside/x: Made.Up.Marker FOUND"; exit 1' "a match for a file never passed"
+expect 2
+never_says "Found:"
+says "named no listed file"
+report 'echo "${files[0]}: OK"; echo "${files[0]}: OK"; exit 0' "a second answer"
+expect 2
+says "matches no listed file"
+report 'echo "${files[0]}: Access denied"; exit 0' "access denied"
+expect 2
+says "not understood"
+report 'echo "${files[0]}: two words FOUND"; exit 1' "a signature with a space"
+expect 2
+never_says "Found:"
+for heuristic in Heuristics.Limits.Exceeded.MaxFileSize Heuristics.Encrypted.Zip; do
+  report "echo \"\${files[0]}: $heuristic FOUND\"; exit 1" "$heuristic"
+  expect 2
+  says "too large or encrypted"
+  never_says "Found:"
+  never_says "signalled a match"
+done
+report 'printf "%s: Made.Up.Marker FOUND" "${files[0]}"; exit 1' "a last line without a newline"
+expect 1
+report 'echo "${files[0]}: OK"; exit 1' "match code, no match"
+expect 2
+says "signalled a match"
+report 'echo "${files[0]}: OK"; exit 2' "error code"
+expect 2
+says "reported an error"
+report 'echo "${files[0]}: OK"; exit 77' "unknown code"
+expect 2
+says "code 77"
+report 'echo "${files[0]}: OK"; exit 137' "killed"
+expect 2
+says "ran out of time"
+report 'echo "${files[0]}: Made.Up.Marker FOUND"; exit 2' "a match and an error"
+expect 1
+says "also incomplete: clamscan reported an error"
+
+setup "a scan that takes too long"
+put inside
+printf '%s\n' '#!/bin/bash' 'exec /usr/bin/timeout "$1" "$2" 1s "${@:4}"' >/tmp/bin/timeout
+/usr/bin/chmod +x /tmp/bin/timeout
+instead 'sleep 5'
+scan "$folder"
+expect 2
+says "ran out of time"
+
+report 'echo "${files[0]}: Empty file"; exit 0' "an empty file"
+expect 0
+
+# The signal reaches the command alone, while the scanner goes on to say "OK".
+for signal in INT TERM HUP; do
+  setup "a scan stopped by $signal"
+  put inside
+  instead 'sleep 2; echo "${files[0]}: OK"; exit 0'
+  /usr/bin/timeout --foreground --preserve-status -s "$signal" 1 "$command" "$folder" >/tmp/out 2>&1
+  code=$?
+  expect 2
+  says "the scan was stopped"
+  never_says "Result: clean"
+done
+
+if ((failures)); then echo "$failures failed" >&2; exit 1; fi
+echo "ok    folder scan"

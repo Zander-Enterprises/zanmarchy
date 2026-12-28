@@ -15,7 +15,7 @@ not update that copy. Rook never uses pkexec, sudo or a polkit rule.
 ## Inventory
 
 Paths below are relative to [rook/security](../../rook/security/).
-Only layer 1 and its optional Wall exist today. Issue references follow
+Layer 1, its optional Wall and layer 2's folder scan exist today. Issue references follow
 the [plan](../plans/zanmarchy.md) (S1, #9).
 
 ### 1. Baseline audit
@@ -54,19 +54,25 @@ stale reports and preserve evidence of rewritten history. The generated
 `STATUS.md` is only a convenience. S9 (#53) keeps Rook's Wall off until
 enrollment and trusts only the root-owned installed signer list.
 
-### 2. Scanning — planned
+### 2. Scanning
 
-S5 (#18) adds on-demand ClamAV scans of an owner-selected folder in
-`scan/`. Show signature age and report findings. ClamAV itself never moves
-or removes files. The scan lists the files itself, skips symlinks, and
-refuses names with control characters (reported as unscanned). It passes the
-list to ClamAV and reads the output only for the exact paths it passed. It
-never takes a path from ClamAV's text. The owner installs ClamAV and runs
-freshclam. S6 (#27) adds quick and full scans through `systemd/user/` timers
-with the same output. Both S5 and S6 hand confirmed signature matches to
-layer 3, which quarantines them without asking (P-D22 in the plan).
-Activation of freshclam and clamd belongs to the owner. S10 (#29) evaluates
-PRX-SD on disposable files only.
+**Today** (S5, #18) — `scan/scan-folder` scans one owner-named folder with
+`clamscan`, shows the signature date and age, and prints what it found.
+ClamAV never moves or removes files. The scan lists the files itself, skips
+symlinks, and refuses names with control characters (reported as unscanned).
+It passes the list to ClamAV and reads the output only for the exact paths it
+passed. It never takes a path from ClamAV's text. The
+[security README](../../rook/security/README.md#scan-a-folder) lists what
+makes a result "couldn't tell". The owner installs ClamAV and runs freshclam.
+It has only been tested with a stand-in; the same README lists the steps that
+prove it against a real ClamAV.
+
+**Planned** — S5 still has to write finding records and hand confirmed matches
+to layer 3, and no Rook screen starts a scan. S6 (#27) adds quick and full
+scans through `systemd/user/` timers with the same output. Both S5 and S6 hand
+confirmed signature matches to layer 3, which quarantines them without asking
+(P-D22 in the plan). Activation of freshclam and clamd belongs to the owner.
+S10 (#29) evaluates PRX-SD on disposable files only.
 
 ### 3. Response — planned
 

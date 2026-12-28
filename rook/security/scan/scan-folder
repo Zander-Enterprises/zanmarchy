@@ -1,0 +1,196 @@
+#!/bin/bash
+# Scan one folder the owner names with ClamAV (#18). It only reads: nothing in
+# the folder is moved, removed or changed. Exit 0 clean, 1 found, 2 couldn't tell.
+set -uo pipefail
+# Names are bytes, and printf %q then escapes every byte a terminal could obey.
+export LC_ALL=C
+
+MAX_SIGNATURE_DAYS=7
+TIME_LIMIT=1h
+# clamscan reads its list in lines of about 1 KB: a cut path could name another.
+MAX_PATH=1000
+# A larger file is never passed: some scanners call a file they skipped "OK".
+MAX_MEGABYTES=100
+
+doubts=()   # why the folder can't be called clean
+files=()    # the paths passed to clamscan
+listing=()  # the folder as last listed
+declare -A state=()
+found=0 unscanned=0 limited=0 work=
+
+trap '[[ -z $work ]] || rm -rf -- "${work:?}"' EXIT
+trap 'cannot_tell "the scan was stopped"' INT TERM HUP
+
+cannot_tell() { echo "Result: couldn't tell: $1."; exit 2; }
+doubt() { doubts+=("$1"); }
+not_scanned() { printf 'Not scanned: %q (%s)\n' "$1" "$2"; ((unscanned++)); }
+
+# Move to the named folder, set $root to its real path, and leave it again.
+open_folder() {
+  local folder=$1
+  [[ -n $folder ]] || cannot_tell "no folder was named"
+  [[ $folder == /* ]] || folder=./$folder
+  while [[ $folder == ?*/ ]]; do folder=${folder%/}; done
+  [[ ! -L $folder ]] || cannot_tell "you named a link; name the folder itself"
+  [[ -d $folder ]] || cannot_tell "that is not a folder"
+  cd -P -- "$folder" 2>/dev/null || cannot_tell "the folder cannot be opened"
+  root=$PWD
+  cd / || cannot_tell "the folder cannot be left"
+  [[ $root != *[[:cntrl:]]* ]] || cannot_tell "the folder's path holds a control character"
+}
+
+# Show how old the signatures are; without any, there is nothing to scan with.
+check_signatures() {
+  local version built_on built seconds
+  command -v clamscan >/dev/null || cannot_tell "ClamAV is not installed"
+  version=$(clamscan --version 2>/dev/null) || cannot_tell "clamscan did not give its version"
+  [[ $version =~ ^ClamAV\ [^/]+/[0-9]+/(.+)$ ]] ||
+    cannot_tell "there are no virus signatures (run: sudo freshclam)"
+  built_on=${BASH_REMATCH[1]}
+  built=$(date -d "$built_on" +%s 2>/dev/null) || cannot_tell "the signature date cannot be read"
+  seconds=$((EPOCHSECONDS - built))
+  printf 'Signatures: %s (%d days old)\n' "$built_on" "$((seconds / 86400))"
+  ((seconds <= MAX_SIGNATURE_DAYS * 86400)) ||
+    doubt "the signatures are more than $MAX_SIGNATURE_DAYS days old"
+  ((seconds >= -86400)) || doubt "the signature date is in the future"
+}
+
+# Queue one file, unless its path can't be passed to clamscan or read.
+queue_file() {
+  local path=$1 size=$2
+  if [[ $path == *[[:cntrl:]]* ]]; then
+    not_scanned "$path" "control character in its name"
+  elif ((${#path} > MAX_PATH)); then
+    not_scanned "$path" "path too long"
+  elif [[ ! -r $path ]]; then
+    not_scanned "$path" "cannot be read"
+  elif ((size > MAX_MEGABYTES * 1024 * 1024)); then
+    not_scanned "$path" "over $MAX_MEGABYTES MB"
+  else
+    files+=("$path")
+    state[$path]=waiting
+  fi
+}
+
+# Type, inode, size, change time and path of everything. Links are never followed.
+take_listing() {
+  mapfile -d '' -t listing < <(find "$root" -printf '%y %i %s %C@ %p\0' 2>/dev/null)
+  wait "$!"
+}
+
+# List the folder ourselves and queue its files.
+list_folder() {
+  local entry path links=0
+  take_listing || doubt "part of the folder could not be listed"
+  for entry in "${listing[@]}"; do
+    [[ $entry =~ ^.\ [0-9]+\ ([0-9]+)\ [0-9.]+\ (.*)$ ]] || cannot_tell "the listing was not understood"
+    path=${BASH_REMATCH[2]}
+    case ${entry:0:1} in
+      d) ;;
+      l) ((links++)) ;;
+      f) queue_file "$path" "${BASH_REMATCH[1]}" ;;
+      *) not_scanned "$path" "not an ordinary file" ;;
+    esac
+  done
+  ((links == 0)) || echo "Links not followed: $links"
+}
+
+# What arrived or was written during the scan was not scanned.
+check_unchanged() {
+  local before=("${listing[@]}")
+  take_listing
+  [[ ${listing[*]@Q} == "${before[*]@Q}" ]] || doubt "the folder changed during the scan"
+}
+
+# Read one line of clamscan's report. A path is only ever one we passed: the
+# text before the last ": " must be one of them, and each is answered once.
+read_line() {
+  local path=${1%: *} answer=${1##*: }
+  if [[ -z $path || ${state[$path]-} != waiting ]]; then
+    doubt "clamscan printed a line that matches no listed file"
+    return
+  fi
+  case $answer in
+    OK | "Empty file") ;;
+    Heuristics.Limits.*" FOUND" | Heuristics.Encrypted.*" FOUND")
+      not_scanned "$path" "too large or encrypted to look inside"
+      ((limited++))
+      ;;
+    *)
+      if [[ ! $answer =~ ^([^ ]+)\ FOUND$ ]]; then
+        doubt "clamscan gave an answer that was not understood"
+        return
+      fi
+      printf 'Found: %q %q\n' "$path" "${BASH_REMATCH[1]}"
+      ((found++))
+      ;;
+  esac
+  state[$path]=answered
+}
+
+# Run clamscan over the list. Its errors are dropped: they repeat file names.
+scan_files() {
+  local code line path
+  work=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/rook-scan.XXXXXX" 2>/dev/null) ||
+    cannot_tell "no private folder for the file list"
+  printf '%s\n' "${files[@]}" >"$work/list" || cannot_tell "the file list could not be written"
+
+  timeout --foreground --kill-after=30s "$TIME_LIMIT" clamscan --stdout --no-summary \
+    --follow-dir-symlinks=0 --follow-file-symlinks=0 \
+    --alert-exceeds-max=yes --alert-encrypted=yes --max-filesize="${MAX_MEGABYTES}M" \
+    --file-list="$work/list" >"$work/report" 2>/dev/null
+  code=$?
+
+  while IFS= read -r line || [[ -n $line ]]; do read_line "$line"; done <"$work/report"
+  for path in "${files[@]}"; do
+    [[ ${state[$path]} != waiting ]] || not_scanned "$path" "clamscan gave no result"
+  done
+
+  case $code in
+    0) ;;
+    1) ((found || limited)) || doubt "clamscan signalled a match but named no listed file" ;;
+    2) doubt "clamscan reported an error" ;;
+    124 | 137) doubt "the scan ran out of time" ;;
+    *) doubt "clamscan ended unexpectedly (code $code)" ;;
+  esac
+}
+
+# A match outranks every doubt; clean needs no doubt at all.
+give_result() {
+  local reasons
+  ((unscanned == 0)) || doubt "$unscanned not scanned"
+  printf -v reasons '%s; ' "${doubts[@]}"
+  reasons=${reasons%; }
+  if ((found)); then
+    echo "Result: found $found. Nothing was moved or removed."
+    ((${#doubts[@]} == 0)) || echo "The scan was also incomplete: $reasons."
+    exit 1
+  fi
+  ((${#doubts[@]} == 0)) || cannot_tell "$reasons"
+  echo "Result: clean. Files scanned: ${#files[@]}."
+  exit 0
+}
+
+# Take one folder and nothing else, so no option can reach clamscan.
+main() {
+  if [[ ${1-} == -- ]]; then
+    shift
+  elif [[ ${1-} == -* ]]; then
+    cannot_tell "no options are taken (usage: scan-folder [--] FOLDER)"
+  fi
+  (($# == 1)) || cannot_tell "name exactly one folder (usage: scan-folder [--] FOLDER)"
+  ((EUID != 0)) || cannot_tell "run this as yourself, not as root"
+
+  open_folder "$1"
+  check_signatures
+  list_folder
+  if ((${#files[@]})); then
+    scan_files
+    check_unchanged
+  else
+    doubt "there was no file to scan"
+  fi
+  give_result
+}
+
+main "$@"
