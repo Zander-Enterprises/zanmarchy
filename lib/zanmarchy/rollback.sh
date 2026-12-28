@@ -246,7 +246,7 @@ zm_check_backup_extras() {
 }
 
 # The journal without the notes that rollback leaves.
-zm_journal_history() { [[ ! -f $1 ]] || grep -v '^# rollback ' -- "$1"; }
+zm_journal_history() { [[ ! -f $1 ]] || grep -Ev '^# (rollback|removed) ' -- "$1"; }
 
 # True if a file the run wrote or adopted holds what its record gives it, so it was journaled.
 zm_landed() {
@@ -270,7 +270,9 @@ zm_check_journal() {
     { zm_problem "the journal is missing"; return; }
   # A run that was cut short may not be in the journal yet.
   if ! grep -qxF -- "$ZM_RUN_INFO" <<<"$journal"; then
-    [[ $journal == "$before" ]] || zm_problem "the journal or journal.before is missing or damaged"
+    # A stopped undo of a first run leaves a journal with only the header and its notes.
+    [[ ! -f $ZM_STATE/journal ]] || before=${before:-$ZM_JOURNAL_HEADER}
+    [[ $journal == "$before" ]]|| zm_problem "the journal or journal.before is missing or damaged"
     return
   fi
   [[ ${journal%%$'\n'"$ZM_RUN_INFO"*} == "${before:-$ZM_JOURNAL_HEADER}" ]] ||

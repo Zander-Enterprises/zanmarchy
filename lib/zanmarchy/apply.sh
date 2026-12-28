@@ -134,7 +134,8 @@ zm_collect_files() {
     if [[ $outcome == unchanged ]]; then
       kind=adopt
       new=$(zm_hash "$(zm_home_path "$dest")") && [[ -n $new ]] || { zm_problem "$dest can't be read"; return; }
-      [[ ${ZM_JOURNAL[$dest]:-} == "$new" && ${ZM_JOURNAL_PRIVATE[$dest]:-} == "$flag" ]] && continue
+      # One that was a seed is journaled again, which ends its note.
+      [[ ${ZM_JOURNAL[$dest]:-} == "$new" && ${ZM_JOURNAL_PRIVATE[$dest]:-} == "$flag" && -z ${ZM_SEEDED[$dest]:-} ]] && continue
     elif [[ $dest == "$ZM_FOLDER" ]]; then
       new=$(zm_sha <<<"$ZM_FOLDER_NEW")
       [[ $outcome == create ]] || zm_can_swap "$dest" || return

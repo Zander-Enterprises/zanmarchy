@@ -438,6 +438,61 @@ ap verify
 check "seeds: one that became an own file is a difference when edited" "1 1" \
   "$rc $(grep -cxF 'changed     ~/.config/s/made one' <<<"$out")"
 
+# A seed that becomes an own file with the same content is checked again too.
+manifest base "seed | files/f | ~/.config/s/made one | 0644 | copy | all"
+seed_home
+manifest base "own | files/f | ~/.config/s/made one | 0644 | copy | all"
+ap apply --profile laptop
+printf 'edited\n' >"$made"
+ap verify
+check "seeds: ... also when its content did not change" "1 1" \
+  "$rc $(grep -cxF 'changed     ~/.config/s/made one' <<<"$out")"
+
+# A rollback that is stopped at any step after its first "# removed" note is finished by
+# running it again. faulted_rollback AT: one rollback, killed at the AT-th writing command.
+faulted_rollback() {
+  local -a line
+  zm_line ZANMARCHY_REPO="$work/repo" PATH="$work/faults:$work/bin:/usr/bin" FAULT_COUNT="$fake/tmp/count" FAULT_AT="$1" FAULT_MODE=cut rollback
+  cut_short "${line[@]}"
+}
+# What has to be the same in the end: the files, and the journal's notes of removals.
+ended() {
+  tree "$h"
+  grep -v '^# rollback ' "$state/journal" | sed 's/^# run .*/# run/'
+  [[ -e $(newest)/restored ]] && echo restored
+}
+manifest base \
+  "seed | files/f | ~/.config/s/made one  | 0644 | copy | all" \
+  "seed | files/f | ~/.config/s/there one | 0644 | copy | all" \
+  "own  | files/x | ~/.local/bin/x        | 0755 | copy | all"
+for start in first second; do
+  seed_home
+  if [[ $start == second ]]; then printf 'run 2\n' >"$work/repo/files/x"; git -C "$work/repo" add -A; ap apply --profile laptop; fi
+  rm "$made" "$there"
+  save_home removed
+  reset_home removed; faulted_rollback 0
+  want=$(ended)
+  # The notes are synced just before the journal note of the command itself.
+  from=$(grep -nE '^sync -- .*/journal\.new$' "$fake/tmp/count" | tail -n2 | head -n1 | cut -d: -f1)
+  to=$(wc -l <"$fake/tmp/count") bad=''
+  for ((at = from; at <= to; at++)); do
+    reset_home removed; faulted_rollback "$at"
+    reached=$([[ -e $fake/tmp/count.reached ]] && echo yes)
+    # Once it is marked as undone, another rollback would undo the run before.
+    rc=0
+    [[ -e $(newest)/restored ]] || rb
+    [[ $reached == yes && $rc == 0 && $(ended) == "$want" ]] || bad+=" $at"
+  done
+  check "seeds: a $start run's rollback stopped after its notes is finished by another" "some " \
+    "$( ((from > 0 && to > from)) && echo some) $bad"
+  # A journal that is damaged besides is still refused.
+  reset_home removed; faulted_rollback "$from"
+  printf '%064d  -  ~/.config/other\n' 0 >>"$state/journal"
+  rb
+  check "seeds: ... but not with a damaged journal" 1 "$rc"
+done
+printf 'run\n' >"$work/repo/files/x"; git -C "$work/repo" add -A
+
 # A note must not end the check of the journal against the record.
 manifest base "seed | files/f | ~/.config/s/there one | 0644 | copy | all" "own | files/x | ~/.local/bin/x | 0755 | copy | all"
 seed_home
