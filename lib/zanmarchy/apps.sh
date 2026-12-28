@@ -127,7 +127,7 @@ zm_apps_install() {
   done
   # These can change graphics, input or sign-in.
   for name in "${repo[@]}" "${from_aur[@]}"; do
-    [[ $name != @(hypr*|sddm*|uwsm*|xdg-desktop-portal-hyprland|steam|sunshine) ]] || login=true
+    [[ $name != @(hypr*|sddm*|uwsm*|xdg-desktop-portal-hyprland|steam|sunshine|davinci-resolve) ]] || login=true
   done
 
   [[ " ${repo[*]} " != *" sunshine "* ]] ||

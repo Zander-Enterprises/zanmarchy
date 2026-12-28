@@ -213,10 +213,11 @@ cards none
 check "no known card: Steam left out, no guess" "${head}Left out: steam. No known graphics card was found; install the right 32-bit driver first." \
   "$(install laptop)"
 printf '%s\n' 'davinci-resolve user aur all' 'trilium user aur all' >manifest || exit 1
-check "Resolve says what it needs before its own command" "${head}  yay -S --aur --needed -- trilium
+check "Resolve says what it needs before its own command" "${head}First: login-guard status
+  yay -S --aur --needed -- trilium
 DaVinci Resolve first needs its free Linux zip in ~/Downloads, from https://www.blackmagicdesign.com/support/family/davinci-resolve-and-fusion (same version as https://aur.archlinux.org/packages/davinci-resolve).
 It also needs the OpenCL driver for this PC's card: opencl-nvidia, intel-compute-runtime or rocm-opencl-runtime (AMD). Then:
-  SRCDEST=\"\$HOME/Downloads\" yay -S --aur --needed -- davinci-resolve" "$(install laptop)"
+  SRCDEST=\"\$HOME/Downloads\" yay -S --aur --needed -- davinci-resolve$after" "$(install laptop)"
 check "Resolve's command survives JSON" 'SRCDEST="$HOME/Downloads" yay -S --aur --needed -- davinci-resolve' \
   "$(install laptop --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["commands"][-1])')"
 refusal="zanmarchy: This PC's profile is headless, and these lists are for PCs with a screen."

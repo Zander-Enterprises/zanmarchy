@@ -20,8 +20,8 @@ status (present, missing or excluded) and reason.
 nothing and never calls `sudo`. It prints the commands for you to run: `sudo
 pacman -S --needed` for the missing `repo` rows and `yay -S --aur --needed` for
 the missing `aur` rows, with the `login-guard status` and `hyprctl
-configerrors` checks when a Hyprland, SDDM or uwsm package, Steam or Sunshine
-is among them. Before Steam it prints Omarchy's 32-bit driver command (without
+configerrors` checks when a Hyprland, SDDM or uwsm package, Steam, Sunshine or
+DaVinci Resolve (it needs a graphics driver) is among them. Before Steam it prints Omarchy's 32-bit driver command (without
 a known graphics card it leaves Steam out), it warns about Sunshine, and
 DaVinci Resolve gets its own command after what it needs. On a headless PC, or
 with `--profile headless`, it prints no command until the server has its list.
