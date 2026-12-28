@@ -132,7 +132,7 @@ fn git_identity_is_only_set_or_not_set() {
 
     std::fs::write(
         &config,
-        "[user]\n\tname = Secret Name\n\temail = secret@example.invalid\n",
+        "[user]\n\tname = Secret Name\n\temail = secret@example.com\n",
     )
     .unwrap();
     let git = git_with(&home);

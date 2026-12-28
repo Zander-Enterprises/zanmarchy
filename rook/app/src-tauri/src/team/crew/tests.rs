@@ -319,8 +319,8 @@ fn the_copies_go_in_the_cache_folder() {
             .collect();
         place(move |name| vars.get(name).cloned())
     };
-    let home = ("HOME", "/home/sam");
-    let usual = Some("/home/sam/.cache/rook-jobs".into());
+    let home = ("HOME", "/home/user");
+    let usual = Some("/home/user/.cache/rook-jobs".into());
     assert_eq!(of(&[home]), usual);
     assert_eq!(of(&[home, ("XDG_CACHE_HOME", "relative")]), usual);
     let moved = of(&[home, ("XDG_CACHE_HOME", "/tmp/c")]);

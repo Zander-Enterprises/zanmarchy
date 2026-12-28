@@ -15,7 +15,8 @@ rules=(
   'email|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
   'tailnet-host|[a-z0-9-]+\.ts\.net'
   'home-path|/home/[a-z_][a-z0-9_-]*/'
-  'private-ip|\b(10|100|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+(\.[0-9]+)?\b'
+  # All four parts: three numbers are a version, as in a lockfile, not an address.
+  'private-ip|\b((10|100)\.[0-9]+|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.([0-9]+\b|x\b|\*)'
   'private-key|-----BEGIN [A-Z ]*PRIVATE KEY-----'
 )
 if [[ -f $denylist ]]; then

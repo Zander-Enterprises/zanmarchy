@@ -26,9 +26,9 @@
 [rerere]
 	enabled = true           # Record and reuse conflict resolutions
 	autoupdate = true        # Apply stored conflict resolutions automatically
-[user]
-	name = BuyItLandon
-	email = 171383254+ZanderOfficial@users.noreply.github.com
+# Your name and email, kept out of the repository. A missing file is ignored.
+[include]
+	path = ~/.config/zanmarchy/gitconfig
 [credential "https://github.com"]
 	helper = 
 	helper = !\"$HOME/.local/share/mise/shims/gh\" auth git-credential

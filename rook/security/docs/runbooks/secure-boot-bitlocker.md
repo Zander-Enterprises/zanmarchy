@@ -105,8 +105,8 @@ rook/security/bin/zempire-wall
 
 - Kernel and Limine updates sign themselves: limine-update re-enrolls the
   config checksum and signs Limine; sbctl's mkinitcpio hook signs each new
-  kernel image. `boot-branding` (the boot logo) rebuilds the initramfs through
-  the same hooks. The daily audit checks Limine and the kernel images are
+  kernel image. Changing the boot logo rebuilds the initramfs through the same
+  hooks. The daily audit checks Limine and the kernel images are
   still signed (`limine-signed`, `uki-signed`); after the first kernel update,
   run `sudo setup-secure-boot status` once to see it for yourself.
 - Snapshot boot entries (limine-snapper-sync) made before `prepare` may not be

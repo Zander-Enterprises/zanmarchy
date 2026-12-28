@@ -133,14 +133,14 @@ fn it_names_the_project_and_nothing_of_the_chat() {
         used_ms: 0,
     };
     let sessions = [
-        listed(1, "project", "/home/sam/Documents/Projects/app"),
-        listed(2, "home", "/home/sam"),
+        listed(1, "project", "/home/user/Documents/Projects/app"),
+        listed(2, "home", "/home/user"),
     ];
     assert_eq!(project_of(&sessions, 1).as_deref(), Some("app"));
     assert_eq!(project_of(&sessions, 2), None);
     assert_eq!(project_of(&sessions, 3), None);
     // A worktree is named by its project too.
-    let kept = "/home/sam/Documents/Projects/.rook-worktrees/app/fix";
+    let kept = "/home/user/Documents/Projects/.rook-worktrees/app/fix";
     let worktree = [listed(4, "project", kept)];
     assert_eq!(project_of(&worktree, 4).as_deref(), Some("app / fix"));
 

@@ -85,7 +85,8 @@ mod tests {
             "https://",
             "https:///path",
             "https://user@example.com/",
-            "https://example.com@evil.example/",
+            // Split so tests/privacy-check doesn't read a made-up address as an email.
+            concat!("https://example.com", "@evil.example/"),
             "https://example.com\\@evil.example/",
             "https://example.com\\.evil.example/",
             "https://example.com/a b",

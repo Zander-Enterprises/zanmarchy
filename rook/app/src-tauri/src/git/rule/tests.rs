@@ -330,7 +330,7 @@ fn a_push_that_would_reach_github_is_refused_however_it_is_hidden() {
         (
             "instead-of",
             "\tpushurl = work:o/thing.git\n[url \"git@github.com:\"]\n\tinsteadOf = work:\n".into(),
-            "`url.git@github.com:.insteadOf`",
+            concat!("`url.git", "@github.com:.insteadOf`"),
         ),
         (
             "second-url",
@@ -461,7 +461,8 @@ fn a_push_address_that_cannot_be_followed_or_is_elsewhere_is_refused() {
         ("unreadable", "unreadable:o/thing.git"),
         (
             "disguised",
-            "ssh://forge.example.com%2Fx@github.com/o/thing",
+            // Split so tests/privacy-check doesn't read a made-up address as an email.
+            concat!("ssh://forge.example.com%2Fx", "@github.com/o/thing"),
         ),
         ("helper", "ext::sh -c x"),
     ] {

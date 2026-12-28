@@ -52,7 +52,6 @@ link .local/bin/claude-keep-sessions
 link .local/bin/dev-tools
 link .local/bin/agent-activity
 link .local/bin/google-search
-link .local/bin/boot-branding
 link .local/bin/login-guard
 link .local/bin/close-app
 
@@ -130,10 +129,6 @@ BACKGROUND=$(find "$DOTFILES/.config/omarchy/backgrounds/$THEME" -maxdepth 1 -ty
 [[ -n $BACKGROUND ]] && omarchy theme bg set "$HOME/.config/omarchy/backgrounds/$THEME/$(basename "$BACKGROUND")"
 
 hyprctl reload >/dev/null && hyprctl configerrors
-
-# Rainbow ZANDER OS logo on the disk-unlock and login screens (rebuilds the
-# initramfs the first time; sudo asks). hooks/post-update.d keeps it after updates.
-boot-branding || echo "Skipped applying the ZANDER OS boot logo"
 
 # Match the apps recorded in apps/: install what's missing (asks first,
 # removes nothing). Then the CLI tools pinned in mise/config.toml.

@@ -32,9 +32,21 @@ not_as_in() {
   done < <(json '"\n".join("\t".join([f["source"], f["destination"], f["mode"]]) for f in d["data"]["files"] if f["class"] != "never")')
 }
 
+# The rules are a template filled from ~/.config/zanmarchy/values. A home without that file gets
+# everything else, and the four rules files are left out with the reason.
+clear_home
+printf '%s\n' "$bash_anchor" >"$h/.bashrc"
+zm ZANMARCHY_REPO="$REPO" apply --profile laptop --json
+check "this checkout, no values file: only the four rules files are left out, and say why" "0 4 4" \
+  "$rc $(json 'd["data"]["summary"]["leave"]') $(json 'sum(f["source"] == "agents/AGENTS.md" and f["reason"].startswith("no value for ") for f in d["data"]["files"])')"
+# Each value is its own placeholder, so a rendered file equals its source and not_as_in can compare them.
+rule_values=$(grep -ohE '@@[A-Za-z0-9_-]+@@' "$REPO/agents/AGENTS.md" | sort -u | sed -E 's/^@@(.*)@@$/\1=&/')
+
 for profile in laptop desktop headless; do
   clear_home
-  printf '%s\n' "$bash_anchor" >"$h/.bashrc" # the only thing in it
+  printf '%s\n' "$bash_anchor" >"$h/.bashrc" # the only file apply did not put there, with the values
+  mkdir -p "$h/.config/zanmarchy"
+  printf '%s\n' "$rule_values" >"$h/.config/zanmarchy/values"
   start=$(tree "$h")
   zm ZANMARCHY_REPO="$REPO" apply --profile "$profile" --json
   check "this checkout, $profile: apply on an empty home" "0 True 0" "$rc $(json 'd["data"]["changed"]') $(json 'd["data"]["summary"]["leave"]')"

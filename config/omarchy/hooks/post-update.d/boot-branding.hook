@@ -1,5 +1,0 @@
-#!/bin/bash
-
-# An omarchy-settings update can restore the stock Omarchy boot logo; put the
-# ZANDER OS one back (no-op when it's still there).
-"$HOME/.local/bin/boot-branding" || echo "Skipped re-applying the ZANDER OS boot logo"
