@@ -45,10 +45,22 @@ files=(launchers/*.desktop launchers/icons/*)
 check "laptop: every launcher and icon is seeded" "${#files[@]} seed" "$(launcher_classes laptop)"
 check "headless: no launchers" "" "$(launcher_classes headless)"
 
+# No second entry beside one Omarchy ships, however it is spelled. These are its names;
+# the ones in `shared` have the very same file name, so the menu holds one.
+omarchy=("Activity Monitor" Basecamp ChatGPT Discord Docker foot "Game Vibes" "Google Contacts"
+  "Google Maps" "Google Messages" "Google Photos" Herdr HEY Netflix Spotify WhatsApp X YouTube Zoom)
+shared=(Discord Docker "Google Contacts" "Google Maps" "Google Messages" Spotify WhatsApp YouTube Zoom)
+doubled=''
+for source in launchers/*.desktop; do
+  name=${source##*/} name=${name%.desktop}
+  printf '%s\n' "${shared[@]}" | grep -xF -- "$name" >/dev/null && continue
+  ! printf '%s\n' "${omarchy[@]}" | grep -ixF -- "$name" >/dev/null || doubled+=" $name"
+done
+check "no launcher doubles one that Omarchy ships" "" "$doubled"
+
 # Only reviewed commands ship: an address that names an account or a private space must
 # not (`apps-sync save` copies a PC's launchers here). Failures show no value.
 cat >/tmp/reviewed <<'EOF'
-Exec=omarchy-launch-webapp "https://chatgpt.com/"
 Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Work && exec claude"
 Exec=omarchy-launch-webapp "https://claude.ai/"
 Exec=omarchy-launch-webapp https://discord.com/channels/@me

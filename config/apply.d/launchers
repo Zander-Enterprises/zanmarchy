@@ -1,5 +1,4 @@
 # Web app and terminal launchers, seeded so one you changed stays yours.
-seed | apps/launchers/ChatGpt.desktop | ~/.local/share/applications/ChatGpt.desktop | 0644 | copy | laptop,desktop
 seed | apps/launchers/Claude Code.desktop | ~/.local/share/applications/Claude Code.desktop | 0644 | copy | laptop,desktop
 seed | apps/launchers/Claude Web.desktop | ~/.local/share/applications/Claude Web.desktop | 0644 | copy | laptop,desktop
 seed | apps/launchers/Discord.desktop | ~/.local/share/applications/Discord.desktop | 0644 | copy | laptop,desktop
