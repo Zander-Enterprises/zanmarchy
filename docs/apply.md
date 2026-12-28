@@ -256,6 +256,24 @@ Without `editor.bash` the marked line does nothing, and uwsm reads only the file
 there. If the shell on the text console doesn't start either, do the same from another account
 that may change your files, or from a live system, with your home folder's full path for `~`.
 
+#### Modes
+
+**Apply never makes a file that exists more open.** It adds no read or write permission for
+the group or for others that the file doesn't have now, whether the owner took it away with
+`chmod` or a newer version of Zanmarchy asks for more. A file that only its owner may use gets
+nothing for them, execute included. The owner's own permissions follow the manifest. So a file
+made private with `chmod 600` stays private when apply replaces its content, and apply says
+which mode it kept, also in `next_steps`. The run's record holds that mode, so `verify` and
+`rollback` expect it.
+A new file gets the manifest's mode. If a file is made stricter while apply runs, apply stops.
+`rollback` still keeps and names any file whose mode was changed.
+
+`verify` names a file `kept stricter` when the run that last wrote it held a permission back,
+or when you made it stricter since. It doesn't name one for which a newer version only asks
+for a more open mode, with the same content. **Your own `chmod` in the Hyprland folder is
+different, on purpose:** the folder is one unit, so it counts as an edit. `verify` says
+`changed` and exits 1, and apply leaves the whole folder alone.
+
 **What it doesn't do.** It reloads and restarts nothing; Hyprland itself reloads when it
 sees `hyprland.lua` change. It never uses sudo; it prints the command for
 [the security audit](#the-security-installer) when the installed copy is missing or older.
@@ -281,9 +299,10 @@ These cases have no fully safe outcome:
 - **A file of yours that appears under apply's own waiting name**,
   `.<name>.zanmarchy-<kind>`, right after apply looked there is not overwritten, but it is
   removed when apply cleans up.
-- **A change of only a file's mode**, such as `chmod -x`, doesn't stop `apply`: the next
-  apply puts the mode back. `verify`, `rollback` and the undo script count it as an edit, and
-  so does apply in the Hyprland folder.
+- **A change of only a file's mode**, such as `chmod -x`, doesn't stop `apply`, which can
+  put a mode back only as far as [modes](#modes) allow. `rollback` and the undo script count
+  it as an edit, so does `verify` unless apply would keep it, and so does apply in the
+  Hyprland folder.
 - **A cut while apply replaces its own command** can leave library files of two versions in
   `~/.local/lib/zanmarchy/`, and the installed command would load both. Run `apply` from the
   checkout then. A check that they are one version has to come before the second release.
@@ -335,7 +354,8 @@ usual rules decide each file in it. From then on, edits in `~/dotfiles` no longe
 prints each that differs, as `missing`, `changed`, `not-a-file` (a link, or something else, is
 in its place or above it), `unreadable`, `mode` (the content is the same, the mode is not the
 one apply gave it) or `no-mode` (no record holds a mode, so a `chmod` can't be ruled out), and
-each run of apply or of an undo that was cut short. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
+each run of apply or of an undo that was cut short. A stricter mode that apply [kept or would
+keep](#modes) is named `kept stricter` (`kept-stricter` in JSON) and is not a difference. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
 told then. `verify --json`'s `data` is `files`, each with `destination` and `status`
 (`unchanged` or one of the above), and `unfinished`, the runs' names.
 

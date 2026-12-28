@@ -210,10 +210,20 @@ before=$(whole)
 ap HOME="$fake/tmp" rollback
 check "rollback: another HOME is refused" "1 1 same" "$rc $(grep -c "but this user's home folder is" <<<"$out") $(same "$before")"
 
-# A new mode counts as the owner's change.
+# A looser mode is a difference. A stricter one, which apply would keep, is only named.
+chmod 0666 "$h/.config/p/f"
+ap verify
+check "verify: a looser mode is a difference" "1 1" "$rc $(grep -cxF 'mode        ~/.config/p/f' <<<"$out")"
+chmod 0400 "$h/.config/p/f"
+ap verify
+check "verify: so is one apply would not keep" "1 1" "$rc $(grep -cxF 'mode        ~/.config/p/f' <<<"$out")"
 chmod 0600 "$h/.config/p/f"
 ap verify
-check "verify: a new mode is named" "1 1" "$rc $(grep -cxF 'mode        ~/.config/p/f' <<<"$out")"
+check "verify: a stricter mode is named, and exits zero" "0 1 1" \
+  "$rc $(grep -cxF 'kept stricter  ~/.config/p/f' <<<"$out") $(grep -c '1 kept stricter, 0 differ' <<<"$out")"
+ap verify --json
+check "verify --json: the same" "0 True ['kept-stricter'] []" \
+  "$rc $(json 'd["ok"], [f["status"] for f in d["data"]["files"] if f["destination"] == "~/.config/p/f"], d["errors"]' | tr -d '()' | sed "s/,//g")"
 rb
 check "rollback: a file with a new mode is kept and named" "1 600 1" \
   "$rc $(stat -c %a "$h/.config/p/f") $(grep -c '^kept  ~/.config/p/f: its mode was changed' <<<"$out")"
