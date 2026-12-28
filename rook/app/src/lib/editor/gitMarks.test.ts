@@ -4,7 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import CodeEditor from "./CodeEditor.svelte";
 import { EditorBackend } from "./fixtures/backend";
 import { gitMarks, PAUSE_MS } from "./gitMarks";
@@ -12,11 +12,17 @@ import { Words } from "./marks";
 
 let shown: ReturnType<typeof mount> | undefined;
 
+// The test moves the marks' timer on itself, so a busy PC can't make it late.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
+
 afterEach(async () => {
   if (shown) await unmount(shown);
   shown = undefined;
   clearMocks();
   document.body.innerHTML = "";
+  vi.useRealTimers();
 });
 
 const root = () => [...document.querySelectorAll("div")].find((div) => div.shadowRoot)!.shadowRoot!;
@@ -25,7 +31,8 @@ const view = () => EditorView.findFromDOM(root().querySelector<HTMLElement>(".cm
 const lines = () => [...root().querySelectorAll(".cm-line")].map((line) => line.textContent);
 const shapes = () =>
   [...root().querySelectorAll(".cm-gitMarks .cm-gitMark")].map((mark) => mark.classList[1]);
-const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** Lets `ms` pass, and whatever is due then happen. */
+const after = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 function show(text: string, reply: (args: Record<string, unknown>) => unknown) {
   const backend = new EditorBackend();
@@ -40,24 +47,31 @@ const none = { added: [], changed: [], removed: [] };
 
 test("added, changed and removed lines each have their own shape and words", async () => {
   const backend = show("a\nb\nc\nd", () => ({ added: [1], changed: [2], removed: [3] }));
-  await vi.waitFor(() => expect(shapes()).toEqual(["cm-gitMark-added", "cm-gitMark-changed", "cm-gitMark-removed"]));
+  await after(0);
+  expect(shapes()).toEqual(["cm-gitMark-added", "cm-gitMark-changed", "cm-gitMark-removed"]);
   expect(lines()).toEqual(["Added: a", "Changed: b", "Lines removed above: c", "d"]);
   expect(backend.given("editor_marks")).toEqual([{ session: 7, path: "src/a.rs", text: "a\nb\nc\nd" }]);
 });
 
 test("lines removed at the end are marked under the last line", async () => {
   show("a\nb", () => ({ ...none, removed: [3] }));
-  await vi.waitFor(() => expect(shapes()).toEqual(["cm-gitMark-removedBelow"]));
+  await after(0);
+  expect(shapes()).toEqual(["cm-gitMark-removedBelow"]);
   expect(lines()).toEqual(["a", "Lines removed below: b"]);
 });
 
 test("the marks are asked for again only after typing pauses, with the text as it is then", async () => {
   const backend = show("a\r\nb", () => ({ ...none, changed: [1] }));
-  await vi.waitFor(() => expect(shapes()).toHaveLength(1));
+  await after(0);
+  expect(shapes()).toHaveLength(1);
   view().dispatch({ changes: { from: 0, insert: "x" } });
+  await after(PAUSE_MS - 1);
+  // More typing starts the pause over.
   view().dispatch({ changes: { from: 0, insert: "y" } });
+  await after(PAUSE_MS - 1);
   expect(backend.given("editor_marks")).toHaveLength(1);
-  await vi.waitFor(() => expect(backend.given("editor_marks")).toHaveLength(2));
+  await after(1);
+  expect(backend.given("editor_marks")).toHaveLength(2);
   // Windows line breaks go as the file has them.
   expect(backend.given("editor_marks")[1]!.text).toBe("yxa\r\nb");
 });
@@ -66,35 +80,39 @@ test("an answer about an older text is not shown", async () => {
   let asked = 0;
   const backend = show("a", () => (asked++ === 0 ? { ...none, added: [1] } : none));
   const slow = backend.hold("editor_marks");
+  await after(0);
   await slow.reached;
   view().dispatch({ changes: { from: 0, insert: "x" } });
   slow.release();
-  await later(10);
+  await after(0);
   expect(shapes()).toEqual([]);
-  await vi.waitFor(() => expect(backend.given("editor_marks")).toHaveLength(2));
+  await after(PAUSE_MS);
+  expect(backend.given("editor_marks")).toHaveLength(2);
 });
 
 test("an answer that comes after the editor went is dropped", async () => {
   const backend = show("a", () => ({ ...none, added: [1] }));
   const slow = backend.hold("editor_marks");
+  await after(0);
   await slow.reached;
   const gone = view();
   const dispatch = vi.spyOn(gone, "dispatch");
   await unmount(shown!);
   shown = undefined;
   slow.release();
-  await later(PAUSE_MS / 4);
+  await after(PAUSE_MS);
   expect(dispatch).not.toHaveBeenCalled();
 });
 
 test("an answer about one file never marks the one shown after it", async () => {
   const backend = show("a", () => ({ ...none, added: [1] }));
   const slow = backend.hold("editor_marks");
+  await after(0);
   await slow.reached;
   // As the editor does for another file: a state of its own, whose marks are not known yet.
   view().setState(EditorState.create({ doc: "a", extensions: gitMarks(() => new Promise(() => {})) }));
   slow.release();
-  await later(10);
+  await after(0);
   expect(shapes()).toEqual([]);
 });
 
@@ -102,13 +120,15 @@ test("the window's focus during a request asks once more, as a commit may have b
   let asked = 0;
   const backend = show("a", () => (asked++ === 0 ? { ...none, added: [1] } : none));
   const slow = backend.hold("editor_marks");
+  await after(0);
   await slow.reached;
   window.dispatchEvent(new Event("focus"));
-  await later(10);
+  await after(0);
   expect(backend.given("editor_marks")).toHaveLength(1);
   slow.release();
-  await vi.waitFor(() => expect(backend.given("editor_marks")).toHaveLength(2));
-  await vi.waitFor(() => expect(shapes()).toEqual([]));
+  await after(1);
+  expect(backend.given("editor_marks")).toHaveLength(2);
+  expect(shapes()).toEqual([]);
 });
 
 test("the hidden words are as high as their line, so that the arrow keys stop at a marked blank one", () => {
@@ -126,14 +146,16 @@ test("the hidden words are as high as their line, so that the arrow keys stop at
 test("nothing to mark, and a failure, show no marks and no error", async () => {
   let asked = 0;
   const backend = show("a\nb", () => (asked++ === 0 ? { ...none, added: [1] } : null));
-  await vi.waitFor(() => expect(shapes()).toHaveLength(1));
+  await after(0);
+  expect(shapes()).toHaveLength(1);
   window.dispatchEvent(new Event("focus"));
-  await vi.waitFor(() => expect(shapes()).toEqual([]));
+  await after(0);
+  expect(shapes()).toEqual([]);
   expect(backend.given("editor_marks")).toHaveLength(2);
 
   backend.errors.editor_marks = "no such conversation";
   window.dispatchEvent(new Event("focus"));
-  await vi.waitFor(() => expect(backend.given("editor_marks")).toHaveLength(3));
-  await later(10);
+  await after(0);
+  expect(backend.given("editor_marks")).toHaveLength(3);
   expect(lines()).toEqual(["a", "b"]);
 });

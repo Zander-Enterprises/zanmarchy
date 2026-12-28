@@ -1116,11 +1116,25 @@ fn a_search_through_a_thousand_chats_is_quick() {
     }
     tx.commit().unwrap();
 
-    let started = std::time::Instant::now();
+    // The search runs on this thread alone. Its processor time leaves out the
+    // wait for a processor on a busy PC, which a clock on the wall counts.
+    let before = thread_time();
     assert_eq!(ids(&store, "nowhere at all"), []);
-    let took = started.elapsed();
-    println!("a search through a thousand chats took {took:?}");
+    let took = thread_time() - before;
+    println!("a search through a thousand chats took {took:?} of processor time");
     assert!(took.as_secs() < 5, "{took:?}");
+}
+
+/// The processor time this thread has used so far.
+fn thread_time() -> std::time::Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call only writes the time it is given room for.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(failed, 0);
+    std::time::Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 #[test]
