@@ -90,6 +90,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::session_list,
             chat::app::project_list,
             chat::app::project_choose,
+            chat::app::project_forget,
             chat::app::session_new,
             chat::app::worktree_start,
             chat::app::session_relink,

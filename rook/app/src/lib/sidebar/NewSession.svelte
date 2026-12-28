@@ -5,7 +5,8 @@
   import { type FolderPick, type Projects, reasonOf, type WorktreeStart } from "../chat/protocol";
   import { visible } from "../chat/text";
   import { atEnter, isForInputMethod } from "../git/focus";
-  import ProjectSelect, { HOME, NONE, offeredBy, pickedOf, pickedValue } from "./ProjectSelect.svelte";
+  import ForgetFolder from "./ForgetFolder.svelte";
+  import ProjectSelect, { HOME,NONE, offeredBy, pickedOf, pickedValue } from "./ProjectSelect.svelte";
   import type { Sessions } from "./sessions.svelte";
 
   interface Props {
@@ -38,6 +39,7 @@
 
   /** A folder the owner chose elsewhere, if that is what the list has. No worktree is made of one. */
   const picked = $derived(pickedOf(chosen));
+  const pickedFolder = $derived(projects?.picked.find((folder) => pickedValue(folder.project) === chosen));
   const project = $derived(chosen === HOME || chosen === NONE || picked ? "" : chosen);
   const worktreeOf = $derived(isNewWorktree ? project : "");
   /** What Start would ask for; null while it can't start. */
@@ -101,6 +103,11 @@
     else void open();
   }
 
+  async function forgotten() {
+    await look();
+    select?.focus();
+  }
+
   async function close() {
     isOpen = false;
     await tick();
@@ -157,9 +164,10 @@
       <p id={placeId}>Broad access: a Home session works in your whole home folder.</p>
     {:else if picked && projects}
       <!-- No choice of a worktree here: one is made only of a project of the projects folder. -->
-      <p id={placeId}>
-        Works in {visible(projects.picked.find((folder) => pickedValue(folder.project) === chosen)?.path ?? "")}.
-      </p>
+      <p id={placeId}>Works in {visible(pickedFolder?.path ?? "")}.</p>
+      {#if pickedFolder}
+        <ForgetFolder {sessions} folder={pickedFolder} onforgotten={forgotten} />
+      {/if}
     {:else if chosen !== NONE && projects}
       <fieldset>
         <legend>Where it works</legend>

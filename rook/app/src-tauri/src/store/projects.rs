@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{Folder, Store, StoreError, now_ms};
+use super::{Folder, SessionId, Store, StoreError, now_ms};
 
 /// A chosen project's number. It is what the window names one by, so that the
 /// window never gives a path.
@@ -60,6 +60,26 @@ impl Store {
         Ok(self.project_at(path)?.is_some())
     }
 
+    /// The project chats bound to exactly `path`, by number.
+    pub fn sessions_in(&self, path: &Path) -> Result<Vec<SessionId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM sessions WHERE folder_kind = 'project' AND folder_path = ?1
+             ORDER BY id",
+        )?;
+        let rows = statement.query_map([path.as_os_str().as_bytes()], |row| {
+            row.get(0).map(SessionId)
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Takes the chosen project with this number off the list. Its number is
+    /// never given again.
+    pub fn forget_project(&mut self, id: ProjectId) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM projects WHERE id = ?1", [id.0])?;
+        Ok(())
+    }
+
     /// Every chosen project, the one chosen first first.
     pub fn projects(&self) -> Result<Vec<(ProjectId, PathBuf)>, StoreError> {
         let mut statement = self
@@ -111,6 +131,38 @@ mod tests {
         assert_eq!(
             store.projects().unwrap(),
             [(first, app.to_path_buf()), (second, site.to_path_buf())]
+        );
+    }
+
+    #[test]
+    fn a_forgotten_project_is_gone_and_its_number_is_not_given_again() {
+        let scratch = Scratch::new("forgetprojects");
+        let mut store = store(&scratch);
+        let (app, site) = (Path::new("/work/app"), Path::new("/work/site"));
+        let first = store.add_project(app).unwrap();
+        let second = store.add_project(site).unwrap();
+
+        store.forget_project(second).unwrap();
+        assert_eq!(store.projects().unwrap(), [(first, app.to_path_buf())]);
+        assert!(store.add_project(site).unwrap() > second);
+    }
+
+    #[test]
+    fn the_sessions_of_a_folder_are_those_bound_to_exactly_it() {
+        let scratch = Scratch::new("chosensessions");
+        let mut store = store(&scratch);
+        let mut session = |folder: Folder| store.create_session(&folder, "").unwrap();
+        let project = |path: &str| Folder::Project(PathBuf::from(path));
+        let one = session(project("/work/app"));
+        session(project("/work/app/src"));
+        session(project("/work"));
+        // A Home session is in no project, also with the same path.
+        session(Folder::Home(PathBuf::from("/work/app")));
+        let two = session(project("/work/app"));
+
+        assert_eq!(
+            store.sessions_in(Path::new("/work/app")).unwrap(),
+            [one, two]
         );
     }
 

@@ -334,6 +334,16 @@ pub async fn project_choose<R: tauri::Runtime>(
     .await
 }
 
+/// `Chats::forget_project`: the owner's yes, with the chats it named.
+#[tauri::command]
+pub async fn project_forget(
+    chats: State<'_, Arc<Chats>>,
+    project: i64,
+    bound: Vec<i64>,
+) -> Result<(), ChatError> {
+    off_main(chats, move |chats| chats.forget_project(project, &bound)).await
+}
+
 /// `Chats::worktree_start`.
 #[tauri::command]
 pub async fn worktree_start(
@@ -602,6 +612,7 @@ mod tests {
             .invoke_handler(tauri::generate_handler![
                 crate::chat::app::session_list,
                 crate::chat::app::project_list,
+                crate::chat::app::project_forget,
                 crate::chat::app::session_new,
                 crate::chat::app::session_relink,
                 crate::chat::app::session_delete,
@@ -683,6 +694,19 @@ mod tests {
             assert_eq!(call(&window, "session_delete", delete), Ok(Value::Null));
         }
         assert_eq!(listed(), json!([view(&new, "home", room.home())]));
+        // A chosen folder is forgotten by its number and the chats the owner saw.
+        let site = room.home().join("site");
+        std::fs::create_dir(&site).unwrap();
+        let chats = app.state::<Arc<Chats>>();
+        let crate::chat::folders::Chosen::Picked { project, .. } =
+            chats.add_project(&site).unwrap()
+        else {
+            panic!("it is a folder outside the projects folder");
+        };
+        let forget = json!({ "project": project, "bound": [] });
+        assert_eq!(call(&window, "project_forget", forget), Ok(Value::Null));
+        assert_eq!(chats.projects().unwrap().picked, []);
+        std::fs::remove_dir(&site).unwrap();
     }
 
     /// `worktree_start`, with the window's names. Its pick for `session_new` is

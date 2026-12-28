@@ -21,6 +21,7 @@
     "allow-session-list",
     "allow-project-list",
     "allow-project-choose",
+    "allow-project-forget",
     "allow-session-new",
     "allow-worktree-start",
     "allow-session-relink",

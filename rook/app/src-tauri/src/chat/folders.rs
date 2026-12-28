@@ -660,14 +660,14 @@ pub(crate) fn check_project(home: &Path, path: &Path, real: &Path) -> Result<(),
 }
 
 /// Why a folder kept outside the projects folder, which the owner did not
-/// choose, is not used.
+/// choose or has forgotten, is not used.
 fn not_a_project(path: &Path, real: &Path) -> ChatError {
     if real != path {
         return leads_elsewhere(real, path);
     }
     let message = format!(
-        "{} is not in your projects folder and you did not choose it as a project, so it \
-         is not used",
+        "{} is not in your projects folder and is not a folder you allow for chats, or not \
+         any more, so it is not used",
         path.display()
     );
     ChatError::new(ErrorKind::Refused, message)
