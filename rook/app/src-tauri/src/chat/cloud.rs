@@ -1,16 +1,60 @@
 //! The owner's yes to the cloud model for a project (#253): asked and given in
-//! two calls, taken back at once, and looked at before each request. No command
-//! reaches it yet. See "The yes" in docs/rook-cloud.md.
+//! two calls, taken back at once, and looked at before each question and
+//! request. No command reaches it yet. See "The yes" in docs/rook-cloud.md.
 
 use std::path::{Path, PathBuf};
 
 use super::folders::{folder_label, project_of_chat, project_of_folder};
 use super::view::{ChatError, ErrorKind};
-use super::{Chats, Inner};
+use super::{Chats, Desk, Inner, Now};
 use crate::confirm::{Action, Dangerous, Question, Refused, State};
 use crate::store::{Session, SessionId, cloud::identity};
 
+impl Now {
+    /// Refuses a cloud question unless its project is allowed now.
+    pub(super) fn may_go_to_cloud(
+        &mut self,
+        desk: &Desk,
+        session: &Session,
+    ) -> Result<(), ChatError> {
+        let project = cloud_project(session)?;
+        let why = match self.store(desk)?.cloud_allowed(&project) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {
+                "this project isn't allowed to go to the cloud, so nothing was sent. Allow it, \
+                 or choose a model on this PC"
+            }
+            // The store's words could name the project's path.
+            Err(_) => "Rook couldn't check that this project is allowed, so nothing was sent",
+        };
+        Err(ChatError::new(ErrorKind::Refused, why))
+    }
+}
+
+/// The project whose text a cloud chat sends. Home is never asked about.
+fn cloud_project(session: &Session) -> Result<PathBuf, ChatError> {
+    project_of_chat(&session.folder).ok_or(ChatError::new(
+        ErrorKind::Refused,
+        "Home chats stay on this PC; only a project can be allowed for the cloud",
+    ))
+}
+
 impl Chats {
+    /// Ends the cloud answer that chat `id` is writing, if it is one. A local
+    /// answer goes on.
+    pub(super) fn stop_cloud_answer(&self, id: i64) {
+        let answer = {
+            let now = self.inner.lock();
+            let live = now.live.get(&SessionId(id));
+            let writing = live.and_then(|live| live.writing.as_ref());
+            let in_cloud = writing.filter(|writing| writing.cloud_project.is_some());
+            in_cloud.map(|writing| writing.answer)
+        };
+        if let Some(answer) = answer {
+            self.stop(id, answer.0);
+        }
+    }
+
     /// The question whether the project of chat `id` may go to the cloud.
     /// Nothing is recorded until its token comes back to `allow_cloud`.
     pub fn ask_cloud(&self, id: i64) -> Result<Question, ChatError> {
@@ -83,19 +127,16 @@ impl Chats {
 }
 
 impl Inner {
-    /// The chat and the project it would send. Home is never asked about.
+    /// The chat and the project it would send.
     fn cloud_chat(&self, id: SessionId) -> Result<(Session, PathBuf), ChatError> {
         let mut now = self.lock();
         let session = now.store(&self.desk)?.session(id)?;
         let session = session.ok_or(ChatError::no_session(id))?;
-        let project = project_of_chat(&session.folder).ok_or(ChatError::new(
-            ErrorKind::Refused,
-            "Home chats stay on this PC; only a project can be allowed for the cloud",
-        ))?;
+        let project = cloud_project(&session)?;
         Ok((session, project))
     }
 
-    fn may_send_to_cloud(&self, id: SessionId) -> Option<()> {
+    pub(super) fn may_send_to_cloud(&self, id: SessionId) -> Option<()> {
         let (answer, real_folder, session) = {
             let mut now = self.lock();
             let writing = now.live.get(&id)?.writing.as_ref()?;

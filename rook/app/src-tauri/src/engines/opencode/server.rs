@@ -37,6 +37,10 @@ pub(super) trait Server: Clone + Send + Sync + 'static {
     fn interrupt(&self, session: &str) -> Result<(), RuntimeError>;
     /// Ends it, unless another start took its place. False if something stays.
     fn discard(&self) -> bool;
+    /// Rook's own words for why it got no answer, once, where Rook knows.
+    fn why_no_answer(&self) -> Option<String> {
+        None
+    }
     /// Whether it will see a new text put in `file`'s place.
     fn sees_changes_to(&self, file: &Path) -> bool;
 }

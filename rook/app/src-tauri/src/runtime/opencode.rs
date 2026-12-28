@@ -27,6 +27,7 @@ use crate::store::file;
 mod cleanup;
 mod cloud;
 
+pub(crate) use cloud::CONTEXT as CLOUD_CONTEXT;
 pub use cloud::CloudLaunch;
 pub(super) use cloud::CloudLaunched;
 

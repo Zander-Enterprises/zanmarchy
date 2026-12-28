@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use crate::change::Change;
 use crate::confirm::Confirmations;
-use crate::engines::chosen::Chosen;
+use crate::engines::chosen::{Chosen, MaySend};
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::git::run::Git;
 use crate::memory::EngineKind;
@@ -72,14 +72,19 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Picks the engine for a session with this pinned model, or says why it can't.
 type PickEngine = dyn Fn(Option<&str>) -> Result<Chosen, String> + Send + Sync;
+/// Builds the engine of one cloud chat, whose relay asks before each request.
+type PickCloud = dyn Fn(MaySend) -> Chosen + Send + Sync;
 type ReadVar = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 
 /// What the chat needs from the rest of Rook.
 pub struct Desk {
     /// Called when a conversation is first needed, and again if it failed.
     pub open_store: Box<dyn Fn() -> Result<Store, StoreError> + Send + Sync>,
-    /// It starts no engine, but may wait for the models.
+    /// An engine for a model on this PC. It starts none, but may wait for the
+    /// models.
     pub engine: Box<PickEngine>,
+    /// The engine for the cloud model. Only a cloud chat's question uses it.
+    pub cloud: Box<PickCloud>,
     /// Reads one variable of Rook's environment.
     pub var: Box<ReadVar>,
     /// Whether memory is on now.
@@ -501,14 +506,18 @@ impl Inner {
         let is_memory_on = (inner.desk.memory_on)();
         // Looking at the folder may be slow, so without the lock.
         let real_folder = inner.usable(&session.folder)?;
-        let wanted = session.pinned_model.as_deref().or(chosen_model.as_deref());
-        let chosen =
-            (inner.desk.engine)(wanted).map_err(|why| ChatError::new(ErrorKind::NoModel, why))?;
+        let chosen = Inner::engine_for(inner, id, &session, chosen_model.as_deref())?;
+        let kind = chosen.engine.kind();
 
+        // Held until the message is saved, so that the chat can't be switched
+        // between this PC and the cloud, or its yes withdrawn, in between.
         let mut now = inner.lock();
         // Another request, a relink, a delete or the end of Rook may have been quicker.
         // As it is now: the chat's memory switch may have been turned meanwhile.
         let session = now.may_ask_again(&inner.desk, id, &session)?;
+        if session.cloud {
+            now.may_go_to_cloud(&inner.desk, &session)?;
+        }
         // Under the lock that opens cards and begins answers.
         now.may_ask_beside(id)?;
         now.may_work_in(&real_folder)?;
@@ -523,7 +532,7 @@ impl Inner {
                     ErrorKind::NothingToRetry,
                     "the last answer is complete, so there is nothing to retry",
                 ))?;
-                if !prompt::may_go(&asked, chosen.kind) {
+                if !prompt::may_go(&asked, kind) {
                     return Err(ChatError::new(
                         ErrorKind::Refused,
                         "this question was asked on this PC, so Rook did not send it to the \
@@ -545,7 +554,7 @@ impl Inner {
         let cloud_project = project.clone().filter(|_| answer.cloud);
         let after = said.last().map(|last| last.id).filter(|_| !is_retry);
         // All that goes before the question is from here on only what may go.
-        said.retain(|message| prompt::may_go(message, chosen.kind));
+        said.retain(|message| prompt::may_go(message, kind));
         // Only of the owner's new words: a retry has none.
         let own_note = asked.as_mut().and_then(|question| {
             let off = notes::switched_off(is_memory_on, &session);
@@ -603,6 +612,27 @@ impl Inner {
             }
         }
         Ok(answer_id.0)
+    }
+
+    /// The engine for chat `id`: the cloud model for a cloud chat, else a model
+    /// of this PC. Neither ever stands in for the other.
+    fn engine_for(
+        inner: &Arc<Inner>,
+        id: SessionId,
+        session: &Session,
+        chosen_model: Option<&str>,
+    ) -> Result<Chosen, ChatError> {
+        if session.cloud {
+            // Weak, as the relay that asks outlives no chat.
+            let theirs = Arc::downgrade(inner);
+            let may_send = move || {
+                let inner = theirs.upgrade();
+                inner.is_some_and(|inner| inner.may_send_to_cloud(id).is_some())
+            };
+            return Ok((inner.desk.cloud)(Arc::new(may_send)));
+        }
+        let wanted = session.pinned_model.as_deref().or(chosen_model);
+        (inner.desk.engine)(wanted).map_err(|why| ChatError::new(ErrorKind::NoModel, why))
     }
 
     /// The real path of a session's folder. If it is missing, the session can't
@@ -703,7 +733,8 @@ impl Inner {
             }
             // A model may be loaded again during an answer.
             self.say_if_slow(id, answer, &conversation)?;
-            match step? {
+            // The cloud relay's refusal, in place of what OpenCode makes of it.
+            match step.map_err(|error| conversation.explain(error))? {
                 Step::Text(text) => self.add_text(id, job.answer, &text)?,
                 Step::Thinking(is_thinking) => self.say_thinking(id, answer, is_thinking)?,
                 Step::Refused { tool, why, .. } => {
@@ -725,7 +756,11 @@ impl Inner {
                 }
                 // The engine has the yes and goes on.
                 Step::Allowed { .. } => {}
-                Step::Done { model } => break model,
+                // Done, but perhaps cut off: the engine may not know.
+                Step::Done { model } => match conversation.lost() {
+                    Some(why) => return Err(why),
+                    None => break model,
+                },
             }
         };
         let ending = Ending {
@@ -738,7 +773,7 @@ impl Inner {
                 session: id,
                 answer: job.answer,
                 engine: job.chosen.engine.name(),
-                kind: job.chosen.kind,
+                kind: job.chosen.engine.kind(),
                 model: job.chosen.model,
                 real_folder: job.real_folder,
                 words: job.words,
@@ -798,7 +833,7 @@ impl Inner {
         id: SessionId,
         job: &mut Job,
     ) -> Result<(Conversation, notes::Given), EngineError> {
-        let kind = job.chosen.kind;
+        let kind = job.chosen.engine.kind();
         let notes = self.notes_for(id, job.project.as_deref(), kind)?;
         let (notes, own) = notes::set_apart(notes, job.own_note);
         let kept = self.take_kept(id, job, &notes);
@@ -911,7 +946,7 @@ impl Inner {
         drop(now);
         let fits = job.after == Some(kept.answer)
             && job.chosen.engine.name() == kept.engine
-            && job.chosen.kind == kept.kind
+            && job.chosen.engine.kind() == kept.kind
             && job.chosen.model == kept.model
             && job.real_folder == kept.real_folder
             && job.words == kept.words
@@ -1076,8 +1111,8 @@ impl Now {
         session.ok_or(ChatError::no_session(id))
     }
 
-    /// Asks again, and refuses if the session has another folder than `session`.
-    /// Returns it as it is now.
+    /// Asks again, and refuses if the session has another folder than `session`
+    /// or was switched between this PC and the cloud. Returns it as it is now.
     fn may_ask_again(
         &mut self,
         desk: &Desk,
@@ -1085,13 +1120,15 @@ impl Now {
         session: &Session,
     ) -> Result<Session, ChatError> {
         let current = self.may_ask(desk, id)?;
-        if current.folder == session.folder {
+        let why = if current.folder != session.folder {
+            "this conversation has another folder now, so nothing was done. Try again"
+        } else if current.cloud != session.cloud {
+            "this conversation was switched between this PC and the cloud, so nothing was done. \
+             Try again"
+        } else {
             return Ok(current);
-        }
-        Err(ChatError::new(
-            ErrorKind::Refused,
-            "this conversation has another folder now, so nothing was done. Try again",
-        ))
+        };
+        Err(ChatError::new(ErrorKind::Refused, why))
     }
 
     /// `answer`, if it is still being written. If not, the owner or the end of
