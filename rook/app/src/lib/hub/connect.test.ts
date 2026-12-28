@@ -371,13 +371,13 @@ test.each([
   ["https://hub.example.invalid", false],
   ["https://hub.example.invalid/?a=http://b", false],
   ["hub.example.invalid", false],
-])("an unencrypted address is noted: %s, %s", async (address, isNoted) => {
+])("an http:// address says where it is typed that it is refused: %s, %s", async (address, isNoted) => {
   const backend = await open();
   type(addressField(), address);
-  const note = "With http://, the connection isn't encrypted.";
+  const note = "Rook only talks to your server over https://, so an http:// address is refused.";
   expect(words().includes(note)).toBe(isNoted);
   expect(describing(addressField())).toEqual(isNoted ? [note] : []);
-  // It is a note only.
+  // The backend is what refuses.
   await use("Connect");
   expect(backend.count("hub_connect")).toBe(1);
 });
@@ -387,15 +387,17 @@ test.each([
   [SERVER, false],
 ])("the connected view notes an unencrypted connection: %s, %s", async (address, isNoted) => {
   await connected(statusOf({ address }));
-  const note = "With http://, the connection isn't encrypted.";
+  const note =
+    "Rook only talks to your server over https://, so Drives and Server stay off until you change the address.";
+  const typed = "Rook only talks to your server over https://, so an http:// address is refused.";
   expect(words().includes(note)).toBe(isNoted);
   expect(describing(stateLine())).toEqual(isNoted ? [note] : []);
   // While changing, the note is about what is typed, and is there once at most.
   await use("Change connection…");
-  expect(describing(addressField())).toEqual(isNoted ? [note] : []);
+  expect(describing(addressField())).toEqual(isNoted ? [typed] : []);
   expect(describing(stateLine())).toEqual([]);
   type(addressField(), "https://other.example.invalid");
-  expect(words()).not.toContain(note);
+  expect(words()).not.toContain("over https://");
 });
 
 test("a saved connection that can't be used is explained, and can be replaced", async () => {

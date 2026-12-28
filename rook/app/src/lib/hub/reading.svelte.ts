@@ -54,6 +54,11 @@ export class Figures<T> {
     void this.#load(true);
   };
 
+  /** Reads again and keeps what is shown until the answer is in. */
+  refresh = () => {
+    void this.#load(false);
+  };
+
   #isVisible = () => document.visibilityState !== "hidden";
 
   #visibility = () => {

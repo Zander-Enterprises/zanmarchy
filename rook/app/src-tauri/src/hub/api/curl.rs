@@ -62,7 +62,7 @@ impl Drop for Reaped {
 
 impl Curl {
     /// The one scheme a request may use.
-    pub(super) fn scheme(&self) -> &'static str {
+    pub(in crate::hub) fn scheme(&self) -> &'static str {
         #[cfg(test)]
         {
             if self.seam.plain_http {

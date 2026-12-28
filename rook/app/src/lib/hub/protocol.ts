@@ -29,6 +29,8 @@ export interface Status {
 /** How `hub_connect` begins a message about one field (hub/error.rs). */
 export const REFUSED_ADDRESS = "The server address isn't valid";
 export const REFUSED_TOKEN = "The API token isn't valid";
+/** How a reading of a saved `http://` server begins (hub/api.rs). */
+export const NEEDS_HTTPS = "The Drives and Server screens need an https:// address";
 
 /** `hub_ask_disconnect`. */
 export interface DisconnectQuestion {

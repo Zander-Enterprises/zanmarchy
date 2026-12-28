@@ -203,6 +203,18 @@ test("Can't reach the server says why and Reload reads again", async () => {
   expect(page()).not.toContain("Can't reach the server");
 });
 
+test("a saved http:// address is named as the reason, not a server out of reach", async () => {
+  const backend = new HubBackend(statusOf());
+  const why =
+    "The Drives and Server screens need an https:// address for the server, so that the API token is never sent unencrypted.";
+  backend.replies.hub_drives = () => Promise.reject(why);
+  await open(backend);
+  expect(textIn($("[role=alert]"))).toContain("The server's address needs https://");
+  expect(textIn($("[role=alert]"))).toContain(why);
+  expect(page()).not.toContain("Can't reach the server");
+  expect(buttons()).toEqual(["Open Settings"]);
+});
+
 test("no server connected offers the connect settings", async () => {
   new HubBackend(OFF);
   let opened = 0;

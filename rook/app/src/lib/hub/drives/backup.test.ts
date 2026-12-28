@@ -33,7 +33,8 @@ async function open(reply: unknown = STARTED, drive: BackupDrive = backupDrive()
 
 const asks = () => button("Back up now", $("article:nth-child(2)")!);
 const dialog = () => $("dialog");
-const told = () => textIn($("[role=status].told"));
+const line = () => $("article:nth-child(2) [role=status]")!;
+const told = () => textIn(line());
 
 async function askFor() {
   asks().click();
@@ -134,7 +135,45 @@ test.each([
   expect(told()).toContain(`Backup A: ${words}`);
   expect(backend.count("hub_back_up")).toBe(1);
   expect(backend.count("hub_drives")).toBe(2);
-  expect(document.activeElement).toBe($("[role=status].told"));
+});
+
+test("after a yes the card stays, says it at its button, and the button keeps the focus", async () => {
+  // Taken after the reading on the page.
+  const backend = await open({ kind: "started", requested_at: "2026-05-30T16:30:30Z" });
+  const reading = later<unknown>();
+  asks().focus();
+  await askFor();
+  const card = line();
+  backend.replies.hub_drives = () => reading.promise;
+  await sayYes();
+  // Still the same card while the drives are read again, so that its line is announced.
+  expect(line()).toBe(card);
+  expect(card.previousElementSibling?.contains(asks())).toBe(true);
+  expect(told()).toContain("Backup A: started");
+  expect(told().match(/:/g)).toHaveLength(1);
+  expect(textIn($("[role=status].told:not(article *)"))).toBe("");
+  expect(document.activeElement).toBe(asks());
+});
+
+test("a button the next reading turns off hands the focus to what the card says", async () => {
+  const backend = await open();
+  asks().focus();
+  await askFor();
+  backend.drives = drivesReading(drivesWith([backupDrive({ backup_blocked: "copy_running" })]));
+  await sayYes();
+  expect(asks().disabled).toBe(true);
+  expect(document.activeElement).toBe(line());
+});
+
+test("with the cards gone the line under the heading says it and takes the focus", async () => {
+  const backend = await open();
+  asks().focus();
+  await askFor();
+  backend.replies.hub_drives = () => Promise.reject("The server didn't answer in time.");
+  await sayYes();
+  const away = $("[role=status].told")!;
+  expect(textIn(away)).toContain("Backup A: started");
+  expect(document.activeElement).toBe(away);
 });
 
 test("a refused yes says why nothing started", async () => {
@@ -157,7 +196,7 @@ test.each([
   expect(textIn(dialog())).toContain(`Nothing started: ${why}. This is a new question.`);
   expect(document.activeElement).toBe(button("Cancel", dialog()!));
   await use("Cancel", dialog()!);
-  expect(told()).toBe(`Backup A: nothing started: ${why}.`);
+  expect(told()).toBe(`Backup A: nothing started, because ${why}.`);
   expect(backend.count("hub_back_up")).toBe(1);
 });
 
@@ -230,8 +269,8 @@ const words = (drive: BackupDrive | null, checked_at = CHECKED_AT) => {
   const drives = drive === null ? null : { ...drivesWith([drive]), checked_at };
   return outcomeWords(STARTED as Outcome, "Backup A", "backup-a", drives);
 };
-const WAITING = "Backup A: started: the server took the request. The copy hasn't shown up yet.";
-const NONE = "Backup A: Rook doesn't know whether the copy ran: the server shows none.";
+const WAITING = "Backup A: started, and the server took the request. The copy hasn't shown up yet.";
+const NONE = "Backup A: Rook doesn't know whether the copy ran, as the server shows none.";
 
 test("what is known of a copy the server took", () => {
   expect(words(null)).toContain("Rook can't read how it went right now.");

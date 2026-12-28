@@ -189,6 +189,12 @@ pub fn hub_connect(
     address: String,
     token: Option<String>,
 ) -> Result<(), String> {
+    // Here alone: an `http://` one saved earlier is still read, for the apps.
+    // The tests' stand-in server is asked over plain http.
+    let is_plain = address::server(&address).is_some_and(|url| url.scheme() == "http");
+    if is_plain && (hub.curl)().scheme() != "http" {
+        return Err(text(HubError::PlainServerAddress));
+    }
     let (mut connects, files) = hub.files()?;
     // Counted before it runs: a connect that fails may have changed something.
     *connects += 1;
@@ -536,9 +542,30 @@ mod tests {
         let (_app, window) = app(&home);
         connect(&window, "  HTTPS://HUB.example.invalid:443  ");
         assert_eq!(status(&window), on(true));
-        connect(&window, "http://hub.example.invalid:8080");
-        let address = json!("http://hub.example.invalid:8080");
+        connect(&window, "https://hub.example.invalid:8080");
+        let address = json!("https://hub.example.invalid:8080");
         assert_eq!(status(&window)["address"], address);
+    }
+
+    #[test]
+    fn an_http_server_address_is_refused_and_changes_nothing() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        for address in [
+            "http://hub.example.invalid:8080",
+            " HTTP://hub.example.invalid ",
+        ] {
+            let arguments = json!({ "address": address, "token": TOKEN });
+            let error = call(&window, "hub_connect", arguments).unwrap_err();
+            let error = error.as_str().unwrap();
+            // The window marks the address field by these words.
+            assert!(
+                error.starts_with("The server address isn't valid"),
+                "{error}"
+            );
+            assert!(error.contains("only talks to your server over https://"));
+        }
+        assert_eq!(status(&window), off());
     }
 
     #[test]
@@ -881,7 +908,12 @@ mod tests {
     fn a_missing_token_and_an_http_address_are_said_without_private_words() {
         let home = Home::new();
         let (_app, window) = app(&home);
-        connect(&window, "http://hub.example.invalid");
+        // As an earlier version could save it: the window can't any more.
+        let saved = home.0.var(&[]);
+        let saved = Hub::new(saved).files.expect("a hub of the fake home");
+        saved
+            .connect("http://hub.example.invalid", Some(TOKEN.into()))
+            .unwrap();
         let unencrypted = call(&window, "hub_drives", json!({})).unwrap_err();
         assert!(unencrypted.as_str().unwrap().contains("https://"));
         assert!(!unencrypted.to_string().contains("hub.example.invalid"));

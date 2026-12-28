@@ -33,10 +33,34 @@
 
   /** While it asks or sends, no other backup is started. */
   let running = $state<"" | "ask" | "send">("");
+  /** The drive that is being asked about or sent a yes. */
+  let runningDrive = $state("");
   let question = $state.raw<(Card & { drive: string; again?: Uncounted }) | null>(null);
   /** What the newest question or yes led to. */
   let told = $state.raw<{ drive: string; name: string; outcome: Outcome } | null>(null);
-  let toldLine = $state<HTMLElement>();
+  /** The line under the heading, for when the drive has no card to say it in. */
+  let awayLine = $state<HTMLElement>();
+  let view = $state<HTMLElement>();
+
+  /** The drive whose words these are: its card says them, while it is shown. */
+  const wordsDrive = $derived(running ? runningDrive : (told?.drive ?? ""));
+  const hasCard = $derived(
+    figures.state.kind === "ready" && figures.state.data.backups.some((drive) => drive.id === wordsDrive),
+  );
+  const lineIn = (card: Element | null) => card?.querySelector<HTMLElement>("[role=status]");
+
+  // A reading can turn the button off, or take the cards away. Focus does not go with it.
+  $effect.pre(() => {
+    void figures.state;
+    const focused = document.activeElement;
+    const card = focused?.closest("article");
+    if (!(focused instanceof HTMLElement) || !card) return;
+    void tick().then(() => {
+      if (focused.isConnected && !focused.matches(":disabled")) return;
+      const line = card.isConnected ? lineIn(card) : awayLine;
+      (line?.textContent ? line : view?.querySelector<HTMLElement>("button:enabled"))?.focus();
+    });
+  });
 
   const noticeWords = $derived.by(() => {
     if (running === "ask") return "Asking the server…";
@@ -46,16 +70,18 @@
     return outcomeWords(told.outcome, visible(told.name), told.drive, drives);
   });
 
-  /** Reads the drives again. The notice takes the focus, as the cards go. */
+  /** Brings what was said into sight and reads the drives again, under the cards. */
   async function lookAgain() {
-    figures.reload();
+    figures.refresh();
     await tick();
-    toldLine?.focus();
+    const line = hasCard ? lineIn(document.getElementById(`${id}-${wordsDrive}-ask`)?.closest("article") ?? null) : awayLine;
+    line?.scrollIntoView?.({ block: "nearest" });
   }
 
   async function ask(drive: string, name: string, again?: Uncounted) {
     if (running) return;
     running = "ask";
+    runningDrive = drive;
     if (!again) told = null;
     let outcome: Outcome;
     try {
@@ -83,8 +109,11 @@
     if (question === null) return;
     const { drive, name, token } = question;
     question = null;
-    if (!isConfirmed) return focusAsker(drive);
+    // After a yes too: a press by assistive technology leaves the dialog nothing to go back to.
+    focusAsker(drive);
+    if (!isConfirmed) return;
     running = "send";
+    runningDrive = drive;
     let outcome: Outcome;
     try {
       outcome = await invoke<BackedUp>("hub_back_up", { drive, confirmation: token });
@@ -123,15 +152,17 @@
   {#if drive.backup_blocked !== null}
     <p class="note">Back up now is off. {BLOCKED[drive.backup_blocked]}</p>
   {/if}
+  <!-- There before its words, so that a screen reader is told of them. -->
+  <p class="told" role="status" tabindex="-1">{wordsDrive === drive.id ? noticeWords : ""}</p>
 {/snippet}
 
 <!-- The rest of a double click and Enter held down do nothing on a button. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div onkeydowncapture={dropRepeat} onclickcapture={dropRepeat}>
+<div bind:this={view} onkeydowncapture={dropRepeat} onclickcapture={dropRepeat}>
   <ReaderFrame title="Drives" state={figures.state} onreload={figures.reload}>
     {#snippet notice()}
-      <!-- There before its words, so that a screen reader is told of them. -->
-      <p class="told" role="status" tabindex="-1" bind:this={toldLine}>{noticeWords}</p>
+      <!-- Says it only while the drive has no card. -->
+      <p class="told" role="status" tabindex="-1" bind:this={awayLine}>{hasCard ? "" : noticeWords}</p>
     {/snippet}
     {#snippet children(drives)}
       <p class="summary">{summaryOf(drives)}</p>
@@ -171,6 +202,10 @@
     font-size: var(--lead);
     font-weight: var(--lead-weight);
     letter-spacing: var(--lead-tracking);
+  }
+  .told {
+    font-size: var(--sm);
+    overflow-wrap: anywhere;
   }
   /* Takes no room while it says nothing. */
   .told:empty {

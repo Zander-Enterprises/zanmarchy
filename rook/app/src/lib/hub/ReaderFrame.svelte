@@ -8,7 +8,7 @@
   import Button from "../components/Button.svelte";
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Spinner from "../components/Spinner.svelte";
-  import { OPEN_SETTINGS } from "./protocol";
+  import { NEEDS_HTTPS, OPEN_SETTINGS } from "./protocol";
   import type { ReadingState } from "./reading.svelte";
 
   interface Props {
@@ -42,6 +42,11 @@
       <p>Rook reads this from your server. Open Settings to connect a server.</p>
       <Button form="primary" onclick={openSettings}>Open Settings</Button>
     </section>
+  {:else if state.kind === "failed" && state.reason.startsWith(NEEDS_HTTPS)}
+    <!-- Nothing was asked, so reading again would say the same. -->
+    <ErrorPanel title="The server's address needs https://" reason={state.reason}>
+      <Button onclick={openSettings}>Open Settings</Button>
+    </ErrorPanel>
   {:else if state.kind === "failed"}
     <ErrorPanel title="Can't reach the server" reason={visible(state.reason)}>
       <Button onclick={onreload}>Reload</Button>

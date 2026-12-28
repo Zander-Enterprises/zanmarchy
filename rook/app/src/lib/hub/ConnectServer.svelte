@@ -176,7 +176,13 @@
 {/snippet}
 
 {#snippet note()}
-  {#if isUnencrypted}<p class="note" id="{id}-http">With http://, the connection isn't encrypted.</p>{/if}
+  {#if isUnencrypted}
+    <p class="note" id="{id}-http">
+      {hasForm
+        ? "Rook only talks to your server over https://, so an http:// address is refused."
+        : "Rook only talks to your server over https://, so Drives and Server stay off until you change the address."}
+    </p>
+  {/if}
 {/snippet}
 
 <!-- The rest of a double click and Enter held down do nothing on a button. -->

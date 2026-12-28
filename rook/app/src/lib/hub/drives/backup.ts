@@ -41,18 +41,18 @@ export function outcomeWords(outcome: Outcome, name: string, drive: string, driv
       return `${name}: nothing started. ${BLOCKED[outcome.blocked]}`;
     case "too_late":
     case "not_counted":
-      return `${name}: nothing started: ${UNCOUNTED[outcome.kind]}.`;
+      return `${name}: nothing started, because ${UNCOUNTED[outcome.kind]}.`;
     case "failed":
       return `${name}: nothing started. ${outcome.reason}`;
     case "unknown":
-      return `${name}: Rook doesn't know whether the server took your request. It was not sent again. The drive below shows what the server says now.`;
+      return `${name}: Rook doesn't know whether the server took your request. It was not sent again. This card shows what the server says now.`;
   }
 }
 
 /** How a copy that the server took stands. Both times are by the server's clock. */
 function progressWords(requestedAt: string, id: string, drives: Drives | null): string {
-  if (drives === null) return "started: the server took the request. Rook can't read how it went right now.";
-  const waiting = "started: the server took the request. The copy hasn't shown up yet.";
+  if (drives === null) return "started, and the server took the request. Rook can't read how it went right now.";
+  const waiting = "started, and the server took the request. The copy hasn't shown up yet.";
   const requested = Date.parse(requestedAt);
   const drive = drives.backups.find((one) => one.id === id);
   // A reading from before the request says nothing about it.
@@ -67,5 +67,5 @@ function progressWords(requestedAt: string, id: string, drives: Drives | null): 
   }
   // While the request waits, the server calls every drive busy.
   if (drive.backup_blocked === "copy_running") return waiting;
-  return "Rook doesn't know whether the copy ran: the server shows none.";
+  return "Rook doesn't know whether the copy ran, as the server shows none.";
 }
