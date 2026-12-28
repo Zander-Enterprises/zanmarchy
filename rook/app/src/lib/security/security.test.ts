@@ -3,6 +3,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, test, vi } from "vitest";
+import { icons } from "../components/icons";
 import { sections } from "../shell/navigation";
 import type { Report, Result, Status } from "./protocol";
 import Security from "./Security.svelte";
@@ -228,6 +229,28 @@ test("copies a command without running it, and says if it could not", async () =
   await press("Copy the command that runs the audit");
   expect(document.querySelector("[role=status]")?.textContent).toContain("Copying did not work");
   expect(asked).toEqual(["security_report"]);
+});
+
+const isShown = () => !document.querySelector("[role=status]")?.classList.contains("sr-only");
+
+test("shows the verdict once, and what a copy did", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: () => Promise.resolve() } });
+  await report([result("PASS")]);
+  // Announced, and not shown a second time.
+  expect(said()).toBe("Nothing found.");
+  expect(isShown()).toBe(false);
+  await press("Copy the command that shows the details");
+  expect(said()).toBe("Copied.");
+  expect(isShown()).toBe(true);
+  await press("Read again");
+  expect(isShown()).toBe(false);
+});
+
+test("unlike states have unlike drawings, and none reads as updating", async () => {
+  await report([result("FAIL"), result("WARN"), result("SKIP"), result("INFO"), result("PASS")]);
+  const drawings = all("li .state path").map((path) => path.getAttribute("d"));
+  expect(new Set(drawings).size).toBe(5);
+  expect(drawings).not.toContain(icons.updates);
 });
 
 test("is a page of This PC", async () => {

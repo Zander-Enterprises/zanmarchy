@@ -50,10 +50,10 @@ export interface StatusView {
 }
 
 export const STATUSES: Record<Status, StatusView> = {
-  FAIL: { words: "Failed", icon: "updates" },
-  WARN: { words: "Warning", icon: "updates" },
-  SKIP: { words: "Not checked", icon: "updates" },
-  INFO: { words: "Note", icon: "updates" },
+  FAIL: { words: "Failed", icon: "stop" },
+  WARN: { words: "Warning", icon: "bell" },
+  SKIP: { words: "Not checked", icon: "moon" },
+  INFO: { words: "Note", icon: "bookmark" },
   PASS: { words: "Passed", icon: "security" },
 };
 

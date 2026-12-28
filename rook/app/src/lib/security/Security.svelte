@@ -20,6 +20,8 @@
   let reading = $state(false);
   /** What a reading or a copy did, read out loud. */
   let said = $state("");
+  /** A reading's words stand on the page already, so only a copy's are shown. */
+  let isCopyNews = $state(false);
 
   /** An open page reads again this often, so that its age is judged anew. */
   const AGAIN = 60 * 60 * 1000;
@@ -47,7 +49,8 @@
       report = await invoke<Report>("security_report");
       unread = "";
       // Unchanged words are not announced again, so the timer stays quiet.
-      said = report.state === "report" ? verdict(report.age, report.results) : problemOf(report).title;
+      isCopyNews = false;
+      said =report.state === "report" ? verdict(report.age, report.results) : problemOf(report).title;
     } catch (error) {
       // The last verdict must not stand under a read that failed.
       said = "";
@@ -59,6 +62,7 @@
 
   async function copy(command: string) {
     said = "";
+    isCopyNews = true;
     try {
       await navigator.clipboard.writeText(command);
       said = "Copied.";
@@ -134,7 +138,7 @@
       <Button unavailable={reading} onclick={readAgain}>{reading ? "Reading…" : "Read again"}</Button>
     </div>
   {/if}
-  <p class="said" role="status">{said}</p>
+  <p class={["said", { "sr-only": !isCopyNews }]} role="status">{said}</p>
 </div>
 
 <style>

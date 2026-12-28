@@ -61,9 +61,36 @@ export interface StateView {
   command: string | null;
 }
 
-function view(words: string, tone: Tone, next: string, command: string | null = null): StateView {
-  const icon: IconName = tone === "ok" ? "security" : "updates";
-  return { words, icon, tone, next, command };
+/** The drawing of a state that is not fine, by what kind of state it is. */
+const ICONS: Record<State["state"], IconName> = {
+  not_installed: "plus",
+  absent: "plus",
+  git_missing: "plus",
+  not_running: "stop",
+  not_asked: "moon",
+  installed: "moon",
+  not_set_up: "person",
+  not_signed_in: "person",
+  // Something is wrong. The first two are only ever drawn when fine.
+  running: "bell",
+  ready: "bell",
+  git_installed: "bell",
+  git_too_old: "bell",
+  leaves_machine: "bell",
+  runtime_error: "bell",
+  no_answer: "bell",
+  bad_answer: "bell",
+  stopped: "bell",
+  not_saved: "bell",
+  timed_out: "bell",
+  failed: "bell",
+};
+
+/** A state's view before its drawing is picked. */
+type Unsigned = Omit<StateView, "icon">;
+
+function view(words: string, tone: Tone, next: string, command: string | null = null): Unsigned {
+  return { words, tone, next, command };
 }
 
 const ready = (words: string) => view(words, "ok", "Nothing to do.");
@@ -76,14 +103,14 @@ function identityCommand(nameSet: boolean, emailSet: boolean): string {
   return lines.join("\n");
 }
 
-function gitView(version: string, nameSet: boolean, emailSet: boolean): StateView {
+function gitView(version: string, nameSet: boolean, emailSet: boolean): Unsigned {
   const set = (is: boolean) => (is ? "set" : "not set");
   const words = `Installed, version ${visibleLine(version)} · Name ${set(nameSet)} · Email ${set(emailSet)}`;
   if (nameSet && emailSet) return ready(words);
   return view(words, "note", "Set your Git name and email, then check again.", identityCommand(nameSet, emailSet));
 }
 
-function notRunningView(program: Program): StateView {
+function notRunningView(program: Program): Unsigned {
   if (program === "ollama") {
     return view("Not running", "problem", "Start it with this command, then check again.", "ollama serve");
   }
@@ -109,19 +136,24 @@ const INSTALL: Partial<Record<Program, { next: string; command: string | null }>
   },
 };
 
-function notInstalledView(program: Program): StateView {
+function notInstalledView(program: Program): Unsigned {
   const step = INSTALL[program];
   const tone: Tone = PROGRAMS[program].optional ? "quiet" : "problem";
   return view("Not installed", tone, step?.next ?? "Install it, then check again.", step?.command ?? null);
 }
 
 /** Rook only looks for claude and codex: it can't say whether they are signed in. */
-function installedView(program: Program): StateView {
+function installedView(program: Program): Unsigned {
   if (program === "clamav") return ready("Installed");
   return view("Installed, sign-in not checked", "quiet", "If you have not yet, sign in from a terminal.");
 }
 
 export function stateView(program: Program, state: State): StateView {
+  const words = wordsOf(program, state);
+  return { ...words, icon: words.tone === "ok" ? "security" : ICONS[state.state] };
+}
+
+function wordsOf(program: Program, state: State): Unsigned {
   const { name, optional } = PROGRAMS[program];
   const broken: Tone = optional ? "note" : "problem";
   // Only gh and forgejo-api have a host's troubles.
