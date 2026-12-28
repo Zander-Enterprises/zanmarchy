@@ -1367,8 +1367,9 @@ is in the way. Their commands are registered in `src-tauri/src/lib.rs` and liste
 in `capabilities/default.json`.
 
 Files Rook seems to have left (`replace::leftovers`, through `git_changes_leftovers`) are
-named above the list (`Leftovers.svelte`), with the advice to look inside before
-deleting. Rook offers no way to delete or open them there.
+counted in one closed line below the list (`Leftovers.svelte`). Opened, it names them,
+with the advice to look inside before deleting. Rook offers no way to delete or open
+them there.
 
 - **Which files.** Plain files named `.rook-write-` or the older `.rook-discard-` and then
   exactly 16 of `0`-`9` and `a`-`f`, also in ignored folders. Links, folders and other

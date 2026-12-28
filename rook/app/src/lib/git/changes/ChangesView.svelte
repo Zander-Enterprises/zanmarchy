@@ -92,8 +92,8 @@
       {/if}
     </div>
     <div class="files">
-      <Leftovers {changes} />
       <FileList {changes} look={changes.look} />
+      <Leftovers {changes} />
       <Stashes {changes} />
     </div>
     <div class="diff"><FileDiff {changes} total={changes.look.status.total} /></div>

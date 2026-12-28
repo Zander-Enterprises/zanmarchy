@@ -1584,28 +1584,32 @@ async function openWithLeftovers(reply: () => unknown, look = lookOf([changeOf("
   await settle();
 }
 
-test("names every file a stopped Rook left, above the list, and offers no deleting", async () => {
+test("names every file a stopped Rook left, closed below the list, and offers no deleting", async () => {
   const other = named("\u202ex/.rook-write-1b");
   await openWithLeftovers(() => [LEFT, other]);
   const list = leftoverList() as HTMLElement;
+  // One closed line with the count; the warning is in what opens.
+  const details = list.closest("details") as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  expect(textIn(details.querySelector("summary") as Element)).toBe("! Rook may have left 2 files behind");
+  expect(textIn(details.querySelector("p") as Element)).toContain("look inside before you delete any");
   expect([...list.querySelectorAll("li")].map(textIn)).toEqual([LEFT.shown, "\\u{202e}x/.rook-write-1b"]);
   // Tab reaches it, so that it scrolls by keyboard.
   expect(list.tabIndex).toBe(0);
-  expect(list.compareDocumentPosition($("[aria-label='Changed files']") as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(list.compareDocumentPosition($("[aria-label='Changed files']") as Node)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
   expect(list.closest("section")?.querySelector("button")).toBeNull();
   // Said by one live region, without the list, so that it is not read out twice.
-  const live = all("[role=status]").filter((one) => textIn(one).includes(LEFT_BEHIND));
-  expect(live.map(textIn)).toEqual([
-    "! Rook thinks it left these 2 files behind, from changes that did not finish. Each may be your old version of a file, so look inside before you delete any. A Rook run from another account or PC on this folder may still be writing one.",
-  ]);
+  const live = all("[role=status]").filter((one) => textIn(one).includes("may have left"));
+  expect(live.map(textIn)).toEqual(["Rook may have left 2 files behind"]);
   expect(live[0]?.contains(list)).toBe(false);
 });
 
 test("speaks of one left file as one, and never calls it safe to delete", async () => {
   await openWithLeftovers(() => [LEFT]);
-  expect(all("[role=status]").map(textIn)).toContain(
-    "! Rook thinks it left this file behind, from a change that did not finish. It may be your old version of a file, so look inside before you delete it. A Rook run from another account or PC on this folder may still be writing it.",
+  expect(all("details p").map(textIn)).toContain(
+    "Rook thinks it left this file behind, from a change that did not finish. It may be your old version of a file, so look inside before you delete it. A Rook run from another account or PC on this folder may still be writing it.",
   );
+  expect(all("[role=status]").map(textIn)).toContain("Rook may have left 1 file behind");
   expect(page()).not.toContain("safe");
 });
 
