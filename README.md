@@ -64,8 +64,9 @@ per-machine security files out of the repository. The Wall, which shares
 security status across the owner's machines, is opt-in.
 
 Then export the cleaned tree from `main` as a single new commit with no prior
-history. Run the release gate on that export. It must pass before the owner
-creates the GitHub repository.
+history. Run the release gate (`tests/release-gate`, see
+[docs/release-gate.md](docs/release-gate.md)) on that export. It must pass
+before the owner creates the GitHub repository.
 
 Removing private values from files leaves them in older commits.
 `tests/privacy-check` only checks history for commit email addresses, so a
