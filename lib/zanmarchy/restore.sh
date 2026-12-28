@@ -257,6 +257,17 @@ done
 zm_clean_staged "$run" || trouble "$ZM_LEFTOVER" "it could not be removed; look at it, then move it away"
 [[ -z $ZM_EDIT ]] || keep "~/.config/hypr/zanmarchy" "an edit made while apply replaced it is in $ZM_EDIT now"
 
+# A seed the owner removed stays removed after the undo. They are listed before anything is
+# undone, so that a second try doesn't count the files that the undo itself took away.
+if [[ ! -f $run/removed ]]; then
+  : >"$run/removed.new" || trouble "$run" "it can't be written"
+  while read -r mark what dest; do
+    [[ $mark == '#' && $what == @(seed|removed) && $dest == '~/'?* && ! -e $HOME/${dest#\~/} ]] || continue
+    printf '%s\n' "$dest" >>"$run/removed.new" || trouble "$run" "it can't be written"
+  done < <(cat -- "$state/journal" 2>/dev/null)
+  sync -- "$run/removed.new" && mv -f --no-copy -T -- "$run/removed.new" "$run/removed" || trouble "$run" "it can't be written"
+fi
+
 for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
   IFS=$'\t' read -r kind old new mode flag dest <<<"${rows[i]}"
   [[ $kind != '#'* && $dest == '~/'?* && /$dest/ != */../* ]] || continue
@@ -291,6 +302,16 @@ if grep -qxF -- "$info" "$state/journal" 2>/dev/null; then
   else
     rm -- "$state/journal"
   fi || trouble "the journal" "it could not be put back"
+fi
+# The older journal may not know of them.
+if [[ -s $run/removed ]]; then
+  if [[ -f $state/journal ]]; then cp -p -- "$state/journal" "$state/journal.new"; else echo '# zanmarchy journal 1' >"$state/journal.new"; fi ||
+    trouble "the journal" "it can't be written"
+  while IFS= read -r dest; do
+    grep -qxF -- "# removed $dest" "$state/journal.new" || printf '# removed %s\n' "$dest" >>"$state/journal.new" ||
+      trouble "the journal" "it can't be written"
+  done <"$run/removed"
+  sync -- "$state/journal.new" && mv -f --no-copy -T -- "$state/journal.new" "$state/journal" || trouble "the journal" "it can't be written"
 fi
 sync -- "$state" && : >"$run/restored" || trouble "$run" "it could not be marked as undone"
 if ((kept)); then echo "Undone, except for what is listed as kept."; exit 1; fi

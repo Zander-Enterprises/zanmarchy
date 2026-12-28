@@ -26,9 +26,10 @@ installed_zm() {
 # not_as_in REPO: the files that the last `apply --json` names and that are not REPO's.
 not_as_in() {
   local source dest mode
-  while read -r source dest mode; do
+  # Split at tabs: launcher names hold spaces.
+  while IFS=$'\t' read -r source dest mode; do
     cmp -s "$1/$source" "$h/${dest#\~/}" && [[ $(stat -c %a "$h/${dest#\~/}") == "${mode#0}" ]] || echo "$dest"
-  done < <(json '"\n".join(" ".join([f["source"], f["destination"], f["mode"]]) for f in d["data"]["files"] if f["class"] != "never")')
+  done < <(json '"\n".join("\t".join([f["source"], f["destination"], f["mode"]]) for f in d["data"]["files"] if f["class"] != "never")')
 }
 
 for profile in laptop desktop headless; do

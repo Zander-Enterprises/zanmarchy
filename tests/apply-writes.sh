@@ -560,6 +560,37 @@ got=$(
 rm "$work/repo/files/a"; mv "$work/aside" "$work/repo/files/a"
 check "a source swapped for a link after the check is still read from git" two "$got"
 
+# --- a seed that was removed stays removed: one apply wrote, and one it found there
+clear_home
+manifest base "seed | files/a | ~/.config/s/new one | 0644 | copy | all" \
+  "seed | files/a | ~/.config/s/old one | 0644 | copy | all"
+mkdir -p "$h/.config/s"; printf 'mine\n' >"$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: written where missing, kept where present" "0 two mine" \
+  "$rc $(cat "$h/.config/s/new one" "$h/.config/s/old one" | xargs)"
+seeded=$(newest)
+rm "$h/.config/s/new one" "$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: a removed one is not written again" "0 " "$rc $(ls "$h/.config/s")"
+check "seed: ... and apply says why, for both" 2 "$(grep -c 'removed since' <<<"$out")"
+undo "$seeded"
+ap apply --profile laptop
+check "seed: after that run is undone, neither comes back" "0 " "$rc $(ls "$h/.config/s")"
+
+# A seed that was there is noted even when the run has nothing else to do.
+clear_home
+manifest base "seed | files/a | ~/.config/s/old one | 0644 | copy | all"
+mkdir -p "$h/.config/s"; printf 'mine\n' >"$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: found there and nothing else to do: noted, not touched" "0 1 mine" \
+  "$rc $(grep -cxF '# seed ~/.config/s/old one' "$state/journal") $(<"$h/.config/s/old one")"
+before=$(snapshot)
+ap apply --profile laptop
+check "seed: ... and noted once" "$before" "$(snapshot)"
+rm "$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: ... then removed, it stays removed" "0 " "$rc $(ls "$h/.config/s")"
+
 # --- a full disk: the new file doesn't fit
 clear_home
 head -c 600000 /dev/zero | tr '\0' x >"$work/repo/files/big"; git -C "$work/repo" add -A

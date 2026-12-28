@@ -77,7 +77,7 @@ zm_unfinished_runs() {
 
 # zm_verify_command JSON ARGS...: returns 2 with ZM_USAGE set for a usage error.
 zm_verify_command() {
-  local json=$1 dest run id total=0 differ=0 stricter=0 files='' runs='' text=''
+  local json=$1 dest run id total=0 differ=0 stricter=0 yours=0 files='' runs='' text=''
   local -a errors=()
   shift
   (($# == 0)) || { ZM_USAGE="verify takes no arguments"; return 2; }
@@ -95,12 +95,19 @@ zm_verify_command() {
     zm_recorded_dest "$dest" || { zm_refuse verify "$json" "journal|the journal names $dest, which apply never writes"; return 1; }
     zm_verify_file "$dest"
     total=$((total + 1))
+    # A seed is the owner's: what they did with it is named, never a fault.
+    [[ -z ${ZM_SEEDED[$dest]:-} || $ZM_STATUS == @(unchanged|kept-stricter) ]] || ZM_STATUS=yours
     files+="${files:+,}{\"destination\":$(zm_json_str "$dest"),\"status\":\"$ZM_STATUS\"}"
     [[ $ZM_STATUS != unchanged ]] || continue
     # Named, but not a difference.
     if [[ $ZM_STATUS == kept-stricter ]]; then
       stricter=$((stricter + 1))
       text+="kept stricter  $dest"$'\n'
+      continue
+    fi
+    if [[ $ZM_STATUS == yours ]]; then
+      yours=$((yours + 1))
+      text+="yours       $dest"$'\n'
       continue
     fi
     differ=$((differ + 1))
@@ -120,7 +127,9 @@ zm_verify_command() {
     zm_envelope verify "$( ((${#errors[@]})) && echo false || echo true)" "{\"files\":[$files],\"unfinished\":[$runs]}" "${errors[@]}"
   else
     printf '%s' "$text"
-    echo "$total recorded, $((total - differ - stricter)) unchanged, $stricter kept stricter, $differ differ."
+    local seeds=''
+    ((!yours)) || seeds="$yours yours, "
+    echo "$total recorded, $((total - differ - stricter - yours)) unchanged, $stricter kept stricter, $seeds$differ differ."
   fi
   ((${#errors[@]} == 0))
 }
@@ -159,6 +168,7 @@ zm_row_is_sound() {
     dir) [[ $2$3 == -- ]] ;;
     adopt | create) [[ $2 == - && $3 =~ $hash ]] ;;
     update | line | unline) [[ $2 =~ $hash && $3 =~ $hash ]] ;;
+    seed) [[ $2$3$4$5 == ---- ]] ;;
     *) return 1 ;;
   esac
 }
@@ -219,7 +229,8 @@ zm_check_rows() {
     ((${#tabs} == 5)) && zm_row_is_sound "$kind" "$old" "$new" "$mode" "$flag" && zm_recorded_dest "$dest" ||
       { zm_problem "the record has a line that can't be trusted: ${dest:-$row}"; return; }
     zm_check_saved "$kind" "$mode" "$flag" "$old" "$new" "$dest" && zm_check_mode "$kind" "$new" "$mode" "$dest" || return
-    ZM_ROW_NEW[$dest]=$new
+    # A seed's note writes nothing, so it names no hash and vouches for no backup.
+    [[ $kind == seed ]] || ZM_ROW_NEW[$dest]=$new
   done < <(tail -n +3 -- "$ZM_RUN/actions")
 }
 
@@ -235,7 +246,7 @@ zm_check_backup_extras() {
 }
 
 # The journal without the notes that rollback leaves.
-zm_journal_history() { [[ ! -f $1 ]] || grep -v '^# rollback ' -- "$1"; }
+zm_journal_history() { [[ ! -f $1 ]] || grep -Ev '^# (rollback|removed) ' -- "$1"; }
 
 # True if a file the run wrote or adopted holds what its record gives it, so it was journaled.
 zm_landed() {
@@ -259,12 +270,15 @@ zm_check_journal() {
     { zm_problem "the journal is missing"; return; }
   # A run that was cut short may not be in the journal yet.
   if ! grep -qxF -- "$ZM_RUN_INFO" <<<"$journal"; then
+    # A stopped undo of a first run leaves a journal with only the header and its notes.
+    [[ ! -f $ZM_STATE/journal ]] || before=${before:-$ZM_JOURNAL_HEADER}
     [[ $journal == "$before" ]] || zm_problem "the journal or journal.before is missing or damaged"
     return
   fi
   [[ ${journal%%$'\n'"$ZM_RUN_INFO"*} == "${before:-$ZM_JOURNAL_HEADER}" ]] ||
     { zm_problem "the journal or journal.before is missing or damaged"; return; }
   while read -r hash flag dest; do
+    [[ $hash$flag != '#seed' ]] || continue
     [[ $hash != '#' ]] || break
     [[ ${ZM_ROW_NEW[$dest]:-} == "$hash" ]] || { zm_problem "the journal names $dest, and the record does not"; return; }
   done <<<"${journal#*$'\n'"$ZM_RUN_INFO"$'\n'}"
