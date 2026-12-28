@@ -114,6 +114,8 @@ test("removes it after a yes, shows the project and says what stays", async () =
   expect(page()).toContain("The branch rook/fix stays, and its chat can be linked to the project.");
   expect(document.querySelector("[role=status]")?.textContent).toBe("Moonseed on Forgejo");
   expect(button("Remove this worktree…")).toBeUndefined();
+  // Its button is gone: the focus is on the repository's, also after a press that left it nowhere.
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toMatch(/^Repository:/));
 });
 
 test("asks again when something has changed, and tells a refusal", async () => {

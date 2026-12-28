@@ -46,6 +46,12 @@
   section:has(.problem, details) {
     border-top: var(--line);
   }
+  /* In a low window the column scrolls; the closed line stays in sight. */
+  section:has(.problem, details:not([open])) {
+    position: sticky;
+    bottom: 0;
+    background: var(--canvas);
+  }
   summary,
   .problem,
   details p {

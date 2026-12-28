@@ -45,8 +45,15 @@ export function outcomeWords(outcome: Outcome, name: string, drive: string, driv
     case "failed":
       return `${name}: nothing started. ${outcome.reason}`;
     case "unknown":
-      return `${name}: Rook doesn't know whether the server took your request. It was not sent again. This card shows what the server says now.`;
+      return unknownWords(name, drive, drives);
   }
+}
+
+/** Speaks of the drive's card only while there is one. */
+function unknownWords(name: string, id: string, drives: Drives | null): string {
+  const words = `${name}: Rook doesn't know whether the server took your request. It was not sent again.`;
+  const hasCard = drives?.backups.some((one) => one.id === id);
+  return hasCard ? `${words} This card shows what the server says now.` : words;
 }
 
 /** How a copy that the server took stands. Both times are by the server's clock. */

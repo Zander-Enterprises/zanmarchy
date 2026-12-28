@@ -27,7 +27,8 @@ export const files = (number: number) => count(number, "file");
 export const lines = (number: number) => count(number, "line");
 
 /** The one line that stands for them while it is closed. */
-export const leftLine = (number: number) => `Rook may have left ${files(number)} behind`;
+export const leftLine = (number: number) =>
+  `Rook may have left ${files(number)} behind. Look inside before you delete ${number === 1 ? "it" : "any"}.`;
 
 /** What is said about the files Rook seems to have left. A name is no proof. */
 export const leftoverWords = (number: number) =>

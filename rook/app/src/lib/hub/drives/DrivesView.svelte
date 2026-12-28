@@ -57,8 +57,12 @@
     if (!(focused instanceof HTMLElement) || !card) return;
     void tick().then(() => {
       if (focused.isConnected && !focused.matches(":disabled")) return;
+      // Never to another drive's button: to this card's words or heading, or with
+      // the card gone to the words under the page's heading, else to Reload.
       const line = card.isConnected ? lineIn(card) : awayLine;
-      (line?.textContent ? line : view?.querySelector<HTMLElement>("button:enabled"))?.focus();
+      if (line?.textContent) return line.focus();
+      const reload = view?.querySelector<HTMLElement>("[role=alert] button");
+      (card.isConnected ? card.querySelector("h2") : (reload ?? awayLine))?.focus();
     });
   });
 
@@ -174,7 +178,7 @@
         </article>
         {#each drives.backups as drive (drive.id)}
           <article class="drive">
-            <h2 id="{id}-{drive.id}">{visible(drive.name)}</h2>
+            <h2 id="{id}-{drive.id}" tabindex="-1">{visible(drive.name)}</h2>
             <StatusWord status={backupStatus(drive)} />
             {@render details(backupDetails(drive, drives.checked_at))}
             {@render backUp(drive)}

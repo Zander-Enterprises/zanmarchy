@@ -1591,7 +1591,9 @@ test("names every file a stopped Rook left, closed below the list, and offers no
   // One closed line with the count; the warning is in what opens.
   const details = list.closest("details") as HTMLDetailsElement;
   expect(details.open).toBe(false);
-  expect(textIn(details.querySelector("summary") as Element)).toBe("! Rook may have left 2 files behind");
+  expect(textIn(details.querySelector("summary") as Element)).toBe(
+    "! Rook may have left 2 files behind. Look inside before you delete any.",
+  );
   expect(textIn(details.querySelector("p") as Element)).toContain("look inside before you delete any");
   expect([...list.querySelectorAll("li")].map(textIn)).toEqual([LEFT.shown, "\\u{202e}x/.rook-write-1b"]);
   // Tab reaches it, so that it scrolls by keyboard.
@@ -1600,7 +1602,7 @@ test("names every file a stopped Rook left, closed below the list, and offers no
   expect(list.closest("section")?.querySelector("button")).toBeNull();
   // Said by one live region, without the list, so that it is not read out twice.
   const live = all("[role=status]").filter((one) => textIn(one).includes("may have left"));
-  expect(live.map(textIn)).toEqual(["Rook may have left 2 files behind"]);
+  expect(live.map(textIn)).toEqual(["Rook may have left 2 files behind. Look inside before you delete any."]);
   expect(live[0]?.contains(list)).toBe(false);
 });
 
@@ -1609,7 +1611,9 @@ test("speaks of one left file as one, and never calls it safe to delete", async 
   expect(all("details p").map(textIn)).toContain(
     "Rook thinks it left this file behind, from a change that did not finish. It may be your old version of a file, so look inside before you delete it. A Rook run from another account or PC on this folder may still be writing it.",
   );
-  expect(all("[role=status]").map(textIn)).toContain("Rook may have left 1 file behind");
+  expect(all("[role=status]").map(textIn)).toContain(
+    "Rook may have left 1 file behind. Look inside before you delete it.",
+  );
   expect(page()).not.toContain("safe");
 });
 

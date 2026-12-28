@@ -165,6 +165,34 @@ test("a button the next reading turns off hands the focus to what the card says"
   expect(document.activeElement).toBe(line());
 });
 
+/** Two drives, with the focus on the first one's button and nothing said of it. */
+async function focusedOnFirstOfTwo() {
+  const backend = await open();
+  const other = backupDrive({ id: "backup-b", name: "Backup B" });
+  const read = async (...drives: BackupDrive[]) => {
+    backend.drives = drivesReading(drivesWith(drives));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  };
+  await read(backupDrive(), other);
+  asks().focus();
+  return { read, other };
+}
+
+test("a button turned off with nothing said hands the focus to its drive's heading", async () => {
+  const { read, other } = await focusedOnFirstOfTwo();
+  await read(backupDrive({ backup_blocked: "copy_running" }), other);
+  expect(asks().disabled).toBe(true);
+  expect(document.activeElement).toBe($("article:nth-child(2) h2"));
+});
+
+test("a drive that is gone never hands the focus to another drive's button", async () => {
+  const { read, other } = await focusedOnFirstOfTwo();
+  await read(other);
+  expect(all("article button")).toHaveLength(1);
+  expect(document.activeElement).toBe($("[role=status].told"));
+});
+
 test("with the cards gone the line under the heading says it and takes the focus", async () => {
   const backend = await open();
   asks().focus();
@@ -296,6 +324,14 @@ test("what is known of a copy the server took", () => {
     expect(words(backupDrive({ last_run, backup_blocked: "copy_running" }))).toBe(WAITING);
     expect(words(backupDrive({ last_run }))).toBe(NONE);
   }
+});
+
+test("an unknown outcome speaks of the card only while there is one", () => {
+  const unknown = (drives: Parameters<typeof outcomeWords>[3]) =>
+    outcomeWords({ kind: "unknown" }, "Backup A", "backup-a", drives);
+  expect(unknown(drivesWith([backupDrive()]))).toContain("This card shows");
+  expect(unknown(null)).not.toContain("card");
+  expect(unknown(drivesWith([backupDrive({ id: "backup-b" })]))).not.toContain("card");
 });
 
 test("a time is said as the server gave it", () => {

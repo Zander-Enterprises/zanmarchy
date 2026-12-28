@@ -1367,9 +1367,9 @@ is in the way. Their commands are registered in `src-tauri/src/lib.rs` and liste
 in `capabilities/default.json`.
 
 Files Rook seems to have left (`replace::leftovers`, through `git_changes_leftovers`) are
-counted in one closed line below the list (`Leftovers.svelte`). Opened, it names them,
-with the advice to look inside before deleting. Rook offers no way to delete or open
-them there.
+counted in one closed line below the list (`Leftovers.svelte`), which already says to look
+inside before deleting and stays in sight when the column scrolls. Opened, it names them,
+with the whole advice. Rook offers no way to delete or open them there.
 
 - **Which files.** Plain files named `.rook-write-` or the older `.rook-discard-` and then
   exactly 16 of `0`-`9` and `a`-`f`, also in ignored folders. Links, folders and other
@@ -1814,8 +1814,8 @@ emptied only once its commit is made.
   upstream, which can be another branch than the one Rook pulls and pushes. For those,
   `git_sync_look` (G14, below) has the step.
 - **#112:** discard is built, away from the tick box that stages (a right-click menu on a
-  file, and buttons in the diff). The list of files Rook seems to have left is above the
-  changed files.
+  file, and buttons in the diff). The list of files Rook seems to have left is in one closed
+  line below the changed files.
 - **#117:** the message at the bottom of the page is drawn over what is behind it. A
   control reached with Tab must not end up under it, or the owner can't see where the
   focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is
