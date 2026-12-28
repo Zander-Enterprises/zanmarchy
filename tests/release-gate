@@ -21,9 +21,10 @@ PRIVACY_CHECK = os.path.join(REPO, "tests", "privacy-check")
 IGNORE_RULES = os.path.join(REPO, ".gitignore")
 
 NOT_CHECKED = (
-    "not checked: what a picture shows or hides in its pixels; text that is encoded or "
-    "compressed inside a text file; private words missing from the rules and the deny list; "
-    "lines privacy-check excuses (noreply or example addresses); git's own settings and logs "
+    "not checked: what a picture shows or hides in its pixels, or after the compressed picture "
+    "in it; text that is encoded or compressed inside a text file or a font; private words "
+    "missing from the rules and the deny list, or written in another letter case than a rule; "
+    "placeholder addresses and home paths privacy-check excuses; git's own settings and logs "
     "under .git"
 )
 
@@ -31,6 +32,11 @@ NOT_CHECKED = (
 PNG_DRAWING = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"sBIT",
                b"sRGB", b"bKGD", b"hIST", b"pHYs", b"sPLT", b"cICP"}
 FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
+FONT_NAMES = (".ttf", ".otf")
+# a commit header of any other kind (a signature, a merged tag, an encoding) fails
+COMMIT_HEADERS = {b"tree", b"author", b"committer"}
+# git calls on the export that must not so much as warn: a warning means skipped
+EXPORT_READS = {"rev-parse", "for-each-ref", "cat-file", "ls-tree", "rev-list", "log"}
 SVG_METADATA = re.compile(r"<metadata\b|<rdf:RDF\b|\b(sodipodi|inkscape):|;base64,")
 
 
@@ -42,7 +48,7 @@ def git_env(extra=None):
     """An environment in which no setting of this PC changes what git reads."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-               GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0", LC_ALL="C.UTF-8")
+               GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",LC_ALL="C.UTF-8")
     env.update(extra or {})
     return env
 
@@ -50,9 +56,11 @@ def git_env(extra=None):
 def git(folder, *args, stdin=None, ok=(0,), env=None):
     """Run git in a folder and return what it printed, as bytes."""
     command = ["git", "-C", folder, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
-               "-c", "core.excludesFile=/dev/null", *args]
+               "-c", "core.excludesFile=/dev/null",
+               # a grafts file is a finding of its own, not a warning that stops the reads
+               "-c", "advice.graftFileDeprecated=false", *args]
     done = subprocess.run(command, input=stdin, capture_output=True, env=git_env(env))
-    if done.returncode not in ok:
+    if done.returncode not in ok or (args[0] in EXPORT_READS and done.stderr):
         raise NotRun(f"git {args[0]} failed")
     return done.stdout
 
@@ -60,6 +68,9 @@ def git(folder, *args, stdin=None, ok=(0,), env=None):
 def check_denylist():
     """The private deny list must exist and every line of it must work in privacy-check."""
     config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ.get("HOME", ""), ".config")
+    # privacy-check runs in another folder, where a relative path names no list
+    if not os.path.isabs(config):
+        raise NotRun("the folder of the private deny list is not an absolute path")
     try:
         with open(os.path.join(config, "zanmarchy", "privacy-denylist"), "rb") as file:
             text = file.read()
@@ -69,13 +80,21 @@ def check_denylist():
     # privacy-check drops a last line that has no newline
     if not text.endswith(b"\n"):
         raise NotRun("the private deny list does not end with a newline, so its last rule is skipped")
-    rules = [line.strip(b" \t") for line in text.split(b"\n")]
-    rules = [line for line in rules if line and not line.startswith(b"#")]
+    # a rule in another encoding, or behind a byte order mark, never matches
+    if text.startswith(b"\xef\xbb\xbf"):
+        raise NotRun("the private deny list starts with a byte order mark")
+    try:
+        lines = text.decode().split("\n")
+    except UnicodeDecodeError:
+        raise NotRun("the private deny list is not UTF-8") from None
+    rules = [line for line in lines if line and not line.startswith("#")]
     if not rules:
         raise NotRun("the private deny list holds no rule")
     for rule in rules:
-        if b"\r" in rule or subprocess.run(["grep", "-E", "-e", rule, "/dev/null"],
-                                           capture_output=True).returncode != 1:
+        # privacy-check keeps the spaces, so the rule would want them too
+        if rule != rule.strip():
+            raise NotRun("the private deny list has a rule with spaces around it")
+        if subprocess.run(["grep", "-E", "-e", rule, "/dev/null"], capture_output=True).returncode != 1:
             raise NotRun("the private deny list has a line that is not a usable rule")
 
 
@@ -106,10 +125,29 @@ def read_blobs(export, oids):
     return blobs
 
 
+def check_git_dir(git_dir):
+    """All of .git can be read and is kept there, or git may pass over a part."""
+    found = []
+
+    def stop(error):
+        raise NotRun("a folder under .git can't be read")
+
+    if not os.path.isdir(git_dir):
+        return found
+    for folder, folders, files in os.walk(git_dir, onerror=stop):
+        for name in folders + files:
+            full = os.path.join(folder, name)
+            if os.path.islink(full):
+                found.append(("repository", 0, "borrowed-history"))
+            elif name in files and not os.access(full, os.R_OK):
+                raise NotRun("a file under .git can't be read")
+    return found
+
+
 def check_repository(export):
     """One commit, one branch and nothing else in the repository. Returns findings."""
-    found = []
     git_dir = os.path.join(export, ".git")
+    found = check_git_dir(git_dir)
     if os.path.islink(git_dir) or not os.path.isdir(git_dir):
         found.append(("repository", 0, "git-dir"))
     top = git(export, "rev-parse", "--show-toplevel").decode(errors="replace").strip()
@@ -237,9 +275,34 @@ def check_ignored(paths, scratch):
 
 
 def printable(data):
-    """The readable strings of binary data, also those stored two bytes a letter."""
-    text = data.decode("latin-1") + "\n" + data.replace(b"\0", b"").decode("latin-1")
-    return re.sub(r"[^\x20-\x7e]+", "\n", text).encode()
+    """The readable strings of binary data, however its letters are stored."""
+    views = [
+        data.decode("latin-1"),
+        data.replace(b"\0", b"").decode("latin-1"),
+        data.decode(errors="replace"),
+        # two bytes a letter, as in font names, starting at an even or an odd byte
+        data.decode("utf-16-be", errors="replace"),
+        data[1:].decode("utf-16-be", errors="replace"),
+    ]
+    text = "".join(letter if letter.isprintable() else "\n" for letter in "\n".join(views))
+    return re.sub("\n+", "\n", text).encode()
+
+
+def whole_font(data):
+    """The table directory accounts for every byte but the padding."""
+    if len(data) < 12:
+        return False
+    count = struct.unpack(">H", data[4:6])[0]
+    end = 12 + 16 * count
+    if not count or end > len(data):
+        return False
+    tables = sorted(struct.unpack(">II", data[at + 8:at + 16]) for at in range(12, end, 16))
+    for start, size in tables:
+        gap = data[end:start]
+        if len(gap) > 3 or gap.strip(b"\0") or start + size > len(data):
+            return False
+        end = max(end, start + size)
+    return len(data) - end <= 3 and not data[end:].strip(b"\0")
 
 
 def read_png(data):
@@ -268,7 +331,7 @@ def read_content(data, path=""):
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         faults, rest = read_png(data)
         return faults, printable(rest), False
-    if data.startswith(FONT_MAGIC):
+    if data.startswith(FONT_MAGIC) and path.lower().endswith(FONT_NAMES) and whole_font(data):
         return set(), printable(data), False
     try:
         text = data.decode()
@@ -287,6 +350,20 @@ def safe_name(path):
     if any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
         return False
     return path.isprintable() and '"' not in path and "\\" not in path
+
+
+def read_record(export):
+    """The commit and the ref names: (findings, {mirror file: text})."""
+    commit = git(export, "cat-file", "commit", "HEAD")
+    headers = commit.split(b"\n\n")[0].split(b"\n")
+    found = []
+    if {line.split(b" ")[0] for line in headers} - COMMIT_HEADERS:
+        found.append(("commit", 0, "commit-header"))
+    texts = {}
+    for name, data in (("commit", commit), ("refs", git(export, "for-each-ref", "--format=%(refname)"))):
+        faults, texts[name], _ = read_content(data)
+        found += [(name, 0, fault) for fault in faults]
+    return found, texts
 
 
 def build_mirror(export, entries, extra, blobs, scratch):
@@ -315,23 +392,25 @@ def build_mirror(export, entries, extra, blobs, scratch):
         if numbered:
             plain.add(path)
         write(f"e/{path}", text)
-    taken = {path for path, _, _ in entries}
     for path in extra:
-        if safe_name(path) and path not in taken and not os.path.exists(os.path.join(mirror, "e", path)):
+        if not safe_name(path):
+            found.append((path, 0, "bad-name"))
+        elif not os.path.exists(os.path.join(mirror, "e", path)):
             write(f"e/{path}", b"")
-    # privacy-check excuses a whole line that holds a noreply address, so the
-    # address goes, or the name beside it would never be checked
-    commit = git(export, "cat-file", "commit", "HEAD")
-    write("commit", re.sub(rb"<[^<>\s]*noreply[^<>\s]*>", b"", read_content(commit)[1]))
-    refs = git(export, "for-each-ref", "--format=%(refname)")
-    write("refs", read_content(refs)[1])
+    # the names once more, a line each, so that ^ and $ rules meet the path itself
+    names = [path for path in [entry[0] for entry in entries] + extra if safe_name(path)]
+    write("names", "".join(f"{path}\n" for path in names).encode())
+    record_found, texts = read_record(export)
+    found += record_found
+    for name, text in texts.items():
+        write(name, text)
     # a made-up address: if privacy-check does not report it, it did not check
     write("canary", b"canary" + b"@" + b"made-up.invalid\n")
     git(mirror, "add", "-A", "-f")
     if git(mirror, "ls-files", "-z").count(b"\0") != written:
         raise NotRun("the scratch copy is incomplete")
     commit_like(export, mirror)
-    return mirror, plain, found
+    return mirror, plain, names, found
 
 
 def commit_like(export, mirror):
@@ -350,7 +429,7 @@ def check_commit_names(export):
     return [("commit", 0, "commit-identity")] if empty else []
 
 
-def run_privacy_check(mirror, plain):
+def run_privacy_check(mirror, plain, names):
     """Run tests/privacy-check on the mirror and read back its findings."""
     if not os.access(PRIVACY_CHECK, os.X_OK):
         raise NotRun("tests/privacy-check is missing")
@@ -377,6 +456,8 @@ def run_privacy_check(mirror, plain):
         path = path.removeprefix("e/")
         if name:
             found.append((path, 0, f"filename-{kind}"))
+        elif path == "names" and not in_export:
+            found.append((names[int(hit.group(2)) - 1], 0, f"filename-{kind}"))
         else:
             numbered = not in_export or path in plain
             found.append((path, int(hit.group(2)) if numbered else 0, kind))
@@ -387,7 +468,7 @@ def run_privacy_check(mirror, plain):
 
 def examine(export, scratch):
     """Every check. Returns (findings, {private path: what to print instead})."""
-    for tool in ("git", "grep", "bash"):
+    for tool in ("git", "grep", "bash", "sed"):
         if not shutil.which(tool):
             raise NotRun(f"{tool} is not installed")
     check_denylist()
@@ -398,8 +479,8 @@ def examine(export, scratch):
     found += folder_found + check_entries(entries, blobs)
     found += check_ignored([path for path, _, _ in entries] + extra, scratch)
     found += check_commit_names(export)
-    mirror, plain, mirror_found = build_mirror(export, entries, extra, blobs, scratch)
-    found += mirror_found + run_privacy_check(mirror, plain)
+    mirror, plain, names, mirror_found = build_mirror(export, entries, extra, blobs, scratch)
+    found += mirror_found + run_privacy_check(mirror, plain, names)
     # a path that is itself private, or unprintable, is shown by its number
     private = {path for path, _, kind in found if kind.startswith("filename-") or kind == "bad-name"}
     order = [path for path, _, _ in entries] + extra
