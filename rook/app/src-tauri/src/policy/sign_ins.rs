@@ -117,8 +117,8 @@ const NAMES_THAT_ASK: &[&str] = &[
 ];
 
 /// Names of password lists, also as password managers name their exports. A
-/// cloud chat never reads one. They are not in `NAMES_THAT_ASK`, which would
-/// change what a local chat may write.
+/// cloud chat never reads one, and a local chat asks first. They are not in
+/// `NAMES_THAT_ASK`, which would change what a local chat may write.
 const PASSWORD_LISTS: &[&str] = &[
     "*password.txt",
     "*password.csv",
