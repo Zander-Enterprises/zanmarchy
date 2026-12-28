@@ -31,7 +31,7 @@ answer, a file, the earlier messages that are repeated, or a Retry.
 **What the chat says**, under the message: the saved note with a Delete button,
 which asks first, or why it was not saved, without the text. The message keeps the
 note's number only, so a deleted note reads as deleted. With memory off nothing
-is saved and nothing said.
+is saved, and the chat says which switch is off.
 
 The conversation that heard the message has the words already, so the new note
 alone starts no new one, and that answer does not list it among its notes.
@@ -133,10 +133,9 @@ memory is off. With no file, or a sound one that doesn't name it, it is on.
 **One chat** can have it off while the others keep it. "Don't use notes" beside
 the text box turns it off, "Use notes" on again; the button isn't there while
 memory is off in general. A chat gets notes and saves them only if both switches
-are on. Off, no note is sent and "remember" saves nothing. With the chat's own
-switch off, the chat says under the message that nothing was saved, and why; with
-memory off in general it says nothing. The notes that exist stay, also those saved
-from that chat.
+are on. Off, no note is sent and "remember" saves nothing; the chat says so under
+the message, naming the switch that is off. The notes that exist stay, also those
+saved from that chat.
 
 - It is saved with the chat in `rook.db` and outlives a restart, unlike the
   chat's mode: forgetting it would send notes the owner had held back.

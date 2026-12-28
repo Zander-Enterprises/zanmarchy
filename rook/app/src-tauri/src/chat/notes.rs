@@ -34,19 +34,29 @@ pub(super) fn has_memory(is_on_for_all: bool, chat: &Session) -> bool {
     is_on_for_all && !chat.memory_off
 }
 
+/// Which switch keeps a chat from saving notes, if one does.
+pub(super) fn switched_off(is_on_for_all: bool, chat: &Session) -> Option<&'static str> {
+    match (is_on_for_all, chat.memory_off) {
+        (false, _) => Some("notes are off for all chats"),
+        (true, true) => Some("notes are off for this chat"),
+        (true, false) => None,
+    }
+}
+
 /// Saves what the owner's new message asks Rook to remember, for the chat's
 /// project or for everywhere, and marks the message with what came of it.
-/// With the chat's notes off it saves nothing and says so. Returns a note made now.
+/// With notes off (`off` names the switch) it saves nothing and says so.
+/// Returns a note made now.
 pub(super) fn remember(
     store: &mut Store,
     message: &mut Message,
     project: Option<&Path>,
-    is_off: bool,
+    off: Option<&str>,
 ) -> Option<NoteId> {
     let words = remember::asked(&message.content)?;
-    let asked = match is_off {
-        true => Err("notes are off for this chat".into()),
-        false => NoteText::new(words),
+    let asked = match off {
+        Some(why) => Err(why.into()),
+        None => NoteText::new(words),
     };
     match store.remember(message, asked, project) {
         Ok(made) => made,

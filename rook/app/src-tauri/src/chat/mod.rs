@@ -547,12 +547,10 @@ impl Inner {
         // All that goes before the question is from here on only what may go.
         said.retain(|message| prompt::may_go(message, chosen.kind));
         // Only of the owner's new words: a retry has none.
-        let own_note = asked
-            .as_mut()
-            .filter(|_| is_memory_on)
-            .and_then(|question| {
-                notes::remember(store, question, project.as_deref(), session.memory_off)
-            });
+        let own_note = asked.as_mut().and_then(|question| {
+            let off = notes::switched_off(is_memory_on, &session);
+            notes::remember(store, question, project.as_deref(), off)
+        });
         let job = Job {
             answer: answer_id,
             folder: session.folder.path().to_path_buf(),

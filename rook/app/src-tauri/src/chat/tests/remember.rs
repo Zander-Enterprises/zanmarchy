@@ -119,15 +119,16 @@ fn the_same_words_twice_in_one_place_are_one_note() {
 }
 
 #[test]
-fn with_memory_off_nothing_is_saved_and_nothing_said() {
+fn with_memory_off_nothing_is_saved_and_the_chat_says_which_switch() {
     let room = Room::new("remember-off");
     room.memory_off.store(true, Ordering::SeqCst);
     let chats = room.chats();
     let id = room.session();
     room.says(&chats, id, ASK);
     assert_eq!(room.kept_notes(), []);
-    assert_eq!(room.under(id, 0), None);
-    assert_eq!(room.heard(&chats), None);
+    let why = Remembered::Refused("notes are off for all chats".to_string());
+    assert_eq!(room.under(id, 0), Some(why.clone()));
+    assert_eq!(room.heard(&chats), Some(why));
 }
 
 #[test]
