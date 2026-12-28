@@ -7,9 +7,14 @@ use std::thread;
 
 use super::Engine;
 use super::opencode::Adapter;
-use crate::memory::EngineKind;
+use super::opencode::cloud::{Adapter as CloudAdapter, NewUpstream};
+use crate::cloud::client::MODEL;
 use crate::policy::Refusal;
+use crate::runtime::opencode::CLOUD_CONTEXT;
 use crate::runtime::{ModelEntry, Runtime, RuntimeError};
+
+/// Whether the relay of one cloud chat may send now.
+pub type MaySend = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The model families for a session that has none pinned, best first: the
 /// owner's order. Any other installed model comes after them.
@@ -22,8 +27,6 @@ pub(super) const LEAST_CONTEXT: u32 = 16_384;
 /// An engine that isn't started yet, and the model to ask.
 pub struct Chosen {
     pub engine: Box<dyn Engine + Send>,
-    /// Where it runs, which decides the notes it may get.
-    pub kind: EngineKind,
     /// As the engine names it.
     pub model: String,
     /// The longest message it can take, in bytes.
@@ -100,8 +103,6 @@ pub fn for_chat(runtime: &Arc<Runtime>, pinned: Option<&str>) -> Result<Chosen, 
     let context = measured.unwrap_or(LEAST_CONTEXT);
     Ok(Chosen {
         engine: Box::new(Adapter::new(Arc::clone(runtime), &model, context)),
-        // The runtime offers only models that answer on this PC.
-        kind: EngineKind::Local,
         model,
         // A byte of message for each token: English takes about a quarter of
         // the tokens for that, and a script with three bytes a letter about a
@@ -112,6 +113,18 @@ pub fn for_chat(runtime: &Arc<Runtime>, pinned: Option<&str>) -> Result<Chosen, 
     })
 }
 
+/// The engine for a cloud chat. It starts nothing yet, and no model of this PC
+/// is asked for, loaded or freed.
+pub fn for_cloud(runtime: &Arc<Runtime>, upstream: NewUpstream) -> Chosen {
+    Chosen {
+        engine: Box::new(CloudAdapter::new(Arc::clone(runtime), upstream)),
+        model: MODEL.to_string(),
+        // As for a local model: a byte of message for each token.
+        max_message: CLOUD_CONTEXT as usize,
+        measured: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -119,6 +132,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::memory::EngineKind;
     use crate::runtime::locality::Endpoint;
     use crate::runtime::testing;
     use crate::runtime::{Config, ollama};
@@ -143,6 +157,23 @@ mod tests {
         let pinned = for_chat(&runtime, Some("other:latest")).unwrap();
         assert_eq!(pinned.model, "other:latest");
         assert_eq!(pinned.engine.name(), "opencode");
+        // Also what the Git page and team jobs get.
+        assert_eq!(pinned.engine.kind(), EngineKind::Local);
+    }
+
+    #[test]
+    fn a_cloud_engine_starts_and_asks_nothing_of_the_models() {
+        let fake = testing::ollama(BTreeMap::new(), &[], false);
+        let mut config = Config::from_env();
+        config.ollama =
+            Endpoint::parse(&format!("http://{}", fake.fake.addr), ollama::DEFAULT_PORT);
+        let runtime = Arc::new(Runtime::new(config));
+        let chosen = for_cloud(&runtime, Box::new(|| panic!("nothing starts yet")));
+        assert_eq!(chosen.engine.kind(), EngineKind::Cloud);
+        assert_eq!(chosen.engine.name(), "opencode");
+        assert_eq!(chosen.model, MODEL);
+        assert_eq!((chosen.max_message, chosen.measured), (128_000, true));
+        assert!(fake.fake.requests.lock().unwrap().is_empty());
     }
 
     #[test]

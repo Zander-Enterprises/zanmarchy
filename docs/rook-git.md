@@ -157,8 +157,8 @@ is explained in one sentence.
 
 ### Confirmations
 
-`confirm.rs`. Force-push, discarding, deleting a branch or a stash,
-merging into the default branch, and amending or undoing the last commit always
+`confirm.rs`. Force-push, discarding, deleting a branch or a stash, removing a
+chat's worktree, merging into the default branch, and amending or undoing the last commit always
 ask. There is no "don't ask again".
 
 1. The first call records the repository, the action (kind and target) and the
@@ -935,6 +935,46 @@ brings it back.
   By default that is no sooner than two weeks after the commit was written, but an
   old commit can go with the next clean-up.
 
+### Removing a chat's worktree
+
+A chat can work in a worktree of its own (`rook-chat.md`). On the Git page, "Remove
+this worktree…" removes its folder. **The branch always stays**, so every commit on a
+branch does. A commit made on a detached HEAD and left before is on no branch, and this
+does not keep it.
+`git_worktree_ask_remove` returns the question, and `git_worktree_remove` needs its
+token (`git/worktrees/remove.rs`).
+
+- **The question** names the folder, the branch, its last commit's title, and the
+  ignored files and folders that are deleted for good: at most 20 by name, then how
+  many more. A folder that holds only ignored files is named as one. **A repository
+  inside such a folder goes with it, commits included**, and only the folder is named.
+- **Refused,** at the question and again right before the removal: any other folder
+  than a chat's worktree; a chat that answers, waits for a yes or is still ending
+  there, a Home chat included; a change being undone in any chat; HEAD on no branch or
+  on one with no commit; a merge, rebase, series of patches, cherry-pick, revert or
+  bisect under way; changes that are not committed and untracked files; a file marked
+  `--assume-unchanged` or `--skip-worktree`; and a locked worktree. A sparse worktree
+  marks the files it leaves out, so bring them back with `git sparse-checkout disable`
+  first.
+- **The token is void** when the branch, its commit or the list of ignored names
+  changed. A new content of an ignored file that was named, or a new file in an
+  ignored folder that was named, does not ask again.
+- **No chat starts work** in the folder, or above it, from the check until Git is done,
+  and no change is undone meanwhile. A conversation Rook kept for it is ended first.
+- **Git removes it,** with `git worktree remove` from the project's own checkout, never
+  with `--force`, and no hook runs. Rook deletes nothing itself. Git's refusals, such as
+  for submodules, are shown in Git's words. Git's own last look counts untracked files,
+  whatever `status.showUntrackedFiles` says.
+- **If Git stops halfway,** it may forget the worktree all the same. What it had not
+  deleted is then an ordinary folder that the page no longer offers to remove. The
+  message names it: look in it, and delete it yourself.
+- **The page** has no yes while the editor holds unsaved text of a file in the folder.
+  The backend does not check this. What came of a yes is said on the page whichever
+  repository is chosen by then, until another one is chosen.
+- **Not covered:** whatever is written into the folder after Git's last look is lost:
+  edits to tracked files, new files and ignored files, from another program or from
+  Rook's editor.
+
 ### History
 
 `newest` gives the commit a history starts at, and `page` reads up to 500 commits from
@@ -1300,7 +1340,7 @@ names Rook checked.
 - **`NotCleared` and `StillStaged`** as what they are: the stash is there. `Left` has the
   same two lists, the files that stayed, and whether what was staged still shows so.
 - **`Restored::conflicts`** after a restore, and that the stash was kept.
-- **`replace::leftovers`** when a repository is opened, with the advice to look at each
+- **`replace::leftovers`** when the Changes view opens, with the advice to look at each
   file before moving or deleting it. `Busy` means that Rook is changing something: ask
   again later. To Git these are untracked files, so "stage all" and "discard all" must
   skip every name for which `replace::is_leftover` is true.
@@ -1326,9 +1366,31 @@ when uncommitted changes are the reason, and offers nothing when an ignored file
 is in the way. Their commands are registered in `src-tauri/src/lib.rs` and listed
 in `capabilities/default.json`.
 
-**Not built here:** `replace::leftovers` at the top of the list, which needs a
-command of its own; and one question for several files at once ("discard all"),
-which the page does not offer yet.
+Files Rook seems to have left (`replace::leftovers`, through `git_changes_leftovers`) are
+counted in one closed line below the list (`Leftovers.svelte`), which already says to look
+inside before deleting and stays in sight when the column scrolls. Opened, it names them,
+with the whole advice. Rook offers no way to delete or open them there.
+
+- **Which files.** Plain files named `.rook-write-` or the older `.rook-discard-` and then
+  exactly 16 of `0`-`9` and `a`-`f`, also in ignored folders. Links, folders and other
+  names are not listed. A name is no proof, so Rook only says what it thinks the file is.
+- **Writes under way.** A name that a discard, chat write, undo or editor save of this
+  Rook still works with is left out (`replacer::is_in_use`). Only one Rook runs per
+  sign-in, but one of another account or PC on the same folder can't be seen.
+- **Not found.** Files inside nested repositories and submodules. Names that are not
+  UTF-8 are shown with replacement characters, so two of them can look alike.
+- **When.** A change that did not finish (Rook killed, a failed change or merge abort, a
+  kept old file) can leave such files. Ignored folders are read for them, so they are
+  asked for once when the view opens. The next look asks again while there is no answer
+  (null for `Busy`, or a failure), and after a discard or a put aside that failed. What
+  changes after an answer shows when the view is opened again.
+- **The lock.** The question holds the repository's lock. Stage, unstage, discard, commit,
+  putting aside and restoring wait for one under way. Amend, undo, deleting a stash and
+  actions elsewhere on the page (branch, sync, merge) are refused as busy in that moment,
+  and change nothing.
+
+**Not built here:** one question for several files at once ("discard all"), which the
+page does not offer yet.
 
 ### Not tested
 
@@ -1684,6 +1746,7 @@ it is staged, shows a dash when part of it is, and is empty when none is.
 | `git_changes_refresh` | asks the watch to tell the page, when the window gets the focus |
 | `git_changes_look` | the whole `Status`, what would be committed or why nothing can be, whether this is the default branch, and the last commit |
 | `git_changes_file` | both sides of one file, found by its ID in a new status; null if it has no changes any more |
+| `git_changes_leftovers` | the files Rook seems to have left, in ignored folders too; null while a change by Rook runs |
 | `git_changes_stage` | stages or unstages the file, a hunk or lines |
 | `git_changes_stage_all` | stages every file of a look, and returns those it left out |
 | `git_commit`, `git_commit_stop` | commits what a look showed as staged; asks that commit, or an amend, to stop |
@@ -1751,8 +1814,8 @@ emptied only once its commit is made.
   upstream, which can be another branch than the one Rook pulls and pushes. For those,
   `git_sync_look` (G14, below) has the step.
 - **#112:** discard is built, away from the tick box that stages (a right-click menu on a
-  file, and buttons in the diff). The `replace::leftovers` list at the top is still left
-  for another issue.
+  file, and buttons in the diff). The list of files Rook seems to have left is in one closed
+  line below the changed files.
 - **#117:** the message at the bottom of the page is drawn over what is behind it. A
   control reached with Tab must not end up under it, or the owner can't see where the
   focus is. `scroll-padding-bottom` on the part that scrolls, as high as the message, is
@@ -1785,6 +1848,7 @@ an address, a path or the name of a remote.
 | `git_branch_create` | makes a branch and switches to it | nothing |
 | `git_branch_ask_delete`, `git_branch_delete` | the question, and the deletion with its token | the remotes, for up to 20 seconds, for the question |
 | `git_branch_stop` | stops that question to the remotes | nothing |
+| `git_worktree_ask_remove`, `git_worktree_remove` | the question, and the removal of a chat's worktree with its token (G5) | nothing |
 | `git_is_pushing`, `git_close_rook` | whether a push runs in any repository; closes the window without asking (`closing.rs`) | nothing |
 
 The event `rook://git-sync` tells of progress, and has `doing: null` at the end.

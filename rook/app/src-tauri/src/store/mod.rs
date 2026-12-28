@@ -15,6 +15,7 @@
 //! versions of the file.
 
 pub mod changes;
+pub mod cloud;
 mod error;
 pub mod file;
 pub mod notes;
@@ -172,6 +173,10 @@ pub struct Session {
     pub folder: Folder,
     /// The model the owner pinned to this session (#60), if any.
     pub pinned_model: Option<String>,
+    /// The owner turned memory off for this chat (#211).
+    pub memory_off: bool,
+    /// The chat answers with the cloud model (#253). The owner can't set it yet.
+    pub cloud: bool,
     /// Milliseconds since 1970.
     pub created_ms: i64,
     /// When the last message was added, in milliseconds since 1970.
@@ -197,7 +202,21 @@ pub struct Message {
     pub notes: notes::NotesUsed,
     /// Of the owner's: what became of its asking to be remembered.
     pub remembered: Option<notes::Remembered>,
+    /// Its chat was a cloud chat when it was added (#253).
+    pub cloud: bool,
+    /// Added before its chat was relinked, so of another folder (#253).
+    pub other_folder: bool,
     pub created_ms: i64,
+}
+
+/// How much of a chat the store holds, for the question before a delete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Holds {
+    pub messages: u32,
+    /// Notes saved from it, which stay when it is deleted.
+    pub notes: u32,
+    /// Old versions kept of files replaced for it, which go with it.
+    pub old_versions: u32,
 }
 
 /// What `Store::save_answer` writes.
@@ -217,6 +236,8 @@ impl Session {
             title: row.get("title")?,
             folder: Folder::from_row(row)?,
             pinned_model: row.get("pinned_model")?,
+            memory_off: row.get("memory_off")?,
+            cloud: row.get("cloud")?,
             created_ms: row.get("created_ms")?,
             updated_ms: row.get("updated_ms")?,
         })
@@ -237,6 +258,8 @@ impl Message {
             problem: row.get("problem")?,
             notes: notes::NotesUsed::from_row(row)?,
             remembered: notes::Remembered::from_row(row)?,
+            cloud: row.get("cloud")?,
+            other_folder: row.get("other_folder")?,
             created_ms: row.get("created_ms")?,
         })
     }
@@ -258,10 +281,10 @@ pub struct Store {
 }
 
 const MESSAGE_COLUMNS: &str = "id, session_id, role, content, model, engine, state, problem, \
-     notes, notes_left_out, memory_note, memory_refused, created_ms";
+     notes, notes_left_out, memory_note, memory_refused, cloud, other_folder, created_ms";
 
 const SESSION_COLUMNS: &str =
-    "id, title, folder_kind, folder_path, pinned_model, created_ms, updated_ms";
+    "id, title, folder_kind, folder_path, pinned_model, memory_off, cloud, created_ms, updated_ms";
 
 /// The settings row that holds the model chosen for all chats (#60).
 const CHOSEN_MODEL: &str = "chosen_model";
@@ -355,8 +378,9 @@ impl Store {
     }
 
     /// The newest session bound to `folder` that nothing was done with: it has no
-    /// title, messages or pinned model, and isn't one of `except`. Marks it as
-    /// just used, as if it had been created now.
+    /// title, messages, pinned model or memory switched off, isn't a cloud chat
+    /// and isn't one of `except`. Marks it as just used, as if it had been
+    /// created now.
     pub fn take_unused(
         &mut self,
         folder: &Folder,
@@ -365,7 +389,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id FROM sessions
              WHERE folder_kind = ?1 AND folder_path = ?2 AND title = '' AND pinned_model IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
+                 AND memory_off = 0 AND cloud = 0 AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
              ORDER BY id DESC",
         )?;
         let path = folder.path().as_os_str().as_bytes();
@@ -426,14 +450,21 @@ impl Store {
     /// Binds a project session to the project folder `to`, if it is still bound
     /// to `from`. Returns false and changes nothing if it isn't, if it is a Home
     /// session, or if there is no such session. It never changes the kind, so no
-    /// relink can turn a project session into a Home session.
+    /// relink can turn a project session into a Home session. What was said so
+    /// far is marked as of another folder (#253).
     pub fn relink(&mut self, id: SessionId, from: &Path, to: &Path) -> Result<bool, StoreError> {
         Folder::Project(to.to_path_buf()).check()?;
-        let changed = self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE sessions SET folder_path = ?3
              WHERE id = ?1 AND folder_kind = 'project' AND folder_path = ?2",
             params![id.0, from.as_os_str().as_bytes(), to.as_os_str().as_bytes()],
         )?;
+        if changed > 0 {
+            let sql = "UPDATE messages SET other_folder = 1 WHERE session_id = ?1";
+            tx.execute(sql, [id.0])?;
+        }
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -452,6 +483,16 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE sessions SET pinned_model = ?2 WHERE id = ?1",
             params![id.0, model],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Turns memory off for a session, or on again. Returns false if there was
+    /// no such session.
+    pub fn set_memory_off(&mut self, id: SessionId, off: bool) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE sessions SET memory_off = ?2 WHERE id = ?1",
+            params![id.0, off],
         )?;
         Ok(changed > 0)
     }
@@ -577,6 +618,22 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Counts a session's messages and the notes saved from it. Both are 0 for
+    /// one that does not exist.
+    pub fn holds(&self, id: SessionId) -> Result<Holds, StoreError> {
+        let sql = "SELECT (SELECT COUNT(*) FROM messages WHERE session_id = ?1) AS messages,
+             (SELECT COUNT(*) FROM notes WHERE session_id = ?1) AS notes,
+             (SELECT COUNT(old_bytes) FROM changes WHERE session_id = ?1) AS old_versions";
+        let holds = self.conn.query_row(sql, [id.0], |row| {
+            Ok(Holds {
+                messages: row.get("messages")?,
+                notes: row.get("notes")?,
+                old_versions: row.get("old_versions")?,
+            })
+        })?;
+        Ok(holds)
+    }
+
     /// A session's messages, oldest first.
     pub fn messages(&self, id: SessionId) -> Result<Vec<Message>, StoreError> {
         let sql =
@@ -606,17 +663,26 @@ fn insert_message(
     state: Progress,
 ) -> Result<Message, StoreError> {
     let now = now_ms();
-    let touched = conn.execute(
-        "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
-        params![id.0, now],
-    )?;
-    if touched == 0 {
-        return Err(StoreError::NoSuchSession(id));
-    }
+    let cloud: bool = conn
+        .query_row(
+            "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1 RETURNING cloud",
+            params![id.0, now],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::NoSuchSession(id))?;
     conn.execute(
-        "INSERT INTO messages (session_id, role, content, model, state, created_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id.0, role.as_str(), content, model, state.as_str(), now],
+        "INSERT INTO messages (session_id, role, content, model, state, cloud, created_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id.0,
+            role.as_str(),
+            content,
+            model,
+            state.as_str(),
+            cloud,
+            now
+        ],
     )?;
     Ok(Message {
         id: MessageId(conn.last_insert_rowid()),
@@ -629,6 +695,8 @@ fn insert_message(
         problem: None,
         notes: notes::NotesUsed::default(),
         remembered: None,
+        cloud,
+        other_folder: false,
         created_ms: now,
     })
 }

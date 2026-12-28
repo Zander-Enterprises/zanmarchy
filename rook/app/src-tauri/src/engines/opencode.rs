@@ -4,7 +4,9 @@
 //! it doesn't expect ends the request, and with it every call that waits. See
 //! "OpenCode" in docs/rook-engines.md.
 
+pub mod cloud;
 mod reply;
+mod server;
 
 use std::collections::{HashSet, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -16,13 +18,17 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use self::reply::{Asked, Reply};
+use self::server::{Local, Reached, Server};
 use super::chosen::LEAST_CONTEXT;
 use super::{
     Answer, Discarder, Engine, EngineError, EngineSession, Event, RequestId, Start, Stopper,
 };
+use crate::memory::EngineKind;
 use crate::policy::{Action, Field, Refusal, Tool, plain};
-use crate::runtime::opencode::{Launch, OpenCode, refuse_mercurial};
-use crate::runtime::{Runtime, RuntimeError, Turn};
+#[cfg(test)]
+use crate::runtime::Turn;
+use crate::runtime::opencode::refuse_mercurial;
+use crate::runtime::{Runtime, RuntimeError};
 
 /// The tools Rook's OpenCode config offers, and no other. A chat that holds the
 /// home folder isn't offered `write`, and the rules refuse it there too.
@@ -104,19 +110,16 @@ impl Engine for Adapter {
         &TOOLS
     }
 
+    fn kind(&self) -> EngineKind {
+        EngineKind::Local
+    }
+
     fn start(
         &mut self,
         start: &Start,
         ended: &dyn Fn() -> bool,
     ) -> Result<Box<dyn EngineSession>, EngineError> {
-        if !self.runtime.opencode_gets(start.env()) {
-            return Err(odd("it would start with another environment"));
-        }
-        let folder = start.folder();
-        let directory = folder
-            .to_str()
-            .ok_or_else(|| odd("it can't be given a folder whose name isn't UTF-8"))?;
-        refuse_mercurial(folder).map_err(failed)?;
+        let directory = directory_of(&self.runtime, start)?;
         let request = self.request.take();
         let request = request.unwrap_or_else(|| self.runtime.next_request());
         let opencode = self
@@ -126,18 +129,66 @@ impl Engine for Adapter {
         if ended() {
             return Err(EngineError::Stopped);
         }
+        let server = Local {
+            runtime: Arc::clone(&self.runtime),
+            launch: opencode.launch().clone(),
+        };
+        let conversation = Conversation {
+            directory,
+            folder: start.folder(),
+            model: &self.model,
+            expected_context: self.expected_context,
+            settle: self.settle,
+        };
+        conversation.begin(server, &opencode)
+    }
+
+    fn keep_request(&mut self, request: u64) {
+        self.request = Some(request);
+    }
+}
+
+/// What every start looks at first. Returns the folder as OpenCode's API takes
+/// it.
+fn directory_of<'a>(runtime: &Runtime, start: &'a Start) -> Result<&'a str, EngineError> {
+    if !runtime.opencode_gets(start.env()) {
+        return Err(odd("it would start with another environment"));
+    }
+    let folder = start.folder();
+    let directory = folder
+        .to_str()
+        .ok_or_else(|| odd("it can't be given a folder whose name isn't UTF-8"))?;
+    refuse_mercurial(folder).map_err(failed)?;
+    Ok(directory)
+}
+
+/// What a new session is made of, besides its server.
+struct Conversation<'a> {
+    directory: &'a str,
+    folder: &'a Path,
+    model: &'a str,
+    expected_context: u32,
+    settle: Duration,
+}
+
+impl Conversation<'_> {
+    /// A new session in `server`, which `opened` has just checked.
+    fn begin<S: Server>(
+        self,
+        server: S,
+        opened: &impl Reached,
+    ) -> Result<Box<dyn EngineSession>, EngineError> {
         let body = json!({
-            "model": opencode.model(), "location": { "directory": directory },
+            "model": opened.model(), "location": { "directory": self.directory },
         });
-        let session = opencode
+        let session = opened
             .call("POST", "/api/session", Some(&body), LIMIT)
             .map_err(failed)?;
         Ok(Box::new(Session {
-            runtime: Arc::clone(&self.runtime),
-            launch: opencode.launch().clone(),
+            server,
             id: text(&session["data"]["id"])?.to_string(),
-            folder: folder.to_path_buf(),
-            model: self.model.clone(),
+            folder: self.folder.to_path_buf(),
+            model: self.model.to_string(),
             expected_context: self.expected_context,
             settle: self.settle,
             request: Arc::new(Mutex::new(Request::Over)),
@@ -155,10 +206,6 @@ impl Engine for Adapter {
             open: None,
             answered: HashSet::new(),
         }))
-    }
-
-    fn keep_request(&mut self, request: u64) {
-        self.request = Some(request);
     }
 }
 
@@ -180,10 +227,9 @@ struct Open {
     asked: Asked,
 }
 
-struct Session {
-    runtime: Arc<Runtime>,
+struct Session<S: Server> {
     /// The start of OpenCode that knows this session.
-    launch: Launch,
+    server: S,
     id: String,
     folder: PathBuf,
     model: String,
@@ -195,7 +241,7 @@ struct Session {
     request: Arc<Mutex<Request>>,
     /// Held from the prompt to the end of the answer, except while the owner is
     /// asked, so that nothing else loads a model beside the one that works.
-    turn: Option<Turn>,
+    turn: Option<S::Turn>,
     /// The newest message from before the request.
     before: Option<String>,
     /// The model that answers, once OpenCode has said so.
@@ -221,12 +267,10 @@ struct Session {
     answered: HashSet<String>,
 }
 
-impl EngineSession for Session {
+impl<S: Server> EngineSession for Session<S> {
     fn folder(&mut self, ended: &dyn Fn() -> bool) -> Result<PathBuf, EngineError> {
-        let opencode = self
-            .runtime
-            .opencode_again_unless(&self.launch, ended)
-            .map_err(failed)?;
+        let server = self.server.clone();
+        let opencode = server.again(ended).map_err(failed)?;
         let session = self.get(&opencode, "")?;
         Ok(text(&session["data"]["location"]["directory"])?.into())
     }
@@ -254,12 +298,12 @@ impl EngineSession for Session {
         // number when the chat starts it again.
         let follow_up = std::mem::replace(&mut self.prompted, true);
         if follow_up {
-            self.latest_request = Some(self.runtime.opencode_asked_again(&self.launch));
+            self.latest_request = Some(self.server.asked_again());
         }
         // A running conversation is held to its own server's room, whatever the
         // chat has measured since. A first prompt repeats the history, so it is
         // held to it only where the server got less than the chat allowed for.
-        let room = self.launch.context();
+        let room = self.server.context();
         let longest = match follow_up {
             true => Some(room as usize),
             false => self.longest_first_prompt(),
@@ -272,10 +316,8 @@ impl EngineSession for Session {
         }
         // OpenCode may look at the folder afresh for each request.
         refuse_mercurial(&self.folder).map_err(failed)?;
-        let runtime = Arc::clone(&self.runtime);
-        let opencode = runtime
-            .opencode_again_unless(&self.launch, ended)
-            .map_err(failed)?;
+        let server = self.server.clone();
+        let opencode = server.again(ended).map_err(failed)?;
         self.slow = opencode.is_slow();
         self.wait_until_idle(&opencode, ended)?;
         let messages = self.messages(&opencode)?;
@@ -301,21 +343,25 @@ impl EngineSession for Session {
         self.latest_request
     }
 
+    fn why_no_answer(&mut self) -> Option<String> {
+        self.server.why_no_answer()
+    }
+
     fn is_slow(&self) -> bool {
         self.slow
     }
 
     /// The server's room, but only where it got less than the chat allowed for.
     fn longest_first_prompt(&self) -> Option<usize> {
-        let room = self.launch.context();
+        let room = self.server.context();
         (room < self.expected_context).then_some(room as usize)
     }
 
     /// Each conversation gets an OpenCode of its own, so ending it ends no
     /// other chat's.
     fn discarder(&self) -> Discarder {
-        let (runtime, launch) = (Arc::clone(&self.runtime), self.launch.clone());
-        Arc::new(move || match runtime.discard_opencode(&launch) {
+        let server = self.server.clone();
+        Arc::new(move || match server.discard() {
             true => Ok(()),
             false => Err("OpenCode did not end, or its folder could not be removed".into()),
         })
@@ -354,7 +400,7 @@ impl EngineSession for Session {
 
     /// Another chat may have taken the server while the turn was free.
     fn still_there(&mut self) -> Result<(), EngineError> {
-        self.runtime.opencode_runs(&self.launch).map_err(failed)
+        self.server.runs().map_err(failed)
     }
 
     fn reads_also(&self) -> Result<Vec<PathBuf>, Refusal> {
@@ -373,11 +419,11 @@ impl EngineSession for Session {
     /// server with it.
     fn ready_for_yes(&mut self) -> Result<Result<(), Refusal>, EngineError> {
         self.still_runs()?;
-        let runtime = Arc::clone(&self.runtime);
+        let server = self.server.clone();
         // A turn that was held, as for the mode's yes, comes without a look at
         // the folder.
-        let turn = self.my_turn(&runtime).and_then(|opencode| {
-            self.launch.check_folder().map_err(failed)?;
+        let turn = self.my_turn(&server).and_then(|opencode| {
+            server.check_folder().map_err(failed)?;
             Ok(opencode.into_turn())
         });
         match turn {
@@ -396,17 +442,16 @@ impl EngineSession for Session {
     }
 }
 
-impl Session {
+impl<S: Server> Session<S> {
     fn stopper(&self) -> Stopper {
-        let runtime = Arc::clone(&self.runtime);
         let request = Arc::clone(&self.request);
-        let (launch, id) = (self.launch.clone(), self.id.clone());
+        let (server, id) = (self.server.clone(), self.id.clone());
         Arc::new(move || {
             let mut request = lock(&request);
             if *request == Request::Runs {
                 *request = Request::Stopped;
                 // If this fails, a call that waits still never gets a "yes".
-                let _ = runtime.interrupt_opencode(&launch, &id);
+                let _ = server.interrupt(&id);
             }
         })
     }
@@ -416,7 +461,7 @@ impl Session {
         let mut request = lock(&self.request);
         if *request != Request::Over {
             *request = Request::Over;
-            let _ = self.runtime.interrupt_opencode(&self.launch, &self.id);
+            let _ = self.server.interrupt(&self.id);
         }
     }
 
@@ -441,14 +486,12 @@ impl Session {
 
     /// Goes on with the turn it holds. After a card it waits for a new one,
     /// unless the request ends first.
-    fn my_turn<'a>(&mut self, runtime: &'a Runtime) -> Result<OpenCode<'a>, EngineError> {
+    fn my_turn<'a>(&mut self, server: &'a S) -> Result<S::Open<'a>, EngineError> {
         if let Some(turn) = self.turn.take() {
-            return Ok(runtime.opencode_held(&self.launch, turn));
+            return Ok(server.held(turn));
         }
         let ended = || *lock(&self.request) != Request::Runs;
-        let opencode = runtime
-            .opencode_again_unless(&self.launch, &ended)
-            .map_err(failed)?;
+        let opencode = server.again(&ended).map_err(failed)?;
         // Also after an approval card: the graphics card may have filled meanwhile.
         self.slow |= opencode.is_slow();
         Ok(opencode)
@@ -456,14 +499,14 @@ impl Session {
 
     /// Waits until there is an event, or an error that ends the request.
     fn wait(&mut self) -> Result<(), EngineError> {
-        let runtime = Arc::clone(&self.runtime);
-        let opencode = self.my_turn(&runtime)?;
+        let server = self.server.clone();
+        let opencode = self.my_turn(&server)?;
         let found = self.poll(&opencode);
         self.turn = Some(opencode.into_turn());
         found
     }
 
-    fn poll(&mut self, opencode: &OpenCode<'_>) -> Result<(), EngineError> {
+    fn poll(&mut self, opencode: &S::Open<'_>) -> Result<(), EngineError> {
         let mut idle_since = None;
         loop {
             rest_until(self.next_look, &|| self.still_runs().is_err());
@@ -490,7 +533,7 @@ impl Session {
 
     fn wait_until_idle(
         &self,
-        opencode: &OpenCode<'_>,
+        opencode: &S::Open<'_>,
         ended: &dyn Fn() -> bool,
     ) -> Result<(), EngineError> {
         let started = Instant::now();
@@ -511,7 +554,7 @@ impl Session {
 
     /// Takes the first of the permission requests that wait. One that doesn't
     /// fit its tool call is refused here.
-    fn read_ask(&mut self, opencode: &OpenCode<'_>, asks: &[Value]) -> Result<(), EngineError> {
+    fn read_ask(&mut self, opencode: &S::Open<'_>, asks: &[Value]) -> Result<(), EngineError> {
         let Some(ask) = asks.first() else {
             return Ok(());
         };
@@ -545,7 +588,7 @@ impl Session {
     }
 
     /// The tool call a permission request is for, if it is clear which.
-    fn call_of(&self, opencode: &OpenCode<'_>, ask: &Value) -> Result<Option<Value>, EngineError> {
+    fn call_of(&self, opencode: &S::Open<'_>, ask: &Value) -> Result<Option<Value>, EngineError> {
         let source = &ask["source"];
         let (Some(message), Some(call)) = (source["messageID"].as_str(), source["id"].as_str())
         else {
@@ -573,7 +616,7 @@ impl Session {
             return Err("this tool call isn't waiting");
         }
         // Rook refuses an unlisted tool by its name, whatever it asks for.
-        let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
+        let Some(tool) = self.server.tools().iter().find(|tool| tool.name == name) else {
             return Ok((input.clone(), Asked::Other));
         };
         if tool.action == Action::Write {
@@ -587,7 +630,7 @@ impl Session {
             instructions_with(&self.folder, path)?;
         }
         // Or its next write of the whole file could undo this one.
-        if tool.action == Action::Write && !self.launch.sees_changes_to(&self.leads_to(path)) {
+        if tool.action == Action::Write && !self.server.sees_changes_to(&self.leads_to(path)) {
             return Err(UNSEEN);
         }
         Ok((input.clone(), Asked::of(tool.action)))
@@ -608,7 +651,7 @@ impl Session {
     /// with `why`.
     fn note_others(
         &mut self,
-        opencode: &OpenCode<'_>,
+        opencode: &S::Open<'_>,
         asks: &[Value],
         refused: &str,
         why: &str,
@@ -640,7 +683,7 @@ impl Session {
     /// Passes on the text that is new since the last look, and the end of the
     /// answer once OpenCode no longer `runs`. Only text that grows at its end
     /// can be passed on: what the owner has seen is never taken back.
-    fn read_answer(&mut self, opencode: &OpenCode<'_>, runs: bool) -> Result<(), EngineError> {
+    fn read_answer(&mut self, opencode: &S::Open<'_>, runs: bool) -> Result<(), EngineError> {
         let messages = self.messages(opencode)?;
         let new = match &self.before {
             Some(before) => messages
@@ -737,9 +780,9 @@ impl Session {
 
     /// Sends Rook's answer, unless a stop came first.
     fn send_answer(&mut self, open: &Open, answer: &Answer) -> Result<(), EngineError> {
-        let runtime = Arc::clone(&self.runtime);
+        let server = self.server.clone();
         // It may wait for another conversation, so before the lock.
-        let opencode = self.my_turn(&runtime)?;
+        let opencode = self.my_turn(&server)?;
         let sent = self.reply_unless_stopped(&opencode, open, answer);
         self.turn = Some(opencode.into_turn());
         sent
@@ -747,7 +790,7 @@ impl Session {
 
     fn reply_unless_stopped(
         &mut self,
-        opencode: &OpenCode<'_>,
+        opencode: &S::Open<'_>,
         open: &Open,
         answer: &Answer,
     ) -> Result<(), EngineError> {
@@ -780,7 +823,7 @@ impl Session {
     /// Sends the one answer a permission request gets.
     fn reply(
         &mut self,
-        opencode: &OpenCode<'_>,
+        opencode: &S::Open<'_>,
         id: &str,
         reply: &Reply,
     ) -> Result<(), EngineError> {
@@ -790,7 +833,7 @@ impl Session {
         self.post(opencode, &format!("permission/{id}/reply"), reply.body())
     }
 
-    fn is_active(&self, opencode: &OpenCode<'_>) -> Result<bool, EngineError> {
+    fn is_active(&self, opencode: &S::Open<'_>) -> Result<bool, EngineError> {
         let active = opencode
             .call("GET", "/api/session/active", None, LIMIT)
             .map_err(failed)?;
@@ -800,30 +843,30 @@ impl Session {
         Ok(active.contains_key(&self.id))
     }
 
-    fn asks(&self, opencode: &OpenCode<'_>) -> Result<Vec<Value>, EngineError> {
+    fn asks(&self, opencode: &S::Open<'_>) -> Result<Vec<Value>, EngineError> {
         let asks = self.get(opencode, "/permission")?;
         list(&asks["data"]).cloned()
     }
 
     /// The newest first.
-    fn messages(&self, opencode: &OpenCode<'_>) -> Result<Vec<Value>, EngineError> {
+    fn messages(&self, opencode: &S::Open<'_>) -> Result<Vec<Value>, EngineError> {
         let messages = self.get(opencode, &format!("/message?order=desc&limit={PAGE}"))?;
         list(&messages["data"]).cloned()
     }
 
-    fn get(&self, opencode: &OpenCode<'_>, what: &str) -> Result<Value, EngineError> {
+    fn get(&self, opencode: &S::Open<'_>, what: &str) -> Result<Value, EngineError> {
         let path = format!("/api/session/{}{what}", self.id);
         opencode.call("GET", &path, None, LIMIT).map_err(failed)
     }
 
-    fn post(&self, opencode: &OpenCode<'_>, what: &str, body: &Value) -> Result<(), EngineError> {
+    fn post(&self, opencode: &S::Open<'_>, what: &str, body: &Value) -> Result<(), EngineError> {
         let path = format!("/api/session/{}/{what}", self.id);
         let answer = opencode.call("POST", &path, Some(body), LIMIT);
         answer.map(drop).map_err(failed)
     }
 }
 
-impl Drop for Session {
+impl<S: Server> Drop for Session<S> {
     fn drop(&mut self) {
         self.give_up();
     }

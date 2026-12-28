@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::job::Control;
 use crate::change::{self, Change};
+use crate::memory::EngineKind;
 use crate::policy::{Action, Call, Field, Mode, Policy, Session, Tool, Verdict};
 use crate::store::changes::{ChangeId, ChangeState, Planned};
 use crate::writer::{self, Journal, Outcome, Unrecorded};
@@ -122,6 +123,8 @@ pub fn write(
     let session = Session {
         folder: copy.to_path_buf(),
         mode: Mode::ReadInFolder,
+        // A team job's models run on this PC.
+        engine: EngineKind::Local,
     };
     files
         .iter()

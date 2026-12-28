@@ -21,6 +21,12 @@ impl Chats {
     pub fn set_mode(&self, id: i64, mode: Mode) -> Result<(), ChatError> {
         let (inner, id) = (&self.inner, SessionId(id));
         let session = inner.lock().may_ask(&inner.desk, id)?;
+        if mode == Mode::ReadInFolder && session.cloud {
+            return Err(ChatError::new(
+                ErrorKind::Refused,
+                "Rook always asks in a cloud chat, as each file it reads leaves this PC",
+            ));
+        }
         // Looking at the folder may be slow, so without the lock.
         if mode == Mode::ReadInFolder && !inner.offers_reading(&inner.usable(&session.folder)?) {
             return Err(ChatError::new(

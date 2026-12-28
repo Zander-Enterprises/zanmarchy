@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::change::{self, Change, Proposal};
+use crate::memory::EngineKind;
 use crate::policy::{Approval, Call, Mode, Pass, Policy, Refusal, Session, Tool, Verdict};
 use crate::sandbox::{self, Need, SandboxedStart};
 use crate::store::Folder;
@@ -236,6 +237,12 @@ pub trait Engine {
     /// The next start is for the message numbered `request`, which a session
     /// tried to send, and not for a new one.
     fn keep_request(&mut self, _request: u64) {}
+
+    /// Where what it reads goes. The policy is stricter for the cloud, which an
+    /// engine that says nothing counts as.
+    fn kind(&self) -> EngineKind {
+        EngineKind::Cloud
+    }
 }
 
 /// One session of a running engine. Dropping it ends the session, with "no"
@@ -268,6 +275,12 @@ pub trait EngineSession: Send {
     /// The number of the message last given to `send`, if the engine has one
     /// server for several chats and numbers messages to say which is later.
     fn latest_request(&self) -> Option<u64> {
+        None
+    }
+
+    /// Rook's own words for why the last request got no answer, once, where
+    /// the engine knows them.
+    fn why_no_answer(&mut self) -> Option<String> {
         None
     }
 
@@ -418,7 +431,11 @@ impl Conversation {
             engine: running,
             tools: engine.tools(),
             policy,
-            session: Session { folder, mode },
+            session: Session {
+                folder,
+                mode,
+                engine: engine.kind(),
+            },
             waiting: None,
             model: None,
             asks_no_one: false,
@@ -431,6 +448,11 @@ impl Conversation {
     pub fn asking_no_one(mut self) -> Conversation {
         self.asks_no_one = true;
         self
+    }
+
+    /// Where what its engine reads goes.
+    pub fn engine_kind(&self) -> EngineKind {
+        self.session.engine
     }
 
     /// Sets the mode for the calls from now on. One that waits keeps its own.
@@ -465,6 +487,21 @@ impl Conversation {
     /// See `EngineSession::latest_request`.
     pub fn latest_request(&self) -> Option<u64> {
         self.engine.latest_request()
+    }
+
+    /// Why a request of this answer got none, in Rook's own words, where the
+    /// engine knows. An answer with one isn't whole, whatever the engine says.
+    pub fn lost(&mut self) -> Option<EngineError> {
+        let why = self.engine.why_no_answer()?;
+        Some(EngineError::Refused(Refusal::new(why)))
+    }
+
+    /// `error`, or in place of a failure why a request was lost.
+    pub fn explain(&mut self, error: EngineError) -> EngineError {
+        if !matches!(error, EngineError::Failed(_)) {
+            return error;
+        }
+        self.lost().unwrap_or(error)
     }
 
     /// See `EngineSession::is_slow`.
@@ -533,6 +570,7 @@ impl Conversation {
     fn ask(&mut self, id: RequestId, mut approval: Box<Approval>) -> Result<Step, EngineError> {
         let looked = self.engine.reads_also().and_then(|also| {
             approval.brings(also);
+            self.policy.refuse_brought(&approval)?;
             change::of(&approval, self.policy.home())
         });
         let change = match looked {

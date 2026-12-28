@@ -1,20 +1,24 @@
 # shellcheck shell=bash
-# Sourced by bin/zanmarchy. Only the explicit preview is supported until #38.
+# Sourced by bin/zanmarchy. Only `install --all` downloads; everything else only reads.
 zm_models() {
-  local action=${1:-} repo data message
+  local action=${1:-} repo data
   case $action in
     status | verify) (($# == 1)) || usage_error "models $action takes no arguments" ;;
     install)
-      [[ $# == 3 && ( $2 == --all && $3 == --dry-run || $2 == --dry-run && $3 == --all ) ]] ||
-        usage_error "only models install --all --dry-run is supported"
+      [[ $# == 2 && $2 == --all ||
+        $# == 3 && ( $2 == --all && $3 == --dry-run || $2 == --dry-run && $3 == --all ) ]] ||
+        usage_error "only models install --all [--dry-run] is supported"
       ;;
-    *) usage_error "expected models status, verify or install --all --dry-run" ;;
+    *) usage_error "expected models status, verify or install --all [--dry-run]" ;;
   esac
 
   if ! repo=$(zm_find_repo "$here"); then
-    message="no checkout found"
+    zm_models_fail "no checkout found"
+  elif [[ $action == install && $# == 2 ]]; then
+    # shellcheck source=models-install.sh
+    source "$here/../lib/zanmarchy/models-install.sh" && zm_model_install "$repo"
   elif ! data=$(zm_model_inventory "$repo/models" "$action"); then
-    message="cannot read model inventory"
+    zm_models_fail "cannot read model inventory"
   else
     local ok=true errors=()
     if ! jq -e '.action as $action | all(.models[]; if $action == "verify" then .state == "ok" else (.state == "missing" or .state == "installed") end)' <<<"$data" >/dev/null; then
@@ -27,12 +31,16 @@ zm_models() {
       jq -r '"Estimated download and memory fit (RAM and GPU)", (.models[] | "\(.name): \(.download_gib) GiB, needs \(.memory_gib) GiB, \(.fit), \(.message // .state)"), "Total for missing models: \(.total_download_gib) GiB"' <<<"$data"
     fi
     [[ $ok == true ]]
-    return
   fi
-  echo "zanmarchy: $message" >&2
-  ((json)) && zm_envelope models false null "models|$message"
+}
+
+zm_models_fail() {
+  echo "zanmarchy: $1" >&2
+  ((json)) && zm_envelope models false null "models|$1"
   return 1
 }
+
+zm_comfy_root() { echo "${COMFYUI_MODELS:-$HOME/ComfyUI/models}"; }
 
 zm_ollama_root() {
   local settings user home path item
@@ -141,7 +149,7 @@ zm_model_state() {
       ;;
     comfyui)
       [[ $source != /* && /$source/ != */../* ]] || return 1
-      path=${COMFYUI_MODELS:-$HOME/ComfyUI/models}/$source
+      path=$(zm_comfy_root)/$source
       if zm_model_blocked "${path%/*}"; then echo unreadable; return; fi
       if [[ ! -f $path ]]; then echo missing; return; fi
       if [[ ! -r $path ]]; then echo unreadable; return; fi

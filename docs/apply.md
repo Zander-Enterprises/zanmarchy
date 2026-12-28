@@ -2,7 +2,7 @@
 
 `zanmarchy apply` installs this repository onto a PC as real files. This page
 defines the manifest it reads, who owns each file, what it must never touch, and
-[how it writes](#apply). `verify` and `rollback` (#42) are not written yet.
+[how it writes](#apply), and how [`verify` and `rollback`](#verify-and-rollback) check and undo it.
 Omarchy facts were read from 4.6.1.
 
 ## Manifest
@@ -57,9 +57,11 @@ the user and refuses to run as root, so it never uses sudo.
 
 | Subcommand | Does |
 |---|---|
-| `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, and every manifest checked against the rules above. No manifests yet is not an error. A missing Omarchy version is a warning |
+| `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, every manifest checked against the rules above, and [whether each coding agent has the global rules](#the-global-rules-check-agents-global). No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
+| `verify` | Names each file apply wrote that is now missing, changed or not a real file. Changes nothing. [Below](#verify-and-rollback) |
+| `rollback` | Undoes the newest run that isn't undone, and keeps every file edited since. [Below](#verify-and-rollback) |
 | `plan --only NAME`, `apply --only NAME` | The same for one built program's files and nothing else, such as `--only rook`. [Below](#only-one-program---only) |
 | `help` | This list. `--help` after any subcommand shows it too. With `--json`, `data` holds `commands` and the `usage` text. Any other subcommand prints the list on stderr and exits 2 |
 
@@ -91,6 +93,39 @@ there. Every subcommand uses this envelope; a later Rust rewrite must keep it.
 `doctor`'s `data`: `repository` (a path, or `null`), `omarchy_version` (or `null`),
 `manifests` and `entries` (counts), and `checks`, a list of `id`, `status` (`ok`,
 `warn` or `fail`) and `message`. Each `fail` is also in `errors`.
+
+### The global rules check (`agents-global`)
+
+The manifest `config/apply.d/agents` renders `agents/AGENTS.md` to four real files, on
+every profile: `~/.config/agents/AGENTS.md`, `~/.claude/CLAUDE.md` (Claude Code),
+`~/.codex/AGENTS.md` (Codex) and `~/.qwen/QWEN.md` (Qwen Code). `doctor` prints a line
+for the first and for the file each agent reads. It compares hashes with what the journal
+says apply wrote to the first, and never prints a file.
+
+- **Which file:** `$CLAUDE_CONFIG_DIR/CLAUDE.md` and `$CODEX_HOME/AGENTS.md` when those
+  are set in the shell that runs `doctor`, and a Codex `AGENTS.override.md` beside it.
+- **Qwen Code:** only `QWEN.md` is checked. Another name can be set in
+  `~/.qwen/settings.json`, which is on the never-manage list, so it is not read, and the
+  line says that a custom file name is not checked.
+- **`ok`:** a real file with that content.
+- **`warn`:** it still leads into `~/dotfiles`; the agent's command is not on the `PATH`;
+  apply has not installed any of the four and it is missing; or apply never wrote the
+  first one, so there is nothing to compare with.
+- **`fail`:** it is missing after an apply, differs, is another link or one that leads
+  nowhere, or can't be read; or the journal can't be understood.
+
+**Unchecked: whether a fresh Omarchy ships one of the four files** in `/etc/skel` or
+`/usr/share/omarchy/config`. If it does, every `zanmarchy` command that reads the
+manifests stops with a manifest error, so check that before first use.
+
+**Switching over from links.** [`--replace-links`](#links-into-dotfiles) makes an agent's
+link into `~/dotfiles` a real file only when the text behind it is the same as
+`agents/AGENTS.md` renders to. While they differ, the link stays and the check warns.
+
+The files are [private](#private-content-outside-the-private-folder), as every rendered
+file is: no backup is kept, so `rollback` removes one that apply created and keeps one
+that apply updated. `agents/AGENTS.md` in this repository has no "Downloads" section
+that the owner's own copy has; compare the two before switching a PC over.
 
 ### `plan`
 
@@ -140,7 +175,8 @@ that one it adds why [it stays a link until #46](#links-into-dotfiles).
 [replace with a real copy](#links-into-dotfiles).
 
 **The journal.** `plan` reads `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/journal`.
-It has a hash for each file apply wrote, and a line for each run with the Omarchy version;
+It has a hash for each file apply wrote, a note for each seed it wrote or found there, and a
+line for each run with the Omarchy version;
 `zm_load_journal` in `lib/zanmarchy/engine.sh` describes the format. Only `apply` and its undo
 script write it. A journal plan can't read or doesn't understand stops the run with an error.
 
@@ -223,10 +259,13 @@ written, and the next `apply` finishes the work. After one, run `apply` from the
 [part old and part new](#limits).
 
 **What it installs today.** The manifest `rook` holds [the Rook program](#rook-the-built-program),
-for laptops and desktops. The manifests `apps` and `profiles` hold the commands and
+for laptops and desktops. The manifest `agents` holds [the global rules](#the-global-rules-check-agents-global),
+for every profile. The manifests `apps` and `profiles` hold the commands and
 `lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
-`shell.toml` and the settings of Alacritty, Ghostty and Foot. A headless PC gets only
-`zanmarchy`, its library and `editor.bash`. No manifest has a file in
+`shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
+the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
+A headless PC gets only
+`zanmarchy`, its library, `editor.bash` and the global rules. No manifest has a file in
 `~/.config/hypr/zanmarchy/` yet, so until #49 apply adds no line to `hyprland.lua` and swaps
 no folder, on any PC. What this page says about them is for then.
 
@@ -254,6 +293,24 @@ Without `editor.bash` the marked line does nothing, and uwsm reads only the file
 there. If the shell on the text console doesn't start either, do the same from another account
 that may change your files, or from a live system, with your home folder's full path for `~`.
 
+#### Modes
+
+**Apply never makes a file that exists more open.** It adds no read or write permission for
+the group or for others that the file doesn't have now, whether the owner took it away with
+`chmod` or a newer version of Zanmarchy asks for more. A file that only its owner may use gets
+nothing for them, execute included. The owner's own permissions follow the manifest. So a file
+made private with `chmod 600` stays private when apply replaces its content, and apply says
+which mode it kept, also in `next_steps`. The run's record holds that mode, so `verify` and
+`rollback` expect it.
+A new file gets the manifest's mode. If a file is made stricter while apply runs, apply stops.
+`rollback` still keeps and names any file whose mode was changed.
+
+`verify` names a file `kept stricter` when the run that last wrote it held a permission back,
+or when you made it stricter since. It doesn't name one for which a newer version only asks
+for a more open mode, with the same content. **Your own `chmod` in the Hyprland folder is
+different, on purpose:** the folder is one unit, so it counts as an edit. `verify` says
+`changed` and exits 1, and apply leaves the whole folder alone.
+
 **What it doesn't do.** It reloads and restarts nothing; Hyprland itself reloads when it
 sees `hyprland.lua` change. It never uses sudo; it prints the command for
 [the security audit](#the-security-installer) when the installed copy is missing or older.
@@ -279,8 +336,10 @@ These cases have no fully safe outcome:
 - **A file of yours that appears under apply's own waiting name**,
   `.<name>.zanmarchy-<kind>`, right after apply looked there is not overwritten, but it is
   removed when apply cleans up.
-- **A change of only a file's mode**, such as `chmod -x`, doesn't count as an edit: the next
-  apply puts the mode back. In the Hyprland folder it does count.
+- **A change of only a file's mode**, such as `chmod -x`, doesn't stop `apply`, which can
+  put a mode back only as far as [modes](#modes) allow. `rollback` and the undo script count
+  it as an edit, so does `verify` unless apply would keep it, and so does apply in the
+  Hyprland folder.
 - **A cut while apply replaces its own command** can leave library files of two versions in
   `~/.local/lib/zanmarchy/`, and the installed command would load both. Run `apply` from the
   checkout then. A check that they are one version has to come before the second release.
@@ -296,6 +355,12 @@ These cases have no fully safe outcome:
   can't see one in another file, or one that builds the name.
 - **A power cut** is only imitated in the tests, by killing apply. That the disk keeps the
   order relies on `sync`.
+- **`verify` doesn't say** when Omarchy changed the commands `editor.bash` replaces (#22).
+- **After apply takes the marked line out** of `hyprland.lua`, the journal keeps the older
+  hash, so `verify` calls the file changed.
+- **`rollback` can't see every lost line.** The record has no checksum. A line without a
+  backup or a journal line, at the end of the record of a run that was cut short, can be
+  lost unnoticed.
 
 #### Links into `~/dotfiles`
 
@@ -320,11 +385,53 @@ usual rules decide each file in it. From then on, edits in `~/dotfiles` no longe
   folder, or anything but files, folders and links.
 - A link inside a linked folder is copied as the link it is, and nothing is written behind it.
 
+### `verify` and `rollback`
+
+**`verify`** compares each file in the journal with its recorded hash, and writes nothing. It
+prints each that differs, as `missing`, `changed`, `not-a-file` (a link, or something else, is
+in its place or above it), `unreadable`, `mode` (the content is the same, the mode is not the
+one apply gave it) or `no-mode` (no record holds a mode, so a `chmod` can't be ruled out), and
+each run of apply or of an undo that was cut short. A stricter mode that apply [kept or would
+keep](#modes) is named `kept stricter` (`kept-stricter` in JSON) and is not a difference. A
+[seed](#who-owns-a-file) is yours: one you edited or removed is named `yours` and is no
+difference either. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
+told then. `verify --json`'s `data` is `files`, each with `destination` and `status`
+(`unchanged`, `yours` or one of the above), and `unfinished`, the runs' names.
+
+**`rollback`** undoes the newest run that isn't undone, by running that run's
+[`restore.sh`](#undo-by-hand), and then notes it in the journal as a `# rollback <run>` line.
+A file edited since, or with a new mode, is named and kept, the rest goes back, and it exits 1.
+Cut short, it is finished by running it again. Once it has printed `Undone`, also with files
+kept, running it again undoes the apply *before*. It never stops, disables or changes
+login-guard.
+
+A seed goes only if the run wrote it and it is still exactly that; one that was already there
+stays. A seed you had removed stays removed: the undo notes it in the journal as a
+`# removed <file>` line, so the next `apply` doesn't write it.
+
+When a link into `~/dotfiles` comes back, the real folder is kept beside it as
+`<name>.zanmarchy-<run>`. Edits and new modes made in that folder are in it, not behind the link.
+
+A run made by a version that didn't compare modes has an older `restore.sh`. `rollback`
+refuses such a run while a file it wrote has another mode.
+
+Before anything is written it checks the run, and refuses, changing nothing, when:
+
+- the record, `restore.sh`, `swap.sh`, a backup, a folder listing or `journal.before` is
+  missing, damaged, half written or a link;
+- the record names a path that isn't plainly below HOME, or one on the never-manage list;
+- the record and the journal don't agree, or the record of a newer run is gone;
+- the never-manage list can't be read (it needs the checkout), or apply is running.
+
+It never takes an older run in place of a damaged one. `rollback --json`'s `data` is `run`,
+`finished`, `restored`, `removed`, `kept` (each a list of the script's lines) and `output`,
+all it printed.
+
 #### Undo by hand
 
-`rollback` is #42. Until then every backup folder holds a script, `restore.sh`, that undoes
-its run, and `apply` prints the command. It needs neither the checkout nor a desktop. When
-the desktop doesn't start:
+Every backup folder holds a script, `restore.sh`, that undoes its run, and `apply` prints the
+command. It needs neither the checkout nor a desktop, so use it when `zanmarchy rollback`
+can't run. It checks less than `rollback` does. When the desktop doesn't start:
 
 1. Press Ctrl+Alt+F3 for a text console, and log in with your name and password.
 2. List the runs, oldest first. The names are UTC times; `-2` is a second run in the same second.
@@ -479,7 +586,7 @@ or shouldn't build.
 | Class | Meaning |
 |---|---|
 | **Zanmarchy-owned** (`own`) | A whole file Zanmarchy adds. Replaced only while it is still what apply last wrote; otherwise the difference is shown and the file is kept |
-| **Seeded once** (`seed`) | Written if missing, never again |
+| **Seeded once** (`seed`) | Written if missing, never again: one that apply wrote, or found already there, stays gone when you remove it |
 | **Never touched** (`never`) | Omarchy, a program or the user owns it. Apply writes nothing there |
 
 An `own` file that already exists but isn't in the journal:

@@ -1,8 +1,10 @@
 // The Doctor page's words: what each program is for, what its state means, and
-// the one next step. A version passes through `visibleLine`, since a program
-// printed it; everything else here is fixed text.
+// the one next step. A host's troubles are worded as on the Git page. A version
+// passes through `visibleLine`, since a program printed it; the rest is fixed.
 import { visibleLine } from "../chat/text";
 import type { IconName } from "../components/icons";
+import { GH_INSTALL, GH_SIGN_IN, troubleTitle } from "../git/frame/words";
+import type { Host } from "../git/frame/protocol";
 import type { Program, State } from "./protocol";
 
 export interface ProgramInfo {
@@ -59,9 +61,36 @@ export interface StateView {
   command: string | null;
 }
 
-function view(words: string, tone: Tone, next: string, command: string | null = null): StateView {
-  const icon: IconName = tone === "ok" ? "security" : "updates";
-  return { words, icon, tone, next, command };
+/** The drawing of a state that is not fine, by what kind of state it is. */
+const ICONS: Record<State["state"], IconName> = {
+  not_installed: "plus",
+  absent: "plus",
+  git_missing: "plus",
+  not_running: "stop",
+  not_asked: "moon",
+  installed: "moon",
+  not_set_up: "person",
+  not_signed_in: "person",
+  // Something is wrong. The first two are only ever drawn when fine.
+  running: "bell",
+  ready: "bell",
+  git_installed: "bell",
+  git_too_old: "bell",
+  leaves_machine: "bell",
+  runtime_error: "bell",
+  no_answer: "bell",
+  bad_answer: "bell",
+  stopped: "bell",
+  not_saved: "bell",
+  timed_out: "bell",
+  failed: "bell",
+};
+
+/** A state's view before its drawing is picked. */
+type Unsigned = Omit<StateView, "icon">;
+
+function view(words: string, tone: Tone, next: string, command: string | null = null): Unsigned {
+  return { words, tone, next, command };
 }
 
 const ready = (words: string) => view(words, "ok", "Nothing to do.");
@@ -74,14 +103,14 @@ function identityCommand(nameSet: boolean, emailSet: boolean): string {
   return lines.join("\n");
 }
 
-function gitView(version: string, nameSet: boolean, emailSet: boolean): StateView {
+function gitView(version: string, nameSet: boolean, emailSet: boolean): Unsigned {
   const set = (is: boolean) => (is ? "set" : "not set");
   const words = `Installed, version ${visibleLine(version)} · Name ${set(nameSet)} · Email ${set(emailSet)}`;
   if (nameSet && emailSet) return ready(words);
   return view(words, "note", "Set your Git name and email, then check again.", identityCommand(nameSet, emailSet));
 }
 
-function notRunningView(program: Program): StateView {
+function notRunningView(program: Program): Unsigned {
   if (program === "ollama") {
     return view("Not running", "problem", "Start it with this command, then check again.", "ollama serve");
   }
@@ -99,7 +128,7 @@ const INSTALL: Partial<Record<Program, { next: string; command: string | null }>
   },
   gh: {
     next: "Install the GitHub CLI and sign in, then check again.",
-    command: "sudo pacman -S github-cli && gh auth login",
+    command: `${GH_INSTALL} && ${GH_SIGN_IN}`,
   },
   forgejo_api: {
     next: "Run this in the Zanmarchy repository to copy it to a folder on your PATH, then check again.",
@@ -107,21 +136,28 @@ const INSTALL: Partial<Record<Program, { next: string; command: string | null }>
   },
 };
 
-function notInstalledView(program: Program): StateView {
+function notInstalledView(program: Program): Unsigned {
   const step = INSTALL[program];
   const tone: Tone = PROGRAMS[program].optional ? "quiet" : "problem";
   return view("Not installed", tone, step?.next ?? "Install it, then check again.", step?.command ?? null);
 }
 
 /** Rook only looks for claude and codex: it can't say whether they are signed in. */
-function installedView(program: Program): StateView {
+function installedView(program: Program): Unsigned {
   if (program === "clamav") return ready("Installed");
   return view("Installed, sign-in not checked", "quiet", "If you have not yet, sign in from a terminal.");
 }
 
 export function stateView(program: Program, state: State): StateView {
+  const words = wordsOf(program, state);
+  return { ...words, icon: words.tone === "ok" ? "security" : ICONS[state.state] };
+}
+
+function wordsOf(program: Program, state: State): Unsigned {
   const { name, optional } = PROGRAMS[program];
   const broken: Tone = optional ? "note" : "problem";
+  // Only gh and forgejo-api have a host's troubles.
+  const host: Host = program === "gh" ? "github" : "forgejo";
   switch (state.state) {
     case "running":
       return ready(state.version.trim() === "" ? "Running" : `Running, version ${visibleLine(state.version)}`);
@@ -155,17 +191,17 @@ export function stateView(program: Program, state: State): StateView {
     case "not_installed":
       return notInstalledView(program);
     case "not_set_up":
-      return view("Not set up", "quiet", "Set up forgejo-api in a terminal; its first lines say how.");
+      return view(troubleTitle(state.state, host), "quiet", "Set up forgejo-api in a terminal; its first lines say how.");
     case "not_signed_in":
       return program === "gh"
-        ? view("Not signed in", "quiet", "Sign in to GitHub, then check again.", "gh auth login")
-        : view("Not signed in", "quiet", "Give forgejo-api a new token in a terminal, then check again.");
+        ? view(troubleTitle(state.state, host), "quiet", "Sign in to GitHub, then check again.", GH_SIGN_IN)
+        : view(troubleTitle(state.state, host), "quiet", "Give forgejo-api a new token in a terminal, then check again.");
     case "no_answer":
-      return view("Can't be reached", "quiet", "Check the connection, then use the Git page and check again.");
+      return view(troubleTitle(state.state, host), "quiet","Check the connection, then use the Git page and check again.");
     case "bad_answer":
-      return view("Unexpected answer", "quiet", "Try the Git page again in a while, then check again.");
+      return view(troubleTitle(state.state, host), "quiet", "Try the Git page again in a while, then check again.");
     case "stopped":
-      return view("Check stopped", "quiet", "Open the Git page again, then check again.");
+      return view(troubleTitle(state.state, host), "quiet", "Open the Git page again, then check again.");
     case "not_saved":
       return view("Address not saved", "quiet", "See that Rook's data folder can be written, then check again.");
     case "installed":

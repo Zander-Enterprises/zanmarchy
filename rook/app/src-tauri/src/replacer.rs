@@ -2,15 +2,17 @@
 //! write over a file in the owner's working folder (docs/rook-git.md).
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString, c_int};
 use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
+use std::ops::Deref;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Component, Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
@@ -20,6 +22,12 @@ use crate::random::random_hex;
 
 /// How the names of Rook's own files beside the owner's begin.
 pub(crate) const PREFIX: &str = ".rook-write-";
+
+/// How many random bytes a name of Rook's own ends in, written in hex.
+const OWN_BYTES: usize = 8;
+
+/// The names of Rook's own that this Rook is working with now.
+static IN_USE: Mutex<BTreeSet<OsString>> = Mutex::new(BTreeSet::new());
 
 /// The permissions of a new file that has not gone in yet: closed to others.
 const WAITING: u32 = 0o600;
@@ -315,7 +323,7 @@ pub(crate) enum Mode {
 
 /// A new file or link under a name of Rook's own, to put in a file's place.
 pub(crate) struct New {
-    name: OsString,
+    name: OwnName,
     id: (u64, u64),
     holds: Holds,
 }
@@ -336,7 +344,7 @@ impl New {
     /// written down before the file exists.
     pub(crate) fn file_named(
         folder: &Folder,
-        name: OsString,
+        name: OwnName,
         bytes: &[u8],
         mode: Mode,
     ) -> io::Result<New> {
@@ -709,7 +717,7 @@ pub(crate) fn swap_watching(
 pub(crate) fn take_away(
     at: &Folder,
     name: &OsStr,
-    aside: OsString,
+    aside: OwnName,
     go: impl FnOnce(&Seen) -> io::Result<()>,
     is_expected: impl FnOnce(&Path) -> bool,
 ) -> Result<(), Stopped> {
@@ -723,7 +731,7 @@ fn swapped(
     go: impl FnOnce(&Seen) -> io::Result<()>,
     is_expected: impl FnOnce(&Path) -> bool,
     is_watched: bool,
-    aside_name: Option<OsString>,
+    aside_name: Option<OwnName>,
 ) -> Result<(), Stopped> {
     // Look at the old file.
     let old = see(at, name).map_err(unchanged)?;
@@ -931,10 +939,54 @@ pub(crate) fn identity(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// A name of Rook's own, in use until the last holder of it drops it.
+#[derive(Clone)]
+pub(crate) struct OwnName(Arc<Claim>);
+
+struct Claim(OsString);
+
+impl Deref for OwnName {
+    type Target = OsStr;
+
+    fn deref(&self) -> &OsStr {
+        &self.0.0
+    }
+}
+
+impl AsRef<Path> for OwnName {
+    fn as_ref(&self) -> &Path {
+        Path::new(&**self)
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        in_use().remove(&self.0);
+    }
+}
+
+fn in_use() -> MutexGuard<'static, BTreeSet<OsString>> {
+    IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A name of Rook's own that no file has yet.
-pub(crate) fn own_name() -> io::Result<OsString> {
-    let random = random_hex::<8>()?;
-    Ok(OsString::from_vec(format!("{PREFIX}{random}").into_bytes()))
+pub(crate) fn own_name() -> io::Result<OwnName> {
+    let random = random_hex::<OWN_BYTES>()?;
+    let name = OsString::from(format!("{PREFIX}{random}"));
+    in_use().insert(name.clone());
+    Ok(OwnName(Arc::new(Claim(name))))
+}
+
+/// Whether a change of this Rook still works with `name`.
+pub(crate) fn is_in_use(name: &OsStr) -> bool {
+    in_use().contains(name)
+}
+
+/// Whether `name` is `begin` and then exactly what `own_name` ends a name in.
+pub(crate) fn has_own_form(name: &OsStr, begin: &str) -> bool {
+    let is_hex = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    let end = name.as_bytes().strip_prefix(begin.as_bytes());
+    end.is_some_and(|end| end.len() == 2 * OWN_BYTES && end.iter().all(is_hex))
 }
 
 fn c_string(name: &OsStr) -> io::Result<CString> {

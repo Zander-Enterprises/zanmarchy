@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::json;
 
+use crate::memory::EngineKind;
 use crate::policy::{Action, Call, Field, Mode, Policy, Session, Tool, Verdict};
 
 const NAME: &str = "AGENTS.md";
@@ -32,10 +33,10 @@ pub enum Bible {
 }
 
 impl Bible {
-    /// The rules of the project in `folder`, a real path, if they take at most
-    /// `limit` bytes.
-    pub fn read(policy: &Policy, folder: &Path, limit: usize) -> Bible {
-        read(policy, folder, limit).unwrap_or_else(Bible::Unusable)
+    /// The rules of the project in `folder`, a real path, for a model of the
+    /// kind `engine`, if they take at most `limit` bytes.
+    pub fn read(policy: &Policy, engine: EngineKind, folder: &Path, limit: usize) -> Bible {
+        read(policy, engine, folder, limit).unwrap_or_else(Bible::Unusable)
     }
 
     /// What the owner is told where the model doesn't get the rules.
@@ -53,10 +54,11 @@ impl Bible {
     }
 }
 
-fn read(policy: &Policy, folder: &Path, limit: usize) -> Result<Bible, String> {
+fn read(policy: &Policy, engine: EngineKind, folder: &Path, limit: usize) -> Result<Bible, String> {
     let session = Session {
         folder: folder.to_path_buf(),
         mode: Mode::AskAlways,
+        engine,
     };
     let call = Call::read(&[READ], READ.name, json!({ "path": NAME }));
     let call = call.map_err(|why| why.for_owner())?;
@@ -104,7 +106,23 @@ mod tests {
 
     fn found(scratch: &Scratch) -> Bible {
         let policy = Policy::new(scratch.var(&[])).unwrap();
-        Bible::read(&policy, &scratch.project(), LIMIT)
+        Bible::read(&policy, EngineKind::Local, &scratch.project(), LIMIT)
+    }
+
+    /// A project kept under a name that may hold secrets: its rules are a file a
+    /// cloud chat never reads.
+    #[test]
+    fn the_cloud_gets_the_rules_only_by_its_own_rules_for_a_read() {
+        let s = Scratch::new("bible-cloud");
+        let folder = s.project().join("secrets");
+        s.file(&folder.join(NAME), "be kind");
+        let policy = Policy::new(s.var(&[])).unwrap();
+        let read = |engine| Bible::read(&policy, engine, &folder, LIMIT);
+        assert_eq!(read(EngineKind::Local), Bible::Whole("be kind".into()));
+        let cloud = read(EngineKind::Cloud);
+        let note = cloud.note().unwrap_or_default();
+        assert!(matches!(cloud, Bible::Unusable(_)), "{cloud:?}");
+        assert!(note.contains("may hold a password"), "{note}");
     }
 
     fn unusable(scratch: &Scratch, why: &str) {

@@ -29,6 +29,8 @@ export interface Status {
 /** How `hub_connect` begins a message about one field (hub/error.rs). */
 export const REFUSED_ADDRESS = "The server address isn't valid";
 export const REFUSED_TOKEN = "The API token isn't valid";
+/** How a reading of a saved `http://` server begins (hub/api.rs). */
+export const NEEDS_HTTPS = "The Drives and Server screens need an https:// address";
 
 /** `hub_ask_disconnect`. */
 export interface DisconnectQuestion {
@@ -203,3 +205,25 @@ export interface Drives {
 }
 
 export type DrivesReading = Reading<Drives>;
+
+/** `hub_ask_backup`. Nothing has started. */
+export type BackupQuestion =
+  | {
+      kind: "question";
+      /** Goes back as `confirmation` to `hub_back_up`, once. */
+      token: string;
+      name: string;
+      last_good_at: string | null;
+    }
+  | { kind: "blocked"; blocked: Blocked };
+
+/** `hub_back_up`. A rejection instead means that nothing started. */
+export type BackedUp =
+  | { kind: "started"; requested_at: string }
+  | { kind: "blocked"; blocked: Blocked }
+  /** The yes came after Rook's time to answer: nothing was sent. */
+  | { kind: "too_late" }
+  /** The server no longer counted the yes, for a reason it doesn't give. */
+  | { kind: "not_counted" }
+  /** The request may have arrived; no answer says what came of it. */
+  | { kind: "unknown" };

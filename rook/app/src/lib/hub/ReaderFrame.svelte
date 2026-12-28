@@ -1,6 +1,6 @@
 <!--
-  The page around both read-only screens: the heading, the states that are not a
-  reading, and the two ways out. Nothing here changes the server.
+  The page around the Drives and Server screens: the heading, the states that are
+  not a reading, and the two ways out. Nothing here changes the server.
 -->
 <script lang="ts" generics="T">
   import type { Snippet } from "svelte";
@@ -8,7 +8,7 @@
   import Button from "../components/Button.svelte";
   import ErrorPanel from "../components/ErrorPanel.svelte";
   import Spinner from "../components/Spinner.svelte";
-  import { OPEN_SETTINGS } from "./protocol";
+  import { NEEDS_HTTPS, OPEN_SETTINGS } from "./protocol";
   import type { ReadingState } from "./reading.svelte";
 
   interface Props {
@@ -16,9 +16,11 @@
     state: ReadingState<T>;
     onreload: () => void;
     children: Snippet<[T]>;
+    /** Stays under the heading in every state. */
+    notice?: Snippet;
   }
 
-  let { title, state, onreload, children }: Props = $props();
+  let { title, state, onreload, children, notice }: Props = $props();
 
   const id = $props.id();
 
@@ -30,6 +32,7 @@
 
 <div class="page">
   <h1>{title}</h1>
+  {@render notice?.()}
 
   {#if state.kind === "loading"}
     <Spinner>Reading the {title.toLowerCase()}…</Spinner>
@@ -39,6 +42,11 @@
       <p>Rook reads this from your server. Open Settings to connect a server.</p>
       <Button form="primary" onclick={openSettings}>Open Settings</Button>
     </section>
+  {:else if state.kind === "failed" && state.reason.startsWith(NEEDS_HTTPS)}
+    <!-- Nothing was asked, so reading again would say the same. -->
+    <ErrorPanel title="The server's address needs https://" reason={state.reason}>
+      <Button onclick={openSettings}>Open Settings</Button>
+    </ErrorPanel>
   {:else if state.kind === "failed"}
     <ErrorPanel title="Can't reach the server" reason={visible(state.reason)}>
       <Button onclick={onreload}>Reload</Button>

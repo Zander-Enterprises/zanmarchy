@@ -22,6 +22,8 @@ use crate::runtime::opencode::tests::{Bench, CHAT, CLOUD, CONTEXT, live_in, star
 use crate::store::{self, Folder, Store};
 use crate::test_wall;
 
+mod cloud;
+mod cloud_chat;
 mod folder_check;
 mod real_gate;
 mod writes;
@@ -1144,6 +1146,9 @@ fn chat_with(
         tell: Box::new(tell),
         save_every: Duration::ZERO,
         git: Box::new(|| Err("no worktree is made here".into())),
+        close_cloud: Box::new(|_| {}),
+        stop_cloud: Box::new(|_| {}),
+        cloud: Box::new(|_| panic!("no chat here is a cloud one")),
     })
     .unwrap();
     (chats, id.0)
@@ -1153,7 +1158,7 @@ fn chat_with(
 fn deleted(chats: &Chats, id: i64) -> Option<String> {
     let began = Instant::now();
     loop {
-        match chats.delete(id) {
+        match chats.delete_seen(id) {
             Ok(said) => return said,
             Err(error) => assert_eq!(error.kind, ErrorKind::Busy),
         }

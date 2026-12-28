@@ -364,6 +364,19 @@ fn store_at_version_1(scratch: &Scratch) -> SessionId {
     SessionId(store.conn.last_insert_rowid())
 }
 
+/// Adds a message to a store from before `messages.cloud`, which
+/// `add_message` can't write to.
+fn old_message(store: &Store, session: SessionId, role: Role, content: &str) -> MessageId {
+    store
+        .conn
+        .execute(
+            "INSERT INTO messages (session_id, role, content, created_ms) VALUES (?1, ?2, ?3, 3)",
+            params![session.0, role.as_str(), content],
+        )
+        .unwrap();
+    MessageId(store.conn.last_insert_rowid())
+}
+
 #[test]
 fn an_older_store_migrates_and_keeps_its_rows() {
     let scratch = Scratch::new("migrate");
@@ -394,8 +407,7 @@ fn a_store_from_before_model_choices_keeps_its_rows() {
     assert_eq!(old.schema_version().unwrap(), 4);
     let id = old.create_session(&project("old"), "old chat").unwrap();
     old.pin_model(id, Some("pinned:latest")).unwrap();
-    old.add_message(id, Role::User, "from before", None)
-        .unwrap();
+    old_message(&old, id, Role::User, "from before");
     drop(old);
 
     let store = scratch.open();
@@ -533,7 +545,10 @@ fn a_version_3_store_keeps_its_chats_and_then_an_older_rook_leaves_it_alone() {
     let version_3 = &schema::MIGRATIONS[..3];
     let mut store = Store::open_with(&scratch.db(), version_3).unwrap();
     let id = store.create_session(&project("a"), "a").unwrap();
-    let (_, answer) = store.begin_answer(id, Some("why?")).unwrap();
+    old_message(&store, id, Role::User, "why?");
+    let answer = old_message(&store, id, Role::Assistant, "");
+    let unfinished = "UPDATE messages SET state = 'unfinished' WHERE id = ?1";
+    store.conn.execute(unfinished, [answer.0]).unwrap();
     let ended = Answer {
         content: "because",
         state: Progress::Failed,
@@ -541,8 +556,11 @@ fn a_version_3_store_keeps_its_chats_and_then_an_older_rook_leaves_it_alone() {
         model: Some("m"),
         problem: Some("it broke"),
     };
-    assert!(store.save_answer(answer.id, &ended).unwrap());
-    let chats = (store.sessions().unwrap(), messages_before_notes(&store, id));
+    assert!(store.save_answer(answer, &ended).unwrap());
+    let chats = (
+        sessions_before_memory(&store),
+        messages_before_notes(&store, id),
+    );
     drop(store);
 
     let store = scratch.open();
@@ -763,6 +781,27 @@ fn record(store: &mut Store, session: SessionId, answer: MessageId, old: &[u8]) 
     recorded.unwrap().unwrap()
 }
 
+#[test]
+fn a_chat_counts_the_old_versions_kept_for_it_and_no_new_file() {
+    let scratch = Scratch::new("holds-versions");
+    let mut store = scratch.open();
+    let (session, answer) = chat_in(&mut store);
+    let new_file = Planned {
+        folder: Path::new("/p"),
+        path: Path::new("new.txt"),
+        temp: OsStr::new(".rook-write-1"),
+        old: None,
+        new_hash: [2; 32],
+        made_folders: &[],
+        added: 1,
+        removed: 0,
+    };
+    store.record_change(session, answer, &new_file).unwrap();
+    assert_eq!(store.holds(session).unwrap().old_versions, 0);
+    record(&mut store, session, answer, b"old");
+    assert_eq!(store.holds(session).unwrap().old_versions, 1);
+}
+
 /// Two chats whose folders are one inside the other can change the same file.
 #[test]
 fn an_undo_reaches_the_change_before_it_from_another_folder_of_the_chat() {
@@ -811,7 +850,8 @@ fn a_version_4_store_keeps_its_changes() {
     let scratch = Scratch::new("version4");
     let version_4 = &schema::MIGRATIONS[..4];
     let mut store = Store::open_with(&scratch.db(), version_4).unwrap();
-    let (session, _) = chat_in(&mut store);
+    let session = store.create_session(&project("c"), "c").unwrap();
+    old_message(&store, session, Role::Assistant, "");
     store
         .conn
         .execute(
@@ -1253,7 +1293,7 @@ fn a_yes_to_the_cloud_is_only_for_the_text_the_owner_saw() {
 fn messages_before_notes(store: &Store, id: SessionId) -> Vec<Message> {
     let sql = "SELECT id, session_id, role, content, model, engine, state, problem,
                    NULL AS notes, 0 AS notes_left_out, NULL AS memory_note,
-                   NULL AS memory_refused, created_ms
+                   NULL AS memory_refused, 0 AS cloud, 0 AS other_folder, created_ms
                FROM messages WHERE session_id = ?1 ORDER BY id";
     let mut statement = store.conn.prepare(sql).unwrap();
     let rows = statement.query_map([id.0], Message::from_row).unwrap();
@@ -1267,7 +1307,8 @@ fn a_version_7_store_keeps_its_rows_and_gets_the_notes_of_answers() {
     let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..7]).unwrap();
     assert_eq!(old.schema_version().unwrap(), 7);
     let chat = old.create_session(&project("a"), "old chat").unwrap();
-    let (_, answer) = old.begin_answer(chat, Some("old words")).unwrap();
+    old_message(&old, chat, Role::User, "old words");
+    let answer = old_message(&old, chat, Role::Assistant, "");
     old.add_note(&note("kept"), None, None).unwrap();
     let before = (messages_before_notes(&old, chat), old.notes().unwrap());
     drop(old);
@@ -1284,7 +1325,7 @@ fn a_version_7_store_keeps_its_rows_and_gets_the_notes_of_answers() {
         used: vec![3, 1],
         left_out: 2,
     };
-    store.set_answer_notes(answer.id, &used).unwrap();
+    store.set_answer_notes(answer, &used).unwrap();
     drop(store);
     let store = scratch.open();
     let messages = store.messages(chat).unwrap();
@@ -1302,8 +1343,7 @@ fn a_version_8_store_keeps_its_rows_and_gets_what_was_remembered() {
     let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..8]).unwrap();
     assert_eq!(old.schema_version().unwrap(), 8);
     let chat = old.create_session(&project("a"), "old chat").unwrap();
-    old.add_message(chat, Role::User, "old words", None)
-        .unwrap();
+    old_message(&old, chat, Role::User, "old words");
     drop(old);
 
     let mut store = scratch.open();
@@ -1350,10 +1390,12 @@ fn a_version_6_store_keeps_its_rows_and_gets_notes() {
     let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..6]).unwrap();
     assert_eq!(old.schema_version().unwrap(), 6);
     let chat = old.create_session(&project("a"), "old chat").unwrap();
-    old.add_message(chat, Role::User, "old words", None)
-        .unwrap();
+    old_message(&old, chat, Role::User, "old words");
     old.set_chosen_model(Some("m")).unwrap();
-    let before = (old.sessions().unwrap(), messages_before_notes(&old, chat));
+    let before = (
+        sessions_before_memory(&old),
+        messages_before_notes(&old, chat),
+    );
     drop(old);
 
     let mut store = scratch.open();
@@ -1367,4 +1409,173 @@ fn a_version_6_store_keeps_its_rows_and_gets_notes() {
     assert!(store.notes().unwrap().is_empty());
     store.add_note(&note("new"), None, Some(chat)).unwrap();
     assert_eq!(store.notes().unwrap().len(), 1);
+}
+
+/// Sessions as a store from before the chat's memory switch has them.
+fn sessions_before_memory(store: &Store) -> Vec<Session> {
+    let sql = "SELECT id, title, folder_kind, folder_path, pinned_model, 0 AS memory_off,
+                   0 AS cloud, created_ms, updated_ms
+               FROM sessions ORDER BY updated_ms DESC, id DESC";
+    let mut statement = store.conn.prepare(sql).unwrap();
+    let rows = statement.query_map([], Session::from_row).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// Version 10 is the store of the Rook whose memory had one switch for all chats.
+#[test]
+fn a_version_10_store_keeps_its_chats_and_they_keep_memory() {
+    let scratch = Scratch::new("version10");
+    let mut old = Store::open_with(&scratch.db(), &schema::MIGRATIONS[..10]).unwrap();
+    assert_eq!(old.schema_version().unwrap(), 10);
+    let chat = old.create_session(&project("a"), "old chat").unwrap();
+    old.pin_model(chat, Some("m")).unwrap();
+    old_message(&old, chat, Role::User, "old words");
+    old.add_note(&note("kept"), None, Some(chat)).unwrap();
+    let before = (
+        sessions_before_memory(&old),
+        messages_before_notes(&old, chat),
+        old.notes().unwrap(),
+    );
+    drop(old);
+
+    let store = scratch.open();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
+    let after = (
+        store.sessions().unwrap(),
+        store.messages(chat).unwrap(),
+        store.notes().unwrap(),
+    );
+    assert_eq!(after, before);
+    assert!(!store.session(chat).unwrap().unwrap().memory_off);
+}
+
+/// Version 11 is the store of the Rook from before the cloud model.
+#[test]
+fn a_version_11_store_stays_all_local_and_an_older_rook_then_leaves_it_alone() {
+    let scratch = Scratch::new("version11");
+    let version_11 = &schema::MIGRATIONS[..11];
+    let mut old = Store::open_with(&scratch.db(), version_11).unwrap();
+    assert_eq!(old.schema_version().unwrap(), 11);
+    let chat = old.create_session(&project("a"), "project chat").unwrap();
+    let home = Folder::Home(PathBuf::from("/home/user"));
+    let other = old.create_session(&home, "home chat").unwrap();
+    for id in [chat, other] {
+        old_message(&old, id, Role::User, "asked");
+        old_message(&old, id, Role::Assistant, "answered");
+    }
+    old.set_memory_off(chat, true).unwrap();
+    old.add_project(project("a").path()).unwrap();
+    drop(old);
+
+    let store = scratch.open();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        schema::MIGRATIONS.len() as u32
+    );
+    let sessions = store.sessions().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions.iter().all(|session| !session.cloud));
+    assert!(store.session(chat).unwrap().unwrap().memory_off);
+    for id in [chat, other] {
+        let messages = store.messages(id).unwrap();
+        let kept: Vec<_> = messages
+            .iter()
+            .map(|m| (m.content.as_str(), m.cloud))
+            .collect();
+        assert_eq!(kept, [("asked", false), ("answered", false)]);
+    }
+    assert!(!store.cloud_allowed(project("a").path()).unwrap());
+    let odd = store.conn.execute("UPDATE messages SET cloud = 2", []);
+    assert!(odd.is_err());
+    let odd = store.conn.execute("UPDATE sessions SET cloud = 2", []);
+    assert!(odd.is_err());
+    drop(store);
+
+    let before = fs::read(scratch.db()).unwrap();
+    let result = Store::open_with(&scratch.db(), version_11);
+    let newest = schema::MIGRATIONS.len() as u32;
+    assert!(matches!(
+        result,
+        Err(StoreError::TooNew { found, known: 11 }) if found == newest
+    ));
+    assert_eq!(fs::read(scratch.db()).unwrap(), before);
+}
+
+#[test]
+fn a_version_12_store_keeps_its_marks_and_a_relink_then_marks_only_its_chat() {
+    let scratch = Scratch::new("version12");
+    let version_12 = &schema::MIGRATIONS[..12];
+    let mut old = Store::open_with(&scratch.db(), version_12).unwrap();
+    let chat = old.create_session(&project("a"), "moved").unwrap();
+    let other = old.create_session(&project("a"), "stays").unwrap();
+    assert!(old.set_session_cloud(chat, true).unwrap());
+    for id in [chat, other] {
+        old_message(&old, id, Role::User, "asked");
+    }
+    drop(old);
+
+    let mut store = scratch.open();
+    let marks = |store: &Store, id| -> Vec<bool> {
+        let messages = store.messages(id).unwrap();
+        messages.iter().map(|m| m.other_folder).collect()
+    };
+    assert_eq!(marks(&store, chat), [false]);
+    // One that doesn't relink marks nothing.
+    let (old_path, new) = (project("a"), project("new"));
+    assert!(!store.relink(chat, new.path(), old_path.path()).unwrap());
+    assert_eq!(marks(&store, chat), [false]);
+    assert!(store.relink(chat, old_path.path(), new.path()).unwrap());
+    store.add_message(chat, Role::User, "since", None).unwrap();
+    assert_eq!(marks(&store, chat), [true, false]);
+    assert_eq!(marks(&store, other), [false]);
+    let odd = store
+        .conn
+        .execute("UPDATE messages SET other_folder = 2", []);
+    assert!(odd.is_err());
+}
+
+#[test]
+fn a_chats_memory_switch_outlives_a_restart_a_rename_and_a_relink() {
+    let scratch = Scratch::new("memory-switch");
+    let mut store = scratch.open();
+    let (old, new) = (project("old"), project("new"));
+    let chat = store.create_session(&old, "").unwrap();
+    let other = store.create_session(&old, "").unwrap();
+    let made = store.add_note(&note("kept"), None, Some(chat)).unwrap();
+    let is_off = |store: &Store, id| store.session(id).unwrap().unwrap().memory_off;
+    assert!(store.set_memory_off(chat, true).unwrap());
+    assert!(!store.set_memory_off(SessionId(99), true).unwrap());
+    assert!(is_off(&store, chat) && !is_off(&store, other));
+
+    assert!(store.rename(chat, "named").unwrap());
+    assert!(store.relink(chat, old.path(), new.path()).unwrap());
+    drop(store);
+    let mut store = scratch.open();
+    assert!(is_off(&store, chat));
+    let odd = store.conn.execute("UPDATE sessions SET memory_off = 2", []);
+    assert!(odd.is_err());
+
+    assert!(store.set_memory_off(chat, false).unwrap());
+    assert!(!is_off(&store, chat));
+    // The switch goes with its chat, and the note stays.
+    store.set_memory_off(chat, true).unwrap();
+    assert!(store.delete_session(chat).unwrap());
+    assert_eq!(store.session(chat).unwrap(), None);
+    assert_eq!(store.notes().unwrap()[0].id, made);
+}
+
+/// One with memory off was set up by the owner, so it isn't handed out as new.
+#[test]
+fn a_chat_with_memory_off_is_not_taken_again() {
+    let scratch = Scratch::new("memory-unused");
+    let mut store = scratch.open();
+    let folder = project("app");
+    let chat = store.create_session(&folder, "").unwrap();
+    store.set_memory_off(chat, true).unwrap();
+    assert_eq!(store.take_unused(&folder, &[]).unwrap(), None);
+    store.set_memory_off(chat, false).unwrap();
+    assert_eq!(store.take_unused(&folder, &[]).unwrap(), Some(chat));
 }

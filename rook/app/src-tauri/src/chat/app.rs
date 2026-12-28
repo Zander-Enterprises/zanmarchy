@@ -15,13 +15,16 @@ use super::search::SearchView;
 use super::undo::UndoQuestion;
 use super::view::{ChatError, ChatView, ErrorKind};
 use super::{Chats, Desk, SAVE_EVERY};
+use crate::cloud::client::GATEWAY;
+use crate::cloud::key::KEYRING;
+use crate::cloud::relay::Upstream;
 use crate::engines::{Decision, chosen};
 use crate::git::screen;
 use crate::git::worktrees::Start;
 use crate::policy::Mode;
 use crate::prefs;
 use crate::runtime::{ModelEntry, Runtime, RuntimeError};
-use crate::store::Store;
+use crate::store::{Holds, Store};
 use crate::team::{Role, RoleView};
 
 /// Every `ChatEvent` is sent to the window under this name.
@@ -66,7 +69,30 @@ fn desk<R: tauri::Runtime>(app: &AppHandle<R>) -> Desk {
     let (for_engine, for_events) = (app.clone(), app.clone());
     let for_memory = app.clone();
     let for_git = app.clone();
+    let (for_cloud, for_relay) = (app.clone(), app.clone());
+    let for_cloud_engine = app.clone();
     Desk {
+        cloud: Box::new(move |may_send| {
+            let upstream = move || {
+                let may_send = Arc::clone(&may_send);
+                Upstream {
+                    client: GATEWAY,
+                    keyring: KEYRING,
+                    var: Box::new(|name| std::env::var_os(name)),
+                    may_send: Box::new(move || may_send()),
+                }
+            };
+            let runtime = for_cloud_engine.state::<Arc<Runtime>>();
+            chosen::for_cloud(&runtime, Box::new(upstream))
+        }),
+        close_cloud: Box::new(move |is_meant| {
+            let runtime = for_relay.state::<Arc<Runtime>>();
+            runtime.close_cloud_relay_where(is_meant);
+        }),
+        stop_cloud: Box::new(move |is_meant| {
+            let runtime = for_cloud.state::<Arc<Runtime>>();
+            runtime.discard_cloud_opencode_where(is_meant);
+        }),
         // The Git page's, so that both wait for each other in a repository.
         git: Box::new(move || {
             let tools = for_git.state::<Arc<screen::Desk>>().tools();
@@ -163,6 +189,16 @@ pub async fn chat_set_mode(
     off_main(chats, move |chats| chats.set_mode(session, mode)).await
 }
 
+/// `Chats::set_memory`.
+#[tauri::command]
+pub async fn chat_set_memory(
+    chats: State<'_, Arc<Chats>>,
+    session: i64,
+    on: bool,
+) -> Result<(), ChatError> {
+    off_main(chats, move |chats| chats.set_memory(session, on)).await
+}
+
 /// `Chats::roles`.
 #[tauri::command]
 pub async fn team_roles(chats: State<'_, Arc<Chats>>) -> Result<Vec<RoleView>, ChatError> {
@@ -218,7 +254,7 @@ pub async fn chat_pin_model(
 ) -> Result<(), ChatError> {
     let runtime = Arc::clone(&runtime);
     off_main(chats, move |chats| {
-        chats.check_model_change(session)?;
+        chats.check_pin(session)?;
         if let Some(model) = &model {
             chosen::load_model(&runtime, model).map_err(no_model)?;
         }
@@ -323,9 +359,9 @@ pub async fn session_relink(
     chats: State<'_, Arc<Chats>>,
     session: i64,
     from: String,
-    name: String,
+    folder: FolderPick,
 ) -> Result<(), ChatError> {
-    off_main(chats, move |chats| chats.relink(session, &from, &name)).await
+    off_main(chats, move |chats| chats.relink(session, &from, &folder)).await
 }
 
 /// `Chats::search`.
@@ -356,13 +392,20 @@ pub async fn session_kept_files(
     off_main(chats, move |chats| chats.kept_files(session)).await
 }
 
+/// `Chats::holds`.
+#[tauri::command]
+pub async fn session_holds(chats: State<'_, Arc<Chats>>, session: i64) -> Result<Holds, ChatError> {
+    off_main(chats, move |chats| chats.holds(session)).await
+}
+
 /// `Chats::delete`.
 #[tauri::command]
 pub async fn session_delete(
     chats: State<'_, Arc<Chats>>,
     session: i64,
+    messages: u32,
 ) -> Result<Option<String>, ChatError> {
-    off_main(chats, move |chats| chats.delete(session)).await
+    off_main(chats, move |chats| chats.delete(session, messages)).await
 }
 
 /// `Chats::undo_ask`.
@@ -562,6 +605,7 @@ mod tests {
                 crate::chat::app::session_new,
                 crate::chat::app::session_relink,
                 crate::chat::app::session_delete,
+                crate::chat::app::session_holds,
                 crate::chat::app::session_search,
                 crate::chat::app::session_rename,
             ])
@@ -575,7 +619,16 @@ mod tests {
                 "path": projects, "real": projects, "names": ["app"], "left_out": 0, "picked": [],
             }))
         );
-        let relink = json!({ "session": moved, "from": gone, "name": "app" });
+        // A path is no choice, neither instead of a number nor as a name.
+        for folder in [
+            json!({ "kind": "picked", "path": projects.join("app") }),
+            json!({ "kind": "project", "name": projects.join("app") }),
+        ] {
+            let relink = json!({ "session": moved, "from": gone, "folder": folder });
+            assert!(call(&window, "session_relink", relink).is_err(), "{folder}");
+        }
+        let folder = json!({ "kind": "project", "name": "app" });
+        let relink = json!({ "session": moved, "from": gone, "folder": folder });
         assert_eq!(call(&window, "session_relink", relink), Ok(Value::Null));
         // A new one is listed first, also in the same millisecond.
         let home = json!({ "folder": { "kind": "home" }, "drafts": [moved] });
@@ -616,9 +669,17 @@ mod tests {
         // Without a folder there is no session, least of all in Home.
         let error = call(&window, "session_new", json!({ "drafts": [] })).unwrap_err();
         assert!(error.to_string().contains("invalid args"), "{error}");
+        let held = call(&window, "session_holds", json!({ "session": moved }));
+        assert_eq!(
+            held,
+            Ok(json!({ "messages": 0, "notes": 0, "old_versions": 0 }))
+        );
+        let stale = json!({ "session": moved, "messages": 1 });
+        let refused = call(&window, "session_delete", stale).unwrap_err();
+        assert_eq!(refused["kind"], "changed");
         // A second time it is gone already, which is no error.
         for _ in 0..2 {
-            let delete = json!({ "session": moved });
+            let delete = json!({ "session": moved, "messages": 0 });
             assert_eq!(call(&window, "session_delete", delete), Ok(Value::Null));
         }
         assert_eq!(listed(), json!([view(&new, "home", room.home())]));

@@ -9,6 +9,7 @@ import {
   type Chosen,
   type Folder,
   type FolderPick,
+  type Holds,
   type Projects,
   reasonOf,
   type SearchResult,
@@ -116,18 +117,26 @@ export class Sessions {
     return invoke<string[]>("session_kept_files", { session });
   }
 
-  /** Deletes a chat, and takes it off the list at once. Says what of it stays. */
-  async delete(session: number): Promise<string | null> {
-    const stays = await invoke<string | null>("session_delete", { session });
+  /** How many messages a chat holds, and how many notes were saved from it. */
+  holds(session: number): Promise<Holds> {
+    return invoke<Holds>("session_holds", { session });
+  }
+
+  /**
+   * Deletes a chat that still holds the `messages` the owner was asked about,
+   * and takes it off the list at once. Says what of it stays.
+   */
+  async delete(session: number, messages: number): Promise<string | null> {
+    const stays = await invoke<string | null>("session_delete", { session, messages });
     // A list that is on its way may still have it.
     this.#turn++;
     this.list = this.list.filter((entry) => entry.session !== session);
     return stays;
   }
 
-  /** Binds a session whose folder has gone from there to the project `name`. */
-  relink(session: number, from: string, name: string): Promise<void> {
-    return invoke<void>("session_relink", { session, from, name });
+  /** Binds a session whose folder has gone from there to the project `folder`. */
+  relink(session: number, from: string, folder: FolderPick): Promise<void> {
+    return invoke<void>("session_relink", { session, from, folder });
   }
 }
 

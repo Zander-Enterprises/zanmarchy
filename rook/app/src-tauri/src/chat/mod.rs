@@ -9,6 +9,8 @@
 //! ever called with it held.
 
 pub mod app;
+mod claim;
+pub mod cloud;
 mod delete;
 pub mod folders;
 mod ledger;
@@ -36,9 +38,10 @@ use std::time::{Duration, Instant};
 
 use crate::change::Change;
 use crate::confirm::Confirmations;
-use crate::engines::chosen::Chosen;
+use crate::engines::chosen::{Chosen, MaySend};
 use crate::engines::{Conversation, Decision, Discarder, EngineError, Step, Stopper};
 use crate::git::run::Git;
+use crate::memory::EngineKind;
 use crate::policy::{Action, Mode, Policy, Refusal};
 use crate::store::notes::{Note, NoteId};
 use crate::store::{
@@ -51,6 +54,10 @@ pub use mode::NEW_CHAT_MODE;
 use roles::first_prompt;
 use view::{Card, ChatError, ChatEvent, ChatView, ErrorKind, Message, State, What};
 use view::{Private, ReadFile, Refused, by_answer};
+
+/// Does something to the cloud server, if it works in a folder that this says
+/// yes to.
+type StopCloud = dyn Fn(&dyn Fn(&Path) -> bool) + Send + Sync;
 
 /// The longest answer. A longer one is ended there.
 pub const MAX_ANSWER: usize = 1024 * 1024;
@@ -65,20 +72,30 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Picks the engine for a session with this pinned model, or says why it can't.
 type PickEngine = dyn Fn(Option<&str>) -> Result<Chosen, String> + Send + Sync;
+/// Builds the engine of one cloud chat, whose relay asks before each request.
+type PickCloud = dyn Fn(MaySend) -> Chosen + Send + Sync;
 type ReadVar = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 
 /// What the chat needs from the rest of Rook.
 pub struct Desk {
     /// Called when a conversation is first needed, and again if it failed.
     pub open_store: Box<dyn Fn() -> Result<Store, StoreError> + Send + Sync>,
-    /// It starts no engine, but may wait for the models.
+    /// An engine for a model on this PC. It starts none, but may wait for the
+    /// models.
     pub engine: Box<PickEngine>,
+    /// The engine for the cloud model. Only a cloud chat's question uses it.
+    pub cloud: Box<PickCloud>,
     /// Reads one variable of Rook's environment.
     pub var: Box<ReadVar>,
     /// Whether memory is on now.
     pub memory_on: Box<dyn Fn() -> bool + Send + Sync>,
     /// Git, for a chat's new worktree.
     pub git: Box<dyn Fn() -> Result<Arc<Git>, String> + Send + Sync>,
+    /// Closes the relay of the cloud server, so that nothing more goes out. It
+    /// waits for nothing.
+    pub close_cloud: Box<StopCloud>,
+    /// Ends the OpenCode of the cloud model, with its relay. May wait for it.
+    pub stop_cloud: Box<StopCloud>,
     /// Gets every event, one at a time and in order. It may be slow.
     pub tell: Box<dyn Fn(&ChatEvent) + Send + Sync>,
     pub save_every: Duration,
@@ -95,7 +112,8 @@ struct Inner {
     now: Mutex<Now>,
     /// Told of every change that a waiting thread could wait for.
     changed: Arc<Condvar>,
-    /// The questions about undoing a change that still wait for a yes.
+    /// The questions about undoing a change, or about the cloud, that still
+    /// wait for a yes.
     asked: Confirmations,
 }
 
@@ -111,6 +129,8 @@ struct Now {
     closing: bool,
     /// The number of the last card.
     cards: u64,
+    /// Folders that are being removed, where no chat starts work (`claim`).
+    claimed: Vec<PathBuf>,
 }
 
 /// What a session does now. The store has the rest.
@@ -125,6 +145,8 @@ struct Live {
     /// was stopped, the following one waits here.
     next: Option<Job>,
     has_thread: bool,
+    /// The real folder of its last answer, also while the thread ends it.
+    folder: PathBuf,
     /// A change of the chat is being undone, so no answer begins.
     is_undoing: bool,
     /// The mode the owner picked. It is not saved.
@@ -140,6 +162,8 @@ struct Writing {
     answer: MessageId,
     /// The real folder the engine works in.
     folder: PathBuf,
+    /// The project of a cloud answer; none for a local one and for Home.
+    cloud_project: Option<PathBuf>,
     engine: &'static str,
     /// The model that writes it, once the engine has said so.
     model: Option<String>,
@@ -157,6 +181,8 @@ struct Writing {
     rules_note: Option<String>,
     /// Its engine got the chat again, and not all of it.
     cut: bool,
+    /// Its question went to the cloud without what was said on this PC.
+    left_out: bool,
     /// Since when its model has been thinking, while it does.
     thinking_since_ms: Option<i64>,
     /// The owner's answer, until the thread takes it.
@@ -168,14 +194,15 @@ struct Writing {
 
 impl Writing {
     /// What stands under the answer however it ends, as one text: that not all
-    /// of the chat was repeated, that its model is slow or didn't get the rules,
-    /// and what is owed of files.
+    /// of the chat was repeated or sent, that its model is slow or didn't get the
+    /// rules, and what is owed of files.
     fn owed_words(&self) -> Option<String> {
         let cut = self.cut.then(|| view::CUT_HISTORY.to_string());
+        let left = self.left_out.then(|| view::LEFT_LOCAL.to_string());
         let slow = self.slow.then(|| view::SLOW_WARNING.to_string());
         let files = (!self.owed.is_empty()).then(|| self.owed.join(" "));
         let about_model = sentences(slow, self.rules_note.clone());
-        sentences(cut, sentences(about_model, files))
+        sentences(sentences(cut, left), sentences(about_model, files))
     }
 }
 
@@ -198,6 +225,8 @@ struct Job {
     question: String,
     /// What was said before the question, for an engine that wasn't there.
     said: Vec<store::Message>,
+    /// Some of it was said on this PC, so it was taken out for the cloud.
+    left_out: bool,
     /// The words for this chat's role.
     words: String,
 }
@@ -208,6 +237,8 @@ struct Kept {
     session: SessionId,
     answer: MessageId,
     engine: &'static str,
+    /// It holds what was said, so it goes on only for an engine of this kind.
+    kind: EngineKind,
     model: String,
     real_folder: PathBuf,
     /// The words for its role that it began with.
@@ -347,7 +378,7 @@ impl Chats {
     }
 
     /// Ends the answers that `which` picks, as stopped, because of `why`.
-    fn end_all(&self, mut now: MutexGuard<'_, Now>, which: fn(&Writing) -> bool, why: &str) {
+    fn end_all(&self, mut now: MutexGuard<'_, Now>, which: impl Fn(&Writing) -> bool, why: &str) {
         let writing: Vec<_> = now
             .live
             .iter()
@@ -405,6 +436,7 @@ impl Inner {
     }
 
     fn open(&self, id: Option<SessionId>) -> Result<ChatView, ChatError> {
+        let memory_on = (self.desk.memory_on)();
         let mut now = self.lock();
         let store = now.store(&self.desk)?;
         let id = match id {
@@ -447,12 +479,17 @@ impl Inner {
             messages,
             card,
             refused,
-            mode,
-            can_read_unasked: real_folder.is_ok_and(|folder| self.offers_reading(&folder)),
+            // A cloud chat always asks, whatever was picked before it was one.
+            mode: if session.cloud { Mode::AskAlways } else { mode },
+            can_read_unasked: !session.cloud
+                && real_folder.is_ok_and(|folder| self.offers_reading(&folder)),
             unasked,
             changed,
             pinned_model: session.pinned_model,
             chosen_model,
+            memory_on,
+            memory_off: session.memory_off,
+            cloud: session.cloud,
         })
     }
 
@@ -475,25 +512,41 @@ impl Inner {
         let is_memory_on = (inner.desk.memory_on)();
         // Looking at the folder may be slow, so without the lock.
         let real_folder = inner.usable(&session.folder)?;
-        let wanted = session.pinned_model.as_deref().or(chosen_model.as_deref());
-        let chosen =
-            (inner.desk.engine)(wanted).map_err(|why| ChatError::new(ErrorKind::NoModel, why))?;
+        let chosen = Inner::engine_for(inner, id, &session, chosen_model.as_deref())?;
+        let kind = chosen.engine.kind();
 
+        // Held until the message is saved, so that the chat can't be switched
+        // between this PC and the cloud, or its yes withdrawn, in between.
         let mut now = inner.lock();
         // Another request, a relink, a delete or the end of Rook may have been quicker.
-        now.may_ask_again(&inner.desk, id, &session)?;
+        // As it is now: the chat's memory switch may have been turned meanwhile.
+        let session = now.may_ask_again(&inner.desk, id, &session)?;
+        if session.cloud {
+            now.may_go_to_cloud(&inner.desk, &session)?;
+        }
         // Under the lock that opens cards and begins answers.
         now.may_ask_beside(id)?;
+        now.may_work_in(&real_folder)?;
         let store = now.store(&inner.desk)?;
         let mut said = store.messages(id)?;
         let words = roles::words(store, Role::Chat)?;
         let is_retry = text.is_none();
         let question = match text {
             Some(text) => text,
-            None => prompt::take_unanswered(&mut said).ok_or(ChatError::new(
-                ErrorKind::NothingToRetry,
-                "the last answer is complete, so there is nothing to retry",
-            ))?,
+            None => {
+                let asked = prompt::take_unanswered(&mut said).ok_or(ChatError::new(
+                    ErrorKind::NothingToRetry,
+                    "the last answer is complete, so there is nothing to retry",
+                ))?;
+                if !prompt::may_go(&asked, kind) {
+                    return Err(ChatError::new(
+                        ErrorKind::Refused,
+                        "this question was asked on this PC or before this chat was relinked, \
+                         so Rook did not send it to the cloud. To ask the cloud, send it again",
+                    ));
+                }
+                asked.content
+            }
         };
         // Of a retry too: the model may be another one now.
         if question.len() > chosen.max_message {
@@ -503,23 +556,27 @@ impl Inner {
         let (mut asked, answer) = store.begin_answer(id, new)?;
         let answer_id = answer.id;
         // Whose notes it gets and saves: a worktree shares its project's.
-        let project = match &session.folder {
-            Folder::Project(path) => Some(folders::project_of_folder(path)),
-            Folder::Home(_) => None,
-        };
+        let project = folders::project_of_chat(&session.folder);
+        let cloud_project = project.clone().filter(|_| answer.cloud);
+        let after = said.last().map(|last| last.id).filter(|_| !is_retry);
+        // All that goes before the question is from here on only what may go.
+        let before = said.len();
+        said.retain(|message| prompt::may_go(message, kind));
+        let left_out = said.len() < before;
         // Only of the owner's new words: a retry has none.
-        let own_note = asked
-            .as_mut()
-            .filter(|_| is_memory_on)
-            .and_then(|question| notes::remember(store, question, project.as_deref()));
+        let own_note = asked.as_mut().and_then(|question| {
+            let off = notes::switched_off(is_memory_on, &session);
+            notes::remember(store, question, project.as_deref(), off)
+        });
         let job = Job {
             answer: answer_id,
             folder: session.folder.path().to_path_buf(),
             real_folder,
             project,
             own_note,
-            after: said.last().map(|last| last.id).filter(|_| !is_retry),
+            after,
             said,
+            left_out,
             words,
             question,
             chosen,
@@ -527,9 +584,11 @@ impl Inner {
         };
         let engine = job.chosen.engine.name();
         let live = now.live.entry(id).or_default();
+        live.folder = job.real_folder.clone();
         live.writing = Some(Writing {
             answer: answer_id,
             folder: job.real_folder.clone(),
+            cloud_project,
             engine,
             model: None,
             text: String::new(),
@@ -540,6 +599,7 @@ impl Inner {
             slow: false,
             rules_note: None,
             cut: false,
+            left_out: false,
             thinking_since_ms: None,
             decision: None,
             stopper: None,
@@ -562,6 +622,27 @@ impl Inner {
             }
         }
         Ok(answer_id.0)
+    }
+
+    /// The engine for chat `id`: the cloud model for a cloud chat, else a model
+    /// of this PC. Neither ever stands in for the other.
+    fn engine_for(
+        inner: &Arc<Inner>,
+        id: SessionId,
+        session: &Session,
+        chosen_model: Option<&str>,
+    ) -> Result<Chosen, ChatError> {
+        if session.cloud {
+            // Weak, as the relay that asks outlives no chat.
+            let theirs = Arc::downgrade(inner);
+            let may_send = move || {
+                let inner = theirs.upgrade();
+                inner.is_some_and(|inner| inner.may_send_to_cloud(id).is_some())
+            };
+            return Ok((inner.desk.cloud)(Arc::new(may_send)));
+        }
+        let wanted = session.pinned_model.as_deref().or(chosen_model);
+        (inner.desk.engine)(wanted).map_err(|why| ChatError::new(ErrorKind::NoModel, why))
     }
 
     /// The real path of a session's folder. If it is missing, the session can't
@@ -662,7 +743,8 @@ impl Inner {
             }
             // A model may be loaded again during an answer.
             self.say_if_slow(id, answer, &conversation)?;
-            match step? {
+            // The cloud relay's refusal, in place of what OpenCode makes of it.
+            match step.map_err(|error| conversation.explain(error))? {
                 Step::Text(text) => self.add_text(id, job.answer, &text)?,
                 Step::Thinking(is_thinking) => self.say_thinking(id, answer, is_thinking)?,
                 Step::Refused { tool, why, .. } => {
@@ -684,7 +766,11 @@ impl Inner {
                 }
                 // The engine has the yes and goes on.
                 Step::Allowed { .. } => {}
-                Step::Done { model } => break model,
+                // Done, but perhaps cut off: the engine may not know.
+                Step::Done { model } => match conversation.lost() {
+                    Some(why) => return Err(why),
+                    None => break model,
+                },
             }
         };
         let ending = Ending {
@@ -697,6 +783,7 @@ impl Inner {
                 session: id,
                 answer: job.answer,
                 engine: job.chosen.engine.name(),
+                kind: job.chosen.engine.kind(),
                 model: job.chosen.model,
                 real_folder: job.real_folder,
                 words: job.words,
@@ -756,8 +843,8 @@ impl Inner {
         id: SessionId,
         job: &mut Job,
     ) -> Result<(Conversation, notes::Given), EngineError> {
-        let kind = job.chosen.kind;
-        let notes = self.notes_for(job.project.as_deref(), kind)?;
+        let kind = job.chosen.engine.kind();
+        let notes = self.notes_for(id, job.project.as_deref(), kind)?;
         let (notes, own) = notes::set_apart(notes, job.own_note);
         let kept = self.take_kept(id, job, &notes);
         let answer = job.answer;
@@ -771,7 +858,7 @@ impl Inner {
         let ended = || {
             let fault = self
                 .may_send(id, answer, folder, real_folder)
-                .and_then(|()| self.notes_stand(&held.borrow(), project, kind))
+                .and_then(|()| self.notes_stand(id, &held.borrow(), project, kind))
                 .err();
             let has_ended = fault.is_some();
             if has_ended {
@@ -826,10 +913,9 @@ impl Inner {
             return Err(because(EngineError::Stopped));
         }
         // Read again, as the owner may have changed them while it started.
-        let (notes, own) = notes::set_apart(self.notes_for(project, kind)?, job.own_note);
+        let (notes, own) = notes::set_apart(self.notes_for(id, project, kind)?, job.own_note);
         // Built now, as only a started engine knows how much it takes.
-        let longest = conversation.longest_first_prompt();
-        let (repeated, rules_note) = first_prompt(job, &notes, &policy, longest);
+        let (repeated, rules_note) = first_prompt(job, &notes, &policy, &conversation);
         let mut given = notes::Given {
             eligible: notes,
             used: repeated.notes,
@@ -841,18 +927,27 @@ impl Inner {
         self.note_answer(id, answer, &given.used)?;
         self.can_stop(id, answer, stopper)?;
         self.lock().writing(id, answer)?.rules_note = rules_note;
-        if repeated.cut {
-            self.say_history_was_cut(id, answer)?;
-        }
+        self.say_what_was_not_sent(id, answer, repeated.cut, job.left_out)?;
         given.eligible.extend(own);
         Ok((conversation, given))
     }
 
-    /// Notes under the answer that its engine didn't get all of the chat, and
-    /// saves that at once. The window hears it when the answer ends.
-    fn say_history_was_cut(&self, id: SessionId, answer: MessageId) -> Result<(), EngineError> {
+    /// Notes under the answer that its engine didn't get all of the chat: `cut`
+    /// to size, or `left_out` as said on this PC. It saves that at once, and the
+    /// window hears it when the answer ends.
+    fn say_what_was_not_sent(
+        &self,
+        id: SessionId,
+        answer: MessageId,
+        cut: bool,
+        left_out: bool,
+    ) -> Result<(), EngineError> {
+        if !cut && !left_out {
+            return Ok(());
+        }
         let mut now = self.lock();
-        now.writing(id, answer)?.cut = true;
+        let writing = now.writing(id, answer)?;
+        (writing.cut, writing.left_out) = (cut, left_out);
         now.save_part(id);
         Ok(())
     }
@@ -870,6 +965,7 @@ impl Inner {
         drop(now);
         let fits = job.after == Some(kept.answer)
             && job.chosen.engine.name() == kept.engine
+            && job.chosen.engine.kind() == kept.kind
             && job.chosen.model == kept.model
             && job.real_folder == kept.real_folder
             && job.words == kept.words
@@ -1034,21 +1130,24 @@ impl Now {
         session.ok_or(ChatError::no_session(id))
     }
 
-    /// Asks again, and refuses if the session has another folder than `session`.
+    /// Asks again, and refuses if the session has another folder than `session`
+    /// or was switched between this PC and the cloud. Returns it as it is now.
     fn may_ask_again(
         &mut self,
         desk: &Desk,
         id: SessionId,
         session: &Session,
-    ) -> Result<(), ChatError> {
+    ) -> Result<Session, ChatError> {
         let current = self.may_ask(desk, id)?;
-        if current.folder == session.folder {
-            return Ok(());
-        }
-        Err(ChatError::new(
-            ErrorKind::Refused,
-            "this conversation has another folder now, so nothing was done. Try again",
-        ))
+        let why = if current.folder != session.folder {
+            "this conversation has another folder now, so nothing was done. Try again"
+        } else if current.cloud != session.cloud {
+            "this conversation was switched between this PC and the cloud, so nothing was done. \
+             Try again"
+        } else {
+            return Ok(current);
+        };
+        Err(ChatError::new(ErrorKind::Refused, why))
     }
 
     /// `answer`, if it is still being written. If not, the owner or the end of

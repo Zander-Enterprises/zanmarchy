@@ -26,6 +26,16 @@ export const count = (number: number, one: string, many = `${one}s`) =>
 export const files = (number: number) => count(number, "file");
 export const lines = (number: number) => count(number, "line");
 
+/** The one line that stands for them while it is closed. */
+export const leftLine = (number: number) =>
+  `Rook may have left ${files(number)} behind. Look inside before you delete ${number === 1 ? "it" : "any"}.`;
+
+/** What is said about the files Rook seems to have left. A name is no proof. */
+export const leftoverWords = (number: number) =>
+  number === 1
+    ? "Rook thinks it left this file behind, from a change that did not finish. It may be your old version of a file, so look inside before you delete it. A Rook run from another account or PC on this folder may still be writing it."
+    : `Rook thinks it left these ${files(number)} behind, from changes that did not finish. Each may be your old version of a file, so look inside before you delete any. A Rook run from another account or PC on this folder may still be writing one.`;
+
 const KINDS: Record<Kind, string> = {
   added: "new",
   modified: "changed",

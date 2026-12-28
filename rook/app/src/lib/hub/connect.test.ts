@@ -377,7 +377,12 @@ test.each([
   const note = "With http://, the connection isn't encrypted.";
   expect(words().includes(note)).toBe(isNoted);
   expect(describing(addressField())).toEqual(isNoted ? [note] : []);
-  // It is a note only.
+  // With a token it also says why that is refused, which the backend does.
+  const why = "Rook sends an API token over https:// only, so leave it empty here.";
+  type(tokenField(), TOKEN);
+  expect(words().includes(why)).toBe(isNoted);
+  type(tokenField(), "");
+  expect(words()).not.toContain(why);
   await use("Connect");
   expect(backend.count("hub_connect")).toBe(1);
 });

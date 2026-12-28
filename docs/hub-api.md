@@ -133,7 +133,7 @@ running on any drive, or that drive failing, not connected or not set up.
 Two requests, so that a copy never starts from one stray call:
 
 1. **Ask:** `POST` with the body `{}`. Nothing starts. The answer names the drive and
-   its last good copy, for Rook's approval card, and gives a `confirmation`.
+   its last good copy, for Rook's question box, and gives a `confirmation`.
 2. **Confirm:** the same `POST` with `{"confirmation": "…"}`, sent only after you say yes.
    Status 202 means the request was handed over, not that the copy has begun or worked.
 
@@ -160,10 +160,11 @@ every drive is `copy_running`, until the copy itself shows as running, the backu
 without ever showing, or the request is refused or thrown away. So two requests can never
 start two copies.
 
-**Rook** counts one yes for one confirmation. If that is refused, or you said yes too
-late, it shows a new card; it never asks again and confirms by itself. It refuses an
-answer for another drive than the one on the card. If an answer is lost, it doesn't send
-the request again, but reads the drives to see what happened.
+**Rook** counts one yes for one confirmation. If that no longer counts, or you said yes
+too late, it shows a new question; it never confirms by itself. If the drive is blocked,
+it says why and asks no new question. It refuses an answer for another drive than the one
+in the question. If an answer is lost, it doesn't send the request again, but reads the
+drives to see what happened.
 
 **The part that starts the backup** is run by the server's administrator account; the
 service has no right to start one. It checks the blocks again, leaving out only the

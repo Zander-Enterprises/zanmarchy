@@ -5,9 +5,9 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import Button from "../components/Button.svelte";
-  import { type Projects, reasonOf } from "../chat/protocol";
+  import { type PickedProject, type Projects, reasonOf } from "../chat/protocol";
   import { visible } from "../chat/text";
-  import ProjectSelect, { NONE } from "./ProjectSelect.svelte";
+  import ProjectSelect, { NONE, offeredBy, pickedOf, pickedValue } from "./ProjectSelect.svelte";
   import type { Sessions } from "./sessions.svelte";
 
   interface Props {
@@ -29,16 +29,23 @@
   let problem = $state("");
   /** Why the session wasn't relinked. */
   let failed = $state("");
-  let isSaving = $state(false);
+  /** Waiting for the system's chooser, or for the relink. */
+  let isBusy = $state(false);
   let select = $state<ReturnType<typeof ProjectSelect>>();
+  /** A folder just chosen outside the projects folder. */
+  let other = $state.raw<PickedProject>();
 
-  const to = $derived(chosen === NONE || !projects ? "" : `${projects.path}/${chosen}`);
+  /** The chosen folder, if it is one kept outside the projects folder. */
+  const picked = $derived(
+    [other, ...(projects?.picked ?? [])].find((folder) => folder && pickedValue(folder.project) === chosen),
+  );
+  const to = $derived(picked?.path ?? (chosen === NONE || !projects ? "" : `${projects.path}/${chosen}`));
   const others = $derived(sessions.list.filter((entry) => entry.folder.path === to).length);
 
   async function look() {
     try {
       const found = await sessions.projects();
-      if (!found.names.includes(chosen)) chosen = NONE;
+      if (!offeredBy(found).includes(chosen)) chosen = NONE;
       projects = found;
       problem = "";
     } catch (error) {
@@ -55,19 +62,42 @@
   });
 
   async function relink() {
-    if (chosen === NONE || isSaving) return;
-    isSaving = true;
+    if (!to || isBusy) return;
+    isBusy = true;
     failed = "";
     try {
-      await sessions.relink(session, from, chosen);
+      await sessions.relink(session, from, pickedOf(chosen) ?? { kind: "project", name: chosen });
       ondone(session);
     } catch (error) {
       failed = reasonOf(error);
+      // It stays chosen only if the list still has it.
+      other = undefined;
       await look();
       // Null if the owner has gone to another session meanwhile.
       select?.focus();
     } finally {
-      isSaving = false;
+      isBusy = false;
+    }
+  }
+
+  /** With the system's folder chooser. It only picks: the owner still sees both paths first. */
+  async function choose() {
+    if (isBusy) return;
+    isBusy = true;
+    failed = "";
+    try {
+      const folder = await sessions.choose();
+      if (!folder) return;
+      other = folder.kind === "picked" ? folder : undefined;
+      await look();
+      // A name the list has lost meanwhile would show as nothing at all.
+      if (folder.kind === "picked") chosen = pickedValue(folder.project);
+      else chosen = projects?.names.includes(folder.name) ? folder.name : NONE;
+    } catch (error) {
+      failed = reasonOf(error);
+    } finally {
+      isBusy = false;
+      select?.focus();
     }
   }
 
@@ -81,15 +111,23 @@
 <!-- Escape comes here from the controls inside. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="form" role="group" aria-label="Relink the folder" onkeydown={pressed}>
-  <ProjectSelect bind:this={select} bind:chosen label="Where the project is now" {projects} {problem} />
+  <ProjectSelect
+    bind:this={select}
+    bind:chosen
+    label="Where the project is now"
+    {projects}
+    {problem}
+    offersPicked
+    {other}
+  />
   <div class="facts" id={factsId}>
     <dl>
       <dt>Old folder</dt>
       <dd><code>{visible(from)}</code></dd>
-      {#if to && projects}
+      {#if to}
         <dt>New folder</dt>
         <dd><code>{visible(to)}</code></dd>
-        {#if projects.real !== projects.path}
+        {#if !picked && projects && projects.real !== projects.path}
           <dt>It is really at</dt>
           <dd><code>{visible(`${projects.real}/${chosen}`)}</code></dd>
         {/if}
@@ -112,10 +150,11 @@
   <div class="row">
     <Button
       form="primary"
-      disabled={chosen === NONE || isSaving}
+      disabled={!to || isBusy}
       describedBy={factsId}
       onclick={relink}>Use the new folder</Button
     >
+    <Button disabled={isBusy} onclick={choose}>Choose a folder…</Button>
     <Button form="ghost" onclick={oncancel}>Cancel</Button>
   </div>
 </div>

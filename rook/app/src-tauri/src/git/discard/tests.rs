@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::replacer::tests::{get, set};
+use crate::replacer::{Folder, Mode, New};
 
 use super::super::diff::Content;
 use super::super::patch::{Line, LineKind};
@@ -376,13 +377,16 @@ fn files_left_by_a_killed_rook_are_found() {
     r.write(".gitignore", "build\n");
     r.write("mine", "1\n");
     r.write("build/mine", "1\n");
-    r.write("build/.rook-discard-0a", "1\n");
-    r.write("folder/.rook-discard-1b", "1\n");
+    r.write("build/.rook-discard-0123456789abcdef", "1\n");
+    r.write("folder/.rook-discard-fedcba9876543210", "1\n");
     let mut left = leftovers(&r.reader()).unwrap();
     left.sort();
-    let expected = ["build/.rook-discard-0a", "folder/.rook-discard-1b"];
+    let expected = [
+        "build/.rook-discard-0123456789abcdef",
+        "folder/.rook-discard-fedcba9876543210",
+    ];
     assert_eq!(left, expected.map(named));
-    assert!(!is_leftover(&named(".rook-discard-1b/mine")));
+    assert!(!is_leftover(&named(".rook-discard-fedcba9876543210/mine")));
 
     // They may belong to a change that still runs.
     let _held = r.git.hold(&r.repo).unwrap();
@@ -806,12 +810,45 @@ fn files_left_under_the_name_rook_uses_now_are_found() {
     let r = TestRepo::new("discard-left-now");
     r.write(".gitignore", "build\n");
     r.write("build/mine", "1\n");
-    r.write("build/.rook-write-0a", "1\n");
-    r.write("build/.rook-discard-1b", "1\n");
+    r.write("build/.rook-write-0123456789abcdef", "1\n");
+    r.write("build/.rook-discard-fedcba9876543210", "1\n");
     let mut left = leftovers(&r.reader()).unwrap();
     left.sort();
-    let expected = ["build/.rook-discard-1b", "build/.rook-write-0a"];
+    let expected = [
+        "build/.rook-discard-fedcba9876543210",
+        "build/.rook-write-0123456789abcdef",
+    ];
     assert_eq!(left, expected.map(named));
+}
+
+#[test]
+fn only_a_plain_file_under_exactly_rooks_name_is_listed() {
+    let r = TestRepo::new("discard-left-exact");
+    let left = ".rook-write-00000000000000af";
+    r.write(left, "1\n");
+    for owners in [
+        ".rook-discard-notes.md",
+        ".rook-write-backup",
+        ".rook-write-0123456789abcde",
+        ".rook-write-0123456789abcdef0",
+        ".rook-write-0123456789ABCDEF",
+        ".rook-discard-0123456789abcdeg",
+    ] {
+        r.write(owners, "mine\n");
+    }
+    symlink(left, r.repo.join(".rook-write-00000000000000b0")).unwrap();
+    assert_eq!(leftovers(&r.reader()).unwrap(), [named(left)]);
+}
+
+#[test]
+fn a_file_of_a_change_still_under_way_is_not_listed() {
+    let r = TestRepo::new("discard-left-under-way");
+    let folder = Folder::open(&r.repo, Path::new("")).unwrap();
+    let new = New::file(&folder, b"new\n", Mode::AsNew(0o666)).unwrap();
+    assert_eq!(leftovers(&r.reader()).unwrap(), []);
+    // Ended with its file kept: now it is one that was left.
+    drop(new);
+    assert_eq!(leftovers(&r.reader()).unwrap().len(), 1);
 }
 
 #[test]

@@ -1,5 +1,5 @@
-//! One GET by the system's curl, as Rook has no TLS of its own. The address and
-//! token go in on its input, where no other program can read them.
+//! One request by the system's curl, as Rook has no TLS of its own. The address
+//! and token go in on its input, where no other program can read them.
 
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -18,7 +18,7 @@ pub(super) const MAX_BODY: usize = 256 * 1024;
 const TRAILER: usize = 4;
 
 /// How curl is started.
-pub(super) struct Curl {
+pub(crate) struct Curl {
     pub program: &'static str,
     /// For the whole request.
     pub limit: Duration,
@@ -29,7 +29,7 @@ pub(super) struct Curl {
 /// What tests change. None of it is in the shipped program.
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct Seam {
+pub(crate) struct Seam {
     /// Speaks plain http, and only that, for the loopback stand-in.
     pub plain_http: bool,
     /// Put into the child's environment.
@@ -38,7 +38,7 @@ pub(super) struct Seam {
     pub before: Vec<std::ffi::OsString>,
 }
 
-pub(super) const SHIPPED: Curl = Curl {
+pub(crate) const SHIPPED: Curl = Curl {
     program: PROGRAM,
     limit: Duration::from_secs(5),
     #[cfg(test)]
@@ -62,7 +62,7 @@ impl Drop for Reaped {
 
 impl Curl {
     /// The one scheme a request may use.
-    pub(super) fn scheme(&self) -> &'static str {
+    pub(in crate::hub) fn scheme(&self) -> &'static str {
         #[cfg(test)]
         {
             if self.seam.plain_http {
@@ -98,8 +98,30 @@ impl Curl {
     /// The status and body of `url`, asked with `token`. Neither holds a line
     /// break: a parsed address has none, and `Files` refuses such a token.
     pub(super) fn get(&self, url: &str, token: &str) -> Result<(u16, Vec<u8>), ApiError> {
+        self.send(url, token, "")
+    }
+
+    /// The same for a POST of `body`, which is JSON of Rook's own making. Sent
+    /// once: curl is given no `--retry`.
+    pub(super) fn post(
+        &self,
+        url: &str,
+        token: &str,
+        body: &str,
+    ) -> Result<(u16, Vec<u8>), ApiError> {
+        let header = quoted("Content-Type: application/json");
+        // `data-raw`, which reads no file named with `@`.
+        let more = format!("header = {header}\ndata-raw = {}\n", quoted(body));
+        self.send(url, token, &more)
+    }
+
+    fn send(&self, url: &str, token: &str, more: &str) -> Result<(u16, Vec<u8>), ApiError> {
         let header = format!("Authorization: Bearer {token}");
-        let config = format!("url = {}\nheader = {}\n", quoted(url), quoted(&header));
+        let config = format!(
+            "url = {}\nheader = {}\n{more}",
+            quoted(url),
+            quoted(&header)
+        );
         #[cfg(test)]
         crate::test_wall::require();
         let mut child = Reaped(self.command().spawn().map_err(|_| ApiError::NoCurl)?);

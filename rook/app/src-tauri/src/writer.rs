@@ -21,7 +21,7 @@ use crate::change::{Before, SIZE_LIMIT, why_impossible_in};
 use crate::policy::{
     FileOrder, Refusal, WriteOrder, not_written, said_by_system, with_system_words,
 };
-use crate::replacer::{self, Folder, Mode, New, Seen, Stopped, fd_path, identity};
+use crate::replacer::{self, Folder, Mode, New, OwnName, Seen, Stopped, fd_path, identity};
 use crate::store::changes::{ChangeId, ChangeState, NO_ROOM, OldVersion, Planned};
 
 pub(crate) use recover::recover;
@@ -316,7 +316,7 @@ struct Notes<'a> {
 /// what stays of it.
 fn put(
     file: &FileOrder,
-    temp: &OsStr,
+    temp: &OwnName,
     notes: &Notes<'_>,
     wanted: &mut dyn FnMut() -> bool,
 ) -> (Ended, Vec<PathBuf>) {
@@ -329,7 +329,7 @@ fn put(
     let folder = entered.last().unwrap_or(&file.folder);
     let mut left = Vec::new();
     if folder.hold(temp).is_ok() {
-        left.push(file.chat_folder.join(folder.below()).join(temp));
+        left.push(file.chat_folder.join(folder.below()).join(&**temp));
     }
     left.extend(remove_folders(&file.chat_folder, &made));
     (ended, left)
@@ -339,7 +339,7 @@ fn put(
 /// `made` those of them that Rook made.
 fn put_into(
     file: &FileOrder,
-    temp: &OsStr,
+    temp: &OwnName,
     entered: &mut Vec<Folder>,
     made: &mut Vec<PathBuf>,
     notes: &Notes<'_>,
@@ -371,7 +371,7 @@ fn put_into(
         Some(before) => Mode::Exactly(before.mode),
         None => Mode::AsNew(0o666),
     };
-    let new = match New::file_named(folder, temp.into(), &file.bytes, mode) {
+    let new = match New::file_named(folder, temp.clone(), &file.bytes, mode) {
         Ok(new) => new,
         Err(error) => return failed("Rook couldn't write it.", error),
     };

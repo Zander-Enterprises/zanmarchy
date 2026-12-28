@@ -19,11 +19,13 @@ pub mod instance;
 pub mod memory;
 pub mod notices;
 pub mod policy;
+mod port;
 pub mod prefs;
 mod random;
 mod replacer;
 pub mod runtime;
 pub mod sandbox;
+mod security;
 mod storage;
 pub mod store;
 pub mod team;
@@ -66,6 +68,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .plugin(runtime::machines::app::plugin())
         .plugin(text_size::plugin())
         .plugin(memory::app::plugin())
+        .plugin(security::plugin())
         // The system's folder chooser, for `project_choose`. The window gets no
         // permission of the plugin's own.
         .plugin(tauri_plugin_dialog::init())
@@ -80,6 +83,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::chat_stop,
             chat::app::chat_decide,
             chat::app::chat_set_mode,
+            chat::app::chat_set_memory,
             chat::app::model_list,
             chat::app::chat_choose_model,
             chat::app::chat_pin_model,
@@ -90,6 +94,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             chat::app::worktree_start,
             chat::app::session_relink,
             chat::app::session_delete,
+            chat::app::session_holds,
             chat::app::session_search,
             chat::app::session_rename,
             chat::app::session_kept_files,
@@ -115,12 +120,15 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             git::exchange::git_branch_create,
             git::exchange::git_branch_ask_delete,
             git::exchange::git_branch_delete,
+            git::exchange::git_worktree_ask_remove,
+            git::exchange::git_worktree_remove,
             git::exchange::git_branch_stop,
             git::changes::git_changes_open,
             git::changes::git_changes_close,
             git::changes::git_changes_refresh,
             git::changes::git_changes_look,
             git::changes::git_changes_file,
+            git::changes::git_changes_leftovers,
             git::changes::git_changes_stage,
             git::changes::git_changes_stage_all,
             git::changes::git_changes_unstage_all,
@@ -179,6 +187,8 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             hub::commands::hub_app_remove,
             hub::commands::hub_server,
             hub::commands::hub_drives,
+            hub::commands::backup::hub_ask_backup,
+            hub::commands::backup::hub_back_up,
             editor::app::editor_list,
             editor::app::editor_open,
             editor::app::editor_save,
@@ -212,6 +222,7 @@ fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             memory::app::memory_reach,
             memory::app::memory_set_on,
             storage::disk_usage,
+            security::security_report,
             //
         ])
 }
@@ -316,12 +327,14 @@ mod tests {
             "chat_retry",
             "chat_decide",
             "chat_set_mode",
+            "chat_set_memory",
             "chat_choose_model",
             "chat_pin_model",
             "session_new",
             "worktree_start",
             "session_relink",
             "session_delete",
+            "session_holds",
             "session_kept_files",
             "chat_undo_ask",
             "chat_undo",
@@ -381,12 +394,15 @@ mod tests {
             "git_branch_create",
             "git_branch_ask_delete",
             "git_branch_delete",
+            "git_worktree_ask_remove",
+            "git_worktree_remove",
             "git_branch_stop",
             "git_changes_open",
             "git_changes_close",
             "git_changes_refresh",
             "git_changes_look",
             "git_changes_file",
+            "git_changes_leftovers",
             "git_changes_stage",
             "git_changes_stage_all",
             "git_changes_unstage_all",

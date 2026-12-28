@@ -381,6 +381,7 @@ fn a_pass(desk: &Desk) -> Pass {
     let session = Session {
         folder: desk.scratch.project(),
         mode: Mode::AskAlways,
+        engine: crate::memory::EngineKind::Local,
     };
     let input = json!({ "path": "note.txt" });
     let call = Call::read(&TOOLS, "read", input).unwrap();
@@ -553,7 +554,6 @@ fn writing_chat_telling(
         let engine = Adapter::new(Arc::clone(&runtime), CHAT, CONTEXT);
         Ok(chosen::Chosen {
             engine: Box::new(engine),
-            kind: crate::memory::EngineKind::Local,
             model: CHAT.into(),
             max_message: CONTEXT as usize,
             measured: false,

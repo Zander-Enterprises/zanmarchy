@@ -17,6 +17,7 @@ use super::exchange::QuestionView;
 use super::lines::{self, LineAt, Pick, Shown};
 use super::log;
 use super::read::{Name, Reader, hex};
+use super::replace;
 use super::repos::is_protected;
 use super::run::{Args, Cancel, GitError};
 use super::screen::{Desk, Problem, ProblemKind, Tools, off_main, shown};
@@ -583,6 +584,17 @@ impl Changes {
         )?)
     }
 
+    /// Files a stopped Rook left behind. None while a change by Rook runs: ask
+    /// again after it.
+    fn leftovers(&self, tools: &Tools, repository: &str) -> Result<Option<Vec<Name>>, Problem> {
+        let path = tools.repository(repository)?;
+        match replace::leftovers(&Reader::new(&tools.git, &path)) {
+            Ok(files) => Ok(Some(files)),
+            Err(GitError::Busy) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Every stash, the newest first.
     fn stashes(&self, tools: &Tools, repository: &str) -> Result<Vec<Stash>, Problem> {
         let path = tools.repository(repository)?;
@@ -984,6 +996,17 @@ pub async fn git_changes_file(
     off_main(desk, move |tools| changes.file(tools, &repository, &file)).await
 }
 
+/// `Changes::leftovers`.
+#[tauri::command]
+pub async fn git_changes_leftovers(
+    desk: State<'_, Arc<Desk>>,
+    changes: State<'_, Arc<Changes>>,
+    repository: String,
+) -> Result<Option<Vec<Name>>, Problem> {
+    let changes = Arc::clone(&changes);
+    off_main(desk, move |tools| changes.leftovers(tools, &repository)).await
+}
+
 /// `Changes::stage`.
 #[tauri::command]
 pub async fn git_changes_stage(
@@ -1250,4 +1273,4 @@ pub fn git_commit_stop(changes: State<'_, Arc<Changes>>, repository: String) -> 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

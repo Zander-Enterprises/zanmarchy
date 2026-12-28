@@ -23,6 +23,8 @@ pub enum Dangerous {
     ForcePush,
     Discard,
     DeleteBranch,
+    /// A chat's worktree, with the ignored files in it.
+    RemoveWorktree,
     DeleteStash,
     MergeIntoDefault,
     /// From GitHub, while Forgejo gives no answer.
@@ -37,6 +39,10 @@ pub enum Dangerous {
     DisconnectServer,
     /// Taking back a file Rook wrote in a chat (`chat::undo`).
     UndoChange,
+    /// Starting the server's backup to one drive (`hub`).
+    BackUpNow,
+    /// Letting a project's text go to the cloud model (`chat::cloud`).
+    CloudAllow,
 }
 
 /// One action on one thing: a branch, a stash, a file.
@@ -123,6 +129,9 @@ struct Pending {
 pub struct Confirmations {
     pending: Mutex<HashMap<String, Pending>>,
     time_to_answer: Duration,
+    /// Run by each `check`, for a test of where it is called.
+    #[cfg(test)]
+    watch: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for Confirmations {
@@ -136,11 +145,18 @@ impl Confirmations {
         Confirmations::default()
     }
 
-    fn with_time(time_to_answer: Duration) -> Confirmations {
+    pub(crate) fn with_time(time_to_answer: Duration) -> Confirmations {
         Confirmations {
             pending: Mutex::new(HashMap::new()),
             time_to_answer,
+            #[cfg(test)]
+            watch: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_each_check(&self, watch: impl Fn() + Send + Sync + 'static) {
+        let _ = self.watch.set(Box::new(watch));
     }
 
     /// Records what the owner is being asked to confirm. An older question for
@@ -188,7 +204,8 @@ impl Confirmations {
     /// `discard`, `stash`, `merge` and `commit::last` call it, holding the
     /// repository's lock until the action has run, and `sync` before a pull,
     /// which compares the branch and commit again once it holds that lock. The
-    /// hub's disconnect calls it holding the hub's own lock. `Chats::undo` calls
+    /// hub's disconnect and Back up now call it holding the hub's own lock.
+    /// `Chats::undo` calls
     /// it holding no lock: its chat is marked as undoing, and the writer looks at
     /// the file again before it changes it.
     pub(crate) fn check(
@@ -198,6 +215,10 @@ impl Confirmations {
         action: &Action,
         state_now: &State,
     ) -> Result<(), Refused> {
+        #[cfg(test)]
+        if let Some(watch) = self.watch.get() {
+            watch();
+        }
         let token = token.ok_or(Refused::NotConfirmed)?;
         let pending = self.lock().remove(token).ok_or(Refused::Unknown)?;
         if pending.asked.elapsed() > self.time_to_answer {
@@ -214,6 +235,14 @@ impl Confirmations {
             return Err(Refused::StateChanged);
         }
         Ok(())
+    }
+
+    /// Makes every waiting question `by` older, for a test of a late answer.
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: Duration) {
+        for pending in self.lock().values_mut() {
+            pending.asked = pending.asked.checked_sub(by).unwrap();
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {

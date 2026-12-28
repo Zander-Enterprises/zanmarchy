@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use super::clip;
+use crate::memory::EngineKind;
 use crate::store::notes::{Note, NotesUsed};
 use crate::store::{Message, Progress, Role};
 
@@ -36,13 +37,20 @@ pub struct Repeated {
 
 /// Takes the last question and all after it out of `said`, and returns the
 /// question. None if its answer is complete, or if there is none.
-pub fn take_unanswered(said: &mut Vec<Message>) -> Option<String> {
+pub fn take_unanswered(said: &mut Vec<Message>) -> Option<Message> {
     let last = said.last()?;
     if last.role == Role::Assistant && last.state == Progress::Complete {
         return None;
     }
     let at = said.iter().rposition(|m| m.role == Role::User)?;
-    said.drain(at..).next().map(|question| question.content)
+    said.drain(at..).next()
+}
+
+/// Whether `message` may go to an engine of this kind: to the cloud only what
+/// was said in the cloud, and since the chat got the folder it has now (#253).
+/// Filter with it before any clipping, so that no other message takes room.
+pub fn may_go(message: &Message, kind: EngineKind) -> bool {
+    kind == EngineKind::Local || (message.cloud && !message.other_folder)
 }
 
 /// `question` after the `rules` for the chat, if it has any, the `notes`, the
@@ -217,6 +225,8 @@ mod tests {
             problem: None,
             notes: NotesUsed::default(),
             remembered: None,
+            cloud: false,
+            other_folder: false,
             created_ms: 0,
         }
     }
@@ -605,7 +615,7 @@ mod tests {
         for state in [Progress::Unfinished, Progress::Stopped, Progress::Failed] {
             let mut said = vec![question("a"), done.clone(), question("b")];
             said.extend([answer(Progress::Stopped), answer(state)]);
-            assert_eq!(take_unanswered(&mut said).as_deref(), Some("b"));
+            assert_eq!(take_unanswered(&mut said), Some(question("b")));
             assert_eq!(said, [question("a"), done.clone()]);
         }
     }

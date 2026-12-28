@@ -10,13 +10,18 @@ Type=oneshot
 ExecStart=/usr/local/lib/zempire/rook/security/bin/security-audit --json /var/lib/zempire/latest.json
 # The audit exits 1 for warnings and 2 for failures; those are results, not errors.
 SuccessExitStatus=1 2
-# Only runs if the audit itself completed.
+# Only run if the audit itself completed. The redacted copy comes first, so a
+# failed delivery can't leave it stale; "-" means a refused copy, which the
+# journal records, can't silence the report either.
+ExecStartPost=-/usr/local/lib/zempire/rook/security/bin/security-publish
 ExecStartPost=/usr/local/lib/zempire/rook/security/bin/security-report
 
 # Read-only enforced by the OS: the whole filesystem is read-only to this
-# service except /var/lib/zempire (and its own private /tmp).
+# service except /var/lib/zempire, the redacted copy's folder (and its own private
+# /tmp). install-zempire makes that folder; without it the service won't start.
 StateDirectory=zempire
 StateDirectoryMode=0700
+ReadWritePaths=/var/lib/zempire-public
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes

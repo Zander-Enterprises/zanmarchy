@@ -109,7 +109,13 @@ this holds, when it is judged and again right before the engine gets the yes:
 - nothing it reads may hold a sign-in or personal data, by the name as written
   or by the real one,
 - no file it reads has a second name (a hard link). Rook can't tell what that
-  other name is. A folder's count of names doesn't matter.
+  other name is. A folder's count of names doesn't matter,
+- no file it reads is named as a list of passwords, such as `passwords.csv`,
+  `password.txt` or a password manager's export (`PASSWORD_LISTS`, also in
+  `policy/sign_ins.rs`), or a copy of one, by the name as written or by the real
+  one. A cloud chat [refuses](rook-cloud.md#reads-for-the-cloud) these. Source
+  files such as `password.rs` don't count. Such a list is not on the list below:
+  it can be changed after a card, and the editor opens it without asking.
 
 **What may hold a sign-in or personal data** is decided by `needs_card_by_name`
 in `policy/sign_ins.rs`, mostly from one list of names there. These files stay
@@ -119,6 +125,8 @@ open, since a project has its own, and get a card:
   `.npmrc`, `.yarnrc.yml`, `.bundle/config`, `.cargo/config.toml` and everything
   in `.aws`), and the engines' settings (`ENGINE_SETTINGS`), wherever they turn
   up,
+- copies of the sign-in files and folders that are refused everywhere
+  (`HOME_AND_COPIES`), such as `.netrc~` or `.git-credentials.save`,
 - everything below a folder named `secrets` or `.secrets`, and `secrets.json`,
   `.yaml`, `.yml` and `.toml`,
 - of package and build tools: `.yarnrc`, `gradle.properties`, Maven's
@@ -839,7 +847,7 @@ group. The engine gets no time to save, because `bwrap` ends at the first SIGTER
 - the check of a command's text, as a second layer before a shell is allowed,
 - the server's password, which a command in the same sandbox can read,
 - `git push` over port 443,
-- `write` for OpenCode, with its own token gate. It and the shell stay off,
+- a shell for OpenCode. It stays off,
 - codex.
 
 **codex's own sandbox** hasn't been tried inside this one. It can add filters and

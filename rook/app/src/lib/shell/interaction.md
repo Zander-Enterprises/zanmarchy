@@ -126,9 +126,10 @@ press or the focus anywhere else closes it too.
   folder can't be a project, the form stays and says why.
 - **New session in a folder of the list:** to the text box once the session is open.
   If none was started, focus stays.
-- **Relink…:** to the folder choice of the form that takes the notice's place, and back to it if the relink fails. Relinking,
-  Cancel and Escape lead to the text box, and so does a folder that comes back while
-  its notice has the focus.
+- **Relink…:** to the folder choice of the form that takes the notice's place, and back to it if the relink fails or once
+  the system's chooser of "Choose a folder…" has closed. Relinking, Cancel and Escape
+  lead to the text box, and so does a folder that comes back while its notice has the
+  focus.
 - **Show more sessions:** to the first one that was added.
 - **Go to the newest message, and Show earlier messages once all are shown:**
   focus moves to the conversation.

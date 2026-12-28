@@ -15,7 +15,7 @@ what to do.
 
 ## For the window
 
-Nine commands, and more about [sessions and folders](#sessions-and-folders).
+Ten commands, and more about [sessions and folders](#sessions-and-folders).
 Each may take a while and none blocks the window.
 
 | Command | Arguments | Answer |
@@ -26,6 +26,7 @@ Each may take a while and none blocks the window.
 | `chat_stop` | `session: number, answer: number` | `true`, or `false` if that answer had ended already |
 | `chat_decide` | `session: number, answer: number, number: number, decision: "approve" \| "deny"` | `true`, or `false` if nothing happened: see [Answering a card](#answering-a-card) |
 | `chat_set_mode` | `session: number, mode: Mode` | nothing: see [Reading without asking](#reading-without-asking) |
+| `chat_set_memory` | `session: number, on: boolean` | nothing: turns memory off or on for this chat, only between answers ([rook-memory.md](rook-memory.md#the-switch)) |
 | `model_list` | none | the models that can be used now, best first: `{ name, engine, place: "this_pc" }[]` |
 | `chat_choose_model` | `session: number, model: string` | nothing: loads the model, then saves it as the choice for every chat |
 | `chat_pin_model` | `session: number, model: string \| null` | nothing: the same for this chat only; `null` unpins |
@@ -51,6 +52,7 @@ interface Message {
   notes?: NotesUsed;        // the notes an answer got; left out without any
   // of the owner's: the note its "remember" made, or why none (rook-memory.md)
   remembered?: { saved: number } | { refused: string };
+  cloud?: true;             // asked or answered in the cloud; left out otherwise
   created_ms: number;
   thinking_since_ms?: number; // while the model thinks: since when
 }
@@ -123,6 +125,9 @@ interface ChatView {
   changed: { [answer: number]: ChangedFile[] }; // written or tried after a yes
   pinned_model: string | null;  // to this chat
   chosen_model: string | null;  // for every chat
+  memory_on: boolean;       // whether memory is on for all chats
+  memory_off: boolean;      // whether the owner turned it off for this one
+  cloud?: true;             // what is sent next goes to the cloud model
 }
 
 interface ChangedFile {
@@ -141,7 +146,7 @@ type ReadFile = Card["files"][number] & { action: Card["action"] };
 
 interface ChatError {
   kind: "busy" | "empty" | "too_long" | "no_session" | "folder_missing" | "refused"
-    | "nothing_to_retry" | "other_chat" | "no_model" | "store" | "closing" | "internal";
+    | "nothing_to_retry" | "other_chat" | "no_model" | "changed" | "store" | "closing" | "internal";
   message: string;          // for the owner
   chat?: number;            // only with "other_chat": the session that stands in the way
 }
@@ -399,6 +404,9 @@ The owner sees exactly what a change would do before they can allow it. Rook rea
   the same words as for any refused card, whatever the file holds. So it can't
   confirm a guess about the text by watching which changes Rook shows. A chat
   that reads without asking tells the model at once, and what to do instead.
+  For a list of passwords, which such a chat
+  [reads only after a yes](#reading-without-asking), both this and a change of
+  nothing are handled as in a chat that asks before each read.
 - **A change Rook could never make** (#59). The card says why in one sentence,
   in place of the lines, and has only **Refuse** (`change/place.rs`). The reasons:
   - the file is on another drive than the home folder. The owner decided that
@@ -669,6 +677,8 @@ asks for another.
   kept asks. The one constant is `NEW_CHAT_MODE` in `chat/mode.rs`.
 - **It changes only between answers.** While one is written, `chat_set_mode` is
   `busy`, so no open card or running answer changes its mode.
+- **A cloud chat always asks.** `read_in_folder` is `refused` there and
+  `can_read_unasked` is false; see [Reads for the cloud](rook-cloud.md#reads-for-the-cloud).
 - **A chat in the home folder, or in a folder that holds it, always asks.** There
   `read_in_folder` is `refused`: everything the owner has would be one question
   away from a chat.
@@ -676,7 +686,8 @@ asks for another.
   its card in both modes, unless it is refused. So far OpenCode reads files,
   lists folders and writes whole files; it has no search tool yet.
 - **What still gets a card:** a file whose name says it may hold a sign-in, such
-  as `.env` or `.npmrc`, or personal data, such as a database file; a backup
+  as `.env` or `.npmrc`, or personal data, such as a database file; a list of
+  passwords, such as `passwords.csv`; a backup
   whose name doesn't say what it holds, which is `.bak` or `.backup` on a name
   with no other ending, such as `shop.bak`; a file with more than one name (a
   hard link, or a link to one); and a call whose files read along include one of
@@ -717,11 +728,12 @@ are in a panel that "Sessions" in the chat's header and Ctrl+K open
 | `project_choose` | none | a `Chosen`, or `null` if the owner closed the system's folder chooser. It takes no path: Rust opens the chooser and reads the folder from it |
 | `session_new` | `folder: FolderPick, drafts: number[]` | the ID of the session. `drafts` are the sessions with unsent text |
 | `worktree_start` | `project: string` | `{ branch, title }`: what a new worktree would start from and that commit's title, or why there can be none |
-| `session_relink` | `session: number, from: string, name: string` | nothing. `from` is the old path the owner saw |
+| `session_relink` | `session: number, from: string, folder: FolderPick` | nothing. `from` is the old path the owner saw. `folder` is of the kind `project` or `picked`; any other is refused |
 | `session_kept_files` | `session: number` | a `string[]`: the `.rook-write-…` files Rook may have left for this chat, for the question before a delete |
 | `chat_undo_ask` | `session: number, change: number` | `{ file, to_trash, token }` for the question before an [undo](#undoing-a-change), or why it can't be done |
 | `chat_undo` | `session: number, change: number, token: string` | nothing; a `changed` event says how the record is now |
-| `session_delete` | `session: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
+| `session_holds` | `session: number` | `{ messages, notes, old_versions }`: the chat's messages, the notes saved from it and the old versions kept for it, for the question before a delete |
+| `session_delete` | `session: number, messages: number` | `null`, or what to tell the owner about a copy that stays: see [Deleting a chat](#deleting-a-chat) |
 | `session_rename` | `session: number, name: string` | nothing. With an empty `name` the title is automatic again |
 | `session_search` | `text: string` | a `SearchResult`: see [Searching the chats](#searching-the-chats) |
 
@@ -759,20 +771,20 @@ session there by that number.
   are left out and counted. Hidden folders and files are left out silently. The
   choice is checked again when the session starts.
 - **A folder elsewhere becomes a project when the owner chooses it** with the
-  system's own folder chooser: "Choose a folder…" in "New session", or the folder
-  under the composer, which starts a new chat there and leaves the open chat's
-  folder as it is. The chooser is opened from Rust (`project_choose`, with
+  system's own folder chooser: "Choose a folder…" in "New session" or in the relink
+  form, or the folder under the composer, which starts a new chat there and leaves
+  the open chat's folder as it is. The chooser is opened from Rust (`project_choose`, with
   `tauri-plugin-dialog`), so the window never names a path: it names a chosen folder
   by its number in the store's `projects` table. The window has no permission of the
   plugin's own.
-- **What can be chosen** (`Inner::choosable` in `chat/folders.rs`): a folder a
+- **What can be chosen** (`add_project` and `may_be_chosen` in `chat/folders.rs`): a folder a
   session may be bound to by the policy's own rule (`Policy::session_folder`), inside
   the home folder, that is not the home folder and does not hold it, with no hidden
   folder and no name that can't be shown on the way to it. Anything else is refused
   with the reason and nothing is kept. A folder directly in `~/Documents/Projects`
   is a project already, so it is answered by its name and not kept.
 - **A chosen folder is kept by its real path.** A session in it works only while the
-  path leads to itself (`check_project`): a link put in its place is refused, also if
+  path leads to itself (`check_chosen`): a link put in its place is refused, also if
   it leads to another chosen project, or to the folder of the same name in the
   projects folder. Only a folder kept as `~/Documents/Projects/<name>` goes by its
   name. A project session whose folder is neither in the projects folder nor chosen
@@ -784,16 +796,17 @@ session there by that number.
   chooser that can't be opened is an error, not a closed chooser.
 - **The plugin replaces `window.alert` and `window.confirm`** in the page with calls
   the window has no permission for, so both do nothing. Rook's page uses neither.
-- **Not done yet for a chosen folder:** more than one folder for a project, a relink
-  to a chosen folder, forgetting a chosen folder, and the Git page's list of
-  repositories, the Team page and Memory's choice of a project, which still offer
-  only the folders in `~/Documents/Projects`.
+- **Not done yet for a chosen folder:** more than one folder for a project,
+  forgetting a chosen folder, and the Git page's list of repositories, the Team page
+  and Memory's choice of a project, which still offer only the folders in
+  `~/Documents/Projects`.
 - **`~/Documents/Projects` may itself be a link**, for example to another disk, but
   not to Home or a folder above it.
 - **Home must be asked for by name.** A project that can't be used is an error, never
   a Home session.
-- **A new session** is the newest one of that folder without messages and pinned
-  model, if there is one and it holds no unsent text. So unused ones don't pile up.
+- **A new session** is the newest one of that folder without messages, pinned
+  model or memory switched off, if there is one and it holds no unsent text. So
+  unused ones don't pile up.
 - **The real folder must be exactly the bound one:** the real Projects folder and the
   session's own name in it, or for a worktree its `.rook-worktrees/<project>/<name>`
   there. A project that was replaced by a link can't be used, also
@@ -815,9 +828,12 @@ session there by that number.
   [rook-engines.md](rook-engines.md)).
 - **A Home session belongs to the home folder it began in.** If that is another one
   now, the session can only be read.
-- **Relinking** changes the path of a project session whose folder can't be used, to
-  another folder from the same list. It is refused for a Home session, while the old
-  folder works, and while an answer is written. It moves no files. Rook can't tell
+- **Relinking** changes the path of a project session whose folder can't be used, to a
+  folder of `~/Documents/Projects` or to a chosen one, with the checks of a new session
+  there. "Choose a folder…" in the form only picks: the relink is a press of its own,
+  after both paths are shown. A folder picked in the chooser is a project from then
+  on, also if the form is cancelled, as none can be forgotten yet. A relink is
+  refused for a Home session, while the old folder works, and while an answer is written. It moves no files. Rook can't tell
   whether the new folder is the same project, so the owner sees both paths, and how
   many other sessions use the new one.
 - **What the engine remembers after a relink:** nothing. Its conversation is dropped,
@@ -873,10 +889,11 @@ in `git/worktrees.rs`.
   main checkout, the other worktrees and the shared Git directory are outside it.
 - **Project rules** such as `AGENTS.md` are the worktree's own, as committed.
 - **Notes** are the project's: a worktree chat gets them and saves to them.
-- **It stays when the chat is deleted,** as it may hold work. To remove one, in the
-  project's folder: `git worktree remove ../.rook-worktrees/<project>/<name>`, which
-  refuses while it has changes, then `git branch -d rook/<name>`. **It deletes ignored
-  files, such as a `.env`, without a word**, so save those first.
+- **It stays when the chat is deleted,** as it may hold work. To remove one, choose it
+  on the Git page and press "Remove this worktree…", which names the ignored files
+  that go with it and keeps the branch ([rook-git.md](rook-git.md#removing-a-chats-worktree)).
+  `git worktree remove` in a terminal **deletes ignored files, such as a `.env`,
+  without a word**.
 - **If Rook ends in the middle of a start,** the worktree and branch may stay without a
   chat. A finished one is on the Git page, where a chat can be opened in it.
 - **Once it has gone,** its chat can be relinked to a project, like any other.
@@ -917,6 +934,15 @@ under the pointer or with the focus. It always asks, with the chat's title and
 folder. Cancel has the focus, and Enter never says yes. The code is in
 `chat/delete.rs` and `lib/sidebar/DeleteChat.svelte`.
 
+- **The question says what is lost and what stays:** how many messages go, how
+  many notes saved from the chat stay in [Memory](rook-memory.md), if any, and
+  that backups and disk snapshots made earlier may still hold the chat. Rust
+  counts in the store, not from what the window has loaded.
+- **The yes is for that number.** If the chat holds another number of messages by
+  then, nothing is deleted: the question reads the counts and the files again,
+  puts the focus back on Cancel and asks again. Without a count there is no "Delete chat"
+  button, and Rust deletes nothing it can't count.
+
 - **Refused while the chat answers or waits for a permission** ("stop the answer
   first"), and for the moment after, while Rook still ends that answer. Rust decides
   this under the lock that starts answers, so a message sent meanwhile is either
@@ -933,8 +959,8 @@ folder. Cancel has the focus, and Enter never says yes. The code is in
   Rook told you of, and those of a change it never finished checking. They can hold
   your own text, so look before you remove them. A listed file may be gone
   already: Rook doesn't look. It never removes them, and after the delete it has no
-  record of them. The list is read again each time the chat stops answering, and
-  the question has no "Delete chat" button until it is in.
+  record of them. The list and the counts are read again each time the chat stops
+  answering, and the question has no "Delete chat" button until both are in.
 - **The engine's own copy goes too.** OpenCode keeps one of the chat it was started
   for, in that start's private folder. Deleting that chat ends that OpenCode and
   removes the folder. If another chat has asked since, that OpenCode has ended
@@ -1056,8 +1082,10 @@ can have both. Where anything was left out or cut, the answer
 says under it that the model didn't get all of the earlier messages. That is
 saved in its `problem` at once, and the window shows it when the answer ends.
 
-**An older Rook can't open the store any more.** An update can add to it, as this
-one does: a table for the files Rook writes. A Rook from before the update then
+**An older Rook can't open the store any more.** An update can add to it, as the
+[memory switch of a chat](rook-memory.md#the-switch) did (schema 11, the column
+`sessions.memory_off`), and as the store for the
+[cloud model](rook-cloud.md) does (schema 12). A Rook from before the update then
 opens no chats and changes nothing in the store, and Rook makes no backup first. To
 be able to go back, close Rook and copy `$XDG_DATA_HOME/rook/rook.db` before the
 update.
@@ -1239,8 +1267,8 @@ after, and off again once scrolled partly away.
 **Not tested for the yes:** a real window with a real pointer and keyboard, so
 whether WebKit treats focus and Enter, and reports what is in view, as the tests
 assume; a real input method; a screen reader with the button's description; a real
-engine, as none is offered `write`; replacing a file on a disk that is really
-full; whether one second is the right hold; and a write to the old file while Rook
+model (a real OpenCode, offered `write`, has had the yes with a scripted model in
+the model's place); replacing a file on a disk that is really full; whether one second is the right hold; and a write to the old file while Rook
 asks which file came out of a swap. The test of the stamp writes while the content
 is compared, and there is no point to write from during the other question, so a
 stamp moved to between the two would not be noticed if their order were swapped
@@ -1255,8 +1283,9 @@ to a new file, a failed check, the home folder the card compares with, the
 reasons kept from answers given at once, the card's mark, title and line, the
 `.rook-` names, and the warning for an old `#!` file behind a start mark.
 
-**Not tested:** a chat with a real engine or a real model, offline on the laptop
-or anywhere else; a real window as the listener; a full disk while an answer is
+**Not tested:** a chat with a real model, offline on the laptop or anywhere else (a
+real OpenCode has run chats with a scripted model in the model's place: "The token
+gate" in [rook-engines.md](rook-engines.md)); a real window as the listener; a full disk while an answer is
 saved; and the time a very long history takes to open. Of the reasons Rook could
 never make a change: a real second drive, Windows drive or network folder was not
 tried. Their kinds were given to the rule as made-up values; on the real disk it
@@ -1279,6 +1308,9 @@ permission. In the window: no yes while the chat answers or waits, Enter, a doub
 click and a held Enter in the question, the words for a failed delete and for a copy
 that stays, what the window forgets, where `rook --ask` text goes, an old list, the
 arrow keys and where the focus goes.
+
+For the counts in that question (#194), on 2026-12-27, the tests are in
+`chat/tests/delete.rs` and `lib/sidebar/sidebar.test.ts`.
 
 **Not tested for deleting:** a real window, with the Delete button under a real
 pointer and the question in WebKit; a screen reader; a chat of a real model; a disk
@@ -1395,6 +1427,7 @@ relink, also in a narrow window.
 - a real engine: that it works in the new folder after a relink, and what a model
   makes of earlier messages that name old paths;
 - a folder that vanishes while an answer is written, seen in the window;
+- the system's chooser opened from the relink form, in a real window;
 - a folder on a disk that is unplugged, hangs or is slow, and one mounted over a
   project;
 - a Projects folder with thousands of entries, and a list with thousands of sessions;

@@ -7,17 +7,253 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 use crate::cloud::client::MODEL;
-use crate::cloud::relay::Relay;
+use crate::cloud::relay::{Failure, Relay, Unfit};
 use crate::cloud::testing::{KEY, gateway, upstream};
 
 const PROVIDER_NAME: &str = "rook-cloud";
+const SOON: Duration = Duration::from_secs(5);
+
+/// What each way of using a server says about `launch`: asking it, checking it
+/// again and interrupting it.
+fn uses(bench: &Bench, launch: &CloudLaunch) -> [Result<(), RuntimeError>; 3] {
+    let runtime = &bench.runtime;
+    let active = runtime.cloud_call(launch, "GET", "/api/session/active", None, SOON);
+    [
+        active.map(|answer| assert_eq!(answer, json!({ "data": [] }))),
+        runtime.cloud_opencode_again(launch),
+        runtime.interrupt_cloud_opencode(launch, "ses_1"),
+    ]
+}
+
+fn has_ended(result: &Result<(), RuntimeError>) -> bool {
+    matches!(result, Err(RuntimeError::Refused(m)) if m.to_string().contains("has ended"))
+}
+
+#[test]
+fn a_started_cloud_server_is_asked_checked_and_interrupted() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let cloud = started(&bench).0.unwrap();
+    assert_eq!(uses(&bench, &cloud), [Ok(()), Ok(()), Ok(())]);
+    // Only the requests Rook ever sends a local server.
+    for (method, path) in [("GET", "/api/config"), ("POST", "/api/session/ses_1/shell")] {
+        let refused = bench.runtime.cloud_call(&cloud, method, path, None, SOON);
+        assert!(
+            matches!(refused, Err(RuntimeError::NotAllowed(_))),
+            "{path}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cloud_server_that_has_ended_is_not_used() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let cloud = started(&bench).0.unwrap();
+    fs::write(bench.home.join("project/crash"), "").unwrap();
+    let began = Instant::now();
+    while bench.runtime.cloud_opencode_runs(&cloud).is_ok() {
+        assert!(began.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let [asked, checked, interrupted] = uses(&bench, &cloud);
+    assert!(asked.is_err() && interrupted.is_err());
+    assert!(has_ended(&checked), "{checked:?}");
+    assert!(bench.runtime.discard_cloud_opencode(&cloud));
+    assert_eq!(bench.launch_folders(), 0);
+}
+
+#[test]
+fn a_cloud_server_a_later_start_replaced_is_not_used_or_discarded() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let first = started(&bench).0.unwrap();
+    let (second, relay) = started(&bench);
+    let second = second.unwrap();
+    let [asked, checked, interrupted] = uses(&bench, &first);
+    assert!(has_ended(&asked), "{asked:?}");
+    assert!(has_ended(&checked), "{checked:?}");
+    assert!(has_ended(&interrupted), "{interrupted:?}");
+    // Its folder went with it, and the later one is left alone.
+    assert!(bench.runtime.discard_cloud_opencode(&first));
+    assert!(relay.answers());
+    assert_eq!(uses(&bench, &second), [Ok(()), Ok(()), Ok(())]);
+}
+
+#[test]
+fn discarding_a_cloud_server_ends_it_and_its_relay() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let (cloud, relay) = started(&bench);
+    let cloud = cloud.unwrap();
+    assert!(bench.runtime.discard_cloud_opencode(&cloud));
+    assert!(!bench.is_running());
+    assert!(!relay.answers());
+    assert_eq!(bench.launch_folders(), 0);
+}
+
+#[test]
+fn only_the_cloud_server_of_the_folder_meant_is_ended() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let runtime = &bench.runtime;
+    runtime.discard_cloud_opencode_where(&|_| panic!("there is no server"));
+    let (cloud, relay) = started(&bench);
+    assert!(cloud.is_ok());
+    let project = bench.home.join("project");
+    runtime.discard_cloud_opencode_where(&|folder| folder != project);
+    assert!(relay.answers());
+    runtime.discard_cloud_opencode_where(&|folder| folder == project);
+    assert!(!relay.answers());
+    assert!(!bench.is_running());
+    assert_eq!(bench.launch_folders(), 0);
+}
+
+/// A local job can hold the turn for long, and a request that waits in the
+/// keyring must not go out meanwhile.
+#[test]
+fn the_relay_is_closed_before_the_turn_is_waited_for() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let (cloud, relay) = started(&bench);
+    assert!(cloud.is_ok());
+    let runtime = &bench.runtime;
+    let turn = runtime.free_turn().unwrap();
+    let waited = runtime.waited.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let discard = scope.spawn(|| runtime.discard_cloud_opencode_where(&|_| true));
+        let began = Instant::now();
+        while runtime.waited.load(Ordering::SeqCst) == waited {
+            assert!(began.elapsed() < SOON, "it never waited for the turn");
+            std::thread::yield_now();
+        }
+        let answers = relay.answers();
+        let runs = bench.is_running();
+        drop(turn);
+        discard.join().unwrap();
+        assert!(!answers, "the relay was still open");
+        assert!(runs, "the server ended without the turn");
+    });
+    assert!(!bench.is_running());
+}
+
+#[test]
+fn a_local_start_leaves_nothing_of_the_cloud_server_to_use() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let (cloud, relay) = started(&bench);
+    let cloud = cloud.unwrap();
+    let local = bench.opencode(CHAT, CONTEXT).ok().unwrap().launch().clone();
+    assert!(!relay.answers());
+    assert!(uses(&bench, &cloud).iter().all(Result::is_err));
+    assert!(bench.runtime.discard_cloud_opencode(&cloud));
+    assert_eq!(bench.runtime.opencode_runs(&local), Ok(()));
+}
+
+#[test]
+fn a_cloud_server_is_not_used_for_a_folder_put_in_its_place() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let (cloud, relay) = started(&bench);
+    let cloud = cloud.unwrap();
+    let project = bench.home.join("project");
+    fs::rename(&project, bench.home.join("moved")).unwrap();
+    fs::create_dir(&project).unwrap();
+    let refused = bench.runtime.cloud_opencode_again(&cloud);
+    assert!(
+        matches!(&refused, Err(RuntimeError::Refused(m)) if m.to_string().contains("another folder")),
+        "{refused:?}"
+    );
+    assert!(relay.answers());
+}
+
+#[test]
+fn a_cloud_server_that_fails_a_later_check_is_stopped() {
+    crate::test_wall::require();
+    for fault in ["offers more", "outranked"] {
+        let bench = bench("");
+        let (cloud, relay) = started(&bench);
+        let cloud = cloud.unwrap();
+        match fault {
+            "offers more" => fs::write(bench.home.join("project/changed"), "").unwrap(),
+            _ => fs::create_dir_all(bench.data.join("no-system-config")).unwrap(),
+        }
+        let refused = bench.runtime.cloud_opencode_again(&cloud);
+        assert!(
+            matches!(refused, Err(RuntimeError::Start(_))),
+            "{fault}: {refused:?}"
+        );
+        assert!(!bench.is_running(), "{fault}");
+        assert!(!relay.answers(), "{fault}");
+        assert_eq!(bench.launch_folders(), 0, "{fault}");
+    }
+}
+
+#[test]
+fn a_cloud_server_that_only_answers_late_runs_on() {
+    crate::test_wall::require();
+    let bench = bench_with("", |config| {
+        config.opencode_check_limit = Duration::from_secs(1);
+    });
+    let (cloud, relay) = started(&bench);
+    let cloud = cloud.unwrap();
+    fs::write(bench.home.join("project/slow"), "").unwrap();
+    let late = bench.runtime.cloud_opencode_again(&cloud);
+    assert!(matches!(late, Err(RuntimeError::TimedOut(_))), "{late:?}");
+    assert!(bench.is_running());
+    assert!(relay.answers());
+}
+
+#[test]
+fn a_cloud_conversation_asked_again_is_not_replaced_by_an_older_request() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let cloud = started(&bench).0.unwrap();
+    let older = bench.runtime.next_request();
+    bench.runtime.cloud_asked_again(&cloud);
+    let start = bench.chat_in("project");
+    let runtime = &bench.runtime;
+    let answer = runtime.opencode_for(older, CHAT, CONTEXT, &start, &|| false);
+    assert!(
+        matches!(answer.err(), Some(RuntimeError::Refused(m)) if m.to_string().contains("asked later"))
+    );
+    // One that has been replaced takes nothing from the server there is now.
+    assert!(started(&bench).0.is_ok());
+    let older = bench.runtime.next_request();
+    bench.runtime.cloud_asked_again(&cloud);
+    let answer = runtime.opencode_for(older, CHAT, CONTEXT, &start, &|| false);
+    assert!(answer.is_ok());
+}
+
+#[test]
+fn each_start_keeps_why_its_own_relay_refused() {
+    crate::test_wall::require();
+    let bench = bench("");
+    let (first, relay) = started(&bench);
+    let first = first.unwrap();
+    assert_eq!(first.take_failure(), None);
+    // A request that names no model.
+    assert!(relay.answers());
+    let why = Some(Failure::Unfit(Unfit::Model));
+    assert_eq!(first.take_failure(), why);
+    assert_eq!(first.take_failure(), None);
+    // A new message starts with none.
+    assert!(relay.answers());
+    bench.runtime.cloud_asked_again(&first);
+    assert_eq!(first.take_failure(), None);
+    // It is still there once the server is replaced, and only there.
+    assert!(relay.answers());
+    let second = started(&bench).0.unwrap();
+    assert_eq!(second.take_failure(), None);
+    assert_eq!(first.take_failure(), why);
+}
 
 /// A bench whose OpenCode is the stand-in below.
 fn bench(fault: &str) -> Bench {
     bench_with(fault, |_| {})
 }
 
-fn bench_with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
+pub(crate) fn bench_with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
     Bench::with(fault, |config| {
         config.opencode.args = [
             "--ignored",
@@ -28,6 +264,25 @@ fn bench_with(fault: &str, change: impl FnOnce(&mut Config)) -> Bench {
         .into();
         change(config);
     })
+}
+
+/// The bodies the stand-in of the one server got at a path that ends in `end`,
+/// as `Bench::posted` has them for a local one.
+pub(crate) fn posted(bench: &Bench, end: &str) -> Vec<Value> {
+    let data = bench.runtime.config.data.as_ref().unwrap();
+    let starts = data.join("opencode").read_dir().unwrap();
+    let posts = starts.flat_map(|start| {
+        let file = start.unwrap().path().join("data/posted.jsonl");
+        let lines = fs::read_to_string(file).unwrap_or_default();
+        lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    });
+    posts
+        .filter(|post| post["path"].as_str().unwrap().ends_with(end))
+        .map(|post| post["body"].clone())
+        .collect()
 }
 
 /// Sends one chat request to the relay with `token`, and returns the status.
@@ -102,17 +357,48 @@ fn fake_cloud_opencode() {
     }
     let login = Client::new(free_port(), &password).authorization;
     let mut folder_lists = 0;
+    // What a test makes in the chat's folder changes the server from then on.
+    let [changed, slow] = ["changed", "slow"].map(|name| {
+        let project = Path::new(&env["HOME"]).join("project");
+        project.join(name)
+    });
+    let mut unanswered = Vec::new();
+    // Once a session is opened, it is answered as the local stand-in does.
+    let (mut sessions, mut opened) = (sessions::Sessions::new(&fault, &config), false);
+    let posts = Path::new(&env["XDG_DATA_HOME"]).join("posted.jsonl");
     for stream in TcpListener::bind(addr).unwrap().incoming().flatten() {
         let Some(request) = read_request(&stream) else {
             continue;
         };
-        if request.authorization.as_deref() != Some(login.as_str()) {
+        let fault = match changed.exists() {
+            true => "extra provider".to_string(),
+            false => fault.clone(),
+        };
+        if slow.exists() {
+            unanswered.push(stream);
+        } else if request.authorization.as_deref() != Some(login.as_str()) {
             reply(stream, 401, &json!({"error": "unauthorized"}));
         } else if let Some((list, folder)) = request.path.split_once("?location[directory]=") {
             let folder = decoded(folder);
             in_folder(stream, list, &folder, &config, &fault, &mut folder_lists);
         } else if let Some(body) = offer(&request.path, &config, &fault) {
             reply(stream, 200, &body);
+        } else if opened || request.path == "/api/session" {
+            opened = true;
+            let Request {
+                method, path, body, ..
+            } = &request;
+            if method == "POST" {
+                let mut file = File::options().create(true).append(true).open(&posts);
+                let post = json!({ "path": path, "body": body });
+                writeln!(file.as_mut().unwrap(), "{post}").unwrap();
+            }
+            let (status, answer) = sessions.answer(method, path, body);
+            reply(stream, status, &answer);
+        } else if request.path == "/api/session/active" {
+            reply(stream, 200, &json!({ "data": [] }));
+        } else if request.path == "/api/session/ses_1/interrupt" {
+            reply(stream, 200, &json!({}));
         } else {
             reply(stream, 404, &json!({"error": "not found"}));
         }

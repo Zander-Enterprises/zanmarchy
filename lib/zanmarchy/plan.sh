@@ -97,7 +97,7 @@ zm_prepare() {
       errors+=("profile|$ZM_PROFILE_ERROR; or give --profile laptop, desktop or headless")
   fi
   if ((${#errors[@]})); then zm_refuse "$command" "$json" "${errors[@]}"; return 1; fi
-  declare -gA ZM_JOURNAL=() ZM_JOURNAL_PRIVATE=() ZM_VALUES=()
+  declare -gA ZM_VALUES=()
   ZANMARCHY_REPO_DIR=$repo ZM_PLAN_PROFILE=$profile ZM_PLAN_PROFILE_SOURCE=$profile_source
 }
 

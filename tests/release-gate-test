@@ -1,0 +1,436 @@
+#!/bin/bash
+# Plants one made-up violation of each kind in a throwaway export and checks
+# that tests/release-gate catches it, for that reason and without printing it.
+
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# It runs git and the gate, so it runs walled off (tests/pidns.sh).
+# shellcheck source=pidns.sh
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+work=$(mktemp -d)
+[[ $work == "${TMPDIR:-/tmp}"/tmp.?* && -d $work && ! -L $work ]] || { echo "FAIL  mktemp gave no usable folder: [$work]"; exit 1; }
+trap 'chmod -R u+rwx "${work:?}"; rm -rf "${work:?}"' EXIT
+failed=0
+
+# Made-up values, put together here so that no check finds them in this file.
+word="zz-made""-up-word"
+email="nobody""@""made-up.invalid"
+host="made-up-host.ts"".net"
+homepath="/ho""me/nobody/thing"
+address="10"".11.12.13"
+key="-----BEGIN MADE UP PRIVATE ""KEY-----"
+safe="1+made-up""@""users.noreply.github.com"
+
+export LC_ALL=C.UTF-8 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export XDG_CONFIG_HOME=$work/config
+denylist=$XDG_CONFIG_HOME/zanmarchy/privacy-denylist
+mkdir -p "${denylist%/*}"
+accent="zz-made""-łp-word"
+top="yy-made""-up-top"
+reset_denylist() { printf '# made up \n%s\n%s\n^%s\n' "$word" "$accent" "$top" >"$denylist"; }
+reset_denylist
+
+# png <file> [chunk type] [chunk text] [bytes after the end]
+png() {
+  python3 - "$@" <<'PY'
+import struct, sys, zlib
+path, kind, text, tail = (sys.argv[1:] + ["", "", ""])[:4]
+def chunk(name, body):
+    return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+if kind:
+    data += chunk(kind.encode(), text.encode())
+data += chunk(b"IDAT", zlib.compress(b"\0\0")) + chunk(b"IEND", b"") + tail.encode()
+open(path, "wb").write(data)
+PY
+}
+
+# font <file> [encoding] [text] [bytes before the text, in hex]: one table.
+# MAGIC, GAP and TAIL (hex) change the first bytes, those before the table and
+# those after it.
+font() {
+  python3 - "$@" <<'PY'
+import os, struct, sys
+path, encoding, text, lead = (sys.argv[1:] + ["", "", ""])[:4]
+body = bytes.fromhex(lead) + text.encode(encoding or "ascii") if text else b"made up font"
+gap = bytes.fromhex(os.environ.get("GAP", ""))
+data = bytes.fromhex(os.environ.get("MAGIC", "00010000")) + struct.pack(">HHHH", 1, 16, 0, 0)
+data += b"name" + struct.pack(">III", 0, 28 + len(gap), len(body)) + gap + body
+open(path, "wb").write(data + bytes.fromhex(os.environ.get("TAIL", "")))
+PY
+}
+
+# start: a fresh, clean export in $out, not yet committed.
+count=0
+start() {
+  count=$((count + 1))
+  out=$work/export$count
+  mkdir -p "$out"/{docs,icons,tests,rook/security/machines}
+  git -C "$out" init -q -b main
+  printf '# Sample\nWrite to someone@example.com.\n' >"$out/README.md"
+  printf 'git@github.com:a/b <noreply@anthropic.com> a@example.com,b@sub.example.org. %s /home/user/x\n' \
+    "$safe" >"$out/placeholders.txt"
+  ln -s ../README.md "$out/docs/readme.md"
+  ln -s docs "$out/shortcut"
+  cp "$REPO/.gitignore" "$out/.gitignore"
+  cp "$REPO"/tests/{privacy-check,release-gate,release-gate-test} "$out/tests/"
+  : >"$out/rook/security/machines/_template.conf"
+  png "$out/icons/icon.png"
+  font "$out/icons/font.ttf"
+  MAGIC=4f54544f font "$out/icons/open.otf"
+  MAGIC=74727565 TAIL=0000 font "$out/icons/apple.ttf"
+  echo '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>' >"$out/icons/icon.svg"
+}
+
+# commit [message]: everything, ignored files too, as one commit.
+commit() {
+  git -C "$out" add -A -f
+  git -C "$out" -c user.name="${author_name:-Made Up}" -c user.email="$safe" \
+    commit -q --allow-empty -m "${1:-Initial}"
+}
+
+# commit_as <author name> <author email> <committer email>
+commit_as() {
+  git -C "$out" add -A -f
+  GIT_AUTHOR_NAME=$1 GIT_AUTHOR_EMAIL=$2 GIT_COMMITTER_NAME="Made Up" GIT_COMMITTER_EMAIL=$3 \
+    git -C "$out" commit -q -m Initial
+}
+
+gate() { result=$("${gate_path:-$REPO/tests/release-gate}" "$out" 2>&1); code=$?; }
+findings() { sed -n '/^release-gate:/d;/^<name N> is line\|^not checked:/q;p' <<<"$result"; }
+report() { echo "FAIL  $1: $2"; printf '%s\n' "$result" | sed 's/^/      /'; failed=1; }
+
+# expect <what> <finding>...: the gate fails with exactly these findings.
+expect() {
+  local what=$1 wanted got value
+  shift
+  gate
+  wanted=$(printf '%s\n' "$@" | sort)
+  got=$(findings | sort)
+  [[ $code == 1 ]] || { report "$what" "exit $code, not 1"; return; }
+  [[ $got == "$wanted" ]] || { report "$what" "expected [$wanted]"; return; }
+  for value in "$word" "$accent" "$top" "$email" "$host" "$homepath" "$address" "$key"; do
+    [[ $result != *"$value"* ]] || { report "$what" "the value was printed"; return; }
+  done
+  echo "ok    $what"
+}
+
+# refuses <what> <text>: the gate fails because a check did not run.
+refuses() {
+  gate
+  [[ $code == 1 && $result == *"a check did not run"*"$2"* && $result != *"release-gate: passed"* ]] ||
+    { report "$1" "exit $code, expected a check that did not run: $2"; return; }
+  echo "ok    $1"
+}
+
+# --- a clean export passes
+start; commit
+gate
+if [[ $code == 0 && $result == *"release-gate: passed"* && $result == *"not checked:"* ]]; then
+  echo "ok    a clean export passes and says what it can't check"
+else
+  report "a clean export passes" "exit $code"
+fi
+
+# --- content, with privacy-check's rules
+for pair in "email:$email" "tailnet-host:$host" "home-path:$homepath" "private-ip:$address" \
+  "private-key:$key" "denylist:$word"; do
+  start; printf 'first line\n%s\n' "${pair#*:}" >"$out/notes.txt"; commit
+  expect "content: ${pair%%:*}" "notes.txt:2: ${pair%%:*}"
+done
+start; echo "$email" >"$out/café.txt"; commit
+expect "content in a file with a non-English name" "café.txt:1: email"
+start; printf '\n%s\n' "$word" >>"$out/tests/privacy-check"; commit
+expect "content in privacy-check itself" "tests/privacy-check:$(wc -l <"$out/tests/privacy-check"): denylist"
+start; printf '\0\2%s\0' "$email" >"$out/data.bin"; commit
+expect "a binary file it can't look into" "data.bin: unchecked-binary" "data.bin: email"
+start; printf '\377\330\377\340made up' >"$out/photo.jpg"; commit
+expect "a JPEG" "photo.jpg: unchecked-binary"
+start; printf '%%PDF-1.7\n' >"$out/paper.pdf"; commit
+expect "a PDF of plain letters" "paper.pdf: unchecked-binary"
+
+# --- only placeholders are excused, never their line, and never the deny list
+for pair in "noreply:noreply" "an example address:a@example.com" "git@github.com:git@github.com" \
+  "a GitHub noreply address:$safe"; do
+  start; printf '%s %s\n' "${pair#*:}" "$word" >"$out/notes.txt"; commit
+  expect "a deny-list word beside ${pair%%:*}" "notes.txt:1: denylist"
+done
+start; printf 'noreply\r%s\r' "$word" >"$out/notes.txt"; commit
+expect "a file whose lines end in CR alone" "notes.txt:1: denylist"
+start; printf '%s %s\n' "$safe" "$homepath" >"$out/notes.txt"; commit
+expect "a home path beside a placeholder" "notes.txt:1: home-path"
+for near in "some.noreply""@""made-up.invalid" "x""@""users.noreply.github.com.made-up.invalid" \
+  "x.noreply""@""anthropic.com" "x""@""example.company.net"; do
+  start; echo "$near" >"$out/notes.txt"; commit
+  expect "an address that only looks like a placeholder" "notes.txt:1: email"
+done
+
+# --- fonts
+for encoded in "utf-16-be:" "utf-16-be:41" "utf-8:"; do
+  start; font "$out/icons/font.ttf" "${encoded%:*}" "$accent" "${encoded#*:}"; commit
+  expect "an accented word in a font, ${encoded}" "icons/font.ttf: denylist"
+done
+start; font "$out/icons/font.ttf" utf-16-le "$word" 41; commit
+expect "a word stored low byte first in a font" "icons/font.ttf: denylist"
+start; cp "$out/icons/font.ttf" "$out/data.bin"; commit
+expect "a font under another name" "data.bin: unchecked-binary"
+start; TAIL=504b font "$out/icons/font.ttf"; commit
+expect "bytes after a font's tables" "icons/font.ttf: unchecked-binary"
+start; TAIL=0000000000 font "$out/icons/font.ttf"; commit
+expect "too much padding after a font" "icons/font.ttf: unchecked-binary"
+start; GAP=41 font "$out/icons/font.ttf"; commit
+expect "bytes before a font's table" "icons/font.ttf: unchecked-binary"
+start; GAP=00000000 font "$out/icons/font.ttf"; commit
+expect "too much padding in a font" "icons/font.ttf: unchecked-binary"
+start; printf '\0\1\0\0\0\0\0\0\0\0\0\0' >"$out/icons/font.ttf"; commit
+expect "a font with no table" "icons/font.ttf: unchecked-binary"
+start; printf '\0\1\0\0\377\377\0\0\0\0\0\0' >"$out/icons/font.ttf"; commit
+expect "a table list longer than the font" "icons/font.ttf: unchecked-binary"
+start; printf '\0\1\0\0' >"$out/icons/font.ttf"; commit
+expect "a font cut short" "icons/font.ttf: unchecked-binary"
+start; font "$out/icons/font.ttf"; truncate -s -1 "$out/icons/font.ttf"; commit
+expect "a table longer than the font" "icons/font.ttf: unchecked-binary"
+start; printf 'true %s\n' "$accent" >"$out/notes.txt"; commit
+expect "a text that starts like a font" "notes.txt:1: denylist"
+
+# --- names; a private name is shown by its number
+number() { git -C "$out" ls-tree -r --name-only HEAD | grep -nF -- "$1" | cut -d: -f1; }
+start; : >"$out/$word.txt"; commit
+expect "a private file name" "<name $(number "$word")>: filename-denylist"
+start; mkdir "$out/$word"; echo hello >"$out/$word/a.txt"; commit
+expect "a private folder name" "<name $(number "$word")>: filename-denylist"
+start; : >"$out/a\"b"; commit
+expect "a name privacy-check can't open" "<name $(number 'a\"b')>: bad-name"
+start; : >"$out/$top.txt"; commit
+expect "a rule that starts at the start of a name" "<name $(number "$top")>: filename-denylist"
+
+# an odd name that is not in the commit is not printed either
+after() { echo $(($(git -C "$out" ls-tree -r HEAD | wc -l) + 1)); }
+for odd in "$word\"x" "$word\\x"; do
+  start; commit; : >"$out/$odd"
+  expect "an untracked file with an odd name" "<name $(after)>: untracked" "<name $(after)>: bad-name"
+  start; commit; mkdir "$out/$odd"
+  expect "an empty folder with an odd name" "<name $(after)>: untracked" "<name $(after)>: bad-name"
+done
+start; commit; mkdir -p "$out/docs/$word/.git"; : >"$out/docs/$word/.git/x"
+expect "a .git folder inside the export" "<name $(after)>: untracked" "<name $(after)>: bad-name"
+
+# --- image metadata
+start; png "$out/icons/icon.png" tEXt "Software $homepath"; commit
+expect "PNG text" "icons/icon.png: image-metadata" "icons/icon.png: home-path"
+start; png "$out/icons/icon.png" eXIf "made up place"; commit
+expect "PNG EXIF" "icons/icon.png: image-metadata"
+start; png "$out/icons/icon.png" "" "" "made up tail"; commit
+expect "bytes after a PNG's end" "icons/icon.png: image-metadata"
+start; printf '\211PNG\r\n\032\nbroken' >"$out/icons/icon.png"; commit
+expect "a PNG that can't be read" "icons/icon.png: unreadable-image"
+start; python3 -c 'import sys; p = sys.argv[1]; d = bytearray(open(p, "rb").read()); d[29] ^= 1; open(p, "wb").write(d)' "$out/icons/icon.png"; commit
+expect "a PNG with a wrong checksum" "icons/icon.png: unreadable-image"
+for inside in '<metadata>x</metadata>' '<rdf:RDF/>' '<g inkscape:label="x"/>' '<g sodipodi:role="x"/>' \
+  '<image href="data:image/png;base64,AAAA"/>'; do
+  start; echo "<!-- made up --><svg>$inside</svg>" >"$out/icons/icon.svg"; commit
+  expect "SVG with $inside" "icons/icon.svg: image-metadata"
+done
+for head in '<svg>' '<?xml version="1.0"?><svg>'; do
+  start; echo "$head<metadata/></svg>" >"$out/picture"; commit
+  expect "an SVG without its name, $head" "picture: image-metadata"
+done
+
+# --- symlinks
+start; ln -s ../../elsewhere "$out/docs/out"; commit
+expect "a symlink leading outside" "docs/out: symlink-outside"
+start; ln -s "$homepath" "$out/abs"; commit
+expect "an absolute symlink to a private path" "abs: symlink-outside" "abs:1: home-path"
+start; ln -s . "$out/here"; ln -s here/../x "$out/via"; commit
+expect "a symlink leading outside through another" "via: symlink-outside"
+start; ln -s missing.md "$out/docs/broken"; commit
+expect "a broken symlink" "docs/broken: symlink-broken"
+start; ln -s loop "$out/loop"; commit
+expect "a symlink to itself" "loop: symlink-broken"
+start; ln -s .git/config "$out/inside-git"; commit
+expect "a symlink into .git" "inside-git: symlink-outside"
+
+# --- machine files git ignores, added by force
+for file in rook/security/local.conf rook/security/machines/made-up.conf config/hypr/monitors.lua; do
+  start; mkdir -p "$out/$(dirname "$file")"; : >"$out/$file"; commit
+  expect "ignored file $file" "$file: ignored-file"
+done
+start; mkdir -p "$out/config/hypr"; : >"$out/config/hypr/monitors.lua"; : >"$out/.gitignore"; commit
+expect "an export that dropped its own .gitignore" "config/hypr/monitors.lua: ignored-file"
+
+# --- submodules
+start; commit
+git -C "$out" update-index --add --cacheinfo "160000,$(git -C "$out" rev-parse HEAD),sub"
+mkdir "$out/sub"; : >"$out/sub/its-own"
+git -C "$out" -c user.name="Made Up" -c user.email="$safe" commit -q --amend --no-edit
+git -C "$out" reflog expire --expire=now --all
+git -C "$out" gc -q --prune=now
+expect "a submodule" "sub: submodule"
+
+# --- the commit
+start; commit "$(printf 'Initial\n\n%s' "$email")"
+expect "a private value in the message" "commit:7: email"
+start; commit_as "Made Up" "$email" "$safe"
+expect "the author's email" "commit:2: email" "commit: commit-email"
+start; commit_as "Made Up" "$safe" "$email"
+expect "the committer's email" "commit:3: email" "commit: commit-email"
+start; commit_as "$word" "$safe" "$safe"
+expect "the author's name" "commit:2: denylist"
+start; commit "$(printf 'Initial\n\nCo-Authored-By: %s <%s>' "$word" "$safe")"
+expect "a name beside a noreply address" "commit:7: denylist"
+start; commit_as "Made Up" "no-address" "$safe"
+expect "an email that is no noreply address" "commit: commit-email"
+start; commit_as "Made Up" "" "$safe"
+expect "no email at all" "commit: commit-identity" "commit: commit-email"
+start; commit_as "Made Up" "noreply" "$safe"
+expect "an email that only says noreply" "commit: commit-email"
+start; commit_as "Made Up" "x""@""noreply.made-up.invalid" "$safe"
+expect "a noreply domain of someone else" "commit:2: email" "commit: commit-email"
+start; commit_as "Made Up" "$safe.made-up.invalid" "$safe"
+expect "a noreply address with more after it" "commit:2: email" "commit: commit-email"
+start; commit_as "Made Up" "$word+$safe" "$safe"
+expect "a deny-list word in a noreply address" "commit:2: denylist"
+start; commit "$(printf 'Initial\n\n<%s.noreply>' "$word")"
+expect "a word dressed up as a noreply address" "commit:7: denylist"
+# rewrite: the one commit again, with $work/commit as its text (git commit
+# itself would turn a message that is not UTF-8 into one that is).
+rewrite() {
+  git -C "$out" update-ref HEAD "$(git -C "$out" hash-object -t commit -w "$work/commit")"
+  git -C "$out" reflog expire --expire=now --all
+  git -C "$out" gc -q --prune=now
+}
+start; commit; { git -C "$out" cat-file commit HEAD; printf 'Caf\351\n'; } >"$work/commit"; rewrite
+expect "a message that is not UTF-8" "commit: unchecked-binary"
+for header in "encoding latin1" "gpgsig made-up" "mergetag made-up"; do
+  start; commit
+  git -C "$out" cat-file commit HEAD | sed "/^committer /a $header" >"$work/commit"; rewrite
+  expect "a commit with a ${header% *} header" "commit: commit-header"
+done
+
+# --- the branch name
+start; commit; git -C "$out" branch -q -m "$word"
+expect "a private branch name" "refs:1: denylist"
+start; commit; git -C "$out" branch -q -m $'made-\351'
+expect "a branch name that is not UTF-8" "refs: unchecked-binary"
+
+# --- the repository
+start; commit; echo two >"$out/two"; commit Second
+expect "two commits" "repository: commit-count" "commit: commit-header"
+start; commit; git -C "$out" branch other
+expect "a second branch" "repository: extra-ref"
+start; commit; git -C "$out" -c user.name=x -c user.email="$safe" tag -a -m "$email" v1
+expect "a tag" "repository: extra-ref" "repository: unreachable-object"
+start; commit; echo "$email" | git -C "$out" hash-object -w --stdin >/dev/null
+expect "an object no commit holds" "repository: unreachable-object"
+start; commit; git -C "$out" rev-parse HEAD >"$out/.git/shallow"
+expect "a shallow repository" "repository: borrowed-history"
+start; commit; mv "$out/.git" "$work/elsewhere$count"; echo "gitdir: $work/elsewhere$count" >"$out/.git"
+expect "a repository kept elsewhere" "repository: git-dir"
+start; commit; mv "$out/.git" "$work/elsewhere$count"; ln -s "$work/elsewhere$count" "$out/.git"
+expect "a .git that is a link" "repository: git-dir"
+for borrowed in commondir objects/info/alternates info/grafts; do
+  start; commit; mkdir -p "$(dirname "$out/.git/$borrowed")"
+  if [[ $borrowed == commondir ]]; then echo . >"$out/.git/$borrowed"; else : >"$out/.git/$borrowed"; fi
+  expect "a repository with $borrowed" "repository: borrowed-history"
+done
+start; commit; ln -s ../README.md "$out/.git/made-up"
+expect "a link under .git" "repository: borrowed-history"
+
+# --- what can't be read
+object() { local id; id=$(git -C "$out" rev-parse "$1"); echo "$out/.git/objects/${id:0:2}/${id:2}"; }
+start; commit; rm -f "$(object HEAD:README.md)"
+refuses "a file object that is gone" "git rev-list failed"
+# a git that answers for a file object with "missing"
+mkdir "$work/gone"
+printf '#!/bin/bash\nif [[ " $* " == *" cat-file --batch " ]]; then sed "s/$/ missing/"; else exec "%s" "$@"; fi\n' \
+  "$(command -v git)" >"$work/gone/git"
+chmod +x "$work/gone/git"
+start; commit
+PATH=$work/gone:$PATH refuses "a file object git can't give" "file object of the commit can't be read"
+start; commit; chmod u+w "$(object HEAD)"; : >"$(object HEAD)"
+refuses "a commit that can't be read" "git rev-parse failed"
+start; commit; echo nonsense >"$out/.git/refs/heads/broken"
+refuses "a ref that can't be read" "git for-each-ref failed"
+start; commit; chmod 000 "$out/.git/refs/heads/main"
+refuses "a ref file without permission" "under .git can't be read"
+start; commit; chmod 000 "$out/.git/refs/tags"
+refuses "a git folder without permission" "under .git can't be read"
+start; commit; out=$out/docs
+refuses "a folder below the top of a repository" "not the top"
+
+# --- the folder against the commit
+start; commit; echo new >"$out/new.txt"
+expect "an untracked file" "new.txt: untracked"
+start; commit; : >"$out/rook/security/local.conf"
+expect "an ignored file left in the folder" "rook/security/local.conf: untracked" "rook/security/local.conf: ignored-file"
+start; commit; mkdir "$out/$word"
+expect "an empty folder with a private name" "<name $(($(git -C "$out" ls-tree -r HEAD | wc -l) + 1))>: untracked" \
+  "<name $(($(git -C "$out" ls-tree -r HEAD | wc -l) + 1))>: filename-denylist"
+start; commit; echo changed >>"$out/README.md"
+expect "a changed file" "README.md: differs-from-commit"
+start; commit; ln -sfn ../placeholders.txt "$out/docs/readme.md"
+expect "a changed symlink" "docs/readme.md: differs-from-commit"
+start; commit; cp "$out/README.md" "$work/same"; ln -sfn "$work/same" "$out/README.md"
+expect "a file swapped for a link to the same text" "README.md: differs-from-commit"
+start; commit; rm "$out/README.md"
+expect "a missing file" "README.md: differs-from-commit"
+start; commit; chmod 000 "$out/README.md"
+expect "a file it can't read" "README.md: unreadable"
+start; commit; chmod 000 "$out/docs"
+refuses "a folder it can't read" "can't be read"
+
+# --- a check that can't run never passes
+start; commit
+rm "$denylist"; refuses "no deny list" "deny list is missing"
+: >"$denylist"; refuses "an empty deny list" "newline"
+echo "# nothing" >"$denylist"; refuses "a deny list with no rule" "holds no rule"
+printf '%s' "$word" >"$denylist"; refuses "a deny list without a last newline" "newline"
+printf '%s\n[\n' "$word" >"$denylist"; refuses "a broken rule" "not a usable rule"
+printf '%s\r\n' "$word" >"$denylist"; refuses "a rule with a Windows line end" "spaces around"
+printf '%s \n' "$word" >"$denylist"; refuses "a rule with a space after it" "spaces around"
+printf ' %s\n' "$word" >"$denylist"; refuses "a rule with a space before it" "spaces around"
+printf '\357\273\277%s\n' "$word" >"$denylist"; refuses "a byte order mark" "byte order mark"
+printf '%s\351\n' "$word" >"$denylist"; refuses "a deny list that is not UTF-8" "not UTF-8"
+reset_denylist
+cd "$work" || exit 1
+XDG_CONFIG_HOME=config refuses "a relative config folder" "not an absolute path"
+cd "$REPO" || exit 1
+mkdir "$work/bin"
+for tool in python3 git bash env; do ln -s "$(command -v "$tool")" "$work/bin/$tool"; done
+PATH=$work/bin refuses "a missing tool" "grep is not installed"
+ln -s "$(command -v grep)" "$work/bin/grep"
+PATH=$work/bin refuses "a missing sed" "sed is not installed"
+# a git that leaves one file out of the scratch copy's list
+mkdir "$work/short"
+printf '#!/bin/bash\nif [[ " $* " == *" ls-files -z "* ]]; then "%s" "$@" | head -z -n -1; else exec "%s" "$@"; fi\n' \
+  "$(command -v git)" "$(command -v git)" >"$work/short/git"
+chmod +x "$work/short/git"
+PATH=$work/short:$PATH refuses "a scratch copy with a file missing" "scratch copy is incomplete"
+
+# a copy of the gate beside stand-ins for what it reuses
+fake=$work/repo
+mkdir -p "$fake/tests"
+cp "$REPO/tests/release-gate" "$fake/tests/"
+cp "$REPO/.gitignore" "$fake/"
+gate_path=$fake/tests/release-gate
+stub() { printf '#!/bin/bash\n%s\n' "$1" >"$fake/tests/privacy-check"; chmod +x "$fake/tests/privacy-check"; }
+refuses "no privacy-check" "privacy-check is missing"
+stub 'echo "privacy-check: clean"'; refuses "a privacy-check that checks nothing" "did not run cleanly"
+stub 'echo "grep: broken" >&2; echo "privacy-check: FAILED" >&2; exit 1'
+refuses "a privacy-check with errors" "did not run cleanly"
+stub 'echo "something new"; echo "privacy-check: FAILED" >&2; exit 1'
+refuses "a privacy-check that says something unknown" "does not know"
+stub 'echo "privacy-check: FAILED" >&2; exit 1'
+refuses "a privacy-check that misses the test value" "own test value"
+cp "$REPO/tests/privacy-check" "$fake/tests/privacy-check"
+rm "$fake/.gitignore"; refuses "no .gitignore to go by" ".gitignore can't be read"
+unset gate_path
+out=$work/plain; mkdir "$out"
+refuses "a folder with no repository" "git rev-parse failed"
+out=$work/nowhere
+gate
+[[ $code == 2 ]] && echo "ok    no folder is a usage error" || report "no folder" "exit $code"
+
+((failed)) && { echo "release-gate-test: FAILED"; exit 1; }
+echo "release-gate-test: passed"

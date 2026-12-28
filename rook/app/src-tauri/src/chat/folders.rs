@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::claim::overlap;
 use super::view::{ChatError, ErrorKind, FolderView, Private};
 use super::{Chats, Inner};
 use crate::git::repos::common_dir;
@@ -245,8 +246,9 @@ impl Chats {
     pub fn create(&self, pick: &FolderPick, with_draft: &[i64]) -> Result<i64, ChatError> {
         let folder = match pick {
             FolderPick::Home => self.inner.home()?,
-            FolderPick::Project { name } => self.inner.project(name)?,
-            FolderPick::Picked { project } => self.inner.picked(ProjectId(*project))?,
+            FolderPick::Project { .. } | FolderPick::Picked { .. } => {
+                self.inner.project_pick(pick)?
+            }
             FolderPick::Worktree { project, name } => self.inner.worktree(project, name)?,
             FolderPick::NewWorktree { project, task } => {
                 return self.create_in_new_worktree(project, task);
@@ -347,9 +349,7 @@ impl Chats {
     pub fn works_in(&self, folder: &Path) -> bool {
         let now = self.inner.lock();
         let mut working = now.live.values().filter_map(|live| live.writing.as_ref());
-        working.any(|writing| {
-            folder.starts_with(&writing.folder) || writing.folder.starts_with(folder)
-        })
+        working.any(|writing| overlap(folder, &writing.folder))
     }
 
     /// The real folder of a project chat, if it can be used.
@@ -377,9 +377,10 @@ impl Chats {
         Ok(newest.map(|chat| chat.session))
     }
 
-    /// Binds a project session whose folder can't be used any more to the project
-    /// `name`. `from` is the old path as the owner saw it. The history stays.
-    pub fn relink(&self, id: i64, from: &str, name: &str) -> Result<(), ChatError> {
+    /// Binds a project session whose folder can't be used any more to the picked
+    /// project, named or chosen. `from` is the old path as the owner saw it. The
+    /// history stays.
+    pub fn relink(&self, id: i64, from: &str, pick: &FolderPick) -> Result<(), ChatError> {
         let refused = |why: &str| Err(ChatError::new(ErrorKind::Refused, why));
         let (inner, id) = (&self.inner, SessionId(id));
         let session = inner.lock().may_ask(&inner.desk, id)?;
@@ -395,12 +396,15 @@ impl Chats {
         if !inner.folder_view(&session.folder).missing {
             return refused("this conversation's folder is there, so it keeps it");
         }
-        let new = inner.project(name)?;
+        // The same checks as for a new session there.
+        let new = inner.project_pick(pick)?;
 
         let mut now = inner.lock();
         // An answer may have begun since, or another relink been quicker.
         now.may_ask(&inner.desk, id)?;
         let store = now.store(&inner.desk)?;
+        // What was said of the old project doesn't go under the new one's yes.
+        store.set_session_cloud(id, false)?;
         if !store.relink(id, old, new.path())? {
             return refused(changed);
         }
@@ -511,6 +515,19 @@ impl Inner {
         self.opened(projects.join(name))
     }
 
+    /// The folder of a project, named or chosen. A new session and a relink ask
+    /// this; only a relink can bring another kind, which is refused.
+    fn project_pick(&self, pick: &FolderPick) -> Result<Folder, ChatError> {
+        match pick {
+            FolderPick::Project { name } => self.project(name),
+            FolderPick::Picked { project } => self.picked(ProjectId(*project)),
+            _ => {
+                let message = "a conversation can be relinked only to a project";
+                Err(ChatError::new(ErrorKind::Refused, message))
+            }
+        }
+    }
+
     /// The session folder `path`, if it can be opened and used.
     fn opened(&self, path: PathBuf) -> Result<Folder, ChatError> {
         if !is_real_folder(&path) {
@@ -551,6 +568,15 @@ pub(crate) fn project_of_folder(path: &Path) -> PathBuf {
     match (worktree, path.ancestors().nth(3)) {
         (Some(worktree), Some(projects)) => projects.join(worktree.project),
         _ => path.to_path_buf(),
+    }
+}
+
+/// The project of a chat in `folder`, for its notes and its yes to the cloud:
+/// none for Home.
+pub(crate) fn project_of_chat(folder: &Folder) -> Option<PathBuf> {
+    match folder {
+        Folder::Project(path) => Some(project_of_folder(path)),
+        Folder::Home(_) => None,
     }
 }
 

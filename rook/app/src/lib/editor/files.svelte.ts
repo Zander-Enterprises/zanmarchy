@@ -705,6 +705,11 @@ export function unsavedOf(session: number): boolean {
   return [...all.values()].some((files) => files.session === session && files.unsavedPaths.length > 0);
 }
 
+/** Whether any chat has unsaved text or a save on its way in a file whose whole path holds `part`. */
+export function unsavedBelow(part: string): boolean {
+  return [...all.values()].some((files) => files.unsavedPaths.some((path) => `${files.project}/${path}`.includes(part)));
+}
+
 /** Drops a deleted session's tabs, unsaved text included, in every folder. */
 export function forgetFiles(session: number): void {
   for (const [key, files] of [...all]) {

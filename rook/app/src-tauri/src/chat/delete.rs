@@ -2,7 +2,7 @@
 
 use super::view::{ChatError, ErrorKind};
 use super::{Chats, Now};
-use crate::store::SessionId;
+use crate::store::{Holds, SessionId, Store};
 
 impl Chats {
     /// The files Rook may have left in this chat's folder, which deleting it
@@ -14,15 +14,25 @@ impl Chats {
         Ok(kept.collect())
     }
 
+    /// How many messages a delete of this chat would take, and how many notes
+    /// saved from it would stay.
+    pub fn holds(&self, id: i64) -> Result<Holds, ChatError> {
+        let mut now = self.inner.lock();
+        Ok(now.store(&self.inner.desk)?.holds(SessionId(id))?)
+    }
+
     /// Deletes a chat with its messages, and forgets what Rook holds of it. Not
-    /// while it answers. One that is gone already is no error. The chat is
+    /// while it answers, nor if it holds another number of `messages` than the
+    /// owner was asked about. One that is gone already is no error. The chat is
     /// deleted also if the engine's copy of it stays; then this says so.
-    pub fn delete(&self, id: i64) -> Result<Option<String>, ChatError> {
+    pub fn delete(&self, id: i64, messages: u32) -> Result<Option<String>, ChatError> {
         let (inner, id) = (&self.inner, SessionId(id));
         let mut now = inner.lock();
         now.at_rest(id)?;
+        let store = now.store(&inner.desk)?;
+        as_asked(store, id, messages)?;
         // First, so that a store that fails leaves everything as it was.
-        now.store(&inner.desk)?.delete_session(id)?;
+        store.delete_session(id)?;
         let live = now.live.remove(&id);
         // What the window hasn't had yet holds the chat's words.
         now.events.retain(|event| event.session != id.0);
@@ -35,6 +45,18 @@ impl Chats {
         let why = discarder.and_then(|discard| discard().err());
         Ok(why.map(copy_stays))
     }
+}
+
+/// Refuses a yes for a chat that is still there with another number of messages
+/// than the question said. Called under the lock that adds messages.
+fn as_asked(store: &Store, id: SessionId, messages: u32) -> Result<(), ChatError> {
+    if store.session(id)?.is_none() || store.holds(id)?.messages == messages {
+        return Ok(());
+    }
+    Err(ChatError::new(
+        ErrorKind::Changed,
+        "this chat's messages changed after you were asked. Read the question again",
+    ))
 }
 
 /// What the owner is told when a chat is deleted and the engine's copy may not

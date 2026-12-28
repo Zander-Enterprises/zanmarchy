@@ -15,7 +15,7 @@ not update that copy. Rook never uses pkexec, sudo or a polkit rule.
 ## Inventory
 
 Paths below are relative to [rook/security](../../rook/security/).
-Only layer 1 and its optional Wall exist today. Issue references follow
+Layer 1, its optional Wall and layer 2's folder scan exist today. Issue references follow
 the [plan](../plans/zanmarchy.md) (S1, #9).
 
 ### 1. Baseline audit
@@ -34,10 +34,12 @@ the [plan](../plans/zanmarchy.md) (S1, #9).
   Separately, the weekly desktop user timer `zempire-update.timer` runs
   `bin/zempire-update-reminder`. Pending updates produce a notification.
   Starting the updater takes a click.
-- **Planned** — S2 (#26) hardens the installer
-  and adds redacted output to the service. S4 (#36) shows that output
-  in Rook. If unavailable, Rook runs the user audit and shows root-only
-  checks as SKIP.
+- **Redacted copy** — the service runs `bin/security-publish` after the
+  audit (S2, #26).
+- **Rook** — its Security page shows that copy
+  ([rook-security.md](../rook-security.md)).
+- **Planned** — the rest of S4 (#36): if the copy is unavailable, Rook runs
+  the user audit and shows root-only checks as SKIP.
 
 ### Wall — optional view of layer 1
 
@@ -52,19 +54,25 @@ stale reports and preserve evidence of rewritten history. The generated
 `STATUS.md` is only a convenience. S9 (#53) keeps Rook's Wall off until
 enrollment and trusts only the root-owned installed signer list.
 
-### 2. Scanning — planned
+### 2. Scanning
 
-S5 (#18) adds on-demand ClamAV scans of an owner-selected folder in
-`scan/`. Show signature age and report findings. ClamAV itself never moves
-or removes files. The scan lists the files itself, skips symlinks, and
-refuses names with control characters (reported as unscanned). It passes the
-list to ClamAV and reads the output only for the exact paths it passed. It
-never takes a path from ClamAV's text. The owner installs ClamAV and runs
-freshclam. S6 (#27) adds quick and full scans through `systemd/user/` timers
-with the same output. Both S5 and S6 hand confirmed signature matches to
-layer 3, which quarantines them without asking (P-D22 in the plan).
-Activation of freshclam and clamd belongs to the owner. S10 (#29) evaluates
-PRX-SD on disposable files only.
+**Today** (S5, #18) — `scan/scan-folder` scans one owner-named folder with
+`clamscan`, shows the signature date and age, and prints what it found.
+ClamAV never moves or removes files. The scan lists the files itself, skips
+symlinks, and refuses names with control characters (reported as unscanned).
+It passes the list to ClamAV and reads the output only for the exact paths it
+passed. It never takes a path from ClamAV's text. The
+[security README](../../rook/security/README.md#scan-a-folder) lists what
+makes a result "couldn't tell". The owner installs ClamAV and runs freshclam.
+It has only been tested with a stand-in; the same README lists the steps that
+prove it against a real ClamAV.
+
+**Planned** — S5 still has to write finding records and hand confirmed matches
+to layer 3, and no Rook screen starts a scan. S6 (#27) adds quick and full
+scans through `systemd/user/` timers with the same output. Both S5 and S6 hand
+confirmed signature matches to layer 3, which quarantines them without asking
+(P-D22 in the plan). Activation of freshclam and clamd belongs to the owner.
+S10 (#29) evaluates PRX-SD on disposable files only.
 
 ### 3. Response — planned
 
@@ -236,19 +244,17 @@ may leave the machine.
 | Security AI answers | `$XDG_DATA_HOME/rook/security/ai/` | 0700 | S8 | Rook, as text only | Capped by ST3 |
 | Wall deploy key | `/etc/zempire/` | Root only | Installer | Root unit | Kept |
 
-Today the installer applies `go=rX` to the copy, leaving machine files
-world-readable. S2 must show a diff and ask before replacing
-`allowed_signers`. The root timer uses installed configuration. For fresh
-redacted results the root unit alone writes the public copy on each run,
-with `ReadWritePaths=` for the output directory and explicit `chgrp` and
-`chmod` steps.
+The installer copies the machine file and `allowed_signers` from the owner's
+private folder and asks, after showing the diff, before replacing
+`allowed_signers`. The root timer uses installed configuration.
+`local.conf` still reaches it with the checkout's security tree. The installer
+and every script read it with one reader, as data: it may only set
+`STATUS_REPO` and is never run. Only the root
+unit writes the redacted copy, on each run, so the installer never leaves a
+stale one.
 
 ## Open questions
 
-- S3 (#17) leaves `rook/security/local.conf` in place. The installer still
-  copies the checkout's security tree, including `machines/`. When #26
-  changes that, how should shared settings such as the Wall repository
-  reach the installed copy?
 - How do scan, quarantine, security AI and applicable user timers get
   installed, and how does Rook locate `security-audit` without a checkout?
   Apply has no security module and the installer remains owner-run.

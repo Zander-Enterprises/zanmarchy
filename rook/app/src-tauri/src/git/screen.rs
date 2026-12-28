@@ -20,6 +20,7 @@ use super::rule::{HostKind, Look, No, Outlook, Rule, Side, Why};
 use super::run::{Deadline, Git, GitError, redact};
 use super::shared_run::{NoResult, SharedRun};
 use super::trash::Trash;
+use super::worktrees::remove;
 use crate::chat::folders::folder_label;
 use crate::store::file::data_home;
 
@@ -158,6 +159,8 @@ pub struct RepositoryView {
     pub id: String,
     pub name: String,
     pub path: String,
+    /// A chat's worktree, which the page offers to remove.
+    pub is_worktree: bool,
     pub kind: KindView,
     pub forgejo: SideView,
     pub github: SideView,
@@ -306,7 +309,9 @@ impl Tools {
                     .collect();
                 for (repo, look) in some.iter().zip(looks) {
                     let failed = |_| Err(GitError::Start("Rook made a mistake".into()));
-                    repositories.push(view(repo, look.join().unwrap_or_else(failed)));
+                    let mut shown = view(repo, look.join().unwrap_or_else(failed));
+                    shown.is_worktree = remove::tree_of(&self.home, repo).is_ok();
+                    repositories.push(shown);
                 }
             });
         }
@@ -394,6 +399,7 @@ fn view(repo: &Path, look: Result<Look, GitError>) -> RepositoryView {
         id: id_of(repo),
         name: plain(&folder_label(repo), false),
         path: plain(&repo.to_string_lossy(), false),
+        is_worktree: false,
         kind,
         // Only this kind is known not to be on Forgejo. The others are listed
         // under both, where their sides say what is missing.
@@ -784,6 +790,28 @@ esac"#
         assert_eq!(view["repositories"][1]["github"]["access"], "write");
         assert_eq!(view["repositories"][1]["to_confirm"], Value::Null);
         assert_eq!(confirm(&alone, asked).unwrap_err()["kind"], "refused");
+    }
+
+    #[test]
+    fn only_a_chats_worktree_is_said_to_be_one() {
+        let room = Room::new("screen-worktree");
+        room.repository("app", "");
+        let projects = room.s.root.join("home/Documents/Projects");
+        let app = projects.join("app");
+        let commit = ["commit", "--quiet", "--allow-empty", "--message=First"];
+        room.s.try_git_in(&app, &commit).unwrap();
+        fs::create_dir_all(projects.join(".rook-worktrees/app")).unwrap();
+        let add = ["worktree", "add", "--quiet", "../.rook-worktrees/app/x"];
+        room.s.try_git_in(&app, &add).unwrap();
+        let view = room.look();
+        let mut seen: Vec<_> = view["repositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| (one["name"].as_str().unwrap(), one["is_worktree"] == true))
+            .collect();
+        seen.sort();
+        assert_eq!(seen, [("app", false), ("app / x", true)]);
     }
 
     /// A page can't point a command at any folder it likes.

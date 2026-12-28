@@ -843,6 +843,10 @@ mod tests {
             &[]
         }
 
+        fn kind(&self) -> crate::memory::EngineKind {
+            crate::memory::EngineKind::Local
+        }
+
         fn start(
             &mut self,
             start: &Start,

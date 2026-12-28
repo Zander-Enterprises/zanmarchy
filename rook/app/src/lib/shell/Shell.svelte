@@ -47,6 +47,8 @@
     draft?: string;
     /** A note under the text box. */
     composerHint?: string;
+    /** A note that stays above it, about everything sent from this chat. */
+    composerStanding?: string;
     /** Enter was pressed in the text box to send. */
     onsend?: () => void;
     /** An answer is being written, in any chat. */
@@ -90,6 +92,7 @@
     heading = "",
     draft = $bindable(""),
     composerHint,
+    composerStanding,
     onsend,
     answering = false,
     waiting = false,
@@ -314,6 +317,7 @@
               bind:this={composer}
               bind:draft
               hint={composerHint}
+              standing={composerStanding}
               {place}
               {onsend}
               onescape={place === "beside" ? toCode : undefined}

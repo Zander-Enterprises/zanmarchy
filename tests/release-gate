@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+"""The last check before anything goes public: fail on anything private in an export.
+
+    tests/release-gate <folder>    a folder holding a git repository of one commit
+"""
+# It only reads the export. A check that can't run is a failure, never a pass.
+# The text rules are tests/privacy-check's: it is run on a scratch mirror of
+# everything that holds text. docs/release-gate.md says what is checked.
+import os
+import posixpath
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PRIVACY_CHECK = os.path.join(REPO, "tests", "privacy-check")
+IGNORE_RULES = os.path.join(REPO, ".gitignore")
+
+NOT_CHECKED = (
+    "not checked: what a picture shows or hides in its pixels, or after the compressed picture "
+    "in it; text that is encoded or compressed inside a text file or a font; private words "
+    "missing from the rules and the deny list, or written in another letter case than a rule; "
+    "placeholder addresses and home paths privacy-check excuses; git's own settings and logs "
+    "under .git"
+)
+
+# PNG chunks that only say how to draw; every other chunk counts as metadata
+PNG_DRAWING = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"sBIT",
+               b"sRGB", b"bKGD", b"hIST", b"pHYs", b"sPLT", b"cICP"}
+FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
+FONT_NAMES = (".ttf", ".otf")
+# a commit header of any other kind (a signature, a merged tag, an encoding) fails
+COMMIT_HEADERS = {b"tree", b"author", b"committer"}
+# git calls on the export that must not so much as warn: a warning means skipped
+EXPORT_READS = {"rev-parse", "for-each-ref", "cat-file", "ls-tree", "rev-list", "log"}
+SVG_METADATA = re.compile(r"<metadata\b|<rdf:RDF\b|\b(sodipodi|inkscape):|;base64,")
+
+
+class NotRun(Exception):
+    """A check could not run. The message is ours and holds no value."""
+
+
+def git_env(extra=None):
+    """An environment in which no setting of this PC changes what git reads."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+               GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",LC_ALL="C.UTF-8")
+    env.update(extra or {})
+    return env
+
+
+def git(folder, *args, stdin=None, ok=(0,), env=None):
+    """Run git in a folder and return what it printed, as bytes."""
+    command = ["git", "-C", folder, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
+               "-c", "core.excludesFile=/dev/null",
+               # a grafts file is a finding of its own, not a warning that stops the reads
+               "-c", "advice.graftFileDeprecated=false", *args]
+    done = subprocess.run(command, input=stdin, capture_output=True, env=git_env(env))
+    if done.returncode not in ok or (args[0] in EXPORT_READS and done.stderr):
+        raise NotRun(f"git {args[0]} failed")
+    return done.stdout
+
+
+def check_denylist():
+    """The private deny list must exist and every line of it must work in privacy-check."""
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.environ.get("HOME", ""), ".config")
+    # privacy-check runs in another folder, where a relative path names no list
+    if not os.path.isabs(config):
+        raise NotRun("the folder of the private deny list is not an absolute path")
+    try:
+        with open(os.path.join(config, "zanmarchy", "privacy-denylist"), "rb") as file:
+            text = file.read()
+    except OSError:
+        raise NotRun("the private deny list is missing or unreadable "
+                     "(~/.config/zanmarchy/privacy-denylist)") from None
+    # privacy-check drops a last line that has no newline
+    if not text.endswith(b"\n"):
+        raise NotRun("the private deny list does not end with a newline, so its last rule is skipped")
+    # a rule in another encoding, or behind a byte order mark, never matches
+    if text.startswith(b"\xef\xbb\xbf"):
+        raise NotRun("the private deny list starts with a byte order mark")
+    try:
+        lines = text.decode().split("\n")
+    except UnicodeDecodeError:
+        raise NotRun("the private deny list is not UTF-8") from None
+    rules = [line for line in lines if line and not line.startswith("#")]
+    if not rules:
+        raise NotRun("the private deny list holds no rule")
+    for rule in rules:
+        # privacy-check keeps the spaces, so the rule would want them too
+        if rule != rule.strip():
+            raise NotRun("the private deny list has a rule with spaces around it")
+        if subprocess.run(["grep", "-E", "-e", rule, "/dev/null"], capture_output=True).returncode != 1:
+            raise NotRun("the private deny list has a line that is not a usable rule")
+
+
+def read_tree(export):
+    """Every entry of the commit, in git's order: [(path, mode, object id)]."""
+    entries = []
+    for record in git(export, "ls-tree", "-r", "-z", "--full-tree", "HEAD").split(b"\0"):
+        if not record:
+            continue
+        meta, path = record.split(b"\t", 1)
+        mode, _, oid = meta.decode().split()
+        entries.append((os.fsdecode(path), mode, oid))
+    return entries
+
+
+def read_blobs(export, oids):
+    """The content of each file object."""
+    out = git(export, "cat-file", "--batch", stdin="".join(f"{oid}\n" for oid in oids).encode())
+    blobs, at = {}, 0
+    for oid in oids:
+        end = out.index(b"\n", at)
+        header = out[at:end].split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise NotRun("a file object of the commit can't be read")
+        size = int(header[2])
+        blobs[oid] = out[end + 1:end + 1 + size]
+        at = end + size + 2
+    return blobs
+
+
+def check_git_dir(git_dir):
+    """All of .git can be read and is kept there, or git may pass over a part."""
+    found = []
+
+    def stop(error):
+        raise NotRun("a folder under .git can't be read")
+
+    if not os.path.isdir(git_dir):
+        return found
+    for folder, folders, files in os.walk(git_dir, onerror=stop):
+        for name in folders + files:
+            full = os.path.join(folder, name)
+            if os.path.islink(full):
+                found.append(("repository", 0, "borrowed-history"))
+            elif name in files and not os.access(full, os.R_OK):
+                raise NotRun("a file under .git can't be read")
+    return found
+
+
+def check_repository(export):
+    """One commit, one branch and nothing else in the repository. Returns findings."""
+    git_dir = os.path.join(export, ".git")
+    found = check_git_dir(git_dir)
+    if os.path.islink(git_dir) or not os.path.isdir(git_dir):
+        found.append(("repository", 0, "git-dir"))
+    top = git(export, "rev-parse", "--show-toplevel").decode(errors="replace").strip()
+    if os.path.realpath(top) != os.path.realpath(export):
+        raise NotRun("the folder is not the top of its repository")
+    # a shallow or borrowing repository can look like it holds one commit
+    for name in ("shallow", "commondir", "objects/info/alternates", "info/grafts"):
+        if os.path.lexists(os.path.join(git_dir, name)):
+            found.append(("repository", 0, "borrowed-history"))
+    head = git(export, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    refs = git(export, "for-each-ref", "--format=%(refname) %(objectname)").decode(errors="replace").split("\n")
+    refs = [ref for ref in refs if ref]
+    if len(refs) != 1 or not refs[0].startswith("refs/heads/") or not refs[0].endswith(head):
+        found.append(("repository", 0, "extra-ref"))
+    listing = git(export, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")
+    objects = [line.split() for line in listing.decode().splitlines()]
+    if sum(kind == "commit" for kind, _ in objects) != 1:
+        found.append(("repository", 0, "commit-count"))
+    reachable = {line.split()[0] for line in git(export, "rev-list", "--objects", "HEAD").decode(errors="replace").split("\n") if line}
+    if any(oid not in reachable for _, oid in objects):
+        found.append(("repository", 0, "unreachable-object"))
+    return found
+
+
+def check_folder(export, entries, blobs):
+    """The folder holds exactly the commit. Returns (findings, paths that are extra)."""
+    found, extra, seen = [], [], set()
+    tracked = {path: (mode, oid) for path, mode, oid in entries}
+
+    def stop(error):
+        raise NotRun("a folder of the export can't be read")
+
+    for folder, folders, files in os.walk(export, onerror=stop):
+        if folder == export and ".git" in folders + files:
+            (folders if ".git" in folders else files).remove(".git")
+        links = [name for name in folders if os.path.islink(os.path.join(folder, name))]
+        inside = os.path.relpath(folder, export)
+        # a submodule's own files are not this repository's; the entry already fails
+        if tracked.get(inside, ("",))[0] == "160000":
+            folders.clear()
+            continue
+        if not folders and not files and inside != "." and inside not in tracked:
+            extra.append(inside)
+        for name in files + links:
+            full = os.path.join(folder, name)
+            path = os.path.relpath(full, export)
+            if path not in tracked:
+                extra.append(path)
+                continue
+            seen.add(path)
+            found += compare(full, path, *tracked[path], blobs)
+    for path, (mode, _) in tracked.items():
+        if mode != "160000" and path not in seen:
+            found.append((path, 0, "differs-from-commit"))
+    return found + [(path, 0, "untracked") for path in extra], extra
+
+
+def compare(full, path, mode, oid, blobs):
+    """One file on disk against the commit."""
+    try:
+        if mode == "120000":
+            same = os.path.islink(full) and os.fsencode(os.readlink(full)) == blobs[oid]
+        else:
+            same = False
+            if mode != "160000" and not os.path.islink(full):
+                with open(full, "rb") as file:
+                    same = file.read() == blobs[oid]
+    except OSError:
+        return [(path, 0, "unreadable")]
+    return [] if same else [(path, 0, "differs-from-commit")]
+
+
+def link_leads(path, links, paths):
+    """Where a symlink ends up: None if it is fine, else the kind of fault."""
+    done, todo, hops = [], path.split("/"), 0
+    while todo:
+        part = todo.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not done:
+                return "symlink-outside"
+            done.pop()
+            continue
+        done.append(part)
+        target = links.get("/".join(done))
+        if target is None:
+            continue
+        hops += 1
+        if hops > 40 or posixpath.isabs(target):
+            return "symlink-outside" if posixpath.isabs(target) else "symlink-broken"
+        done.pop()
+        todo = target.split("/") + todo
+    end = "/".join(done)
+    if end == ".git" or end.startswith(".git/"):
+        return "symlink-outside"
+    if end and end not in paths and not any(other.startswith(end + "/") for other in paths):
+        return "symlink-broken"
+    return None
+
+
+def check_entries(entries, blobs):
+    """Symlinks and submodules."""
+    links = {path: os.fsdecode(blobs[oid]) for path, mode, oid in entries if mode == "120000"}
+    paths = {path for path, _, _ in entries}
+    found = [(path, 0, "submodule") for path, mode, _ in entries if mode == "160000"]
+    for path in links:
+        fault = link_leads(path, links, paths)
+        if fault:
+            found.append((path, 0, fault))
+    return found
+
+
+def check_ignored(paths, scratch):
+    """No file the repository's .gitignore names, however it was added."""
+    rules = os.path.join(scratch, "ignore")
+    git(scratch, "init", "-q", rules)
+    try:
+        shutil.copyfile(IGNORE_RULES, os.path.join(rules, ".gitignore"))
+    except OSError:
+        raise NotRun("this repository's .gitignore can't be read") from None
+    stdin = b"".join(os.fsencode(path) + b"\0" for path in paths)
+    out = git(rules, "check-ignore", "--no-index", "-z", "--stdin", stdin=stdin, ok=(0, 1))
+    return [(os.fsdecode(path), 0, "ignored-file") for path in out.split(b"\0") if path]
+
+
+def printable(data):
+    """The readable strings of binary data, however its letters are stored."""
+    views = [
+        data.decode("latin-1"),
+        data.replace(b"\0", b"").decode("latin-1"),
+        data.decode(errors="replace"),
+        # two bytes a letter, as in font names, starting at an even or an odd byte
+        data.decode("utf-16-be", errors="replace"),
+        data[1:].decode("utf-16-be", errors="replace"),
+    ]
+    text = "".join(letter if letter.isprintable() else "\n" for letter in "\n".join(views))
+    return re.sub("\n+", "\n", text).encode()
+
+
+def whole_font(data):
+    """The table directory accounts for every byte but the padding."""
+    if len(data) < 12:
+        return False
+    count = struct.unpack(">H", data[4:6])[0]
+    end = 12 + 16 * count
+    if not count or end > len(data):
+        return False
+    tables = sorted(struct.unpack(">II", data[at + 8:at + 16]) for at in range(12, end, 16))
+    for start, size in tables:
+        gap = data[end:start]
+        if len(gap) > 3 or gap.strip(b"\0") or start + size > len(data):
+            return False
+        end = max(end, start + size)
+    return len(data) - end <= 3 and not data[end:].strip(b"\0")
+
+
+def read_png(data):
+    """(faults, bytes of every chunk but the picture itself)."""
+    faults, other, at, kind = set(), [], 8, None
+    while at + 12 <= len(data) and kind != b"IEND":
+        size = struct.unpack(">I", data[at:at + 4])[0]
+        kind, body = data[at + 4:at + 8], data[at + 8:at + 8 + size]
+        if data[at + 8 + size:at + 12 + size] != struct.pack(">I", zlib.crc32(kind + body)):
+            return {"unreadable-image"}, data
+        if kind not in PNG_DRAWING:
+            faults.add("image-metadata")
+        if kind != b"IDAT":
+            other.append(body)
+        at += 12 + size
+    if kind != b"IEND":
+        return {"unreadable-image"}, data
+    if at != len(data):
+        faults.add("image-metadata")
+        other.append(data[at:])
+    return faults, b"\n".join(other)
+
+
+def read_content(data, path=""):
+    """(faults, text for the rules, whether its line numbers mean something)."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        faults, rest = read_png(data)
+        return faults, printable(rest), False
+    if data.startswith(FONT_MAGIC) and path.lower().endswith(FONT_NAMES) and whole_font(data):
+        return set(), printable(data), False
+    try:
+        text = data.decode()
+    except UnicodeDecodeError:
+        return {"unchecked-binary"}, printable(data), False
+    if "\0" in text or data.startswith(b"%PDF"):
+        return {"unchecked-binary"}, printable(data), False
+    svg = path.lower().endswith(".svg") or text.lstrip().startswith(("<svg", "<?xml"))
+    faults = {"image-metadata"} if svg and SVG_METADATA.search(text) else set()
+    return faults, data, True
+
+
+def safe_name(path):
+    """A name privacy-check can read: git lists quotes and backslashes in a form it can't open."""
+    parts = path.split("/")
+    if any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+        return False
+    return path.isprintable() and '"' not in path and "\\" not in path
+
+
+def read_record(export):
+    """The commit and the ref names: (findings, {mirror file: text})."""
+    commit = git(export, "cat-file", "commit", "HEAD")
+    headers = commit.split(b"\n\n")[0].split(b"\n")
+    found = []
+    if {line.split(b" ")[0] for line in headers} - COMMIT_HEADERS:
+        found.append(("commit", 0, "commit-header"))
+    texts = {}
+    for name, data in (("commit", commit), ("refs", git(export, "for-each-ref", "--format=%(refname)"))):
+        faults, texts[name], _ = read_content(data)
+        found += [(name, 0, fault) for fault in faults]
+    return found, texts
+
+
+def build_mirror(export, entries, extra, blobs, scratch):
+    """Write all text the export holds into a scratch repository for privacy-check."""
+    mirror = os.path.join(scratch, "mirror")
+    git(scratch, "init", "-q", mirror)
+    # otherwise privacy-check is given quoted names and skips those files in silence
+    git(mirror, "config", "core.quotePath", "false")
+    found, plain, written = [], set(), 0
+
+    def write(name, data):
+        nonlocal written
+        target = os.path.join(mirror, name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "xb") as file:
+            file.write(data)
+        written += 1
+
+    for path, mode, oid in entries:
+        if not safe_name(path):
+            found.append((path, 0, "bad-name"))
+            continue
+        data = blobs.get(oid, b"")
+        faults, text, numbered = read_content(data, path)
+        found += [(path, 0, fault) for fault in faults]
+        if numbered:
+            plain.add(path)
+        write(f"e/{path}", text)
+    for path in extra:
+        if not safe_name(path):
+            found.append((path, 0, "bad-name"))
+        elif not os.path.exists(os.path.join(mirror, "e", path)):
+            write(f"e/{path}", b"")
+    # the names once more, a line each, so that ^ and $ rules meet the path itself
+    names = [path for path in [entry[0] for entry in entries] + extra if safe_name(path)]
+    write("names", "".join(f"{path}\n" for path in names).encode())
+    record_found, texts = read_record(export)
+    found += record_found
+    for name, text in texts.items():
+        write(name, text)
+    # a made-up address: if privacy-check does not report it, it did not check
+    write("canary", b"canary" + b"@" + b"made-up.invalid\n")
+    git(mirror, "add", "-A", "-f")
+    if git(mirror, "ls-files", "-z").count(b"\0") != written:
+        raise NotRun("the scratch copy is incomplete")
+    commit_like(export, mirror)
+    return mirror, plain, names, found
+
+
+def commit_like(export, mirror):
+    """Give the mirror the export's emails, for privacy-check's history check."""
+    emails = git(export, "log", "-1", "--format=%ae%x00%ce", "HEAD").decode(errors="replace")
+    author, committer = emails.rstrip("\n").split("\0")
+    env = {"GIT_AUTHOR_NAME": "gate", "GIT_COMMITTER_NAME": "gate",
+           "GIT_AUTHOR_EMAIL": author, "GIT_COMMITTER_EMAIL": committer}
+    git(mirror, "commit", "-q", "--no-verify", "--no-gpg-sign", "--allow-empty", "-m", "mirror", env=env)
+
+
+def check_commit_names(export):
+    """An author or committer with no name or email."""
+    fields = git(export, "log", "-1", "--format=%an%x00%ae%x00%cn%x00%ce", "HEAD")
+    empty = not all(field.strip() for field in fields.rstrip(b"\n").split(b"\0"))
+    return [("commit", 0, "commit-identity")] if empty else []
+
+
+def run_privacy_check(mirror, plain, names):
+    """Run tests/privacy-check on the mirror and read back its findings."""
+    if not os.access(PRIVACY_CHECK, os.X_OK):
+        raise NotRun("tests/privacy-check is missing")
+    done = subprocess.run([PRIVACY_CHECK], cwd=mirror, capture_output=True, env=git_env())
+    # its stderr may quote a value, so it is counted and never shown
+    if done.returncode != 1 or done.stderr.strip() != b"privacy-check: FAILED":
+        raise NotRun("tests/privacy-check did not run cleanly")
+    found, canary = [], False
+    for line in done.stdout.decode(errors="surrogateescape").split("\n"):
+        if not line:
+            continue
+        if line.startswith("history: commit-email:"):
+            found.append(("commit", 0, "commit-email"))
+            continue
+        name = re.fullmatch(r"(.+): filename: ([\w-]+)", line)
+        hit = name or re.fullmatch(r"(.+):(\d+): ([\w-]+)", line)
+        if not hit:
+            raise NotRun("tests/privacy-check printed a line the gate does not know")
+        path, kind = hit.group(1), hit.group(hit.lastindex)
+        canary = canary or (path == "canary" and kind == "email")
+        if path == "canary" or (name and not path.startswith("e/")):
+            continue
+        in_export = path.startswith("e/")
+        path = path.removeprefix("e/")
+        if name:
+            found.append((path, 0, f"filename-{kind}"))
+        elif path == "names" and not in_export:
+            found.append((names[int(hit.group(2)) - 1], 0, f"filename-{kind}"))
+        else:
+            numbered = not in_export or path in plain
+            found.append((path, int(hit.group(2)) if numbered else 0, kind))
+    if not canary:
+        raise NotRun("tests/privacy-check did not report the gate's own test value")
+    return found
+
+
+def examine(export, scratch):
+    """Every check. Returns (findings, {private path: what to print instead})."""
+    for tool in ("git", "grep", "bash", "sed"):
+        if not shutil.which(tool):
+            raise NotRun(f"{tool} is not installed")
+    check_denylist()
+    found = check_repository(export)
+    entries = read_tree(export)
+    blobs = read_blobs(export, sorted({oid for _, mode, oid in entries if mode != "160000"}))
+    folder_found, extra = check_folder(export, entries, blobs)
+    found += folder_found + check_entries(entries, blobs)
+    found += check_ignored([path for path, _, _ in entries] + extra, scratch)
+    found += check_commit_names(export)
+    mirror, plain, names, mirror_found = build_mirror(export, entries, extra, blobs, scratch)
+    found += mirror_found + run_privacy_check(mirror, plain, names)
+    # a path that is itself private, or unprintable, is shown by its number
+    private = {path for path, _, kind in found if kind.startswith("filename-") or kind == "bad-name"}
+    order = [path for path, _, _ in entries] + extra
+    hidden = {path: f"<name {number}>" for number, path in enumerate(order, 1)
+              if path in private or not path.isprintable()}
+    return found, hidden
+
+
+def main(args):
+    if len(args) != 1 or not os.path.isdir(args[0]):
+        print("usage: tests/release-gate <export folder>", file=sys.stderr)
+        return 2
+    try:
+        with tempfile.TemporaryDirectory(prefix="release-gate.") as scratch:
+            found, hidden = examine(os.path.realpath(args[0]), scratch)
+    except NotRun as why:
+        print(f"release-gate: FAILED, a check did not run: {why}", file=sys.stderr)
+        return 1
+    except Exception as error:  # the message could quote a value: name the type only
+        print(f"release-gate: FAILED, a check did not run ({type(error).__name__})", file=sys.stderr)
+        return 1
+    for path, line, kind in sorted(set(found)):
+        shown = hidden.get(path, path)
+        print(f"{shown}:{line}: {kind}" if line else f"{shown}: {kind}")
+    if hidden:
+        print("<name N> is line N of: git ls-tree -r --name-only HEAD (then the untracked files)")
+    print(NOT_CHECKED)
+    if found:
+        print(f"release-gate: FAILED ({len(set(found))} findings)", file=sys.stderr)
+        return 1
+    print("release-gate: passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { kindOf, reasonOf } from "../../chat/protocol";
 import { oneAtATime } from "../oneAtATime";
 import type { Wanted } from "./chats";
-import type{ Host, Repository, ScreenView } from "./protocol";
+import type{ Host, RemovedWorktree, Repository, ScreenView, Worktree } from "./protocol";
 
 export class Frame {
   /** Null until the first look has come. */
@@ -21,6 +21,8 @@ export class Frame {
   askProblem = $state("");
   /** Why the last choice may not come back after a restart. */
   unsaved = $state("");
+  /** What came of the last removal of a worktree: the branch that stays, or why it failed. */
+  removal = $state.raw<(Worktree & ({ branch: string } | { why: string })) | null>(null);
 
   /** The repositories of the chosen host. */
   listed = $derived(this.view?.repositories.filter((one) => one[this.host].listed) ?? []);
@@ -113,6 +115,23 @@ export class Frame {
     this.asking = false;
   }
 
+  /** Says that the worktree has gone, and shows its project if the owner is still on it. */
+  async removedWorktree(worktree: Worktree, { repository, branch }: RemovedWorktree): Promise<void> {
+    await this.look();
+    if (this.#chosen?.id === worktree.id) {
+      const project = this.find(repository);
+      if (project && !project[this.host].listed) this.host = this.host === "forgejo" ? "github" : "forgejo";
+      this.chooseRepository(repository);
+    }
+    this.removal = { ...worktree, branch };
+  }
+
+  /** Says why a worktree was not removed, and looks at what is left. */
+  async failedToRemove(worktree: Worktree, why: string): Promise<void> {
+    this.removal = { ...worktree, why };
+    await this.look();
+  }
+
   /** Changes the host, and keeps the repository if the new host has it too. */
   chooseHost(host: Host): void {
     if (host === this.host) return;
@@ -124,6 +143,7 @@ export class Frame {
   chooseRepository(id: string): void {
     const chosen = this.listed.find((one) => one.id === id);
     if (!chosen) return;
+    this.removal = null;
     this.#chosen = chosen;
     this.#save();
   }

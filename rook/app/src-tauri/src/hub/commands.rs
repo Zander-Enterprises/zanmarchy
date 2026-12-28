@@ -10,8 +10,11 @@ use serde::Serialize;
 use tauri::plugin::TauriPlugin;
 use tauri::{Manager, Runtime, State, Url};
 
+pub mod backup;
+
 use super::address;
 use super::api::answers::{Apps, Drives, ServerFacts};
+use super::api::curl::{self, Curl};
 use super::api::{Api, ApiError};
 use super::apps::{App, Icon};
 use super::config::Files;
@@ -24,6 +27,13 @@ const DISCONNECTING: &str = "Disconnect deletes the server's address and API tok
 /// `Refused::StateChanged`, which `confirm` words for Git.
 const CONNECTED_SINCE: &str = "A server was connected after you were asked; please confirm again.";
 
+fn refusal(refused: Refused) -> String {
+    match refused {
+        Refused::StateChanged => CONNECTED_SINCE.to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// In Tauri's state.
 pub struct Hub {
     files: Result<Files, HubError>,
@@ -31,6 +41,10 @@ pub struct Hub {
     /// One command at a time reads or changes the files. It counts the
     /// connects, so that an older question can be told from a current one.
     turn: Mutex<u64>,
+    /// The newest Back up now question (`backup`).
+    backup: Mutex<Option<backup::Asked>>,
+    /// How Back up now starts curl: tests put a stand-in's in.
+    curl: fn() -> Curl,
 }
 
 /// Whether a server is connected, and whether it can be used.
@@ -87,6 +101,8 @@ impl Hub {
             files: Files::find(var),
             confirmations: Confirmations::new(),
             turn: Mutex::new(0),
+            backup: Mutex::new(None),
+            curl: || curl::SHIPPED,
         }
     }
 
@@ -173,6 +189,15 @@ pub fn hub_connect(
     address: String,
     token: Option<String>,
 ) -> Result<(), String> {
+    // Rook sends the token over `https://` alone. Without one, an `http://` server
+    // is for opening its apps. The tests' stand-in server is asked over plain http.
+    let is_plain = address::server(&address).is_some_and(|url| url.scheme() == "http");
+    let has_token = token
+        .as_deref()
+        .is_some_and(|token| !token.trim().is_empty());
+    if is_plain && has_token && (hub.curl)().scheme() != "http" {
+        return Err(text(HubError::PlainServerAddress));
+    }
     let (mut connects, files) = hub.files()?;
     // Counted before it runs: a connect that fails may have changed something.
     *connects += 1;
@@ -200,10 +225,7 @@ pub fn hub_disconnect(hub: State<'_, Hub>, confirmation: String) -> Result<(), S
     let (action, seen) = disconnecting(*connects);
     hub.confirmations
         .check(Some(&confirmation), files.switch(), &action, &seen)
-        .map_err(|refused| match refused {
-            Refused::StateChanged => CONNECTED_SINCE.to_string(),
-            other => other.to_string(),
-        })?;
+        .map_err(refusal)?;
     files.disconnect().map_err(text)
 }
 
@@ -351,7 +373,14 @@ mod tests {
     /// state it was given first, so the plugin's own, of the real home, is
     /// dropped. That is checked here, before any call can reach a file.
     fn app(home: &Home) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
-        let builder = mock_builder().manage(Hub::new(home.0.var(&[])));
+        app_with(home, Hub::new(home.0.var(&[])))
+    }
+
+    pub(super) fn app_with(
+        home: &Home,
+        hub: Hub,
+    ) -> (tauri::App<MockRuntime>, WebviewWindow<MockRuntime>) {
+        let builder = mock_builder().manage(hub);
         let app = crate::register(builder)
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -516,9 +545,43 @@ mod tests {
         let (_app, window) = app(&home);
         connect(&window, "  HTTPS://HUB.example.invalid:443  ");
         assert_eq!(status(&window), on(true));
-        connect(&window, "http://hub.example.invalid:8080");
-        let address = json!("http://hub.example.invalid:8080");
+        connect(&window, "https://hub.example.invalid:8080");
+        let address = json!("https://hub.example.invalid:8080");
         assert_eq!(status(&window)["address"], address);
+    }
+
+    #[test]
+    fn an_http_server_address_is_refused_with_a_token_and_changes_nothing() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        for address in [
+            "http://hub.example.invalid:8080",
+            " HTTP://hub.example.invalid ",
+        ] {
+            let arguments = json!({ "address": address, "token": TOKEN });
+            let error = call(&window, "hub_connect", arguments).unwrap_err();
+            let error = error.as_str().unwrap();
+            // The window marks the address field by these words.
+            assert!(
+                error.starts_with("The server address isn't valid"),
+                "{error}"
+            );
+            assert!(error.contains("sends an API token over https:// only"));
+        }
+        assert_eq!(status(&window), off());
+    }
+
+    #[test]
+    fn an_http_server_without_a_token_is_accepted_for_its_apps() {
+        let home = Home::new();
+        let (_app, window) = app(&home);
+        for token in [Value::Null, json!("  ")] {
+            let address = "http://hub.example.invalid:8080";
+            let arguments = json!({ "address": address, "token": token });
+            assert_eq!(call(&window, "hub_connect", arguments), Ok(Value::Null));
+            assert_eq!(status(&window)["address"], json!(address));
+            assert_eq!(status(&window)["token_set"], json!(false));
+        }
     }
 
     #[test]
@@ -861,7 +924,12 @@ mod tests {
     fn a_missing_token_and_an_http_address_are_said_without_private_words() {
         let home = Home::new();
         let (_app, window) = app(&home);
-        connect(&window, "http://hub.example.invalid");
+        // As an earlier version could save it: the window can't any more.
+        let saved = home.0.var(&[]);
+        let saved = Hub::new(saved).files.expect("a hub of the fake home");
+        saved
+            .connect("http://hub.example.invalid", Some(TOKEN.into()))
+            .unwrap();
         let unencrypted = call(&window, "hub_drives", json!({})).unwrap_err();
         assert!(unencrypted.as_str().unwrap().contains("https://"));
         assert!(!unencrypted.to_string().contains("hub.example.invalid"));

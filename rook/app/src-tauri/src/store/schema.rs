@@ -98,6 +98,24 @@ pub const MIGRATIONS: &[&str] = &[
         path     BLOB    NOT NULL UNIQUE,
         added_ms INTEGER NOT NULL
     ) STRICT;",
+    // 11: the memory switch of one chat (#211). Chats from before keep memory.
+    "ALTER TABLE sessions ADD COLUMN memory_off INTEGER NOT NULL DEFAULT 0
+        CHECK (memory_off IN (0, 1));",
+    // 12: the cloud model (#253): the folders the owner allowed, each as the
+    // one that was there then, and which chats and messages are cloud. All
+    // from before are local. No device number: btrfs can change it at a mount.
+    "CREATE TABLE cloud_allowed (
+        path       BLOB    PRIMARY KEY,
+        inode      INTEGER NOT NULL,
+        born_ns    INTEGER NOT NULL,
+        allowed_ms INTEGER NOT NULL
+    ) STRICT;
+    ALTER TABLE sessions ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1));
+    ALTER TABLE messages ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1));",
+    // 13: messages said before their chat was relinked (#253). A yes for the
+    // new project is no yes for them, so the cloud never gets them.
+    "ALTER TABLE messages ADD COLUMN other_folder INTEGER NOT NULL DEFAULT 0
+        CHECK (other_folder IN (0, 1));",
 ];
 
 /// Runs each migration the store has not had, one transaction per

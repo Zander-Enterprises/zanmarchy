@@ -22,10 +22,11 @@ after Rook has asked cancels the question.
 
 **Change connection** opens the form with the saved address filled in and the
 token empty. Saving with the token empty removes the saved one, on purpose: a
-token must never follow to another server. An `http://` address is accepted,
-and the screen notes that the connection isn't encrypted. The apps open over it,
-but the Drives and Server screens need `https://`
-([Reading the server](#reading-the-server-hb6)).
+token must never follow to another server. An `http://` address without a token
+is accepted, and the screen notes that the connection isn't encrypted. The apps
+open over it, but the Drives and Server screens say that they need `https://`
+([Reading the server](#reading-the-server-hb6)). With a token, an `http://`
+address is refused, with the reason, as the token is never sent over it.
 
 ### The files
 
@@ -167,17 +168,17 @@ available to, any app's address.
 
 ## The server API (HB3)
 
-Rook's Drives and Server screens will read facts from a small service on your
-server, and "Back up now" will be the one thing they can start there.
+Rook's Drives and Server screens read facts from a small service on your
+server, and "Back up now" is the one thing they can start there.
 [The server API](hub-api.md) says what the two exchange. The service (#160) is in
 `server/hub-api/`, and [installing it](hub-server.md) is a step you take on your server.
 Rook's side is below.
 
 ## Reading the server (HB6)
 
-`rook/app/src-tauri/src/hub/api.rs` is Rook's one way to read the three `GET`
-endpoints, for the Drives and Server screens (#163, #164). It cannot write:
-**Back up now** is #165. The screens reach it through `hub_server` and
+`rook/app/src-tauri/src/hub/api.rs` is Rook's one way to the server API. It reads
+the three `GET` endpoints for the Drives and Server screens (#163, #164); its one
+write is [Back up now](#back-up-now-165). The screens read through `hub_server` and
 `hub_drives` in `hub/commands.rs`. Each command copies the files under the hub's
 lock, lets the lock go, and only then reads off the main thread, so a read never
 holds up a connect or a disconnect. Each answer carries `age_ms`; a `null`
@@ -222,9 +223,9 @@ back), for the screens to clear it after 2 minutes.
 ## Drives and Server screens (#163, #164)
 
 `rook/app/src/lib/hub/drives/DrivesView.svelte` and
-`rook/app/src/lib/hub/server/ServerView.svelte` are read-only screens at the end
-of `shell/navigation.ts`. Nothing on them changes the server: **Back up now**
-(#165) and **Browse old files** are not built.
+`rook/app/src/lib/hub/server/ServerView.svelte` are the screens at the end of
+`shell/navigation.ts`. The one thing on them that changes the server is
+[Back up now](#back-up-now-165). **Browse old files** is not built.
 
 Both read once when the page opens and quietly every 30 seconds only while the
 page is open and the window is visible. A figure older than 2 minutes is cleared
@@ -242,3 +243,36 @@ hides another's failed one. Every state the API has is written in words with an
 icon, never colour alone; unknown is never shown as healthy. Not set up names the
 command to run on the server. Server shows up time, CPU, memory, disk, GPU and
 the apps' health. On both, a missing figure says so, never 0.
+
+## Back up now (#165)
+
+Each backup drive's card has **Back up now**. It is off while the server says the
+drive is blocked, and says why. The two steps are the
+[API's](hub-api.md#back-up-now), in `hub/api/backup.rs` and
+`hub/commands/backup.rs`:
+
+1. `hub_ask_backup` asks the server, which starts nothing. Rook then asks you,
+   naming the drive and its last good copy. Cancel has the focus; Enter, Escape
+   and closing Rook or the question all mean no.
+2. `hub_back_up` sends the server's confirmation back. It needs the one-use token
+   of the newest question (`confirm.rs`), for that drive, with no connect since
+   and the same saved address. The server's confirmation never reaches the window.
+
+Both commands are allowed in the `main` webview alone. No engine tool, chat or job
+calls them. A request is never sent twice by itself.
+
+The page says what it knows:
+
+| What it says | When |
+|---|---|
+| nothing started | the question or the yes was refused before the server could take it |
+| started | the server took the request; this is not yet a running copy |
+| running, done, failed | a later reading of the drives shows it |
+| Rook doesn't know | the answer to a yes was lost or unreadable, or the server took the request and later shows no copy and no new run |
+
+The server gives a yes one minute, and Rook's own token lasts five. A yes that
+either no longer counts starts nothing and gets a new question, which needs a new
+yes. Rook says the yes came too late only when its own time ran out; the server
+gives no reason, so then Rook says it no longer counted the yes. What a yes led to is shown in the drive's card, under
+the button, while the page stays open; after leaving it, the card shows only what
+the server says. With no card to show it in, it stands under the heading.

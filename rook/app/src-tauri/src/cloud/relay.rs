@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,10 +14,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use self::translate::{Translated, Unfit};
+use self::translate::Translated;
+pub use self::translate::Unfit;
 use super::SLICE;
 use super::client::{Client, CloudError, MAX_REQUEST, Request};
 use super::key::{KeyError, Keyring};
+use crate::port;
 use crate::random::random_hex;
 
 mod translate;
@@ -87,6 +90,7 @@ struct Shared {
     token: String,
     closed: AtomicBool,
     open: Mutex<HashMap<u64, Open>>,
+    failures: Failures,
 }
 
 /// A connection being served: enough to stop it from outside.
@@ -96,8 +100,8 @@ struct Open {
 }
 
 /// Why a request gets no answer. No kind holds anything of it.
-#[derive(Clone, Copy)]
-enum Failure {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
     /// Not the launch's OpenCode asking the one thing it may ask.
     Outsider,
     Busy,
@@ -105,6 +109,37 @@ enum Failure {
     NotAllowed,
     Key(KeyError),
     Cloud(CloudError),
+}
+
+/// Rook's own words, which hold nothing of the request.
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.told().1)
+    }
+}
+
+/// Why the latest refused request of the launch's OpenCode got no answer, title
+/// requests aside, until Rook takes it. It outlasts the relay.
+#[derive(Clone, Default)]
+pub struct Failures(Arc<Mutex<Option<Failure>>>);
+
+impl Failures {
+    pub fn take(&self) -> Option<Failure> {
+        self.kept().take()
+    }
+
+    /// Not an outsider's: anyone on this PC could choose the word with one. Nor
+    /// a stop, which is no refusal and would hide the one before it.
+    fn keep(&self, failure: Failure) {
+        let is_stop = failure == Failure::Cloud(CloudError::Stopped);
+        if failure != Failure::Outsider && !is_stop {
+            *self.kept() = Some(failure);
+        }
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Option<Failure>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Relay {
@@ -125,11 +160,12 @@ impl Relay {
             token: random_hex::<32>()?,
             closed: AtomicBool::new(false),
             open: Mutex::default(),
+            failures: Failures::default(),
         });
         let theirs = Arc::clone(&shared);
         let acceptor = thread::Builder::new()
             .name("cloud-relay".into())
-            .spawn(move || accept(&theirs, &listener))?;
+            .spawn(move || accept(&theirs, listener))?;
         Ok(Relay {
             shared,
             acceptor: Some(acceptor),
@@ -145,6 +181,11 @@ impl Relay {
         &self.shared.token
     }
 
+    /// Where this relay keeps why it refused.
+    pub fn failures(&self) -> Failures {
+        self.shared.failures.clone()
+    }
+
     /// Ends every answer being written, as when Rook stops the turn. Later
     /// requests are served.
     pub fn stop_answers(&self) {
@@ -157,7 +198,7 @@ impl Relay {
 impl Drop for Relay {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);
-        // It holds the listener, so the port is closed once it has ended.
+        // It closes the port before it ends.
         if let Some(acceptor) = self.acceptor.take() {
             let _ = acceptor.join();
         }
@@ -180,7 +221,7 @@ impl Shared {
 }
 
 /// Takes connections until the relay closes, each on a thread of its own.
-fn accept(shared: &Arc<Shared>, listener: &TcpListener) {
+fn accept(shared: &Arc<Shared>, listener: TcpListener) {
     let mut number = 0;
     while !shared.closed.load(Ordering::SeqCst) {
         let Ok((stream, _)) = listener.accept() else {
@@ -190,6 +231,7 @@ fn accept(shared: &Arc<Shared>, listener: &TcpListener) {
         number += 1;
         admit(shared, stream, number);
     }
+    port::close(listener);
 }
 
 fn admit(shared: &Arc<Shared>, mut stream: TcpStream, number: u64) {
@@ -223,11 +265,19 @@ fn admit(shared: &Arc<Shared>, mut stream: TcpStream, number: u64) {
 }
 
 fn serve(shared: &Shared, mut stream: TcpStream, stop: &AtomicBool) {
-    let answered = read_request(shared, &mut stream)
-        .and_then(|request| forward(shared, &mut stream, &request, stop));
+    // A title request says nothing of why the answer beside it failed.
+    let mut beside_the_answer = false;
+    let answered = read_request(shared, &mut stream).and_then(|request| {
+        beside_the_answer = !request.offers_tools;
+        forward(shared, &mut stream, &request, stop)
+    });
     match answered {
         Ok(()) => _ = stream.shutdown(Shutdown::Write),
         Err(failure) => {
+            // Before OpenCode hears of it, so that it is there once it has.
+            if !beside_the_answer {
+                shared.failures.keep(failure);
+            }
             refuse(&mut stream, failure);
             discard(&mut stream);
         }
@@ -413,6 +463,9 @@ fn send(
     let answer = match sent {
         Ok(answer) => answer,
         Err(error) if begun => {
+            if request.offers_tools {
+                shared.failures.keep(Failure::Cloud(error));
+            }
             let failed = write_event(stream, &mut begun, &error_in_stream(error));
             // A connection that takes nothing gets no word of it.
             drop(failed);

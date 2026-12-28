@@ -74,7 +74,8 @@ section() {
 # result STATUS ID MESSAGE [HINT]
 result() {
   local status=$1 id=$2 message=$3 hint=${4:-}
-  results+=("$status"$'\t'"$current_section"$'\t'"$id"$'\t'"$message"$'\t'"$hint")
+  # One result is one line of tab-separated fields, whatever a check put in its text.
+  results+=("$status"$'\t'"$current_section"$'\t'"$id"$'\t'"${message//[$'\t\n']/ }"$'\t'"${hint//[$'\t\n']/ }")
   printf '  %s%-4s%s  %s\n' "${color[$status]}" "$status" "$reset" "$message"
   if [[ -n $hint ]]; then
     printf '        %s→ %s%s\n' "$dim" "$hint" "$reset"

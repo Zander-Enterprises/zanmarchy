@@ -75,6 +75,8 @@ export const viewOf = (more: Partial<ChatView> = {}): ChatView => ({
   changed: {},
   pinned_model: null,
   chosen_model: null,
+  memory_on: true,
+  memory_off: false,
   ...more,
 });
 
@@ -124,6 +126,7 @@ export class Backend {
     chat_pin_model: () => null,
     session_list: () => [],
     session_kept_files: () => [],
+    session_holds: () => ({ messages: 2, notes: 0, old_versions: 1 }),
     project_list: () => ({ path: PROJECTS, real: PROJECTS, names: [], left_out: 0, picked: [] }),
   };
   /** The commands about sessions and folders but the two that only look. */

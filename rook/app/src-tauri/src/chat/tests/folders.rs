@@ -227,7 +227,11 @@ fn a_relink_goes_on_in_the_new_folder_with_the_whole_history() {
     assert_eq!(room.folder_of(id), Folder::Project(old.clone()));
     assert_eq!(room.stage.log().starts, [old.as_path()]);
 
-    chats.relink(id, &text(&old), "new").unwrap();
+    let mut store = Store::open(&room.db()).unwrap();
+    assert!(store.set_session_cloud(SessionId(id), true).unwrap());
+    chats.relink(id, &text(&old), &named("new")).unwrap();
+    // A yes for the new project is no yes for what was said of the old one.
+    assert!(!store.session(SessionId(id)).unwrap().unwrap().cloud);
     // What the engine kept of the old folder is gone at once.
     assert_eq!(room.stage.log().ended, 1);
     let after = chats.open(Some(id)).unwrap();
@@ -246,6 +250,43 @@ fn a_relink_goes_on_in_the_new_folder_with_the_whole_history() {
     let (start, _, prompt) = log.prompts.last().unwrap();
     assert_eq!(*start, 2);
     assert!(prompt.contains("the question") && prompt.contains("the answer"));
+}
+
+#[test]
+fn after_a_relink_the_cloud_gets_nothing_said_before_it() {
+    let room = Room::new("relinkcloud");
+    let chats = room.chats();
+    let old = room.makes("old");
+    let id = chats.create(&named("old"), &[]).unwrap();
+    super::cloud::goes_to_the_cloud(&room, id);
+    room.stage.plays(complete("OLD-ANSWER"));
+    room.end_of(chats.send(id, "OLD-QUESTION".into()).unwrap());
+    // A question of the old folder that was left without an answer.
+    room.stage.plays([Does::Crash]);
+    room.end_of(chats.send(id, "OLD-UNANSWERED".into()).unwrap());
+
+    fs::remove_dir(&old).unwrap();
+    room.makes("new");
+    chats.relink(id, &text(&old), &named("new")).unwrap();
+    super::cloud::goes_to_the_cloud(&room, id);
+    let error = chats.retry(id).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Refused, "{}", error.message);
+    // Said in the new folder, so it goes along.
+    let mut store = Store::open(&room.db()).unwrap();
+    let asked = crate::store::Role::User;
+    store
+        .add_message(SessionId(id), asked, "NEW-QUESTION", None)
+        .unwrap();
+
+    room.stage.plays(complete("ok"));
+    let answer = chats.send(id, "and now?".into()).unwrap();
+    assert_eq!(room.end_of(answer).0, State::Complete);
+    let prompt = room.stage.log().prompts.pop().unwrap().2;
+    assert!(!prompt.contains("OLD-"), "{prompt}");
+    assert!(prompt.contains("NEW-QUESTION"), "{prompt}");
+    // The old answers keep their label.
+    let view = chats.open(Some(id)).unwrap();
+    assert!(view.messages.iter().all(|m| m.cloud));
 }
 
 #[test]
@@ -276,7 +317,7 @@ fn a_send_that_a_relink_overtakes_saves_and_asks_nothing() {
         at_engine.recv_timeout(Duration::from_secs(10)).unwrap();
         // The old folder must be gone to relink, and comes back before the second look.
         fs::remove_dir(&old).unwrap();
-        chats.relink(id, &text(&old), "new").unwrap();
+        chats.relink(id, &text(&old), &named("new")).unwrap();
         fs::create_dir(&old).unwrap();
         go.send(()).unwrap();
         send.join().unwrap().unwrap_err()
@@ -315,17 +356,18 @@ fn a_relink_is_only_for_a_project_whose_folder_has_gone() {
     // Not to Home, to a link, up, or to nothing.
     let home = text(&room.home());
     for name in ["", "..", "../..", home.as_str(), "link", "nothing"] {
-        assert!(chats.relink(gone, &text(&old), name).is_err(), "{name:?}");
+        let result = chats.relink(gone, &text(&old), &named(name));
+        assert!(result.is_err(), "{name:?}");
     }
     // Not if the owner saw another old folder than the one it has.
-    let result = chats.relink(gone, &text(&there), "app");
+    let result = chats.relink(gone, &text(&there), &named("app"));
     assert_eq!(kind(result), ErrorKind::Refused);
     assert_eq!(room.folder_of(gone), Folder::Project(old));
 
     // Not while its folder is there.
     room.makes("other");
     let fine = room.session();
-    let result = chats.relink(fine, &text(&there), "other");
+    let result = chats.relink(fine, &text(&there), &named("other"));
     assert_eq!(kind(result), ErrorKind::Refused);
     assert_eq!(room.folder_of(fine), Folder::Project(there));
 
@@ -336,10 +378,11 @@ fn a_relink_is_only_for_a_project_whose_folder_has_gone() {
         let folder = Folder::Home(nowhere.clone());
         store.create_session(&folder, "").unwrap().0
     };
-    let result = chats.relink(at_home, &text(&nowhere), "app");
+    let result = chats.relink(at_home, &text(&nowhere), &named("app"));
     assert_eq!(kind(result), ErrorKind::Refused);
     assert_eq!(room.folder_of(at_home), Folder::Home(nowhere));
-    assert_eq!(kind(chats.relink(99, "", "app")), ErrorKind::NoSession);
+    let none = chats.relink(99, "", &named("app"));
+    assert_eq!(kind(none), ErrorKind::NoSession);
 }
 
 #[test]
@@ -352,9 +395,10 @@ fn no_relink_while_an_answer_is_written() {
     let answer = chats.send(id, "go".into()).unwrap();
     room.hears(answer, "x");
     fs::remove_dir(&old).unwrap();
-    assert_eq!(kind(chats.relink(id, &text(&old), "app")), ErrorKind::Busy);
+    let busy = chats.relink(id, &text(&old), &named("app"));
+    assert_eq!(kind(busy), ErrorKind::Busy);
     assert!(chats.stop(id, answer));
-    chats.relink(id, &text(&old), "app").unwrap();
+    chats.relink(id, &text(&old), &named("app")).unwrap();
 }
 
 #[test]
@@ -406,7 +450,7 @@ fn a_project_replaced_by_a_link_to_a_sibling_can_be_relinked() {
     fs::remove_dir(&folder).unwrap();
     let sibling = room.makes("sibling");
     room.scratch.link(&sibling, &folder);
-    chats.relink(id, &text(&folder), "sibling").unwrap();
+    chats.relink(id, &text(&folder), &named("sibling")).unwrap();
     assert_eq!(room.folder_of(id), Folder::Project(sibling));
     assert!(!chats.open(Some(id)).unwrap().folder.missing);
 }
@@ -421,7 +465,7 @@ fn a_retry_after_a_relink_asks_in_the_new_folder() {
     room.end_of(chats.send(id, "the question".into()).unwrap());
     fs::remove_dir(&old).unwrap();
     assert_eq!(kind(chats.retry(id)), ErrorKind::FolderMissing);
-    chats.relink(id, &text(&old), "app").unwrap();
+    chats.relink(id, &text(&old), &named("app")).unwrap();
     room.stage.plays(complete("yes"));
     let answer = chats.retry(id).unwrap();
     assert_eq!(room.end_of(answer).0, State::Complete);

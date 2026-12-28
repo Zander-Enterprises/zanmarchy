@@ -3,7 +3,7 @@
   also an answer that the list doesn't show yet.
 -->
 <script lang="ts">
-  import { reasonOf, type SessionView } from "../chat/protocol";
+  import { type Holds, kindOf, reasonOf, type SessionView } from "../chat/protocol";
   import { visible } from "../chat/text";
   import { unsavedOf } from "../editor/files.svelte";
   import { dropRepeat } from "../git/focus";
@@ -32,22 +32,34 @@
   let kept = $state<string[] | null>(null);
   /** Why Rook couldn't say. */
   let unsaid = $state("");
+  /** What the store counted. Null until it has, and if it couldn't. */
+  let holds = $state<Holds | null>(null);
+  let uncounted = $state("");
+  let question: ReturnType<typeof Question> | undefined = $state();
 
-  // An answer can leave a file, so they are asked for each time the chat stops
-  // answering, and there is no yes until the list is in.
+  // An answer adds messages and can leave a file, so both are asked for each time
+  // the chat stops answering, and there is no yes until both are in.
   $effect(() => {
     kept = null;
     unsaid = "";
+    holds = null;
+    uncounted = "";
     if (isAnswering) return;
     let isOld = false;
+    sessions.holds(session).then(
+      (counted) => {
+        if (!isOld) holds = counted;
+      },
+      (error) => {
+        if (!isOld) uncounted = reasonOf(error);
+      },
+    );
     sessions.keptFiles(session).then(
       (files) => {
         if (!isOld) kept = files;
       },
       (error) => {
-        if (isOld) return;
-        unsaid = reasonOf(error);
-        kept = [];
+        if (!isOld) cantLook(error);
       },
     );
     return () => {
@@ -55,15 +67,44 @@
     };
   });
 
+  function cantLook(error: unknown) {
+    unsaid = reasonOf(error);
+    kept = [];
+  }
+
+  /** Asks again, with what the chat holds now and the files it may have left. */
+  async function recount() {
+    await sessions.keptFiles(session).then((files) => {
+      kept = files;
+      unsaid = "";
+    }, cantLook);
+    try {
+      holds = await sessions.holds(session);
+    } catch (error) {
+      holds = null;
+      uncounted = reasonOf(error);
+    }
+    question?.toSafe();
+  }
+
   async function remove(): Promise<boolean> {
     failed = "";
     try {
-      stays = await sessions.delete(entry.session);
+      // There is no yes to press without a count.
+      stays = await sessions.delete(session, holds!.messages);
       return true;
     } catch (error) {
       failed = reasonOf(error);
+      if (kindOf(error) === "changed") await recount();
       return false;
     }
+  }
+
+  /** What the yes takes, in words that fit the number. */
+  function lost(messages: number): string {
+    if (messages === 0) return "This chat has no messages. Rook can't bring it back.";
+    if (messages === 1) return "Its 1 message is deleted, and Rook can't bring it back.";
+    return `Its ${messages} messages are deleted, and Rook can't bring them back.`;
   }
 </script>
 
@@ -71,8 +112,9 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div onclickcapture={dropRepeat} onkeydowncapture={dropRepeat}>
   <Question
+    bind:this={question}
     title="Delete this chat?"
-    yes={isAnswering || !kept ? null : "Delete chat"}
+    yes={isAnswering || !kept || !holds ? null : "Delete chat"}
     form="danger"
     byEnter={false}
     prepare={remove}
@@ -87,10 +129,20 @@
     {:else if isAnswering}
       <p>Stop the answer first: this chat is still answering. Open it to press Stop.</p>
     {:else}
-      <p>
-        Its messages are deleted, and Rook can't bring them back. So are the old versions Rook kept of files changed
-        in it. The files in its folder stay as they are.
-      </p>
+      {#if holds}<p>{lost(holds.messages)}</p>{/if}
+      {#if uncounted}
+        <p role="alert">Rook couldn't count this chat's messages, so it can't delete it: {visible(uncounted)}</p>
+      {/if}
+      {#if !uncounted}
+        <p>
+          {#if holds?.old_versions}The old versions Rook kept of files changed in it are deleted too.{/if}
+          The files in its folder stay as they are.
+        </p>
+      {/if}
+      {#if holds?.notes === 1}<p>1 note saved from this chat stays in Memory.</p>{/if}
+      {#if holds && holds.notes > 1}<p>{holds.notes} notes saved from this chat stay in Memory.</p>{/if}
+      <p>Backups and disk snapshots made earlier may still hold this chat.</p>
+      {#if entry.folder.worktree}<p>Its worktree stays, and you can remove it on the Git page.</p>{/if}
       {#if kept?.length}
         <p>
           Rook may have left these files there. They can hold your own text, so look before you remove them. After this

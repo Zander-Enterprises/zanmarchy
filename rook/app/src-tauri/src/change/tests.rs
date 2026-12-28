@@ -57,6 +57,7 @@ impl Desk {
         let session = Session {
             folder: self.0.project(),
             mode,
+            engine: crate::memory::EngineKind::Local,
         };
         let call = Call::read(&TOOLS, tool, input).unwrap();
         match self.0.policy().judge(&session, call) {
@@ -397,6 +398,16 @@ fn that_nothing_would_change_is_told_only_where_a_read_needs_no_card() {
         let change = desk.look(Mode::ReadInFolder, name, content);
         assert!(matches!(change, Ok(Change::Shown(_))), "{name}: {change:?}");
     }
+}
+
+/// A list of passwords is read only after a yes, so no change to one is told at
+/// once by what it holds.
+#[test]
+fn a_change_to_a_password_list_tells_nothing_where_reads_go_unasked() {
+    let desk = Desk::new("proposal-password-list");
+    desk.put("passwords.csv", b"same\n");
+    let change = desk.look(Mode::ReadInFolder, "passwords.csv", "same\n");
+    assert!(matches!(change, Ok(Change::Shown(_))), "{change:?}");
 }
 
 #[test]

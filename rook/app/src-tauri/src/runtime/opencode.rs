@@ -27,6 +27,7 @@ use crate::store::file;
 mod cleanup;
 mod cloud;
 
+pub(crate) use cloud::CONTEXT as CLOUD_CONTEXT;
 pub use cloud::CloudLaunch;
 pub(super) use cloud::CloudLaunched;
 
@@ -196,22 +197,10 @@ impl Launch {
         self.setup.context
     }
 
-    /// Only looks. A folder that can't be looked at is not gone.
-    fn is_folder_gone(&self) -> bool {
-        matches!(self.root.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
-    }
-
     /// Refused once another folder stands at the path of the one the server
     /// shows.
     pub(crate) fn check_folder(&self) -> Result<(), RuntimeError> {
-        if identity(&self.setup.folder)? != self.setup.folder_id {
-            return Err(RuntimeError::Refused(Refusal::new(
-                "another folder was put where this conversation's was. Send your message again to \
-                 go on there"
-                    .into(),
-            )));
-        }
-        Ok(())
+        check_same_folder(&self.setup.folder, self.setup.folder_id)
     }
 
     /// Checks that the server is a known version and offers its model and
@@ -231,6 +220,34 @@ impl Launch {
         let get = |path: &str| runtime.send_to_server(self, "GET", path, None, limit);
         self.setup.offer().check_in_folder(&self.setup.folder, get)
     }
+}
+
+/// Refuses unless the folder at `path` is still the one with `id`.
+fn check_same_folder(path: &Path, id: (u64, u64)) -> Result<(), RuntimeError> {
+    if identity(path)? != id {
+        return Err(RuntimeError::Refused(Refusal::new(
+            "another folder was put where this conversation's was. Send your message again to \
+             go on there"
+                .into(),
+        )));
+    }
+    Ok(())
+}
+
+/// Whether the launch folder `root` is gone. Only looks: one that can't be
+/// looked at is not gone.
+fn is_folder_gone(root: &Path) -> bool {
+    matches!(root.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+}
+
+/// Refuses all that is not in `ROUTES`.
+fn refuse_unless_route(method: &str, path: &str) -> Result<(), RuntimeError> {
+    if !is_route(method, path) {
+        return Err(RuntimeError::NotAllowed(format!(
+            "Rook never sends OpenCode {method} {path}"
+        )));
+    }
+    Ok(())
 }
 
 /// The version `/api/info` names, if it is one Rook uses.
@@ -801,11 +818,7 @@ impl Runtime {
         body: Option<&Value>,
         limit: Duration,
     ) -> Result<Value, RuntimeError> {
-        if !is_route(method, path) {
-            return Err(RuntimeError::NotAllowed(format!(
-                "Rook never sends OpenCode {method} {path}"
-            )));
-        }
+        refuse_unless_route(method, path)?;
         self.send_to_server(launch, method, path, body, limit)
     }
 
@@ -866,7 +879,7 @@ impl Runtime {
         // none, and no turn is waited for.
         let Ok(turn) = self.turn_unless(&|| !self.is_current(launch)) else {
             // The replacement removed its folder, unless that failed.
-            return launch.is_folder_gone();
+            return is_folder_gone(&launch.root);
         };
         self.discard_held(launch, turn)
     }
@@ -874,9 +887,14 @@ impl Runtime {
     /// The rest of `discard_opencode`. Another chat's start may have landed just
     /// before the turn was taken, so `launch` is looked at again. With the turn
     /// held, nothing replaces it any more.
-    fn discard_held(&self, launch: &Launch, _turn: Turn) -> bool {
-        if !self.is_current(launch) {
-            return launch.is_folder_gone();
+    fn discard_held(&self, launch: &Launch, turn: Turn) -> bool {
+        self.stop_if_current(self.is_current(launch), &launch.root, turn)
+    }
+
+    /// Stops the server if the start whose folder is `root` still is it.
+    fn stop_if_current(&self, is_current: bool, root: &Path, _turn: Turn) -> bool {
+        if !is_current {
+            return is_folder_gone(root);
         }
         self.stop_opencode()
     }

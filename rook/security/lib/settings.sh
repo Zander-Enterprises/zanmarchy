@@ -46,12 +46,43 @@ machine_hint() {
   echo "Run security-machine create to create $MACHINE_DIR/$1.conf"
 }
 
+REPO_ADDRESS='^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+
+# read_local_conf FILE: takes STATUS_REPO from local.conf, or says why not. The file
+# is read as data and never run: git ignores it, so no review sees it, and root
+# reads it. The installer and every script use this one reader.
+read_local_conf() {
+  local file=$1 line value controls
+  # Only space and tab are blanks to Bash, so only they are blanks here.
+  local comment=$'^[ \t]*(#.*)?$'
+  [[ -e $file ]] || return 0
+  if [[ ! -f $file ]]; then
+    echo "local.conf is not a plain file" >&2
+    return 1
+  fi
+  # Counted on the file itself: read drops NUL bytes without a word.
+  controls=$(LC_ALL=C tr -cd '\000-\010\013-\037\177' <"$file" | wc -c) || return 1
+  if ((controls)); then
+    echo "local.conf holds a control character, such as a Windows line ending" >&2
+    return 1
+  fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ ! $line =~ $comment ]] || continue
+    value=${line#STATUS_REPO=}
+    [[ $value != \"*\" ]] || value=${value:1:-1}
+    if [[ $line != STATUS_REPO=* || (-n $value && ! $value =~ $REPO_ADDRESS) ]]; then
+      echo "local.conf may only hold comments and STATUS_REPO=git@github.com:owner/repo.git. Put other settings in your machine file" >&2
+      return 1
+    fi
+    STATUS_REPO=$value
+  done <"$file"
+}
+
 # Load shared settings first, then any differences for this machine.
 load_settings() {
   source "$SECURITY_DIR/baseline.conf"
-  if [[ -f $SECURITY_DIR/local.conf ]]; then
-    source "$SECURITY_DIR/local.conf"
-  fi
+  # Not 1: the service counts that as an audit with warnings.
+  read_local_conf "$SECURITY_DIR/local.conf" || exit 3
   [[ -n $MACHINE_DIR ]] || return 0
   if [[ -n ${1:-} ]] && private_file "$MACHINE_DIR/$1.conf"; then
     source "$MACHINE_DIR/$1.conf"

@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::memory::EngineKind;
+
 pub use call::{Action, Call, Field, Tool};
 pub(crate) use changes::{START_MARK, starts_programs};
 pub(crate) use editor::{DenyList, EditorFolder, EditorTarget, EditorVerdict, identity_of};
@@ -40,7 +42,7 @@ use git_side::GitSide;
 pub(crate) use git_side::shared_by_worktree;
 use paths::{Budget, Found, Id, Lost, Node};
 use secrets::{EngineSettings, Places, Secrets};
-use sign_ins::needs_card_by_name;
+use sign_ins::{is_password_list, needs_card_by_name};
 
 /// Why something is refused, for the owner and the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +82,8 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// How much of a session's work needs a card. No mode changes what is refused.
+/// How much of a session's work needs a card. No mode changes what is refused,
+/// and none counts where the engine is the cloud's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -102,12 +105,19 @@ pub struct Session {
     /// The real path of the folder it is bound to.
     pub folder: PathBuf,
     pub mode: Mode,
+    /// Where what its engine reads goes.
+    pub engine: EngineKind,
 }
 
 impl Session {
+    /// Only an engine known to run on this PC gets the local rules.
+    fn is_local(&self) -> bool {
+        self.engine == EngineKind::Local
+    }
+
     /// Whether the mode lets a read go without a card.
     fn reads_unasked(&self) -> bool {
-        self.mode == Mode::ReadInFolder
+        self.is_local() && self.mode == Mode::ReadInFolder
     }
 }
 
@@ -162,10 +172,15 @@ impl Approval {
         self.by_mode
     }
 
-    /// Whether the chat's mode lets a read go without a card. Every file that
-    /// may be changed is then one it may read so.
+    /// Whether the chat may read what the call names without a card, so that a
+    /// change may be told by what a file holds. A list of passwords may be
+    /// changed but not read so.
     pub(crate) fn reads_unasked(&self) -> bool {
         self.session.reads_unasked()
+            && !self
+                .targets
+                .iter()
+                .any(|target| is_password_list(&target.path))
     }
 
     /// The files the engine reads with the call.
@@ -198,7 +213,7 @@ impl Approval {
         let folder = &self.session.folder;
         self.by_mode &= also
             .iter()
-            .all(|file| file.starts_with(folder) && !needs_card_by_name(file));
+            .all(|file| file.starts_with(folder) && !asks_in_chat(file, 1));
         self.also = also;
     }
 }
@@ -297,6 +312,7 @@ impl Policy {
         if !same {
             return Err(approval.lapsed("a file changed place"));
         }
+        self.refuse_brought(approval)?;
         if approval.by_mode && !self.mode_allows(session, approval.call.action, &now) {
             return Err(approval.lapsed(
                 "something that may hold a sign-in or personal data, or has a second name, came into what it reads",
@@ -328,8 +344,49 @@ impl Policy {
         self.places.holds_home(folder)
     }
 
+    /// For the cloud, the files the engine reads besides pass the rules of a
+    /// file it names. Locally they only count for the mode (`brings`).
+    pub(crate) fn refuse_brought(&self, approval: &Approval) -> Result<(), Refusal> {
+        let session = &approval.session;
+        if session.is_local() {
+            return Ok(());
+        }
+        let folder = &session.folder;
+        for file in &approval.also {
+            let Some(text) = file.to_str() else {
+                return Err(Refusal::new(format!(
+                    "Rook can't read the name {file:?}, so a cloud chat doesn't read it"
+                )));
+            };
+            // Nothing outside the folder is looked at.
+            let outside = || {
+                Refusal::new(format!(
+                    "{text:?} is or leads outside this chat's folder, so a cloud chat never reads it"
+                ))
+            };
+            if !file.starts_with(folder) {
+                return Err(outside());
+            }
+            let named = Named::follow(folder, text)?;
+            if !named.found.real.starts_with(folder) {
+                return Err(outside());
+            }
+            let around = [folder.as_path(), &named.plain, &named.found.real];
+            let (mut secrets, _) = self.secrets(&around, Budget::full())?;
+            secrets.named_in = Some(folder.clone());
+            secrets.refuse(&named.plain, &named.found)?;
+            named.refuse_for_cloud(text)?;
+        }
+        Ok(())
+    }
+
     /// Everything a call names, or why it is refused.
     fn targets(&self, session: &Session, call: &Call, budget: Budget) -> Result<Judged, Refusal> {
+        if !session.is_local() && call.action != Action::Read {
+            return Err(Refusal::new(
+                "A cloud chat only reads files: it changes and searches nothing".into(),
+            ));
+        }
         // A call goes no further than the session's folder. Refused first,
         // before anything outside is looked at.
         self.refuse_outside(&session.folder, call)?;
@@ -350,8 +407,13 @@ impl Policy {
         for Named { plain, found } in &named {
             secrets.refuse(plain, found)?;
         }
+        if !session.is_local() {
+            for (file, written) in named.iter().zip(call.paths()) {
+                file.refuse_for_cloud(written)?;
+            }
+        }
         // Looking for what needs a card is only for the mode.
-        let mut needs_card = session.reads_unasked() && named.iter().any(Named::may_leak);
+        let mut needs_card = session.reads_unasked() && named.iter().any(Named::asks);
         if call.action == Action::Write {
             let settings = EngineSettings::around(&around)?;
             let changes = Changes::in_folder(&self.places, &session.folder)?;
@@ -448,7 +510,7 @@ impl Policy {
         paths::walk(folder, &secrets.budget.searched, &mut |path, meta| {
             secrets.refuse_entry(path, meta)?;
             if !meta.is_symlink() {
-                needs_card |= checks_files && meta.is_file() && may_leak(path, meta.nlink());
+                needs_card |= checks_files && meta.is_file() && asks_in_chat(path, meta.nlink());
                 let enter = meta.is_dir() && entered.insert(Id::of(meta));
                 return Ok(enter.then(|| path.to_path_buf()));
             }
@@ -471,7 +533,7 @@ impl Policy {
             let file = found.node.as_ref().filter(|node| !node.is_dir);
             needs_card |= checks_files
                 && file.is_some_and(|node| {
-                    may_leak(path, node.links) || may_leak(&found.real, node.links)
+                    asks_in_chat(path, node.links) || asks_in_chat(&found.real, node.links)
                 });
             match found.node {
                 Some(node) if node.is_dir && entered.insert(node.id) => Ok(Some(found.real)),
@@ -487,6 +549,12 @@ impl Policy {
 /// name says so, or it has other names, one of which could.
 fn may_leak(path: &Path, links: u64) -> bool {
     links > 1 || needs_card_by_name(path)
+}
+
+/// Whether a chat that reads without asking asks before this file all the same:
+/// what `may_leak`, and a list of passwords. The editor doesn't ask for a list.
+fn asks_in_chat(path: &Path, links: u64) -> bool {
+    may_leak(path, links) || is_password_list(path)
 }
 
 /// What the owner is told about the path `text`, which is outside `folder`, by
@@ -547,12 +615,38 @@ fn both_ways(folder: &Path, text: &str) -> Result<[PathBuf; 2], Refusal> {
 }
 
 impl Named {
-    /// See `may_leak`, by the name as written and by the real one.
-    fn may_leak(&self) -> bool {
+    /// How many names the file has.
+    fn links(&self) -> u64 {
         let file = self.found.node.as_ref().filter(|node| !node.is_dir);
         // A folder has several names by nature, and none of them is a second one.
-        let links = file.map_or(1, |node| node.links);
-        may_leak(&self.plain, links) || may_leak(&self.found.real, links)
+        file.map_or(1, |node| node.links)
+    }
+
+    /// See `needs_card_by_name`, by the name as written and by the real one.
+    fn has_asking_name(&self) -> bool {
+        needs_card_by_name(&self.plain) || needs_card_by_name(&self.found.real)
+    }
+
+    /// See `is_password_list`, by the name as written and by the real one.
+    fn is_listed(&self) -> bool {
+        is_password_list(&self.plain) || is_password_list(&self.found.real)
+    }
+
+    /// See `asks_in_chat`.
+    fn asks(&self) -> bool {
+        self.has_asking_name() || self.is_listed() || self.links() > 1
+    }
+
+    /// What a local chat asks about for `asks`, a cloud one never reads.
+    fn refuse_for_cloud(&self, written: &str) -> Result<(), Refusal> {
+        let why = match (self.has_asking_name() || self.is_listed(), self.links()) {
+            (true, _) => "may hold a password, a key or personal data, going by its name",
+            (false, 2..) => "has a second name, which may be that of a file with a password or key",
+            (false, _) => return Ok(()),
+        };
+        Err(Refusal::new(format!(
+            "{written:?} {why}, so a cloud chat never reads it. A chat with a local model can"
+        )))
     }
 
     fn follow(folder: &Path, text: &str) -> Result<Named, Refusal> {

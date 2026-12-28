@@ -176,7 +176,12 @@
 {/snippet}
 
 {#snippet note()}
-  {#if isUnencrypted}<p class="note" id="{id}-http">With http://, the connection isn't encrypted.</p>{/if}
+  {#if isUnencrypted}
+    <p class="note" id="{id}-http">
+      With http://, the connection isn't encrypted.
+      {#if hasForm && token.trim()}Rook sends an API token over https:// only, so leave it empty here.{/if}
+    </p>
+  {/if}
 {/snippet}
 
 <!-- The rest of a double click and Enter held down do nothing on a button. -->

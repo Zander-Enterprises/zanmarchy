@@ -211,8 +211,8 @@ test("Ctrl+N at a card goes to the choice of the folder and answers nothing", as
 test("at the question of a link none of the keys does anything", async () => {
   const linked = answer(2, { state: "running", text: "[docs](https://example.com)" });
   const backend = await show({ messages: [question(1, "q"), linked] });
-  await vi.waitFor(() => expect($("button.link")).not.toBeNull());
-  $<HTMLButtonElement>("button.link")?.click();
+  await vi.waitFor(() => expect($(".link")).not.toBeNull());
+  $(".link")?.click();
   await vi.waitFor(() => expect($("dialog[open]")).not.toBeNull());
   for (const chord of [NEW, STOP, NEXT, PREVIOUS]) expect(press(chord)).toBe(false);
   expect(backend.count("chat_open")).toBe(1);

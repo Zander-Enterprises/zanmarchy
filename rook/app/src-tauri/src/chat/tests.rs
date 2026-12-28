@@ -2,7 +2,10 @@
 //! Nothing here starts a process.
 
 mod cards;
+mod chat_memory;
 mod chosen;
+mod cloud;
+mod consent;
 mod delete;
 pub mod engine;
 mod folders;
@@ -12,6 +15,7 @@ mod modes;
 mod notes;
 mod others;
 mod remember;
+mod remove;
 mod rename;
 mod roles;
 mod search;
@@ -44,6 +48,19 @@ pub struct Room {
     /// While this is locked, the listener is stuck.
     ears: Arc<Mutex<()>>,
     memory_off: Arc<AtomicBool>,
+    /// The folder a pretend cloud server works in, until it is stopped.
+    cloud_server: Arc<Mutex<Option<PathBuf>>>,
+    /// How many yeses the store held each time its relay was closed.
+    cloud_closed: Arc<Mutex<Vec<i64>>>,
+    /// What the relay of the last cloud engine would ask before a request.
+    may_send: Arc<Mutex<Option<MaySend>>>,
+}
+
+/// How many projects the store at `db` holds a yes for.
+fn yeses(db: &Path) -> i64 {
+    let db = rusqlite::Connection::open(db).unwrap();
+    let count = "SELECT count(*) FROM cloud_allowed";
+    db.query_row(count, [], |row| row.get(0)).unwrap_or(-1)
 }
 
 impl Room {
@@ -54,6 +71,9 @@ impl Room {
             told: Arc::default(),
             ears: Arc::default(),
             memory_off: Arc::default(),
+            cloud_server: Arc::default(),
+            cloud_closed: Arc::default(),
+            may_send: Arc::default(),
             scratch,
         };
         // The scratch folder removes only what it made itself.
@@ -79,7 +99,12 @@ impl Room {
     pub fn desk(&self) -> Desk {
         let (db, stage) = (self.db(), self.stage.clone());
         let (told, ears) = (Arc::clone(&self.told), Arc::clone(&self.ears));
+        let (cloud, may_send) = (self.stage.clone(), Arc::clone(&self.may_send));
         Desk {
+            cloud: Box::new(move |ask| {
+                *may_send.lock().unwrap() = Some(ask);
+                cloud.cloud_chosen()
+            }),
             open_store: Box::new(move || Store::open(&db)),
             engine: Box::new(move |pinned| Ok(stage.chosen(pinned))),
             var: Box::new(self.scratch.var(&[])),
@@ -96,6 +121,25 @@ impl Room {
             git: {
                 let home = self.home();
                 Box::new(move || Ok(worktrees::git_of(home.clone())))
+            },
+            close_cloud: {
+                let (server, closed, db) = (
+                    Arc::clone(&self.cloud_server),
+                    Arc::clone(&self.cloud_closed),
+                    self.db(),
+                );
+                Box::new(move |is_meant| {
+                    let server = server.lock().unwrap();
+                    if server.as_ref().is_some_and(|folder| is_meant(folder)) {
+                        closed.lock().unwrap().push(yeses(&db));
+                    }
+                })
+            },
+            stop_cloud: {
+                let server = Arc::clone(&self.cloud_server);
+                Box::new(move |is_meant| {
+                    server.lock().unwrap().take_if(|folder| is_meant(folder));
+                })
             },
         }
     }
@@ -1410,9 +1454,15 @@ fn the_json_is_as_documented() {
         problem: None,
         notes: NotesUsed::default(),
         remembered: None,
+        cloud: false,
         created_ms: 5,
         thinking_since_ms: None,
     };
+    let in_cloud = Message {
+        cloud: true,
+        ..message.clone()
+    };
+    assert_eq!(serde_json::to_value(in_cloud).unwrap()["cloud"], true);
     let message_json = json!({
         "id": 7, "role": "assistant", "text": "hi", "state": "interrupted",
         "engine": "e", "model": null, "problem": null, "created_ms": 5,
@@ -1640,6 +1690,9 @@ fn the_json_is_as_documented() {
         changed: Private([(7, vec![changed])].into()),
         pinned_model: Some("p:1".into()),
         chosen_model: Some("c:2".into()),
+        memory_on: true,
+        memory_off: false,
+        cloud: false,
     };
     let expected = json!({
         "session": 1, "seq": 2,
@@ -1649,6 +1702,7 @@ fn the_json_is_as_documented() {
         "unasked": { "7": [{ "path": "/a", "kind": "file", "action": "search" }] },
         "changed": { "7": [changed_json] },
         "pinned_model": "p:1", "chosen_model": "c:2",
+        "memory_on": true, "memory_off": false,
     });
     assert_eq!(serde_json::to_value(view).unwrap(), expected);
     let error = ChatError::new(ErrorKind::FolderMissing, "gone");

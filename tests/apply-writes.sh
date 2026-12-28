@@ -560,6 +560,37 @@ got=$(
 rm "$work/repo/files/a"; mv "$work/aside" "$work/repo/files/a"
 check "a source swapped for a link after the check is still read from git" two "$got"
 
+# --- a seed that was removed stays removed: one apply wrote, and one it found there
+clear_home
+manifest base "seed | files/a | ~/.config/s/new one | 0644 | copy | all" \
+  "seed | files/a | ~/.config/s/old one | 0644 | copy | all"
+mkdir -p "$h/.config/s"; printf 'mine\n' >"$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: written where missing, kept where present" "0 two mine" \
+  "$rc $(cat "$h/.config/s/new one" "$h/.config/s/old one" | xargs)"
+seeded=$(newest)
+rm "$h/.config/s/new one" "$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: a removed one is not written again" "0 " "$rc $(ls "$h/.config/s")"
+check "seed: ... and apply says why, for both" 2 "$(grep -c 'removed since' <<<"$out")"
+undo "$seeded"
+ap apply --profile laptop
+check "seed: after that run is undone, neither comes back" "0 " "$rc $(ls "$h/.config/s")"
+
+# A seed that was there is noted even when the run has nothing else to do.
+clear_home
+manifest base "seed | files/a | ~/.config/s/old one | 0644 | copy | all"
+mkdir -p "$h/.config/s"; printf 'mine\n' >"$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: found there and nothing else to do: noted, not touched" "0 1 mine" \
+  "$rc $(grep -cxF '# seed ~/.config/s/old one' "$state/journal") $(<"$h/.config/s/old one")"
+before=$(snapshot)
+ap apply --profile laptop
+check "seed: ... and noted once" "$before" "$(snapshot)"
+rm "$h/.config/s/old one"
+ap apply --profile laptop
+check "seed: ... then removed, it stays removed" "0 " "$rc $(ls "$h/.config/s")"
+
 # --- a full disk: the new file doesn't fit
 clear_home
 head -c 600000 /dev/zero | tr '\0' x >"$work/repo/files/big"; git -C "$work/repo" add -A
@@ -570,3 +601,37 @@ sandboxed --size 500000 --tmpfs "$h" env -i HOME="$h" PATH="$work/bin:/usr/bin" 
   cd "$HOME" && find .config .local/state/zanmarchy/backups | sort | xargs' bash "$REPO" >"$work/out" 2>/dev/null
 check "a full disk: nothing changes, and the space is given back" \
   "Nothing was changed. exit 1 .config .config/keep .local/state/zanmarchy/backups" "$(tail -n3 "$work/out" | xargs)"
+
+# --- a later chmod counts as an edit: the undo keeps the file and says so
+clear_home
+mkrepo
+printf 'v1\n' >"$work/repo/files/f"; git -C "$work/repo" add -A
+manifest base "own | files/f | ~/.config/m/f | 0644 | copy | all" "own | files/a | ~/.config/m/new | 0644 | copy | all"
+ap apply --profile laptop
+printf 'v2\n' >"$work/repo/files/f"; git -C "$work/repo" add -A
+ap apply --profile laptop
+chmod 0600 "$h/.config/m/f"
+undo "$(newest)"
+check "undo: an updated file with a new mode is kept and named" "1 600 v2 1" \
+  "$rc $(stat -c %a "$h/.config/m/f") $(<"$h/.config/m/f") $(grep -c '^kept  ~/.config/m/f: its mode was changed' <<<"$out")"
+clear_home
+ap apply --profile laptop
+chmod 0600 "$h/.config/m/new"
+undo "$(newest)"
+check "undo: a created file with a new mode is not removed" "1 600 1" \
+  "$rc $(stat -c %a "$h/.config/m/new") $(grep -c '^kept  ~/.config/m/new: its mode was changed' <<<"$out")"
+clear_home
+ap apply --profile laptop
+sed -i 's/\t0644\t/\t-\t/' "$(newest)/actions"
+undo "$(newest)"
+check "undo: a record without a mode keeps the file and says why" "1 present 2" \
+  "$rc $([[ -e $h/.config/m/new ]] && echo present) $(grep -c 'the record holds no mode for it' <<<"$out")"
+# A single linked file that was adopted, then made private: the link does not come back.
+clear_home
+mkdir -p "$h/dotfiles" "$h/.config/m"; cp "$work/repo/files/f" "$h/dotfiles/f"; chmod 0644 "$h/dotfiles/f"
+ln -s "$h/dotfiles/f" "$h/.config/m/f"
+ap apply --profile laptop --replace-links
+chmod 0600 "$h/.config/m/f"
+undo "$(newest)"
+check "undo: a real copy with a new mode stays in place of its link" "1 600 regular file" \
+  "$rc $(stat -c %a "$h/.config/m/f") $(stat -c %F "$h/.config/m/f")"

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::ApiError;
-use super::values::{Celsius, Id, Percent, Text, Time, TimeOfDay, Wear};
+use super::values::{Celsius, Confirmation, Id, Percent, Text, Time, TimeOfDay, Wear};
 
 /// The only `schema_version` this Rook reads.
 const VERSION: u64 = 1;
@@ -358,9 +358,74 @@ enum Code {
     Unavailable,
 }
 
-/// What one answer to a read means. The version is judged first: another one
-/// may differ in everything else.
+/// The drive a confirmation is for, as the server names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedDrive {
+    pub id: Id,
+    pub name: Text,
+    pub last_good_at: Option<Time>,
+}
+
+/// Step one of Back up now: nothing has started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmAnswer {
+    pub confirmation: Confirmation,
+    pub expires_at: Time,
+    pub drive: AskedDrive,
+}
+
+/// Step two: the request was handed over, not that the copy has begun.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedAnswer {
+    pub drive_id: Id,
+    pub requested_at: Time,
+}
+
+impl Answer for ConfirmAnswer {}
+impl Answer for StartedAnswer {}
+
+/// What a step of Back up now got back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step<T> {
+    Took(T),
+    Blocked(Blocked),
+    ConfirmationInvalid,
+}
+
+/// What one answer to a read means.
 pub(super) fn read<T: Answer>(status: u16, body: &[u8]) -> Result<T, ApiError> {
+    let sent = versioned(body)?;
+    if status != 200 {
+        return Err(refused(status, exactly(body, &sent)?));
+    }
+    sound(body, &sent)
+}
+
+/// What one answer to a step of Back up now means, `success` being its status.
+pub(super) fn step<T: Answer>(success: u16, status: u16, body: &[u8]) -> Result<Step<T>, ApiError> {
+    let sent = versioned(body)?;
+    if status == success {
+        return sound(body, &sent).map(Step::Took);
+    }
+    let refusal: Refusal = exactly(body, &sent)?;
+    match (status, refusal.error.code, refusal.error.blocked) {
+        (409, Code::BackupBlocked, Some(why)) => Ok(Step::Blocked(why)),
+        (409, Code::ConfirmationInvalid, None) => Ok(Step::ConfirmationInvalid),
+        _ => Err(refused(status, refusal)),
+    }
+}
+
+fn sound<T: Answer>(body: &[u8], sent: &Value) -> Result<T, ApiError> {
+    let answer: T = exactly(body, sent)?;
+    answer
+        .is_sound()
+        .then_some(answer)
+        .ok_or(ApiError::Unexpected)
+}
+
+/// The answer without its version, which is judged first: another one may differ
+/// in everything else.
+fn versioned(body: &[u8]) -> Result<Value, ApiError> {
     let mut sent: Value = serde_json::from_slice(body).map_err(|_| ApiError::Unexpected)?;
     let version = sent
         .as_object_mut()
@@ -370,14 +435,7 @@ pub(super) fn read<T: Answer>(status: u16, body: &[u8]) -> Result<T, ApiError> {
     if version.as_u64() != Some(VERSION) {
         return Err(ApiError::NeedsUpdate);
     }
-    if status != 200 {
-        return Err(refused(status, exactly(body, &sent)?));
-    }
-    let answer: T = exactly(body, &sent)?;
-    answer
-        .is_sound()
-        .then_some(answer)
-        .ok_or(ApiError::Unexpected)
+    Ok(sent)
 }
 
 /// `body` as `T`, only if `T` written out again is what was `sent`. So no field
@@ -392,7 +450,7 @@ fn exactly<T: DeserializeOwned + Serialize>(body: &[u8], sent: &Value) -> Result
         .ok_or(ApiError::Unexpected)
 }
 
-/// The errors a read can get, each with its own status.
+/// The errors any request can get, each with its own status.
 fn refused(status: u16, refusal: Refusal) -> ApiError {
     match (status, refusal.error.code, refusal.error.blocked) {
         (401, Code::Unauthorized, None) => ApiError::TokenRefused,

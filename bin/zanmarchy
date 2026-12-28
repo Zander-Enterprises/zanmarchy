@@ -33,12 +33,17 @@ Commands:
   plan --only rook, apply --only rook
             Only that built program's files: nothing else of Zanmarchy. It fails
             if nothing usable is packaged. Takes --profile, not --replace-links.
+  verify    Name each file apply wrote that is now missing, changed or not a real file.
+            Changes nothing.
+  rollback  Undo the last apply that isn't undone. A file edited since is kept and named.
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
+  apps install [--profile laptop|desktop|headless]
+            Print the commands that add the missing packages. Installs nothing.
   models    status | verify | install --all --dry-run (offline estimates)
+            install --all downloads the listed models that fit, one at a time.
   help      Show this help.
 
-  verify, rollback, update and storage are not
-  written yet.
+  update and storage are not written yet.
 
 --json prints one JSON object on stdout instead of text; docs/apply.md
 describes it.
@@ -105,6 +110,12 @@ doctor() {
     fi
   fi
 
+  # shellcheck source=../lib/zanmarchy/engine.sh
+  source "$here/../lib/zanmarchy/engine.sh" || exit 1
+  # shellcheck source=../lib/zanmarchy/agents.sh
+  source "$here/../lib/zanmarchy/agents.sh" || exit 1
+  zm_agents_checks
+
   for c in "${checks[@]}"; do
     IFS='|' read -r _ status _ <<<"$c"
     [[ $status == fail ]] && errors+=("${c%%|*}|${c#*|*|}")
@@ -127,16 +138,20 @@ doctor() {
   ((${#errors[@]} == 0))
 }
 
-# Runs zm_plan_command or zm_apply_command. Every file is loaded first: apply may replace
-# the installed copies of this command while it runs.
+# Runs zm_<command>_command. Every file is loaded first: apply and rollback may replace
+# the installed copies of this command while they run.
 decide() {
   # shellcheck source=../lib/zanmarchy/engine.sh
   source "$here/../lib/zanmarchy/engine.sh" || exit 1
   # shellcheck source=../lib/zanmarchy/plan.sh
   source "$here/../lib/zanmarchy/plan.sh" || exit 1
-  if [[ $1 == apply ]]; then
+  if [[ $1 != plan ]]; then
     # shellcheck source=../lib/zanmarchy/apply.sh
     source "$here/../lib/zanmarchy/apply.sh" || exit 1
+  fi
+  if [[ $1 == @(verify|rollback) ]]; then
+    # shellcheck source=../lib/zanmarchy/rollback.sh
+    source "$here/../lib/zanmarchy/rollback.sh" || exit 1
   fi
   "zm_$1_command" "$json" "${args[@]}"
   local rc=$?
@@ -150,13 +165,13 @@ case $command in
     ((${#args[@]} == 0)) || usage_error "profile takes no arguments"
     zm_profile "$json"
     ;;
-  plan | apply) decide "$command" ;;
+  plan | apply | verify | rollback) decide "$command" ;;
   apps) source "$here/../lib/zanmarchy/apps.sh" && zm_apps "${args[@]}" ;;
   models) source "$here/../lib/zanmarchy/models.sh" && zm_models "${args[@]}" ;;
   help)
     ((${#args[@]} == 0)) || usage_error "help takes no arguments"
     if ((json)); then
-      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"apply\",\"profile\",\"apps\",\"models\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
+      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"apply\",\"verify\",\"rollback\",\"profile\",\"apps\",\"models\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
     else
       usage
     fi
