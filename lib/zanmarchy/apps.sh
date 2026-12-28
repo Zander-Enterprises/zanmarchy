@@ -90,26 +90,73 @@ zm_apps_compare() {
   ((${#seen[@]})) || { zm_apps_error "empty apps/manifest"; return 1; }
 }
 
-# What the owner runs to add what is missing. Neither refreshes, upgrades or removes by itself,
+# The server gets its own list later; until then nothing is offered there, as in apps-sync.
+zm_apps_screen() {
+  local detected
+  detected=$(zm_detect_profile) || { zm_apps_error "can't tell what kind of PC this is"; return 1; }
+  [[ $profile != headless && $detected != headless ]] ||
+    { zm_apps_error "This PC's profile is headless, and these lists are for PCs with a screen."; return 1; }
+}
+
+# The cards omarchy-install-gaming-gpu-lib32 has a driver for, as apps-sync checks them.
+zm_apps_known_card() {
+  zm_has_card 8086 || zm_has_card 1002 || zm_pci omarchy-hw-nvidia-gsp || zm_pci omarchy-hw-nvidia-without-gsp
+}
+
+# A line the owner reads, and a command the owner runs. zm_apps_install holds the arrays.
+zm_apps_say() { lines+=("$1") notes+=("$1"); }
+zm_apps_run() { lines+=("  $1") commands+=("$1"); }
+
+zm_apps_quoted() {
+  local item quoted=''
+  for item in "$@"; do quoted+="${quoted:+,}$(zm_json_str "$item")"; done
+  printf '[%s]' "$quoted"
+}
+
+# What the owner runs to add what is missing. No command refreshes, upgrades or removes by itself,
 # and the manifest rules keep a name from being read as an option or as shell.
 zm_apps_install() {
-  local commands=() name login=false quoted='' command
-  ((${#from_repo[@]})) && commands+=("sudo pacman -S --needed -- ${from_repo[*]}")
-  ((${#from_aur[@]})) && commands+=("yay -S --aur --needed -- ${from_aur[*]}")
-  for name in "${from_repo[@]}" "${from_aur[@]}"; do
-    [[ $name != @(hypr*|sddm*|uwsm*|xdg-desktop-portal-hyprland) ]] || login=true
+  local lines=() notes=() commands=() repo=() aur=() name login=false no_card=false
+  for name in "${from_repo[@]}"; do
+    if [[ $name == steam ]] && ! zm_apps_known_card; then no_card=true
+    else repo+=("$name"); fi
   done
+  # Resolve can't be built without its zip, so it never shares a command.
+  for name in "${from_aur[@]}"; do
+    [[ $name == davinci-resolve ]] || aur+=("$name")
+  done
+  # These can change graphics, input or sign-in.
+  for name in "${repo[@]}" "${from_aur[@]}"; do
+    [[ $name != @(hypr*|sddm*|uwsm*|xdg-desktop-portal-hyprland|steam|sunshine) ]] || login=true
+  done
+
+  [[ " ${repo[*]} " != *" sunshine "* ]] ||
+    zm_apps_say "Installing Sunshine reloads the input device rules and re-triggers your keyboard and mouse while you work. From then on, programs you run can create a virtual keyboard. Save your work first."
+  [[ $login == false ]] || zm_apps_say "First: login-guard status"
+  if [[ " ${repo[*]} " == *" steam "* ]]; then
+    zm_apps_say "Steam needs the 32-bit driver for this PC's graphics card, so that comes first."
+    zm_apps_run omarchy-install-gaming-gpu-lib32
+  fi
+  [[ $no_card == false ]] ||
+    zm_apps_say "Left out: steam. No known graphics card was found; install the right 32-bit driver first."
+  ((${#repo[@]})) && zm_apps_run "sudo pacman -S --needed -- ${repo[*]}"
+  ((${#aur[@]})) && zm_apps_run "yay -S --aur --needed -- ${aur[*]}"
+  if [[ " ${from_aur[*]} " == *" davinci-resolve "* ]]; then
+    zm_apps_say "DaVinci Resolve first needs its free Linux zip in ~/Downloads, from https://www.blackmagicdesign.com/support/family/davinci-resolve-and-fusion (same version as https://aur.archlinux.org/packages/davinci-resolve)."
+    zm_apps_say "It also needs the OpenCL driver for this PC's card: opencl-nvidia, intel-compute-runtime or rocm-opencl-runtime (AMD). Then:"
+    # shellcheck disable=SC2016 # The owner's shell expands HOME.
+    zm_apps_run 'SRCDEST="$HOME/Downloads" yay -S --aur --needed -- davinci-resolve'
+  fi
+  [[ $login == false ]] || zm_apps_say "Afterwards: hyprctl configerrors"
+
   if ((json)); then
-    for command in "${commands[@]}"; do quoted+="${quoted:+,}\"$command\""; done
-    zm_envelope apps true "{\"profile\":\"$profile\",\"commands\":[$quoted],\"login_checks\":$login}"
+    zm_envelope apps true "{\"profile\":\"$profile\",\"commands\":$(zm_apps_quoted "${commands[@]}"),\"notes\":$(zm_apps_quoted "${notes[@]}"),\"login_checks\":$login}"
     return
   fi
   echo "Profile: $profile"
-  ((${#commands[@]})) || { echo "Nothing is missing."; return; }
+  ((${#lines[@]})) || { echo "Nothing is missing."; return; }
   echo "Nothing was installed. To add what is missing, run these yourself:"
-  [[ $login == false ]] || echo "First: login-guard status"
-  printf '  %s\n' "${commands[@]}"
-  [[ $login == false ]] || echo "Afterwards: hyprctl configerrors"
+  printf '%s\n' "${lines[@]}"
 }
 
 zm_apps() {
@@ -118,6 +165,7 @@ zm_apps() {
   [[ $verb == @(plan|install) ]] || usage_error "expected apps plan or apps install"
   shift
   zm_apps_profile "$@" || return 1
+  [[ $verb == plan ]] || zm_apps_screen || return 1
   zm_apps_load || return 1
   zm_apps_compare || return 1
   if [[ $verb == install ]]; then zm_apps_install

@@ -20,15 +20,20 @@ status (present, missing or excluded) and reason.
 nothing and never calls `sudo`. It prints the commands for you to run: `sudo
 pacman -S --needed` for the missing `repo` rows and `yay -S --aur --needed` for
 the missing `aur` rows, with the `login-guard status` and `hyprctl
-configerrors` checks when a Hyprland, SDDM or uwsm package is among them.
-Neither command removes or upgrades the whole system by itself. Read pacman's
+configerrors` checks when a Hyprland, SDDM or uwsm package, Steam or Sunshine
+is among them. Before Steam it prints Omarchy's 32-bit driver command (without
+a known graphics card it leaves Steam out), it warns about Sunshine, and
+DaVinci Resolve gets its own command after what it needs. On a headless PC, or
+with `--profile headless`, it prints no command until the server has its list.
+No command removes or upgrades the whole system by itself. Read pacman's
 questions: it asks, defaulting to no, before replacing a conflicting package.
 It has no refresh (`-y`), so a package list older than your mirror can make a
 download fail, and one newer than your installed system can upgrade
 dependencies; run your usual system update first. One name pacman cannot find
 stops its whole command, and pacman names it. Not done yet: the development
 tools, and replacing `apps-sync`.
-JSON returns `data.profile`, `data.commands` and `data.login_checks`.
+JSON returns `data.profile`, `data.commands`, `data.notes` (the lines to read
+with them) and `data.login_checks`.
 
 Every PC with a screen gets the whole list, so apps with windows have
 `laptop,desktop`. The server (`headless`) gets its own list later, and
