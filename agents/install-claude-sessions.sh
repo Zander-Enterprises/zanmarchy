@@ -8,7 +8,7 @@ exit 1
 # machine with systemd (e.g. an Ubuntu server). Safe to re-run.
 # install.sh already does this on Omarchy machines.
 #
-#   git clone https://github.com/ZanderOfficial/dotfiles.git ~/dotfiles
+#   git clone <your dotfiles repository> ~/dotfiles
 #   ~/dotfiles/install-claude-sessions.sh
 
 set -euo pipefail

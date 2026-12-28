@@ -10,7 +10,7 @@ The creator's own setup is the default: a fresh install looks and behaves like i
 
 | Folder | What |
 |---|---|
-| [`maintenance/`](maintenance/README.md) | Keeps the desktop usable: shell watchdog, emergency launcher, login guard, keyboard guard, update safety check, boot branding, dev toolchains |
+| [`maintenance/`](maintenance/README.md) | Keeps the desktop usable: shell watchdog, emergency launcher, login guard, keyboard guard, update safety check, dev toolchains |
 | [`config/`](config/README.md) | The desktop itself: Hyprland, the Omarchy shell, terminals, git, prompt, fonts, wallpaper portal |
 | [`apps/`](apps/README.md) | The app list (user and system apps), web apps, defaults, what's never touched |
 | [`agents/`](agents/README.md) | Shared rules and skills for coding agents, the Claude session keeper |

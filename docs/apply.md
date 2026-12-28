@@ -754,7 +754,8 @@ plan doesn't settle that, so there are none for now.
 git, alacritty and ghostty need a line in a file Omarchy seeds, and only `hyprland.lua`
 and `~/.bashrc` may be edited. So when that file already exists, apply **prints the line
 for the owner to add once**. When it is missing, the seeded copy includes it. Only git needs this today. **Not written yet** (#43): apply prints no
-such line, and the git config in the repository has none.
+such line. The git config in the repository includes `~/.config/zanmarchy/gitconfig` (your name and
+email), and apply does not install it yet.
 
 Fonts need no include. `omarchy font set` rewrites the font in the alacritty, ghostty
 and foot files and replaces `fontconfig/fonts.conf`, so Zanmarchy uses that command.
@@ -794,12 +795,10 @@ The class describes the file's own path in `~/.config` unless the note names ano
 | `omarchy/shell.toml` | seed | |
 | `omarchy/theme` | seed | `remember-theme.hook` rewrites it (#44) |
 | `omarchy/themes/aether/*` | seed | Managed by the Aether app |
-| `omarchy/branding/boot-logo.png` | never | Leaves the repository in #44 |
-| `omarchy/branding/*` | never | Omarchy's; the screensaver text here is custom |
+| `omarchy/branding/*` | never | Omarchy's |
 | `omarchy/extensions/omarchy-menu.jsonc` | never | Omarchy's; only comments here, so nothing is lost |
 | `omarchy/plugins/*` | own | |
 | `omarchy/hooks/*.sample` | never | Omarchy's |
-| `omarchy/hooks/post-update.d/boot-branding.hook` | never | Leaves the repository in #44 |
 | `omarchy/hooks/post-update.d/*` | never | Older copies of hooks Omarchy installs itself; #44 reviews them |
 | `omarchy/hooks/*` | own | `missing-default-apps` and `remember-theme` |
 <!-- classes:end -->
@@ -828,7 +827,6 @@ Omarchy has already seeded them they need one manual step each:
 - `workers=0` in `foot.ini`, added directly.
 - The include line in the git config.
 - `org.freedesktop.impl.portal.Wallpaper=omarchy` in `hyprland-portals.conf`, for "Set as Background".
-- The custom screensaver text.
 
 ## Never manage, never back up
 

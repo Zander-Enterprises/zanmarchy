@@ -5,18 +5,18 @@ repository at `agents/AGENTS.md`; edit it there, and `zanmarchy apply` installs 
 
 ## Where code lives: Forgejo first, then GitHub
 
-- **Forgejo on the server PC (`ez-se-01`) is the source of truth.** GitHub is
+- **Forgejo on the server PC (`@@server_name@@`) is the source of truth.** GitHub is
   downstream of it.
 - Development happens on the server PC. On another PC, work in a clone whose
   `origin` is Forgejo:
-  `ssh://git@ez-se-01.tail04fc49.ts.net:2222/<owner>/<repo>.git`
-  (`ZanderOfficial/<repo>` on GitHub is `zan/<repo>` on Forgejo; organizations
+  `ssh://git@@@server_address@@:2222/<owner>/<repo>.git`
+  (`@@github_user@@/<repo>` on GitHub is `@@forgejo_user@@/<repo>` on Forgejo; organizations
   keep their names). It needs Tailscale.
 - **Flow:** commit -> push to `origin` (Forgejo) -> promote to GitHub from the server:
-  `ssh -t zan@ez-se-01 '~/apps/promote/promote <repo>'`
+  `ssh -t @@server_user@@@@@server_name@@ '~/apps/promote/promote <repo>'`
 - **Never push straight to GitHub.** In a correct clone `github` is a read-only
   remote. Check `git remote -v` before pushing; if `origin` pushes to GitHub,
-  stop and say so. To convert a PC's clones: `bash <(ssh zan@ez-se-01 cat apps/promote/use-forgejo)`
+  stop and say so. To convert a PC's clones: `bash <(ssh @@server_user@@@@@server_name@@ cat apps/promote/use-forgejo)`
 - `promote` asks before it pushes because that can start deploys. Let Zan answer
   it unless they told you to promote.
 - **Forgejo API (PRs: open, review, merge, close):** use `forgejo-api METHOD PATH`
@@ -29,7 +29,7 @@ repository at `agents/AGENTS.md`; edit it there, and `zanmarchy apply` installs 
   the same branch instead of opening a new PR.
 - Never force-push to get past a difference between Forgejo and GitHub. `promote`
   prints the commands that bring GitHub's commits in first.
-- Commit as `BuyItLandon <171383254+ZanderOfficial@users.noreply.github.com>`.
+- Commit as `@@git_name@@ <@@git_email@@>`.
   Never put a Gmail or other personal address in a commit; `promote` refuses it.
 
 ## Never break a login

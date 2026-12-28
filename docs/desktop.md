@@ -36,8 +36,8 @@ All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
 │   ├── login-guard      # Keeps logins working if ~/dotfiles is moved, deleted or broken
 │   ├── close-app       # Super+W/Q: closing an app's last window ends the whole app (nothing left running unseen)
 │   ├── google-search   # Opens a Google search in the browser; the menu's web fallback runs it
-│   └── boot-branding   # Rainbow ZANDER OS logo on the disk-unlock (Plymouth) and SDDM screens
-├── zans-skills/        # Submodule: github.com/ZanderOfficial/zans-skills
+│   └── boot-branding   # Custom logo on the disk-unlock (Plymouth) and SDDM screens
+├── zans-skills/        # Submodule: github.com/Zander-Enterprises/zans-skills
 ├── .local/share/dbus-1/services/  # D-Bus activation for the wallpaper backend
 ├── install.sh          # Links everything and applies it (new machine / after pull)
 ├── install-claude-sessions.sh  # Just the Claude session keeper, for non-Omarchy boxes (Ubuntu server)
@@ -56,7 +56,7 @@ All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
 Prerequisites: Omarchy is installed and running.
 
 ```bash
-git clone --recurse-submodules ssh://git@ez-se-01.tail04fc49.ts.net:2222/zan/dotfiles.git ~/dotfiles
+git clone --recurse-submodules ssh://git@<server>:2222/<owner>/dotfiles.git ~/dotfiles
 ~/dotfiles/install.sh
 ```
 
@@ -100,7 +100,7 @@ to GitHub from the server (see `.config/agents/AGENTS.md`):
 git -C ~/dotfiles add -A
 git -C ~/dotfiles commit -m "update configs"
 git -C ~/dotfiles push
-ssh -t zan@ez-se-01 '~/apps/promote/promote dotfiles'
+ssh -t <user>@<server> '~/apps/promote/promote dotfiles'
 ```
 
 Pull on another machine:
@@ -128,7 +128,7 @@ git -C ~/dotfiles pull
 | `omarchy/theme` | Active theme name; kept current by `hooks/theme-set.d/remember-theme.hook` |
 | `omarchy/backgrounds/vantablack/` | User backgrounds for Vantablack (listed first, so the default) |
 | `xdg-desktop-portal/omarchy-wallpaper-portal` | Wallpaper portal backend: copies the image into `omarchy/backgrounds/<theme>/` and runs `omarchy-theme-bg-set` |
-| `omarchy/branding/boot-logo.png` | Rainbow ZANDER OS logo on the disk-unlock and login screens. Applied by `boot-branding` (from `install.sh`, and again after each `omarchy update` by `hooks/post-update.d/boot-branding.hook`, since the update can restore Omarchy's). To change it, replace the PNG and run `boot-branding --force`; `omarchy plymouth reset` restores the stock logo |
+| `omarchy/branding/boot-logo.png` | Custom logo on the disk-unlock and login screens. Applied by `boot-branding` (from `install.sh`, and again after each `omarchy update` by `hooks/post-update.d/boot-branding.hook`, since the update can restore Omarchy's). To change it, replace the PNG and run `boot-branding --force`; `omarchy plymouth reset` restores the stock logo |
 | `default-apps/apps.conf` | Default terminal, browser, editor, file manager, image/video/PDF viewers |
 
 ## Login Guard
@@ -284,7 +284,7 @@ the repo's new pin, then run `dev-tools`.
 
 ## Zan's Skills
 
-`zans-skills/` is a git submodule of github.com/ZanderOfficial/zans-skills
+`zans-skills/` is a git submodule of github.com/Zander-Enterprises/zans-skills
 (`/zanpass`, `/bughunt`, `/planissues`, `/issuecoder`, `/prreviewer`, `/designflow`
 and the skills they stack). `zans-skills` copies them, pinned to the submodule
 commit, into:

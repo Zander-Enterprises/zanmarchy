@@ -139,6 +139,17 @@ for pair in "email:$email" "tailnet-host:$host" "home-path:$homepath" "private-i
   start; printf 'first line\n%s\n' "${pair#*:}" >"$out/notes.txt"; commit
   expect "content: ${pair%%:*}" "notes.txt:2: ${pair%%:*}"
 done
+for block in "100"".64.0.1" "192"".168.1.2" "172"".16.0.1" "172"".31.255.254" "10"".1.2.x" "100"".64.5.*"; do
+  start; echo "$block" >"$out/notes.txt"; commit
+  expect "an address in another private block" "notes.txt:1: private-ip"
+done
+start; printf '"node": ">=%s || ^%s"\n' "10"".0.0" "100"".2.3" >"$out/notes.txt"; commit
+gate
+if [[ $code == 0 && $result == *"release-gate: passed"* ]]; then
+  echo "ok    a three-part version number is not a private address"
+else
+  report "a three-part version number is not a private address" "exit $code"
+fi
 start; echo "$email" >"$out/café.txt"; commit
 expect "content in a file with a non-English name" "café.txt:1: email"
 start; printf '\n%s\n' "$word" >>"$out/tests/privacy-check"; commit
