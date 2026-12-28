@@ -140,7 +140,8 @@ that one it adds why [it stays a link until #46](#links-into-dotfiles).
 [replace with a real copy](#links-into-dotfiles).
 
 **The journal.** `plan` reads `${XDG_STATE_HOME:-~/.local/state}/zanmarchy/journal`.
-It has a hash for each file apply wrote, and a line for each run with the Omarchy version;
+It has a hash for each file apply wrote, a note for each seed it found already there, and a
+line for each run with the Omarchy version;
 `zm_load_journal` in `lib/zanmarchy/engine.sh` describes the format. Only `apply` and its undo
 script write it. A journal plan can't read or doesn't understand stops the run with an error.
 
@@ -481,7 +482,7 @@ or shouldn't build.
 | Class | Meaning |
 |---|---|
 | **Zanmarchy-owned** (`own`) | A whole file Zanmarchy adds. Replaced only while it is still what apply last wrote; otherwise the difference is shown and the file is kept |
-| **Seeded once** (`seed`) | Written if missing, never again |
+| **Seeded once** (`seed`) | Written if missing, never again: one that apply wrote, or found already there, stays gone when you remove it |
 | **Never touched** (`never`) | Omarchy, a program or the user owns it. Apply writes nothing there |
 
 An `own` file that already exists but isn't in the journal:

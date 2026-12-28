@@ -65,13 +65,16 @@ These have no package in the manifest:
 
 `zanmarchy apply` installs `launchers/` and its icons on PCs with a screen, as
 listed in [`config/apply.d/launchers`](../config/apply.d/launchers). A launcher
-or icon that is already there is never replaced.
+or icon that is already there is never replaced, and one you remove stays removed.
+One you removed before the first `apply` is installed once, since apply never saw
+it. To get one back, copy it from `launchers/`.
 
 Every address here is a service's general one, so nothing needs filling in. To
 open your own page, edit the installed copy in `~/.local/share/applications/`;
 apply leaves it. Don't save such a copy back with `apps-sync save`: the
 repository is meant to be public. `tests/apps` fails on any command it doesn't
-list, so a new launcher needs a line there and one in the manifest.
+list, so a new launcher needs a line there and one in the manifest. One that is
+dropped from `launchers/` loses its manifest line too, or `apply` stops.
 
 ## Editor
 

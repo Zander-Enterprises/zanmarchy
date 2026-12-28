@@ -8,6 +8,7 @@
 # ~/destination between tabs.
 #   link    a link into ~/dotfiles becomes a real copy; old is its target, mode dir or file
 #   adopt   already the same as Zanmarchy's; only journaled
+#   seed    a seed that was already there; only noted in the journal
 #   dir     a folder made for a new file
 #   create, update   a file, with the hashes before and after; or, with mode dir, ZM_FOLDER
 #   unline  the marked line is taken out of hyprland.lua, as init.lua is missing
@@ -109,7 +110,7 @@ zm_collect() {
       zm_add link "$target" "$sha" file - "$link"
     fi
   done
-  zm_collect_files unchanged && zm_collect_dirs || return
+  zm_collect_files unchanged && zm_collect_seeds && zm_collect_dirs || return
   zm_collect_files create && zm_collect_files update || return
   if [[ $ZM_LINE == remove* ]]; then zm_collect_line unline "$ZM_HYPR_DEST" || return; fi
   if [[ $ZM_EDITOR_LINE == create* ]]; then zm_collect_line line "$ZM_BASH_DEST" || return; fi
@@ -144,6 +145,17 @@ zm_collect_files() {
     fi
     [[ $outcome != update ]] || old=${ZM_JOURNAL[$dest]}
     zm_add "$kind" "$old" "$new" "$mode" "$flag" "$dest" "$path" "$method"
+  done
+  return 0
+}
+
+# Notes each seed that was already there, so that removing it later is kept too.
+zm_collect_seeds() {
+  local r outcome class dest source mode method private skipped _
+  for r in "${ZM_PLAN[@]}"; do
+    IFS=$ZM_SEP read -r outcome class dest source mode method private skipped _ <<<"$r"
+    [[ $outcome-$class-$skipped == leave-seed-0 && -f $(zm_home_path "$dest") ]] || continue
+    [[ -n ${ZM_JOURNAL[$dest]:-}${ZM_SEEDED[$dest]:-} ]] || zm_add seed - - - - "$dest"
   done
   return 0
 }
@@ -203,6 +215,7 @@ zm_still() {
     create) [[ ! -e $home && ! -L $home ]] ;;
     dir) home=$(zm_place "$dest") && [[ -d $home && ! -L $home ]] ;; # zm_stage made it
     adopt) [[ $(zm_hash "$home") == "$new" ]] ;;
+    seed) ;; # whatever it holds now, it was there
     *) [[ $(zm_hash "$home") == "$old" ]] ;;
   esac
 }
@@ -328,7 +341,7 @@ zm_stage() {
       continue
     fi
     case $kind in
-      adopt) continue ;;
+      adopt | seed) continue ;;
       dir) (umask "$ZM_UMASK" && mkdir -- "$home") || { zm_problem "can't make $dest"; return; } ;;
       link)
         real=$(zm_into_dotfiles "$dest") || { zm_problem "$dest changed while apply was running"; return; }
@@ -355,7 +368,7 @@ zm_stage() {
 zm_commit() {
   local kind old new mode flag dest rest home temp
   IFS=$ZM_SEP read -r kind old new mode flag dest rest <<<"$1"
-  [[ $kind == adopt || $kind == dir ]] && return
+  [[ $kind == @(adopt|seed|dir) ]] && return
   home=$(zm_home_path "$dest") temp=$(zm_temp "$(zm_home_path "$dest")" "$kind")
   zm_still "$1" after || { zm_problem "$dest changed while apply was running"; return; }
   case $kind-$mode in
@@ -405,7 +418,11 @@ zm_reconcile() {
   fi
   zm_clean "$run" || return
   while IFS=$'\t' read -r kind old new mode flag dest; do
-    case $kind in adopt | create | update | line) ;; *) continue ;; esac
+    case $kind in
+      adopt | create | update | line) ;;
+      seed) lines+=$'\n'"# seed $dest"; continue ;;
+      *) continue ;;
+    esac
     zm_link_in "$dest" >/dev/null && continue
     [[ $(zm_hash "$(zm_home_path "$dest")") == "$new" ]] && lines+=$'\n'"$new  $flag  $dest"
   done <"$run/actions"

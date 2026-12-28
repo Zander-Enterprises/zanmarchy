@@ -112,11 +112,14 @@ zm_check_link() {
 # "sha256  private|-  ~/destination" per file; the last line for a destination counts.
 # Other lines starting with # are notes; before each run's files is "# run <run> omarchy
 # <version> profile <profile>". The version in the first line goes up when a line's fields
-# change. A missing journal means apply wrote nothing yet. Sets ZM_JOURNAL and ZM_JOURNAL_PRIVATE, or returns 1 with the problem in ZM_JOURNAL_ERROR.
+# change. The note "# seed ~/destination" is a seed apply found there already. A missing
+# journal means apply wrote nothing yet. Sets ZM_JOURNAL, ZM_JOURNAL_PRIVATE and ZM_SEEDED,
+# or returns 1 with the problem in ZM_JOURNAL_ERROR.
 ZM_JOURNAL_HEADER='# zanmarchy journal 1'
 zm_load_journal() {
   local file=${XDG_STATE_HOME:-$HOME/.local/state}/zanmarchy/journal hash flag dest header="" bad=0
   ZM_JOURNAL=() ZM_JOURNAL_PRIVATE=() ZM_JOURNAL_ERROR=''
+  declare -gA ZM_SEEDED=()
   [[ -e $file || -L $file ]] || return 0
   if [[ -L $file || ! -f $file ]]; then ZM_JOURNAL_ERROR="the journal $file is not a plain file"; return 1; fi
   if ! { IFS= read -r header || [[ -n $header ]]; } 2>/dev/null <"$file"; then
@@ -128,6 +131,7 @@ zm_load_journal() {
     return 1
   fi
   while read -r hash flag dest || [[ -n $hash ]]; do
+    [[ $hash == '#' && $flag == seed && $dest == '~/'* ]] && ZM_SEEDED[$dest]=1
     [[ $hash == '#'* || -z $hash ]] && continue
     if [[ $hash =~ ^[0-9a-f]{64}$ && ($flag == private || $flag == -) && $dest == '~/'* ]]; then
       ZM_JOURNAL[$dest]=$hash ZM_JOURNAL_PRIVATE[$dest]=$flag
@@ -413,6 +417,10 @@ zm_decide() {
   fi
   if [[ -e $home && $class == seed ]]; then
     zm_decided leave "seeded once and already present"
+    return
+  fi
+  if [[ ! -e $home && $class == seed && -n ${ZM_JOURNAL[$dest]:-}${ZM_SEEDED[$dest]:-} ]]; then
+    zm_decided leave "seeded once and removed since, so it is not written again"
     return
   fi
   if [[ -e $home && ! -r $home ]]; then
