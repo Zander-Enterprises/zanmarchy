@@ -57,7 +57,7 @@ the user and refuses to run as root, so it never uses sudo.
 
 | Subcommand | Does |
 |---|---|
-| `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, and every manifest checked against the rules above. No manifests yet is not an error. A missing Omarchy version is a warning |
+| `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, every manifest checked against the rules above, and [whether each coding agent has the global rules](#the-global-rules-check-agents-global). No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
 | `verify` | Names each file apply wrote that is now missing, changed or not a real file. Changes nothing. [Below](#verify-and-rollback) |
@@ -93,6 +93,39 @@ there. Every subcommand uses this envelope; a later Rust rewrite must keep it.
 `doctor`'s `data`: `repository` (a path, or `null`), `omarchy_version` (or `null`),
 `manifests` and `entries` (counts), and `checks`, a list of `id`, `status` (`ok`,
 `warn` or `fail`) and `message`. Each `fail` is also in `errors`.
+
+### The global rules check (`agents-global`)
+
+The manifest `config/apply.d/agents` renders `agents/AGENTS.md` to four real files, on
+every profile: `~/.config/agents/AGENTS.md`, `~/.claude/CLAUDE.md` (Claude Code),
+`~/.codex/AGENTS.md` (Codex) and `~/.qwen/QWEN.md` (Qwen Code). `doctor` prints a line
+for the first and for the file each agent reads. It compares hashes with what the journal
+says apply wrote to the first, and never prints a file.
+
+- **Which file:** `$CLAUDE_CONFIG_DIR/CLAUDE.md` and `$CODEX_HOME/AGENTS.md` when those
+  are set in the shell that runs `doctor`, and a Codex `AGENTS.override.md` beside it.
+- **Qwen Code:** only `QWEN.md` is checked. Another name can be set in
+  `~/.qwen/settings.json`, which is on the never-manage list, so it is not read, and the
+  line says that a custom file name is not checked.
+- **`ok`:** a real file with that content.
+- **`warn`:** it still leads into `~/dotfiles`; the agent's command is not on the `PATH`;
+  apply has not installed any of the four and it is missing; or apply never wrote the
+  first one, so there is nothing to compare with.
+- **`fail`:** it is missing after an apply, differs, is another link or one that leads
+  nowhere, or can't be read; or the journal can't be understood.
+
+**Unchecked: whether a fresh Omarchy ships one of the four files** in `/etc/skel` or
+`/usr/share/omarchy/config`. If it does, every `zanmarchy` command that reads the
+manifests stops with a manifest error, so check that before first use.
+
+**Switching over from links.** [`--replace-links`](#links-into-dotfiles) makes an agent's
+link into `~/dotfiles` a real file only when the text behind it is the same as
+`agents/AGENTS.md` renders to. While they differ, the link stays and the check warns.
+
+The files are [private](#private-content-outside-the-private-folder), as every rendered
+file is: no backup is kept, so `rollback` removes one that apply created and keeps one
+that apply updated. `agents/AGENTS.md` in this repository has no "Downloads" section
+that the owner's own copy has; compare the two before switching a PC over.
 
 ### `plan`
 
@@ -226,12 +259,13 @@ written, and the next `apply` finishes the work. After one, run `apply` from the
 [part old and part new](#limits).
 
 **What it installs today.** The manifest `rook` holds [the Rook program](#rook-the-built-program),
-for laptops and desktops. The manifests `apps` and `profiles` hold the commands and
+for laptops and desktops. The manifest `agents` holds [the global rules](#the-global-rules-check-agents-global),
+for every profile. The manifests `apps` and `profiles` hold the commands and
 `lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
 `shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
 the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
 A headless PC gets only
-`zanmarchy`, its library and `editor.bash`. No manifest has a file in
+`zanmarchy`, its library, `editor.bash` and the global rules. No manifest has a file in
 `~/.config/hypr/zanmarchy/` yet, so until #49 apply adds no line to `hyprland.lua` and swaps
 no folder, on any PC. What this page says about them is for then.
 

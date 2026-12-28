@@ -110,6 +110,12 @@ doctor() {
     fi
   fi
 
+  # shellcheck source=../lib/zanmarchy/engine.sh
+  source "$here/../lib/zanmarchy/engine.sh" || exit 1
+  # shellcheck source=../lib/zanmarchy/agents.sh
+  source "$here/../lib/zanmarchy/agents.sh" || exit 1
+  zm_agents_checks
+
   for c in "${checks[@]}"; do
     IFS='|' read -r _ status _ <<<"$c"
     [[ $status == fail ]] && errors+=("${c%%|*}|${c#*|*|}")

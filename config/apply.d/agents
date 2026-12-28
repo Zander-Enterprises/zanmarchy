@@ -1,0 +1,6 @@
+# The global rules, where each coding agent reads them. `zanmarchy doctor` checks these four
+# (lib/zanmarchy/agents.sh). Format: docs/apply.md
+own | agents/AGENTS.md | ~/.config/agents/AGENTS.md | 0644 | render | all
+own | agents/AGENTS.md | ~/.claude/CLAUDE.md        | 0644 | render | all
+own | agents/AGENTS.md | ~/.codex/AGENTS.md         | 0644 | render | all
+own | agents/AGENTS.md | ~/.qwen/QWEN.md            | 0644 | render | all
