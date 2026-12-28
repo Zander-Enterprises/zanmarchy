@@ -29,8 +29,13 @@ if [[ -f $denylist ]]; then
     rules+=("denylist|$line")
   done <"$denylist"
 fi
-# Placeholders that are fine to ship
-allow='(git@github\.com|example\.(com|org)|noreply|@users\.noreply\.github\.com|/home/user/|/home/[a-z]+/\.\.\.)'
+# Placeholders that are fine to ship. Only the placeholder is blanked, never its
+# line, and nothing is excused from the deny list.
+addresses='git@github\.com|noreply@(anthropic|github)\.com|[A-Za-z0-9._%+-]+@users\.noreply\.github\.com|[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)*example\.(com|org)'
+# Each address has to stand alone: \6 is what follows it.
+blank=":a; s#(^|[^A-Za-z0-9._%+-])($addresses)(\$|[^A-Za-z0-9.-]|\\.(\$|[^A-Za-z0-9-]))#\\1 \\6#; ta
+s#/home/user/|/home/[a-z]+/\\.\\.\\.# #g"
+command -v sed >/dev/null || { echo "privacy-check: sed is missing" >&2; exit 2; }
 
 if [[ ${1:-} == --staged ]]; then
   listing=(git diff --cached --name-only --diff-filter=ACMR)
@@ -50,9 +55,11 @@ for f in "${files[@]}"; do
     id=${r%%|*}; re=${r#*|}
     # file names count too
     if grep -qE -- "$re" <<<"$f"; then echo "$f: filename: $id"; fail=1; fi
+    excuse=$blank
+    [[ $id == denylist ]] && excuse=
     while IFS=: read -r n _; do
       echo "$f:$n: $id"; fail=1
-    done < <(show "$f" 2>/dev/null | grep -nIE -- "$re" | grep -vE -- "$allow")
+    done < <(show "$f" 2>/dev/null | sed -E "$excuse" | grep -nIE -- "$re")
   done
 done
 
@@ -61,7 +68,7 @@ if [[ ${1:-} != --staged ]] && git rev-parse -q --verify HEAD >/dev/null; then
   # Read the history first: a failed git log must not look like a clean one.
   if ! emails=$(git log --format='%ae%n%ce'); then
     echo "history: commit-email: couldn't read the history"; fail=1
-  elif grep -vE "$allow" <<<"$emails" >/dev/null; then
+  elif grep -vxE "$addresses" <<<"$emails" >/dev/null; then
     echo "history: commit-email: a commit uses a non-noreply email"; fail=1
   fi
 fi
