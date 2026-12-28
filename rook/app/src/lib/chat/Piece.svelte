@@ -162,6 +162,10 @@
   /* In the line, as words that can also be selected. */
   .link {
     display: inline;
+    /* A button that wraps is drawn as a block in WebKit all the same. This leaves
+       room beside its last line, so that a full stop after it doesn't stand alone. */
+    max-width: calc(100% - var(--b));
+    vertical-align: bottom;
     padding: 0;
     text-align: start;
     text-decoration: underline;

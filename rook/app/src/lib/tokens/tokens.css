@@ -235,6 +235,8 @@
 @container git (max-width: 900px) {
   .git > * {
     --git-segment-sign: none;
+    --git-segment-inset: var(--b);
+    --git-segment-gap: var(--a);
   }
 }
 

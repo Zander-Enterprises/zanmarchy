@@ -171,7 +171,8 @@
 
 <style>
   dialog {
-    max-width: var(--page);
+    /* In a small window a margin stays at both sides. */
+    max-width: min(var(--page), 100% - 2 * var(--d));
     padding: var(--d);
     border: var(--line);
     border-radius: var(--lg);
