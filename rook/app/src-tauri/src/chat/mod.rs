@@ -549,8 +549,10 @@ impl Inner {
         // Only of the owner's new words: a retry has none.
         let own_note = asked
             .as_mut()
-            .filter(|_| notes::has_memory(is_memory_on, &session))
-            .and_then(|question| notes::remember(store, question, project.as_deref()));
+            .filter(|_| is_memory_on)
+            .and_then(|question| {
+                notes::remember(store, question, project.as_deref(), session.memory_off)
+            });
         let job = Job {
             answer: answer_id,
             folder: session.folder.path().to_path_buf(),

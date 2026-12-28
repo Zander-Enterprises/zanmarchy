@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use super::*;
 use crate::memory::NoteText;
 use crate::store::Role;
-use crate::store::notes::{Note, NoteId};
+use crate::store::notes::{Note, NoteId, Remembered};
 
 /// What the prompt calls the notes.
 const KEPT: &str = "The owner keeps these notes in Rook";
@@ -104,7 +104,7 @@ fn a_retry_gets_no_notes_once_the_chats_memory_is_off() {
 }
 
 #[test]
-fn with_the_chats_memory_off_nothing_is_saved_or_said_when_asked_to_remember() {
+fn with_the_chats_memory_off_nothing_is_saved_and_the_chat_says_why() {
     let room = Room::new("chat-memory-remember");
     let chats = room.chats();
     let id = room.session();
@@ -112,7 +112,8 @@ fn with_the_chats_memory_off_nothing_is_saved_or_said_when_asked_to_remember() {
     assert_eq!(room.ask_and_hear(&chats, id, ASK).1, ASK);
     assert!(room.all_notes().is_empty());
     let mine = room.saved(id).into_iter().find(|m| m.role == Role::User);
-    assert_eq!(mine.unwrap().remembered, None);
+    let why = "notes are off for this chat".to_string();
+    assert_eq!(mine.unwrap().remembered, Some(Remembered::Refused(why)));
 }
 
 /// The switch is turned after the chat was looked at, and before the question is saved.

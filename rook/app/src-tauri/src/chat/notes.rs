@@ -36,14 +36,18 @@ pub(super) fn has_memory(is_on_for_all: bool, chat: &Session) -> bool {
 
 /// Saves what the owner's new message asks Rook to remember, for the chat's
 /// project or for everywhere, and marks the message with what came of it.
-/// Returns a note made now.
+/// With the chat's notes off it saves nothing and says so. Returns a note made now.
 pub(super) fn remember(
     store: &mut Store,
     message: &mut Message,
     project: Option<&Path>,
+    is_off: bool,
 ) -> Option<NoteId> {
     let words = remember::asked(&message.content)?;
-    let asked = NoteText::new(words);
+    let asked = match is_off {
+        true => Err("notes are off for this chat".into()),
+        false => NoteText::new(words),
+    };
     match store.remember(message, asked, project) {
         Ok(made) => made,
         // The question is saved and still goes, and the chat says so.
