@@ -60,7 +60,7 @@ the user and refuses to run as root, so it never uses sudo.
 | `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, every manifest checked against the rules above, and [whether each coding agent has the global rules](#the-global-rules-check-agents-global). No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
-| `verify` | Names each file apply wrote that is now missing, changed or not a real file. Changes nothing. [Below](#verify-and-rollback) |
+| `verify` | Names each file apply wrote that is now missing, changed or not a real file, and Omarchy layout commands that changed. Changes nothing. [Below](#verify-and-rollback) |
 | `rollback` | Undoes the newest run that isn't undone, and keeps every file edited since. [Below](#verify-and-rollback) |
 | `plan --only NAME`, `apply --only NAME` | The same for one built program's files and nothing else, such as `--only rook`. [Below](#only-one-program---only) |
 | `help` | This list. `--help` after any subcommand shows it too. With `--json`, `data` holds `commands` and the `usage` text. Any other subcommand prints the list on stderr and exits 2 |
@@ -355,7 +355,9 @@ These cases have no fully safe outcome:
   can't see one in another file, or one that builds the name.
 - **A power cut** is only imitated in the tests, by killing apply. That the disk keeps the
   order relies on `sync`.
-- **`verify` doesn't say** when Omarchy changed the commands `editor.bash` replaces (#22).
+- **`verify` reads Omarchy's [layout commands](#omarchys-layout-commands), it doesn't run them.** A
+  `tds`, `hds`, `tdl` or `hdl` that you define yourself, in `~/.bashrc` or elsewhere, isn't
+  seen. A function Omarchy writes another way than `name() {` is reported as `missing`.
 - **After apply takes the marked line out** of `hyprland.lua`, the journal keeps the older
   hash, so `verify` calls the file changed.
 - **`rollback` can't see every lost line.** The record has no checksum. A line without a
@@ -396,7 +398,27 @@ keep](#modes) is named `kept stricter` (`kept-stricter` in JSON) and is not a di
 [seed](#who-owns-a-file) is yours: one you edited or removed is named `yours` and is no
 difference either. It exits 0 only when nothing differs. With no journal it fails, because nothing can be
 told then. `verify --json`'s `data` is `files`, each with `destination` and `status`
-(`unchanged`, `yours` or one of the above), and `unfinished`, the runs' names.
+(`unchanged`, `yours` or one of the above), `unfinished`, the runs' names, and `layouts`
+(below), each with `command` and `status`.
+
+##### Omarchy's layout commands
+
+[`editor.bash`](../apps/README.md#editor) swaps the editor that Omarchy's `tds`, `hds`, `tdl`
+and `hdl` type into a tmux or herdr pane. It can only do that while they type the text it
+looks for, so an Omarchy update can quietly bring the old editor back. Where apply wrote
+`editor.bash`, `verify` takes that list from the installed file and reads Omarchy's functions
+in `$OMARCHY_PATH/default/bash/fns/` (`/usr/share/omarchy` if unset). It starts nothing.
+
+| Status | Meaning | Exit |
+|---|---|---|
+| `matches` (JSON only) | Omarchy's function still passes that text to tmux or herdr | 0 |
+| `drifted` | It no longer does | 1 |
+| `missing` | There is no such function to read | 1 |
+| `unreadable` | Omarchy's functions can't be read | 1 |
+| `not checked` (`not-checked`) | tmux (for `tds`, `tdl`) or herdr (for `hds`, `hdl`) is not installed | 0 |
+
+If `editor.bash` can't be read or has no such list, `verify` says `not checked` once and
+`layouts` is `null`. A missing or edited `editor.bash` is also named with the files.
 
 **`rollback`** undoes the newest run that isn't undone, by running that run's
 [`restore.sh`](#undo-by-hand), and then notes it in the journal as a `# rollback <run>` line.
