@@ -172,10 +172,15 @@ impl Approval {
         self.by_mode
     }
 
-    /// Whether the chat's mode lets a read go without a card. Every file that
-    /// may be changed is then one it may read so.
+    /// Whether the chat may read what the call names without a card, so that a
+    /// change may be told by what a file holds. A list of passwords may be
+    /// changed but not read so.
     pub(crate) fn reads_unasked(&self) -> bool {
         self.session.reads_unasked()
+            && !self
+                .targets
+                .iter()
+                .any(|target| is_password_list(&target.path))
     }
 
     /// The files the engine reads with the call.
@@ -208,7 +213,7 @@ impl Approval {
         let folder = &self.session.folder;
         self.by_mode &= also
             .iter()
-            .all(|file| file.starts_with(folder) && !needs_card_by_name(file));
+            .all(|file| file.starts_with(folder) && !asks_in_chat(file, 1));
         self.also = also;
     }
 }
@@ -408,7 +413,7 @@ impl Policy {
             }
         }
         // Looking for what needs a card is only for the mode.
-        let mut needs_card = session.reads_unasked() && named.iter().any(Named::may_leak);
+        let mut needs_card = session.reads_unasked() && named.iter().any(Named::asks);
         if call.action == Action::Write {
             let settings = EngineSettings::around(&around)?;
             let changes = Changes::in_folder(&self.places, &session.folder)?;
@@ -505,7 +510,7 @@ impl Policy {
         paths::walk(folder, &secrets.budget.searched, &mut |path, meta| {
             secrets.refuse_entry(path, meta)?;
             if !meta.is_symlink() {
-                needs_card |= checks_files && meta.is_file() && may_leak(path, meta.nlink());
+                needs_card |= checks_files && meta.is_file() && asks_in_chat(path, meta.nlink());
                 let enter = meta.is_dir() && entered.insert(Id::of(meta));
                 return Ok(enter.then(|| path.to_path_buf()));
             }
@@ -528,7 +533,7 @@ impl Policy {
             let file = found.node.as_ref().filter(|node| !node.is_dir);
             needs_card |= checks_files
                 && file.is_some_and(|node| {
-                    may_leak(path, node.links) || may_leak(&found.real, node.links)
+                    asks_in_chat(path, node.links) || asks_in_chat(&found.real, node.links)
                 });
             match found.node {
                 Some(node) if node.is_dir && entered.insert(node.id) => Ok(Some(found.real)),
@@ -544,6 +549,12 @@ impl Policy {
 /// name says so, or it has other names, one of which could.
 fn may_leak(path: &Path, links: u64) -> bool {
     links > 1 || needs_card_by_name(path)
+}
+
+/// Whether a chat that reads without asking asks before this file all the same:
+/// what `may_leak`, and a list of passwords. The editor doesn't ask for a list.
+fn asks_in_chat(path: &Path, links: u64) -> bool {
+    may_leak(path, links) || is_password_list(path)
 }
 
 /// What the owner is told about the path `text`, which is outside `folder`, by
@@ -616,16 +627,19 @@ impl Named {
         needs_card_by_name(&self.plain) || needs_card_by_name(&self.found.real)
     }
 
-    /// See `may_leak`.
-    fn may_leak(&self) -> bool {
-        self.has_asking_name() || self.links() > 1
+    /// See `is_password_list`, by the name as written and by the real one.
+    fn is_listed(&self) -> bool {
+        is_password_list(&self.plain) || is_password_list(&self.found.real)
     }
 
-    /// What a local chat asks about for `may_leak`, a cloud one never reads,
-    /// nor a list of passwords.
+    /// See `asks_in_chat`.
+    fn asks(&self) -> bool {
+        self.has_asking_name() || self.is_listed() || self.links() > 1
+    }
+
+    /// What a local chat asks about for `asks`, a cloud one never reads.
     fn refuse_for_cloud(&self, written: &str) -> Result<(), Refusal> {
-        let listed = is_password_list(&self.plain) || is_password_list(&self.found.real);
-        let why = match (self.has_asking_name() || listed, self.links()) {
+        let why = match (self.has_asking_name() || self.is_listed(), self.links()) {
             (true, _) => "may hold a password, a key or personal data, going by its name",
             (false, 2..) => "has a second name, which may be that of a file with a password or key",
             (false, _) => return Ok(()),

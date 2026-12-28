@@ -78,6 +78,10 @@ same rules, the same writer. What those refuse, a brief can't allow: an
 was to say yes to a job's writes by itself, but then a file outside the brief
 would be changed before anyone could compare it with the brief.
 
+**A job is refused password lists.** A job's agent reads in its folder without
+asking, and a read that [needs a card](rook-engines.md#reading-without-a-card),
+such as one of `passwords.csv`, gets a no, since there is nobody to ask.
+
 **Only Rook runs Git**, and in a job never with a hook, neither from a file nor
 from Git's settings: a coder could have changed what a hook runs
 (`git/copies.rs`). A commit holds the brief's files and no others. It has the

@@ -404,6 +404,9 @@ The owner sees exactly what a change would do before they can allow it. Rook rea
   the same words as for any refused card, whatever the file holds. So it can't
   confirm a guess about the text by watching which changes Rook shows. A chat
   that reads without asking tells the model at once, and what to do instead.
+  For a list of passwords, which such a chat
+  [reads only after a yes](#reading-without-asking), both this and a change of
+  nothing are handled as in a chat that asks before each read.
 - **A change Rook could never make** (#59). The card says why in one sentence,
   in place of the lines, and has only **Refuse** (`change/place.rs`). The reasons:
   - the file is on another drive than the home folder. The owner decided that
@@ -683,7 +686,8 @@ asks for another.
   its card in both modes, unless it is refused. So far OpenCode reads files,
   lists folders and writes whole files; it has no search tool yet.
 - **What still gets a card:** a file whose name says it may hold a sign-in, such
-  as `.env` or `.npmrc`, or personal data, such as a database file; a backup
+  as `.env` or `.npmrc`, or personal data, such as a database file; a list of
+  passwords, such as `passwords.csv`; a backup
   whose name doesn't say what it holds, which is `.bak` or `.backup` on a name
   with no other ending, such as `shop.bak`; a file with more than one name (a
   hard link, or a link to one); and a call whose files read along include one of

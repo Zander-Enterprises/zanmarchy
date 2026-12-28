@@ -109,7 +109,13 @@ this holds, when it is judged and again right before the engine gets the yes:
 - nothing it reads may hold a sign-in or personal data, by the name as written
   or by the real one,
 - no file it reads has a second name (a hard link). Rook can't tell what that
-  other name is. A folder's count of names doesn't matter.
+  other name is. A folder's count of names doesn't matter,
+- no file it reads is named as a list of passwords, such as `passwords.csv`,
+  `password.txt` or a password manager's export (`PASSWORD_LISTS`, also in
+  `policy/sign_ins.rs`), or a copy of one, by the name as written or by the real
+  one. A cloud chat [refuses](rook-cloud.md#reads-for-the-cloud) these. Source
+  files such as `password.rs` don't count. Such a list is not on the list below:
+  it can be changed after a card, and the editor opens it without asking.
 
 **What may hold a sign-in or personal data** is decided by `needs_card_by_name`
 in `policy/sign_ins.rs`, mostly from one list of names there. These files stay

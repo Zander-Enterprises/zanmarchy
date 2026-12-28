@@ -227,7 +227,7 @@ nothing counts as the cloud (`Engine::kind`, `policy/mod.rs`).
   project's rules that Rook puts before a first message.
 - **Nor a list of passwords,** such as `passwords.csv`, `password.txt` or a
   password manager's export (`PASSWORD_LISTS`), and their copies. A local chat
-  treats these as ordinary files, as before.
+  [asks before it reads one](rook-engines.md#reading-without-a-card).
 - **Every other read gets a card, each time.** A cloud chat is not offered the
   mode that reads without asking, and a mode picked before counts for nothing.
 - Nothing is written or searched. The deny list and the chat's folder hold as

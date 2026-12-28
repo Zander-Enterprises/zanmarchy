@@ -1,5 +1,5 @@
 //! A cloud chat's reads: what may hold a password or key is refused, never
-//! carded, and every other read gets a card.
+//! carded, and every other read gets a card. A local chat asks about the same.
 
 use std::os::unix::ffi::OsStringExt;
 
@@ -145,8 +145,7 @@ fn a_list_of_passwords_is_refused_and_a_program_about_them_is_not() {
     ] {
         s.file(&project.join(name), "x");
         cloud_refuses(&policy, &project, "read", name, BY_NAME);
-        // Local chats are as before.
-        assert!(!local_asks(&policy, &project, "read", name), "{name}");
+        assert!(local_asks(&policy, &project, "read", name), "{name}");
     }
     for name in [
         "password.rs",
@@ -157,6 +156,7 @@ fn a_list_of_passwords_is_refused_and_a_program_about_them_is_not() {
     ] {
         s.file(&project.join(name), "x");
         carded(&policy, &project, name);
+        assert!(!local_asks(&policy, &project, "read", name), "{name}");
     }
     // By the name as written and by where it leads.
     s.file(&project.join("plain.txt"), "x");
@@ -167,7 +167,53 @@ fn a_list_of_passwords_is_refused_and_a_program_about_them_is_not() {
     );
     for name in ["innocent.txt", "our passwords.txt"] {
         cloud_refuses(&policy, &project, "read", name, BY_NAME);
+        assert!(local_asks(&policy, &project, "read", name), "{name}");
     }
+}
+
+#[test]
+fn a_local_search_of_a_password_list_or_a_link_to_one_asks() {
+    let s = Scratch::new("local-passwords");
+    let project = s.project();
+    s.file(&project.join("direct/passwords.csv"), "x");
+    s.file(&project.join("password.txt"), "x");
+    s.file(&project.join("plain.txt"), "x");
+    // Each link leads out of the folder that is searched.
+    s.link(
+        &project.join("password.txt"),
+        &project.join("to-list/innocent.txt"),
+    );
+    s.link(
+        &project.join("plain.txt"),
+        &project.join("by-name/passwords.csv"),
+    );
+    s.link(&project.join("plain.txt"), &project.join("fine/a.txt"));
+    let policy = s.policy();
+    for folder in ["direct", "to-list", "by-name"] {
+        assert!(local_asks(&policy, &project, "grep", folder), "{folder}");
+    }
+    assert!(!local_asks(&policy, &project, "grep", "fine"));
+}
+
+#[test]
+fn a_password_list_read_along_asks() {
+    let s = Scratch::new("local-passwords-brought");
+    let project = s.project();
+    s.file(&project.join("note.txt"), "x");
+    let policy = s.policy();
+    let Verdict::Ask(mut approval) = judge_for(
+        EngineKind::Local,
+        Mode::ReadInFolder,
+        &policy,
+        &project,
+        "read",
+        "note.txt",
+    ) else {
+        panic!("refused");
+    };
+    assert!(approval.by_mode());
+    approval.brings(vec![project.join("passwords.csv")]);
+    assert!(!approval.by_mode());
 }
 
 #[test]
