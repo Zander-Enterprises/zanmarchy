@@ -14,7 +14,8 @@ for file in packages aur; do
   delta=$(diff -u /tmp/wanted /tmp/flat)
   check "$file matches manifest" 0 "$?${delta:+ $delta}"
 done
-for tool in default-app apps-sync close-app google-search hypr-errors-ai zanmarchy; do
+[[ ! -e $HOME/.local/bin/apps-sync ]] || fail "retired helper" "apps-sync installed"
+for tool in default-app close-app google-search hypr-errors-ai zanmarchy; do
   path=$HOME/.local/bin/$tool
   if [[ -x $path && -f $path && ! -L $path ]]; then echo "ok    copied $tool"
   else fail "copied $tool" "expected regular executable, got $(ls -ld "$path" 2>&1)"
@@ -31,6 +32,12 @@ for source in launchers/*.desktop launchers/icons/*; do
   esac
   [[ -f $path && ! -L $path ]] && cmp -s "$source" "$path" || fail "installed $source" "missing or not a copy"
 done
+
+# An icon or a second field can carry account data too. Review the complete files.
+if LC_ALL=C sha256sum -- launchers/*.desktop launchers/icons/* | LC_ALL=C sort | cmp -s - launchers.sha256; then
+  echo "ok    launcher and icon review matches the shipped files"
+else fail "launcher or icon changed" "review the complete file before updating launchers.sha256"
+fi
 
 # Seeded, so a launcher changed on a PC stays, and only on PCs with a screen.
 launcher_classes() {
@@ -59,9 +66,9 @@ done
 check "no launcher doubles one that Omarchy ships" "" "$doubled"
 
 # Only reviewed commands ship: an address that names an account or a private space must
-# not (`apps-sync save` copies a PC's launchers here). Failures show no value.
+# stay out of the repository. Failures show no value.
 cat >/tmp/reviewed <<'EOF'
-Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Work && exec claude"
+Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Documents/Projects && exec claude"
 Exec=omarchy-launch-webapp "https://claude.ai/"
 Exec=omarchy-launch-webapp https://discord.com/channels/@me
 Exec=xdg-terminal-exec --app-id=TUI.tile -e omarchy-launch-docker-tui
@@ -180,6 +187,8 @@ def field(name, key='status'):
     return apps.get(name, {}).get(key)
 
 check('git', 'present', field('git'))
+check('tool folder', '~/Tools/Git', field('git', 'folder'))
+check('excluded folders', None, field('notion', 'folder'))
 check('nano', 'missing', field('nano'))
 check('ignored packages', set(), {'linux','test-firmware','unlisted'}.intersection(apps))
 for name in ('obsidian','omarchy-nvim','omawrite','notion','fantasi','flowtunes','gliff',
@@ -198,6 +207,10 @@ else:
     for name in sorted(screen_apps):
         check(name, 'missing', field(name))
     check('firefox', 'present', field('firefox'))
+    check('app folder', '~/Documents/Firefox', field('firefox', 'folder'))
+    check('app folder with spaces', '~/Documents/DaVinci Resolve', field('davinci-resolve', 'folder'))
+    check('Steam library', '~/Games/Steam', field('steam', 'folder'))
+    check('game manager', '~/Games/CurseForge', field('curseforge', 'folder'))
     check('firefox class', 'user', field('firefox', 'class'))
     check('hyprland class', 'system', field('hyprland', 'class'))
     check('Sublime', 'missing', field('sublime-text-4'))
@@ -227,7 +240,7 @@ if [[ -e /tmp/calls ]]; then fail "read-only plan" "expected no calls, got [$(< 
 else echo "ok    read-only plan"
 fi
 
-# apps install prints the owner's commands and runs nothing. A small manifest makes them exact.
+# Package-only manifests print commands and run nothing.
 cp manifest /tmp/full-manifest || exit 1
 for tool in sudo yay omarchy omarchy-install-gaming-gpu-lib32 omarchy-pkg-add omarchy-pkg-aur-add; do
   stub "$tool" 'echo "FAIL  ${0##*/} was called: $*" >&2; echo "${0##*/} $*" >>/tmp/calls; exit 97'
@@ -269,6 +282,7 @@ printf '%s\n' 'steam user repo all' >manifest || exit 1
 with_driver="${head}First: login-guard status
 Steam needs the 32-bit driver for this PC's graphics card, so that comes first.
   omarchy-install-gaming-gpu-lib32
+In Steam Storage, use ~/Games/Steam as the default game library.
   sudo pacman -S --needed -- steam$after"
 cards() { # which check answers yes: a PCI vendor, gsp, without-gsp or none
   stub omarchy-hw-pci "[[ \$* == '--class 03 $1:*' ]]"
@@ -291,9 +305,11 @@ It also needs the OpenCL driver for this PC's card: opencl-nvidia, intel-compute
 check "Resolve's command survives JSON" 'SRCDEST="$HOME/Downloads" yay -S --aur --needed -- davinci-resolve' \
   "$(install laptop --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["commands"][-1])')"
 refusal="zanmarchy: This PC's profile is headless, and these lists are for PCs with a screen."
-check "headless option is refused" "$refusal" "$(install headless)"
+printf '%s\n' 'nano system repo all' 'hdtool system repo headless' 'hyprland system repo laptop,desktop' >manifest
+server=$'Profile: headless\nNothing was installed. To add what is missing, run these yourself:\n  sudo pacman -S --needed -- nano hdtool'
+check "headless selects only common and server rows" "$server" "$(install headless)"
 echo headless >"$HOME/.config/zanmarchy/profile" || exit 1
-check "headless PC is refused" "$refusal" "$(zanmarchy apps install 2>&1)"
+check "headless PC selects server rows" "$server" "$(zanmarchy apps install 2>&1)"
 check "headless PC is refused with another profile" "$refusal" "$(install laptop)"
 echo nonsense >"$HOME/.config/zanmarchy/profile" || exit 1
 check "unknown kind of PC is refused" "zanmarchy: can't tell what kind of PC this is" "$(install laptop | tail -1)"

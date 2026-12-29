@@ -1,0 +1,8 @@
+# Optional. Fill in locally. Empty assignments are ignored.
+server_name=
+server_address=
+server_user=
+forgejo_user=
+github_user=
+git_name=
+git_email=

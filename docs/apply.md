@@ -57,6 +57,7 @@ the user and refuses to run as root, so it never uses sudo.
 
 | Subcommand | Does |
 |---|---|
+| `install [--dry-run] [--profile laptop or desktop]` | [First install](home.md) on Omarchy. Uses the plan and apply engine and refuses legacy dotfiles setups. |
 | `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, every manifest checked against the rules above, and [whether each coding agent has the global rules](#the-global-rules-check-agents-global). No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
@@ -94,6 +95,20 @@ there. Every subcommand uses this envelope; a later Rust rewrite must keep it.
 `manifests` and `entries` (counts), and `checks`, a list of `id`, `status` (`ok`,
 `warn` or `fail`) and `message`. Each `fail` is also in `errors`.
 
+### First install
+
+`install --dry-run` uses the planner. `install` records new home directories
+in the same backup as the file changes. An intentional empty directory gets
+a `dir` step with mode `dir` so successful cleanup keeps it. Rollback removes
+it only while empty. Existing directories retain their permissions.
+Both JSON responses use command `install` and add `dry_run` and `directories`
+(the missing folders in parent-first order) to the corresponding plan or
+apply data. File counts exclude those folders.
+
+The `dotfiles` doctor check resolves the known links left by the legacy
+installer. It warns when they lead into dotfiles, including dangling paths.
+It does not inspect target contents or search the whole home directory.
+
 ### The global rules check (`agents-global`)
 
 The manifest `config/apply.d/agents` renders `agents/AGENTS.md` to four real files, on
@@ -124,8 +139,7 @@ link into `~/dotfiles` a real file only when the text behind it is the same as
 
 The files are [private](#private-content-outside-the-private-folder), as every rendered
 file is: no backup is kept, so `rollback` removes one that apply created and keeps one
-that apply updated. `agents/AGENTS.md` in this repository has no "Downloads" section
-that the owner's own copy has; compare the two before switching a PC over.
+that apply updated. Compare the rendered rules with local ones before switching a PC over.
 
 ### `plan`
 
@@ -144,7 +158,9 @@ touchpad: Omarchy's `omarchy-hw-touchpad` reads the devices with `hyprctl device
 answer never decides the profile; the battery tells a laptop from a desktop.
 
 **The private folder.** No entry may install into `~/.config/zanmarchy/`, so the
-values file and `override/` can never be compared or shown.
+values file and `override/` can never be compared or shown. JSON reports
+`create_private_directory` separately from file counts. `private_notes` lists
+configuration hints without including values.
 
 For each file, after the overlap rules pick its entry and a machine override in
 `~/.config/zanmarchy/override/<path below ~>` replaces the source, there is one outcome:
@@ -195,7 +211,14 @@ string, or `null`); `line` and `editor_line`, the same shape with class `line`, 
 `summary`, the counts `create`, `update`, `unchanged` and `leave` for `files`. The diff for
 `~/.bashrc` shows only the new line, because people keep tokens in that file.
 
-### Only one program: `--only`
+### Selecting a single module with `--only`
+
+`plan --only skills` and `apply --only skills` select [shared agent skills](../agents/README.md#shared-skills)
+from the pinned submodule. The manifest contains comments only. At runtime
+the planner expands the tracked files into seed entries. The preview lists
+files without repeating their contents for each agent. JSON diff fields
+are null for this module. Ordinary apply
+does not include them. The following rules describe packaged programs.
 
 `plan --only rook` and `apply --only rook` look at and install the files of the
 manifest `config/apply.d/rook`, and nothing else of Zanmarchy. There is no second
@@ -203,7 +226,7 @@ installer: the same code decides and writes, with the same checks, backups, jour
 and undo. All manifests are still read and checked, so an error in any of them stops
 the run.
 
-- **The name** is a manifest's, and only one whose entries are all `package` ones can
+- **The name** is a manifest's. A program whose entries are all `package` ones can
   be installed alone: the Hyprland folder and the marked lines need all of
   Zanmarchy's files. A name that is missing, unknown or has other than small letters,
   digits and hyphens is refused, as is `--replace-links`.
@@ -258,18 +281,18 @@ written, and the next `apply` finishes the work. After one, run `apply` from the
 `~/.local/state/zanmarchy/repo`. The installed command may then be
 [part old and part new](#limits).
 
-**What it installs today.** The manifest `rook` holds [the Rook program](#rook-the-built-program),
-for laptops and desktops. The manifest `agents` holds [the global rules](#the-global-rules-check-agents-global),
-for every profile. The manifests `apps` and `profiles` hold the commands and
-`lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
-`shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
-the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
-A headless PC gets only
-`zanmarchy`, its library, `editor.bash` and the global rules. No manifest has a file in
-`~/.config/hypr/zanmarchy/` yet, so until #49 apply adds no line to `hyprland.lua` and swaps
-no folder, on any PC. What this page says about them is for then.
+**What it installs today.** Every profile gets the CLI, library, shell editor,
+Git and mise seeds, [agent rules](#the-global-rules-check-agents-global) when
+values are available, and [inactive session helpers](../agents/README.md).
+The skills step is optional. Service activation stays separate.
 
-**Two of these files run at a login or in a new shell:**
+Laptops and desktops also get terminal settings, Omarchy shell and theme
+seeds, the two custom hooks, default apps, [launchers](../apps/README.md#launchers),
+maintenance tools and user units, and [Rook](#rook-the-built-program) if packaged.
+The shared Hyprland module stays inactive if Omarchy’s main loader is missing.
+A missing monitors.lua is seeded once. The owner controls later changes.
+
+**Two shell files also run at login or in a new shell**
 
 - `~/.config/uwsm/env.d/50-zanmarchy-editor`: uwsm reads it when the desktop starts. It skips
   a file with a syntax error, but one that exits or hangs would stop the login.
@@ -370,10 +393,10 @@ PCs set up by the old installer use links into `~/dotfiles`: whole folders such 
 `~/.config/hypr`, and single files such as `~/.local/bin/close-app`. Without an option,
 whatever is a link or behind one is left alone, and apply says so.
 
-**A linked `~/.config/hypr` stays a link until #46**, also with `--replace-links`, and so does
-a linked `~/.config`. login-guard saves new good copies of that folder only while it is a
-link, so its rescue copy would age. Apply says so and does the rest. What this page says about
-replacing that link is for later: a switch allows it, and only the tests set it.
+**A linked `~/.config/hypr` stays a link**, including with `--replace-links`. The
+same holds for a linked `~/.config`. A PC may still have a guard that can only back
+up dotfiles. The [laptop pilot](login.md#laptop-pilot) must verify real-file recovery
+before the switch. Only isolated tests exercise replacing that link.
 
 With `--replace-links`, any other such link becomes a real copy of what it leads to, and then the
 usual rules decide each file in it. From then on, edits in `~/dotfiles` no longer reach it.
@@ -700,28 +723,20 @@ that way:**
   with `o.rebind`: Zanmarchy over Omarchy, the user over Zanmarchy.
 - Hyprland rejects a second gesture on the same fingers and direction. The later file
   must unset the first one.
-- On a PC whose `~/.config/hypr/*.lua` already hold today's settings, adding the line
-  would double every binding. Apply must not add it there until those files no longer
-  repeat what moved. The plan doesn't say how they are cleaned up; #49 has to settle it.
+- Apply checks the existing loader, workspace, binding and autostart files for
+  known dotfiles settings. If it finds them, it leaves the new module inactive
+  and reports why. This check catches known patterns only. Review custom Lua for
+  duplicates before enabling the module. Keep personal settings in the later files.
 
 Where a format can load other files, layers 2 to 4 are loaded in that order. A file
 that can't be layered comes whole from the highest layer that has it; the machine's
 copy is `~/.config/zanmarchy/override/<path below ~>`.
 
-Zanmarchy's `~/.config/hypr/zanmarchy/init.lua` loads the Hyprland machine override,
-which stays in the private folder, like this, last. A missing
-file is normal, and a broken one can't stop the user's files from loading. `dofile` reads
-it again on every reload; `require` might not. How the error reaches the user is up to #49.
-
-```lua
-local path = (os.getenv("HOME") or "") .. "/.config/zanmarchy/hypr.lua"
-local file = io.open(path)
-if file then
-  file:close()
-  local ok, err = pcall(dofile, path)
-  if not ok then print("zanmarchy: " .. tostring(err)) end
-end
-```
+`~/.config/hypr/zanmarchy/init.lua` loads workspaces before key bindings, then
+sets the MEGAsync rule and loads the optional Super+Space fallback. Its last step
+reads `~/.config/zanmarchy/hypr.lua` with `dofile` on every reload. A missing override
+is normal. On an error, a generic message identifies the file without printing private
+values. Omarchy then loads the user's own files, including the monitor layout.
 
 ### Private content outside the private folder
 
@@ -751,11 +766,11 @@ plan doesn't settle that, so there are none for now.
 | Omarchy `shell.toml` | None, but Omarchy lays it over the theme's own | This file | Seeded |
 | `shell.json`, `omarchy-menu.jsonc`, `hyprland-portals.conf`, `starship.toml`, lazygit, `.conf` files in `hypr/` | None used | | Never touched |
 
-git, alacritty and ghostty need a line in a file Omarchy seeds, and only `hyprland.lua`
-and `~/.bashrc` may be edited. So when that file already exists, apply **prints the line
-for the owner to add once**. When it is missing, the seeded copy includes it. Only git needs this today. **Not written yet** (#43): apply prints no
-such line. The git config in the repository includes `~/.config/zanmarchy/gitconfig` (your name and
-email), and apply does not install it yet.
+Git gets a seed with an optional include for `~/.config/zanmarchy/gitconfig`.
+An existing `~/.config/git/config` stays intact. A linked, invalid or unreadable
+identity file or one with nested includes blocks the seed until corrected. Plan and apply show the include
+to add if it is missing. Check [the private examples](../profiles/examples/)
+before adding local values. Keep display layouts in `~/.config/hypr/monitors.lua`.
 
 Fonts need no include. `omarchy font set` rewrites the font in the alacritty, ghostty
 and foot files and replaces `fontconfig/fonts.conf`, so Zanmarchy uses that command.
@@ -773,18 +788,19 @@ The class describes the file's own path in `~/.config` unless the note names ano
 | `apply.d/*` | repo | The manifests |
 | `bash/zanmarchy/editor.bash` | own | Editor selection after Omarchy’s Bash rc |
 | `uwsm/env.d/50-zanmarchy-editor` | own | Desktop editor after 10-omarchy |
-| `hypr/hyprland.lua` | never | Omarchy's; gets the one marked line. Its additions move to owned files (#49) |
-| `hypr/*.lua` | never | Omarchy's or the user's path. The content moves to owned files (#49) |
+| `hypr/zanmarchy/*.lua` | own | Shared module loaded after Omarchy defaults |
+| `hypr/monitor-default.lua` | seed | Creates monitors.lua only if missing on first apply |
 | `hypr/.luarc.json` | never | Same as Omarchy's |
 | `hypr/hyprsunset.conf` | never | Same as Omarchy's |
 | `hypr/xdph.conf` | never | Same as Omarchy's |
-| `git/config` | seed | Not before the identity leaves it (#43) |
+| `git/config` | seed | Optional local identity include (#43) |
 | `alacritty/alacritty.toml` | seed | Differs from Omarchy's only in the font |
 | `ghostty/config` | seed | Differs from Omarchy's only in the font |
 | `foot/foot.ini` | seed | Differs in the font and `workers` |
 | `lazygit/config.yml` | never | Same as Omarchy's (empty) |
 | `starship.toml` | never | Same as Omarchy's |
-| `mise/config.toml` | own | Installed as `~/.config/mise/conf.d/zanmarchy.toml`; `config.toml` stays the user's |
+| `mise/headless.toml` | seed | Additional CLI tools on the headless profile |
+| `mise/config.toml` | seed | Installed as `~/.config/mise/conf.d/zanmarchy.toml`; `config.toml` stays the user's |
 | `autostart/megasync.desktop` | own | |
 | `fontconfig/conf.d/*` | own | |
 | `fontconfig/fonts.conf` | seed | `omarchy font set` rewrites it |
@@ -799,7 +815,7 @@ The class describes the file's own path in `~/.config` unless the note names ano
 | `omarchy/extensions/omarchy-menu.jsonc` | never | Omarchy's; only comments here, so nothing is lost |
 | `omarchy/plugins/*` | own | |
 | `omarchy/hooks/*.sample` | never | Omarchy's |
-| `omarchy/hooks/post-update.d/*` | never | Older copies of hooks Omarchy installs itself; #44 reviews them |
+| `omarchy/hooks/post-update.d/*` | never | Leave dictation, default agent and fingerprint invitations to Omarchy (#44) |
 | `omarchy/hooks/*` | own | `missing-default-apps` and `remember-theme` |
 <!-- classes:end -->
 
@@ -845,8 +861,9 @@ Claude, Codex and Qwen settings files, whose hooks start session-guard.
 
 `~/.config/zanmarchy` is not on it, because apply reads it. Apply installs no file there,
 and never backs up, prints or journals its content. What it builds from it is covered
-[above](#private-content-outside-the-private-folder). Creating the folder with mode `0700` is
-**not written yet** (#43): until then the owner makes it, and apply doesn't check its mode.
+[above](#private-content-outside-the-private-folder). Full apply creates the empty directory with mode 0700 and
+warns about other modes without changing them. Rollback removes it only while empty.
+The values file is data. Linked files and blank assignments are ignored.
 
 ## The security installer
 
@@ -882,5 +899,6 @@ turn it into a real folder (#46): `hyprland.lua` is behind the same link.
 Checked with plain `lua` and Omarchy's real `bootstrap.lua`: both names lead where this
 says, and within one Lua state only the `hypr.` one loads again. An Omarchy comment says
 Hyprland starts a fresh Lua state on each reload, which would close the reload gap in B,
-C and E. Not tested in a running Hyprland. Today's `login-guard` reads option A's line as
-a file called `zanmarchy.lua`, finds none and carries on; #46 should teach it the folder.
+C and E. The isolated `tests/hypr` checks the loader, a simulated reload, recovery
+and rollback. It also runs Hyprland's config verifier when available. See
+[Login Guard](login.md#real-file-recovery) for the recovery boundary and pilot.

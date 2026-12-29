@@ -4,15 +4,13 @@
 # one stays alive and is never replaced, and `omarchy restart shell` asks it to
 # quit over the same channel that is frozen.
 #
-#   shell-watchdog install   copy this out of the repo and turn it on
+#   shell-watchdog install   show the installation instructions
 #   shell-watchdog status    is it running, does the shell answer, past recoveries
 #   shell-watchdog recover   replace the shell now if it isn't answering
 #   shell-watchdog run       the loop the service runs
 
 set -uo pipefail
 
-LIB="$HOME/.local/lib/shell-watchdog"
-UNITS="$HOME/.config/systemd/user"
 export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
 export PATH="$OMARCHY_PATH/bin:$PATH"
 
@@ -121,36 +119,6 @@ run() {
   done
 }
 
-install_guard() {
-  mkdir -p "$LIB" "$UNITS"
-  # A real copy, so switching branches in ~/dotfiles can't take it away.
-  if [[ $(readlink -f "$0") != "$LIB/shell-watchdog" ]]; then
-    install -m755 "$(readlink -f "$0")" "$LIB/shell-watchdog.new"
-    mv -f "$LIB/shell-watchdog.new" "$LIB/shell-watchdog"
-  fi
-  cat >"$UNITS/shell-watchdog.service" <<'UNIT'
-[Unit]
-Description=Replace the Omarchy shell when it freezes (keeps Super+Space working)
-PartOf=graphical-session.target
-After=graphical-session.target
-StartLimitIntervalSec=0
-
-[Service]
-ExecStart=%h/.local/lib/shell-watchdog/shell-watchdog run
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=graphical-session.target
-UNIT
-  # The command on PATH is that copy too.
-  mkdir -p "$HOME/.local/bin"
-  ln -sfn "$LIB/shell-watchdog" "$HOME/.local/bin/shell-watchdog"
-  systemctl --user daemon-reload
-  systemctl --user enable shell-watchdog.service
-  systemctl --user restart shell-watchdog.service
-}
-
 status() {
   echo "watchdog  $(systemctl --user is-active shell-watchdog.service), $(systemctl --user is-enabled shell-watchdog.service)"
   answers && echo "shell     answers" || echo "shell     NOT answering"
@@ -160,7 +128,7 @@ status() {
 }
 
 case ${1:-} in
-  install) install_guard ;;
+  install) echo "Use zanmarchy plan and apply, then review maintenance/install in the checkout." ;;
   status) status ;;
   recover)
     if answers; then

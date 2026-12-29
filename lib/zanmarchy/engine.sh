@@ -71,11 +71,9 @@ zm_into_dotfiles() {
   [[ $real == "$dotfiles"/* ]] && printf '%s' "$real"
 }
 
-# True if LINK is ~/.config/hypr or a folder above it, which stays a link until #46: ZM_GUARDED
-# says why. Only the tests, inside their wall, set ZANMARCHY_TEST_REPLACE_HYPR; that switch
-# goes away with this check in #46.
-ZM_GUARDED='login-guard saves new good copies of ~/.config/hypr only while it is a link. It stays one until #46; nothing for you to do.'
-zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* && ${ZANMARCHY_TEST_REPLACE_HYPR:-} != 1 ]]; }
+# Linked desktop folders stay protected until the owner approves a switch.
+ZM_GUARDED='The installed Login Guard may still need the dotfiles link. It stays in place pending the laptop pilot; nothing for you to do.'
+zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* ]]; }
 
 # zm_check_link LINK: sets ZM_LINK_PROBLEM to why a real copy can't take the link's place,
 # or to nothing. Never opens a file: only names, types and link targets are read.
@@ -147,13 +145,58 @@ zm_load_journal() {
 
 # ~/.config/zanmarchy/values: name=value lines, never run as code.
 zm_load_values() {
-  local file=$HOME/.config/zanmarchy/values line
+  local file=$HOME/.config/zanmarchy/values line name value
   ZM_VALUES=()
+  zm_link_in '~/.config/zanmarchy/values' >/dev/null && return 0
   [[ -f $file && -r $file ]] || return 0
   while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ ^[[:space:]]*(#|$) || $line != *=* ]] && continue
-    ZM_VALUES[$(zm_trim "${line%%=*}")]=${line#*=}
+    name=$(zm_trim "${line%%=*}") value=${line#*=}
+    [[ $name =~ ^[A-Za-z0-9_-]+$ && $value =~ [^[:space:]] ]] || continue
+    ZM_VALUES[$name]=$value
   done <"$file"
+}
+
+# Don't add a Git include that Git could follow into a link, block on, or fail to parse.
+zm_identity_safe() {
+  local file=$HOME/.config/zanmarchy/gitconfig
+  zm_link_in '~/.config/zanmarchy/gitconfig' >/dev/null && return 1
+  [[ -e $file ]] || return 0
+  [[ -f $file && -r $file ]] &&
+    git config --no-includes --file "$file" --list >/dev/null 2>&1 || return 1
+  local rc=0
+  git config --no-includes --file "$file" --get-regexp '^(include|includeif\..*)\.path$' >/dev/null 2>&1 || rc=$?
+  [[ $rc == 1 ]]
+}
+
+# The private directory has no manifest children. Report paths only.
+zm_private_setup() {
+  local dir=$HOME/.config/zanmarchy gitfile=$HOME/.config/git/config
+  local dest='~/.config/zanmarchy' include='~/.config/zanmarchy/gitconfig'
+  if zm_link_in "$dest" >/dev/null || [[ -e $dir && ! -d $dir ]]; then
+    ZM_PRIVATE_NOTES+=("$dest needs a real directory. Private setup skipped.")
+    return 0
+  fi
+  if [[ ! -d $dir ]]; then
+    if [[ ! -e $HOME/.config || -d $HOME/.config ]] && ! zm_off_limits "$dest"; then
+      ZM_CREATE_PRIVATE=1
+    fi
+  elif [[ $(stat -c %a -- "$dir") != 700 ]]; then
+    ZM_PRIVATE_NOTES+=("Check permissions on $dest. Recommended mode is 0700.")
+  fi
+  if ! zm_identity_safe; then
+    ZM_PRIVATE_NOTES+=("Check $include. Expected a readable regular Git configuration without nested includes.")
+    return 0
+  fi
+  if [[ ! -s $dir/gitconfig ]]; then
+    ZM_PRIVATE_NOTES+=("Optional Git identity goes in $include. See profiles/examples/gitconfig.")
+  fi
+  if ! zm_link_in '~/.config/git/config' >/dev/null && [[ -f $gitfile ]] &&
+    ! git config --file "$gitfile" --no-includes --get-all include.path 2>/dev/null |
+      grep -Fx -e "$include" -e "$dir/gitconfig" >/dev/null; then
+    ZM_PRIVATE_NOTES+=("For private identity, add once to ~/.config/git/config:"$'\n[include]\n    path = '"$include")
+  fi
+  return 0
 }
 
 # The hashes of the package's files, by their path below the checkout.
@@ -204,7 +247,7 @@ zm_content() {
   if [[ $1 == pkg:* ]]; then cat -- "$ZANMARCHY_REPO_DIR/${1#pkg:}"; return; fi
   if [[ $1 != git:* ]]; then cat -- "$1"; return; fi
   # Run in the file's own folder, so a submodule's file is read from the submodule.
-  git -C "$(dirname -- "$ZANMARCHY_REPO_DIR/$file")" cat-file blob "${ZM_BLOBS[$file]:-none}"
+  git -C "$(dirname -- "$ZANMARCHY_REPO_DIR/$file")" --no-replace-objects cat-file blob "${ZM_BLOBS[$file]:-none}"
 }
 
 # zm_render SOURCE: sets ZM_RENDERED, or returns 1 with the missing names in ZM_MISSING.
@@ -309,7 +352,13 @@ zm_plan() {
   if [[ -n $ZM_ONLY ]]; then
     for target in "${!win[@]}"; do zm_from_manifest "${win[$target]}" "$ZM_ONLY" || unset 'win[$target]'; done
   fi
+  if [[ $ZM_ONLY == skills ]]; then zm_preflight_skills; fi
   zm_decide_package
+  ZM_PRIVATE_NOTES=() ZM_CREATE_PRIVATE=0
+  local git_dest='~/.config/git/config'
+  if [[ -z $ZM_ONLY && -n ${win[$git_dest]:-} ]] && zm_from_manifest "${win[$git_dest]}" private; then
+    zm_private_setup
+  fi
 
   for target in "${!win[@]}"; do
     IFS='|' read -r where class source dest mode method profiles <<<"${ZM_ENTRIES[${win[$target]}]}"
@@ -330,6 +379,7 @@ zm_plan() {
     ZM_PLAN+=("$ZM_RECORD")
   done
   ((${#ZM_PLAN[@]})) && mapfile -t ZM_PLAN < <(printf '%s\n' "${ZM_PLAN[@]}" | LC_ALL=C sort -t "$ZM_SEP" -k3,3)
+  if [[ $ZM_ONLY == skills ]]; then zm_order_skills; fi
   ZM_LINE='' ZM_EDITOR_LINE='' ZM_FOLDER_STOP=''
   if [[ -z $ZM_ONLY ]]; then
     zm_decide_line
@@ -416,13 +466,18 @@ zm_decide() {
     ZM_PLAN+=("$ZM_RECORD")
   }
 
+  if [[ $ZM_ONLY == skills && -n ${ZM_SKILL_KEEP[$dest]:-} ]]; then
+    skipped=1
+    zm_decided leave "existing or previously seeded directory kept as a whole"
+    return
+  fi
   # Behind a link apply will replace, the reads below see what the copy will hold.
   if zm_link_blocks "$dest" || zm_in_the_way "$dest"; then
     skipped=1
     zm_decided leave "$ZM_BLOCKED"
     return
   fi
-  if ! zm_override "$dest"; then
+  if [[ $ZM_ONLY != skills ]] && ! zm_override "$dest"; then
     skipped=1
     zm_decided leave "$ZM_WHY"
     return
@@ -444,6 +499,11 @@ zm_decide() {
   if [[ -e $home && ! -r $home ]]; then
     skipped=1
     zm_decided leave "it can't be read, so it is not compared"
+    return
+  fi
+  if [[ $dest == '~/.config/git/config' ]] && ! zm_identity_safe; then
+    skipped=1
+    zm_decided leave "check ~/.config/zanmarchy/gitconfig before enabling the identity include"
     return
   fi
   if ! zm_usable; then
@@ -503,9 +563,9 @@ zm_decide() {
 # in ~/dotfiles. In a record, which is one line, zm_one_line joins the two.
 zm_one_line() { printf '%s' "${1//$'\n'  / }"; }
 zm_start_over() {
-  local name='~/zanmarchy-hypr-old' n=1 command=zanmarchy link
+  local name='~/.config/zanmarchy-hypr-old' n=1 command=zanmarchy link
   if link=$(zm_link_in "$ZM_FOLDER"); then printf '%s' "put a real folder in the place of the link $link first"; return; fi
-  while [[ -e $(zm_home_path "$name") || -L $(zm_home_path "$name") ]]; do n=$((n + 1)) name="~/zanmarchy-hypr-old-$n"; done
+  while [[ -e $(zm_home_path "$name") || -L $(zm_home_path "$name") ]]; do n=$((n + 1)) name="~/.config/zanmarchy-hypr-old-$n"; done
   command -v zanmarchy >/dev/null || printf -v command %q "${here:-.}/zanmarchy"
   command+=" apply"
   [[ ${ZM_PLAN_PROFILE_SOURCE:-} != given ]] || command+=" --profile $ZM_PLAN_PROFILE"
@@ -630,13 +690,51 @@ zm_folder_compare() {
   [[ -n $ZM_FOLDER_DIFFS ]] || ZM_FOLDER_DIFFS="it is another version than the one apply wrote last"
 }
 
+# A former linked setup can also be a plain copy. Do not register its keys twice.
+zm_legacy_hypr() {
+  local file
+  for file in "$HOME/.config/hypr/"{hyprland,bindings,autostart,workspaces}.lua; do
+    [[ ! -L $file ]] || return 0
+    [[ -e $file ]] || continue
+    [[ -f $file && -r $file ]] || return 0
+    LC_ALL=C awk '
+      /^[[:space:]]*--/ { next }
+      /hypr[.]workspaces|zanmarchy\/super-space[.]lua|default-app launch|close-app|hypr-errors-ai|o[.]workspaces[.]reconcile|MEGAsync/ { found = 1 }
+      END { exit !found }
+    ' "$file" && return 0
+  done
+  return 1
+}
+
+# On fresh setups, do not unbind the stock shortcuts if a required helper
+# was skipped or will be installed without execute permission.
+zm_missing_helper() {
+  local record outcome class dest source mode rest path
+  for record in "${ZM_PLAN[@]}"; do
+    IFS=$ZM_SEP read -r outcome class dest source mode rest <<<"$record"
+    if [[ $dest == '~/.config/default-apps/apps.conf' ]]; then
+      [[ $outcome == leave ]] || continue
+      path=$(zm_home_path "$dest")
+      if ! zm_link_in "$dest" >/dev/null && [[ -f $path && -s $path && -r $path ]]; then continue; fi
+    elif ! zm_hypr_command "$dest"; then continue
+    elif [[ $outcome == leave ]]; then
+      path=$(zm_home_path "$dest")
+      if ! zm_link_in "$dest" >/dev/null && [[ -f $path && -s $path && -x $path ]]; then continue; fi
+    elif ((8#$mode & 0100)); then continue
+    fi
+    printf '%s' "$dest"
+    return 0
+  done
+  return 1
+}
+
 # The marked line in hyprland.lua. It comes last, once the folder it loads is whole and
 # Zanmarchy's. If it is there but init.lua isn't, it comes out. A line counts as there when
 # it loads the folder, also without the mark (zm_loads_folder). Sets ZM_LINE, and
 # ZM_FOLDER_STOP to why apply can't run at all: the line loads something that is missing,
 # and apply can neither bring that back nor take the line out.
 zm_decide_line() {
-  local home init outcome=leave reason='' loads='' marked='' link
+  local home init outcome=leave reason='' loads='' marked='' link helper
   ZM_FOLDER_STOP=''
   home=$(zm_home_path "$ZM_HYPR_DEST") init=$(zm_home_path "$ZM_INIT_DEST")
   zm_mark "$ZM_HYPR_DEST"
@@ -673,6 +771,10 @@ zm_decide_line() {
     reason="no $ZM_ANCHOR line to put it after"
   elif [[ -z $ZM_FOLDER_OUTCOME ]]; then
     reason="nothing installs the module it loads ($ZM_INIT_DEST)"
+  elif zm_legacy_hypr; then
+    reason="legacy Hyprland settings detected. Reconcile the existing bindings and autostart before enabling the shared module"
+  elif helper=$(zm_missing_helper); then
+    reason="$helper is unavailable. Keep Omarchy's shortcuts until the helper can be installed"
   elif [[ $ZM_FOLDER_OUTCOME == leave ]]; then
     reason="$ZM_FOLDER can't be put in place, and the line comes last"
   else

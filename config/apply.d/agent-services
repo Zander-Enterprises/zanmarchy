@@ -1,0 +1,6 @@
+# Real files on every profile. Activation, sign-in and settings stay with the owner.
+seed | agents/bin/forgejo-api | ~/.local/bin/forgejo-api | 0755 | copy | all
+own | agents/bin/claude-keep-sessions | ~/.local/bin/claude-keep-sessions | 0755 | copy | all
+own | agents/systemd/claude-keep-sessions.service | ~/.config/systemd/user/claude-keep-sessions.service | 0644 | copy | all
+own | agents/systemd/claude-keep-sessions.timer | ~/.config/systemd/user/claude-keep-sessions.timer | 0644 | copy | all
+own | agents/systemd/claude-supervisor.service | ~/.config/systemd/user/claude-supervisor.service | 0644 | copy | all

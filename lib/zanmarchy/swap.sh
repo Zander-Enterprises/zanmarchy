@@ -23,6 +23,15 @@ zm_link_in() {
   return 1
 }
 
+# Commands that the shared Hyprland bindings and autostart need.
+zm_hypr_command() {
+  case $1 in
+    '~/.local/bin/default-app' | '~/.local/bin/close-app' | '~/.local/bin/hypr-errors-ai' | \
+    '~/.local/lib/zanmarchy/emergency-launcher') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Where a step's new content waits: next to the file it replaces, so a rename is enough.
 zm_temp() { printf '%s/.%s.zanmarchy-%s' "${1%/*}" "${1##*/}" "$2"; }
 
@@ -115,7 +124,9 @@ zm_clean_staged() {
     zm_link_in "${dest%/*}" >/dev/null && continue
     home=$(zm_home_path "$dest") temp=$(zm_temp "$(zm_home_path "$dest")" "$kind")
     if [[ $kind == dir ]]; then
-      dirs+=("$home")
+      # A first install requests some empty directories. Undo and failed staging
+      # still remove them when empty, just like other new directories.
+      [[ $mode == dir && ${2:-} == keep-install-dirs ]] || dirs+=("$home")
     elif [[ $kind == link && -L $temp ]]; then
       # The old link, after the folder took its place, or after an undo put the link back.
       if [[ $(readlink -- "$temp") == "$old" ]] && [[ (! -L $home && -d $home) || $(readlink -- "$home") == "$old" ]]; then

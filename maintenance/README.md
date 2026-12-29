@@ -1,16 +1,27 @@
 # Stability
 
 ```bash
-maintenance/install   # this PC, this user; safe to re-run
+maintenance/install   # print owner steps only
+tests/maintenance     # isolated file, permission and service checks
 tests/launcher        # logic tests: no windows, no keypresses
 tests/keyboard-guard  # logic tests: fake USB devices, touches no real one
 tests/no-wide-kills   # static: no wide kills, session commands or unguarded deletes
 tests/crash-log       # logic tests: fake sysfs and systemctl, reads no real pstore
 ```
 
-Everything is installed as real copies outside the repo, so moving the repo or
-switching branches can't take a safeguard away. Re-run `maintenance/install`
-after changing anything here.
+On a fresh Omarchy desktop or laptop, `zanmarchy plan` previews
+`config/apply.d/maintenance`. Apply writes real user files for the watchdog,
+launcher, crash reporter and weekly safety check. The Hyprland module loads the
+launcher. Its standalone installer only copies files. Neither step reloads
+Hyprland or activates a service. The [pilot sheet](../docs/laptop-pilot.md)
+covers linked installations.
+
+`maintenance/install` now prints the separate owner steps. Review the package
+list and previous unit state before enabling anything. Only a running
+ckb-next daemon gets the optional keyboard service instructions. Review boot
+and lockup settings separately with `./maintenance/bin/crash-log commands`.
+File rollback cannot undo system changes or service activation. Leave them
+until after the rollback rehearsal. Login Guard remains a separate owner step.
 
 ## The freeze
 
@@ -72,7 +83,7 @@ have survived into a stop. A power loss leaves nothing either way.
 |---|---|
 | `shell-watchdog` | Pings the shell every second. No answer for 8+ seconds: kills it so it relaunches. Starts a missing shell. If the session was locked, has the new shell lock it again. `shell-watchdog status` lists recoveries |
 | `emergency-launcher` | Covers the seconds until then. Super+Space opens the normal menu and also checks the shell; no answer in 0.7s opens an app list in a terminal (foot + fzf), which needs nothing from the shell. Super+Ctrl+Alt+Space opens it any time |
-| `login-guard` | Keeps logins working when `~/dotfiles` is moved, deleted or broken |
+| `login-guard` | Repairs linked dotfiles or a verified Zanmarchy Hyprland module. See the [laptop pilot](../docs/login.md#laptop-pilot) before installing |
 | `keyboard-guard` | Root service, installed only where ckb-next runs. When the Corsair driver logs two fatal errors within a minute, re-plugs the keyboard in software (the K95, `1b1c:1b89`, only; no other Corsair device) and restarts the driver. If the keyboard won't switch back on, it retries five times, then logs an error and sends a critical desktop notification to replug it by hand (given 5 seconds, so a stuck notification daemon can't stall it). If the guard is stopped, restarted or removed mid-re-plug, it switches the keyboard back on before it exits. A third time within 10 minutes it stops the driver, so the keyboard types as a plain one without RGB or macros. `keyboard-guard status` lists what it did; `keyboard-guard remove` takes it out |
 | `udev/90-zanmarchy-corsair-power.rules` | Installed and removed with keyboard-guard. Keeps USB autosuspend off for the K95 (`1b1c:1b89`) |
 | `crash-log` | Reports whether a kernel log survives a hard reset, lists saved logs, prints the owner's steps. Changes nothing |

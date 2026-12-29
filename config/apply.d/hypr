@@ -1,0 +1,3 @@
+# Omarchy owns hyprland.lua. Apply adds its marked require after the folder is complete.
+own  | config/hypr/zanmarchy/ | ~/.config/hypr/zanmarchy/ | 0644 | copy | laptop,desktop
+seed | config/hypr/monitor-default.lua | ~/.config/hypr/monitors.lua | 0644 | copy | laptop,desktop

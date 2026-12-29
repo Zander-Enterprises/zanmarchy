@@ -1,0 +1,4 @@
+# Save privately as ~/.config/zanmarchy/gitconfig after filling in both fields.
+[user]
+    # name =
+    # email =

@@ -13,7 +13,7 @@ and one next step. The backend is `rook/app/src-tauri/src/doctor/`, the page is
   `Runtime::has_program` whether the file a start would run is there, and says
   "Not installed" if not: `ollama` on Rook's `PATH`, `opencode` on the `PATH`
   Rook gives it, and for ComfyUI the file `.venv/bin/python` in
-  `ROOK_COMFYUI_DIR` (default `~/ComfyUI`).
+  `ROOK_COMFYUI_DIR` (default `~/Tools/ComfyUI`).
 - **Git** is `Git::find` (installed and version) plus
   `commit::identity_configured`, which reports only whether a name and an email
   are set, never their values.

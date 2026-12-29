@@ -1,0 +1,2 @@
+# Optional display name for an owner-managed service. Defaults to the hostname.
+# ZANMARCHY_REMOTE_NAME=

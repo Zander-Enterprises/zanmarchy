@@ -128,7 +128,7 @@ pub struct Config {
 impl Config {
     /// The fixed names and ports from docs/rook-runtime.md. `OLLAMA_HOST`
     /// picks Ollama's endpoint, as it does for the `ollama` command, and
-    /// `ROOK_COMFYUI_DIR` ComfyUI's folder (default `~/ComfyUI`).
+    /// `ROOK_COMFYUI_DIR` ComfyUI's folder (default `~/Tools/ComfyUI`).
     /// `ROOK_SECOND_MODEL` names the model kept beside the chat's (default none).
     pub fn from_env() -> Config {
         let ollama_host = std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "127.0.0.1".into());
@@ -137,7 +137,7 @@ impl Config {
             .unwrap_or_default();
         let comfyui_dir = std::env::var_os("ROOK_COMFYUI_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("ComfyUI"));
+            .unwrap_or_else(|| home.join("Tools/ComfyUI"));
         let ollama = Endpoint::parse(&ollama_host, ollama::DEFAULT_PORT);
         Config {
             ollama,

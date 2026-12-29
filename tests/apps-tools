@@ -1,0 +1,131 @@
+#!/bin/bash
+# Offline, disposable package manager stand-ins for the per-user installer.
+set -euo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+source "$REPO/tests/apps-home.sh"
+trap 'echo "FAIL  tools at line $LINENO" >&2' ERR
+cd "$ZANMARCHY_REPO/apps"
+mkdir -p "$HOME/.config/zanmarchy"
+echo laptop >"$HOME/.config/zanmarchy/profile"
+stub pacman '[[ $* == -Qq ]] || { touch /tmp/unexpected; exit 3; }
+echo git'
+for tool in sudo yay omarchy systemctl loginctl; do
+  stub "$tool" 'touch /tmp/unexpected; exit 90'
+done
+for tool in cargo npm mise rustup; do
+  stub "$tool" 'echo "${0##*/} $*" >>/tmp/tools
+case ${0##*/} in
+  mise) install -Dm755 /dev/null "$HOME/.local/share/mise/installs/${2%@*}/${2#*@}/bin/${2%@*}" ;;
+  rustup)
+    for binary in rustc cargo rustfmt cargo-clippy; do
+      install -Dm755 /dev/null "$HOME/.rustup/toolchains/$3-$(uname -m)-unknown-linux-gnu/bin/$binary"
+    done ;;
+  *) install -Dm755 /dev/null "$HOME/.local/bin/${!#}" ;;
+esac'
+done
+mkdir -p "$HOME/Tools/testpip/.venv/bin"
+touch "$HOME/Tools/testpip/.venv/pyvenv.cfg"
+printf '%s\n' '#!/bin/bash' 'echo "python $*" >>/tmp/tools' 'install -Dm755 /dev/null "${0%/*}/testpip"' >"$HOME/Tools/testpip/.venv/bin/python"
+chmod +x "$HOME/Tools/testpip/.venv/bin/python"
+stub curl 'while [[ $1 != -o ]]; do shift; done
+case $3 in
+  */SHA512-SUMS.txt) printf "%s  Godot_v4.7.2-stable_linux.x86_64.zip\n" "$(sha512sum /tmp/artifact | cut -d" " -f1)" >"$2" ;;
+  *.zip) cp /tmp/artifact "$2"; [[ ! -e /tmp/corrupt ]] || echo tamper >>"$2" ;;
+  *) touch /tmp/unexpected; exit 1 ;;
+esac'
+stub unzip '[[ $1 == -p && $3 == Godot_v4.7.2-stable_linux.x86_64 ]] && cat "$2"'
+echo test-only >/tmp/artifact
+# Fail if the configured versions and the manifest ever diverge.
+python3 - <<'CHECK'
+import tomllib
+with open('../config/mise/config.toml', 'rb') as config:
+    tools = tomllib.load(config)['tools']
+with open('../config/mise/headless.toml', 'rb') as config:
+    tools.update(tomllib.load(config)['tools'])
+assert {k+'@'+v for k,v in tools.items()} == {row.split()[0] for row in open('manifest') if ' system mise ' in row}
+CHECK
+mkdir -p "$HOME/.local/share/mise/installs/node/26.12.0"
+for host in foreign "$(uname -m)-unknown-linux-gnu"; do
+  install -Dm755 /dev/null "$HOME/.rustup/toolchains/1.99.1-$host/bin/rustc"
+done
+# Hide the real managers, including system rustup, for a missing prerequisite.
+mkdir /tmp/only
+for command in bash dirname readlink realpath sed iconv tr grep head cut uname cat awk; do
+  ln -s "/usr/bin/$command" "/tmp/only/$command"
+done
+ln -s /tmp/stubs/pacman /tmp/only/pacman
+printf '%s\n' 'rustup system excluded all Owner' 'rust@1.99.1 system rustup all' >manifest
+PATH=/tmp/only "$ZANMARCHY_REPO/bin/zanmarchy" apps install --profile laptop --json >/tmp/result
+jq -e '.ok and .data.commands == [] and any(.data.notes[]; contains("Pending rust@"))' /tmp/result >/dev/null
+echo 'ok    a missing manager cannot bypass package exclusions'
+cat >manifest <<'ROWS'
+git system repo all
+nano system repo all
+example user aur laptop
+testcargo system cargo all
+testnpm user npm laptop
+testpip system venv laptop
+node@26.12.0 system mise all
+rust@1.99.1 system rustup all
+hyprland system repo desktop
+desktoptool system npm desktop
+godot@4.7.2 system godot desktop
+testserver system npm headless
+linux system repo laptop
+ROWS
+zanmarchy apps plan --profile laptop --json >/tmp/result
+[[ ! -e /tmp/tools && ! -e /tmp/unexpected ]]
+cp manifest /tmp/good
+echo '--bad system repo all' >>manifest
+if zanmarchy apps install --profile laptop --json >/tmp/result; then exit 1; fi
+[[ ! -e /tmp/tools && ! -e /tmp/unexpected ]]
+cp /tmp/good manifest
+zanmarchy apps install --profile laptop --json >/tmp/result
+jq -e '.ok and .data.commands == ["sudo pacman -S --needed -- nano","yay -S --aur --needed -- example"]' /tmp/result >/dev/null
+cat >/tmp/expected <<EXPECTED
+cargo install --locked --root $HOME/.local testcargo
+npm install --global --prefix $HOME/.local testnpm
+python -m pip --require-virtualenv install testpip
+mise install node@26.12.0
+rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --no-self-update
+EXPECTED
+diff /tmp/expected /tmp/tools
+zanmarchy apps install --profile laptop >/tmp/result
+diff /tmp/expected /tmp/tools
+[[ ! -e /tmp/unexpected ]]
+echo 'ok    validation before installation, per-profile missing tools, rerun, no package commands'
+touch /tmp/corrupt
+if zanmarchy apps install --profile desktop --json >/tmp/result; then exit 1; fi
+jq -e '(.ok | not) and .data.login_checks and .data.commands == ["sudo pacman -S --needed -- nano hyprland"] and
+  any(.data.notes[]; contains("Installed desktoptool")) and any(.data.notes[]; contains("configerrors"))' /tmp/result >/dev/null
+if zanmarchy apps install --profile desktop >/tmp/result; then exit 1; fi
+grep -q 'First: login-guard status' /tmp/result
+grep -q 'sudo pacman -S --needed -- nano hyprland' /tmp/result
+[[ ! -e $HOME/Tools/Godot/4.7.2/godot ]]
+unlink /tmp/corrupt
+zanmarchy apps install --profile desktop >/tmp/result
+cmp /tmp/artifact "$HOME/Tools/Godot/4.7.2/godot"
+echo local >"$HOME/Tools/Godot/4.7.2/godot"
+zanmarchy apps install --profile desktop >/tmp/result
+[[ $(<"$HOME/Tools/Godot/4.7.2/godot") == local && ! -e /tmp/unexpected ]]
+echo 'ok    bad release checksum refused and existing Godot left intact'
+
+cp /tmp/tools /tmp/before-tools
+for sub in .local .local/bin Tools/blocked/.venv/bin; do
+  export HOME=$(mktemp -d)
+  mkdir -p "$HOME/.config/zanmarchy"
+  echo laptop >"$HOME/.config/zanmarchy/profile"
+  mkdir -p "$(dirname "$HOME/$sub")"
+  ln -s /tmp/stubs "$HOME/$sub"
+  manager=cargo
+  [[ $sub == .local ]] && manager=npm
+  [[ $sub == Tools/* ]] && manager=venv
+  echo "blocked system $manager all" >manifest
+  if "$ZANMARCHY_REPO/bin/zanmarchy" apps install --profile laptop --json >/tmp/result; then exit 1; fi
+  jq -e '.errors[0].message | contains("linked")' /tmp/result >/dev/null
+  cmp /tmp/before-tools /tmp/tools
+done
+echo 'ok    linked install paths blocked before running a tool manager'

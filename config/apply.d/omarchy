@@ -1,0 +1,13 @@
+# Local state belongs to the user. Omarchy keeps its samples and setup invitations.
+seed | config/omarchy/theme | ~/.config/omarchy/theme | 0644 | copy | laptop,desktop
+never | - | ~/.config/omarchy/hooks/battery-low.d/play-warning-sound.sample | - | - | laptop,desktop
+never | - | ~/.config/omarchy/hooks/font-set.d/show-font-notification.sample | - | - | laptop,desktop
+own | config/omarchy/hooks/post-boot.d/missing-default-apps.hook | ~/.config/omarchy/hooks/post-boot.d/missing-default-apps.hook | 0755 | copy | laptop,desktop
+never | - | ~/.config/omarchy/hooks/post-boot.d/weather.sample | - | - | laptop,desktop
+never | - | ~/.config/omarchy/hooks/post-update.d/install-voxtype.hook | - | - | laptop,desktop
+never | - | ~/.config/omarchy/hooks/post-update.d/setup-agent.hook | - | - | laptop,desktop
+never | - | ~/.config/omarchy/hooks/post-update.d/setup-fingerprint.hook | - | - | laptop,desktop
+never | - | ~/.config/omarchy/hooks/post-update.d/show-update-notification.sample | - | - | laptop,desktop
+never | - | ~/.config/omarchy/hooks/pre-refresh-pacman.d/add-custom-repo.sample | - | - | laptop,desktop
+own | config/omarchy/hooks/theme-set.d/remember-theme.hook | ~/.config/omarchy/hooks/theme-set.d/remember-theme.hook | 0755 | copy | laptop,desktop
+never | - | ~/.config/omarchy/hooks/theme-set.d/show-theme-notification.sample | - | - | laptop,desktop

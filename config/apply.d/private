@@ -1,0 +1,2 @@
+# Only the public include. The owner supplies ~/.config/zanmarchy/gitconfig.
+seed | config/git/config | ~/.config/git/config | 0644 | copy | all

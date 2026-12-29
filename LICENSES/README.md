@@ -27,8 +27,8 @@ Some are unchanged and some are edited.
 
 - `config/alacritty/alacritty.toml`, `config/foot/foot.ini`,
   `config/ghostty/config`, `config/git/config`, `config/starship.toml`
-- `config/hypr/`: `.luarc.json`, `autostart.lua`, `bindings.lua`,
-  `hyprland.lua`, `hyprsunset.conf`, `input.lua`, `looknfeel.lua`, `xdph.conf`
+- `config/hypr/`: `.luarc.json`, `hyprsunset.conf`, `xdph.conf`
+- `config/hypr/zanmarchy/`: `autostart.lua`, `bindings.lua`, `input.lua`, `looknfeel.lua`
 - `config/omarchy/shell.json`, `config/omarchy/extensions/omarchy-menu.jsonc`
 - `config/omarchy/branding/about.txt`, which is Omarchy's logo drawn in text
 - `config/omarchy/hooks/`: every `*.sample` file, and in `post-update.d/` the

@@ -1,0 +1,13 @@
+[Unit]
+Description=Replace the Omarchy shell when it freezes (keeps Super+Space working)
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/lib/shell-watchdog/shell-watchdog run
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

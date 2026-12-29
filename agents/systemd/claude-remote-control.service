@@ -5,11 +5,13 @@ After=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-# ~/Work is served by the Claude desktop app's own Remote Control; two servers on one folder
+# ~/Documents/Projects is served by the Claude desktop app's own Remote Control; two servers on one folder
 # fail with folder_taken. This always-on server uses its own folder instead.
 # It must be a trusted folder: Claude Code never saves trust for the home directory.
-WorkingDirectory=%h/claude-remote
-ExecStart=/bin/bash -lc "exec claude remote-control --name %H"
+WorkingDirectory=%h/Tools/Claude/remote
+Environment=ZANMARCHY_REMOTE_NAME=%H
+EnvironmentFile=-%h/.config/zanmarchy/remote-control
+ExecStart=/bin/bash -lc 'exec claude remote-control --name "$$ZANMARCHY_REMOTE_NAME"'
 Restart=always
 RestartSec=15
 

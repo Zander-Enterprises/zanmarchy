@@ -21,9 +21,9 @@ repository at `agents/AGENTS.md`; edit it there, and `zanmarchy apply` installs 
   it unless they told you to promote.
 - **Forgejo API (PRs: open, review, merge, close):** use `forgejo-api METHOD PATH`
   (body on stdin with a trailing `-`), e.g.
-  `forgejo-api GET "repos/<owner>/<repo>/pulls?state=open"`. It tunnels over SSH
-  to the server, so the hub password gate is not in the way. The token is in
-  `~/.config/forgejo/token` (repository and issue scopes only); never print it.
+  `forgejo-api GET "repos/<owner>/<repo>/pulls?state=open"`. It uses curl with
+  the URL from `~/.config/forgejo/url` or `FORGEJO_URL`. Keep the token in
+  `~/.config/forgejo/token` with mode 0600 and never print it.
   Merge PRs on Forgejo (`POST .../pulls/<n>/merge` with `{"Do":"squash"}`), never
   by squashing locally and pushing main. One PR per piece of work: push fixes to
   the same branch instead of opening a new PR.
@@ -31,6 +31,19 @@ repository at `agents/AGENTS.md`; edit it there, and `zanmarchy apply` installs 
   prints the commands that bring GitHub's commits in first.
 - Commit as `@@git_name@@ <@@git_email@@>`.
   Never put a Gmail or other personal address in a commit; `promote` refuses it.
+
+## Home folders
+
+- Always create and clone repositories in `~/Documents/Projects/<name>`.
+  Keep the existing login-critical dotfiles checkout where it is.
+- Keep tools in `~/Tools/<tool>`, user-facing app files in
+  `~/Documents/<app>`, and games, Steam libraries and mods in `~/Games`.
+  Use hidden configuration and data directories for internal files.
+  Never create another visible app folder at the top of the home directory.
+
+## Downloads
+
+- Save requested downloads in `~/Downloads` and link directly to that copy.
 
 ## Never break a login
 

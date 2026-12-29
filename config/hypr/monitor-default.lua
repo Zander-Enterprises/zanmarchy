@@ -1,0 +1,1 @@
+-- Local display overrides go here. Omarchy's monitor panel supplies the defaults.

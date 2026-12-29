@@ -180,6 +180,24 @@ yubikey-manager system repo all
 zbar system repo all
 zoxide system repo all
 zram-generator system repo all
+# Development prerequisites previously installed by maintenance/bin/dev-tools.
+pkgconf system repo all
+bubblewrap system repo laptop,desktop
+gtk3 system repo laptop,desktop
+libsoup3 system repo laptop,desktop
+webkit2gtk-4.1 system repo laptop,desktop
+unzip system repo all
+gst-plugins-good system repo laptop,desktop
+gst-plugins-bad system repo laptop,desktop
+gst-libav system repo laptop,desktop
+# Per-user installs. The mise list matches config/mise/config.toml.
+codex@latest system mise headless
+gh@latest system mise headless
+java@latest system mise all
+node@26.12.0 system mise all
+rust@1.97.1 system rustup all
+rust@1.99.1 system rustup all
+godot@4.7.2 system godot laptop,desktop
 affinity-bin user aur laptop,desktop
 curseforge user aur laptop,desktop
 davinci-resolve user aur laptop,desktop

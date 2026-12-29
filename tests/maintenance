@@ -1,0 +1,61 @@
+#!/bin/bash
+# Verify the unprivileged maintenance manifest in a fake Omarchy home.
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$repo/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+source "$repo/tests/checkout.sh"
+copy_checkout "$repo" /tmp/checkout
+cd /tmp/checkout
+trap 'echo "FAIL  maintenance test at line $LINENO" >&2' ERR
+export HOME=/tmp/maintenance-home OMARCHY_PATH=/tmp/stock PATH=/tmp/stubs:/usr/bin
+mkdir -p /tmp/stubs /tmp/maintenance-home/.config/hypr
+printf '#!/bin/bash\necho "tester:x:$EUID:1000::$HOME:/bin/bash"\n' >/tmp/stubs/getent
+cat >/tmp/stubs/systemctl <<'STUB'
+#!/bin/bash
+if [[ $* == 'is-active --quiet ckb-next-daemon.service' ]]; then [[ ${CKB:-} == running ]]; exit; fi
+echo unexpected >>/tmp/forbidden
+exit 1
+STUB
+for command in sudo omarchy hyprctl limine-update sysctl; do
+  printf '#!/bin/bash\necho unexpected >>/tmp/forbidden\nexit 1\n' >"/tmp/stubs/$command"
+done
+chmod +x /tmp/stubs/*
+main=$HOME/.config/hypr/hyprland.lua
+echo '-- custom loader without the Omarchy anchor' >"$main"
+cp "$main" /tmp/original
+maintenance/install >/tmp/steps
+[[ ! -e /tmp/forbidden ]]
+grep -Fq 'sudo pacman -S --needed foot fzf' /tmp/steps
+if grep -q keyboard-guard /tmp/steps; then exit 1; fi
+CKB=running maintenance/install >/tmp/steps
+grep -Fq 'maintenance/bin/keyboard-guard install' /tmp/steps
+grep -Fq 'maintenance/bin/keyboard-guard remove' /tmp/steps
+grep -Fq 'systemctl --user enable --now shell-watchdog.service update-safety-check.timer' /tmp/steps
+[[ ! -e /tmp/forbidden && ! -e $HOME/.local ]]
+echo "ok    privileged and service commands are printed only"
+bin/zanmarchy apply --profile laptop >/tmp/report
+check() {
+  local path=$HOME/$2
+  [[ -f $path && ! -L $path && $(stat -c %a "$path") == "$3" ]]
+  cmp "maintenance/$1" "$path"
+}
+check bin/shell-watchdog .local/lib/shell-watchdog/shell-watchdog 755
+check bin/shell-watchdog .local/bin/shell-watchdog 755
+check bin/emergency-launcher .local/lib/zanmarchy/emergency-launcher 755
+check bin/launcher-foot.ini .local/lib/zanmarchy/launcher-foot.ini 644
+check hypr/super-space.lua .local/lib/zanmarchy/super-space.lua 644
+for tool in crash-log update-safety-check; do check bin/"$tool" .local/bin/"$tool" 755; done
+for unit in shell-watchdog.service update-safety-check.{service,timer}; do
+  check systemd/"$unit" .config/systemd/user/"$unit" 644
+done
+cmp /tmp/original "$main"
+bin/zanmarchy apply --profile laptop --json >/tmp/repeat
+jq -e '.ok and (.data.changed | not)' /tmp/repeat >/dev/null
+[[ ! -e /tmp/forbidden && ! -e $HOME/.local/lib/login-guard ]]
+echo "ok    maintenance files, modes and no second write"
+maintenance/bin/emergency-launcher install
+cmp /tmp/original "$main"
+[[ ! -e /tmp/forbidden ]]
+echo "ok    the standalone launcher leaves the main config and session alone"

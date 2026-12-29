@@ -1,4 +1,8 @@
-# Dotfiles — Agent Setup Guide
+# Legacy dotfiles setup
+
+This page describes the old linked setup. For a fresh Omarchy installation
+see [First install and home folders](home.md). The old command examples below
+are historical. For agent setup see [the current instructions](../agents/README.md).
 
 This repo manages configuration for an **Omarchy** system (Arch Linux + Hyprland).
 All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
@@ -36,7 +40,6 @@ All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
 │   ├── login-guard      # Keeps logins working if ~/dotfiles is moved, deleted or broken
 │   ├── close-app       # Super+W/Q: closing an app's last window ends the whole app (nothing left running unseen)
 │   ├── google-search   # Opens a Google search in the browser; the menu's web fallback runs it
-│   └── boot-branding   # Custom logo on the disk-unlock (Plymouth) and SDDM screens
 ├── zans-skills/        # Submodule: github.com/Zander-Enterprises/zans-skills
 ├── .local/share/dbus-1/services/  # D-Bus activation for the wallpaper backend
 ├── install.sh          # Links everything and applies it (new machine / after pull)
@@ -128,10 +131,12 @@ git -C ~/dotfiles pull
 | `omarchy/theme` | Active theme name; kept current by `hooks/theme-set.d/remember-theme.hook` |
 | `omarchy/backgrounds/vantablack/` | User backgrounds for Vantablack (listed first, so the default) |
 | `xdg-desktop-portal/omarchy-wallpaper-portal` | Wallpaper portal backend: copies the image into `omarchy/backgrounds/<theme>/` and runs `omarchy-theme-bg-set` |
-| `omarchy/branding/boot-logo.png` | Custom logo on the disk-unlock and login screens. Applied by `boot-branding` (from `install.sh`, and again after each `omarchy update` by `hooks/post-update.d/boot-branding.hook`, since the update can restore Omarchy's). To change it, replace the PNG and run `boot-branding --force`; `omarchy plymouth reset` restores the stock logo |
 | `default-apps/apps.conf` | Default terminal, browser, editor, file manager, image/video/PDF viewers |
 
 ## Login Guard
+
+This section describes the legacy desktop. For Zanmarchy's shared module and
+the owner-only guard upgrade, see [real-file recovery](login.md#real-file-recovery).
 
 On 2026-11-24 `~/dotfiles` was moved into `~/Documents`. `~/.config/hypr` led
 nowhere, so Hyprland crashed at every login. `login-guard` covers that:
@@ -145,8 +150,7 @@ nowhere, so Hyprland crashed at every login. `login-guard` covers that:
   `~/.local/state/login-guard/last-good` when Hyprland is running without errors.
 
 `login-guard install` copies the script and units out of the repo as real files,
-so they work when the repo is gone. Re-run it after changing the script or pulling
-a new one. `login-guard status` shows whether a login is safe. A failing guard
+so they work when the repo is gone. Keep the installed guard in place during migration. `login-guard status` shows whether a login is safe. A failing guard
 can't block a login. It doesn't cover driver, kernel or Omarchy package faults.
 
 ## Default Apps
@@ -170,41 +174,16 @@ it is missing. Omarchy defaults that were uninstalled here stay on the other mac
 - `apps/packages` — explicitly installed repo packages
 - `apps/aur` — explicitly installed AUR packages
 - `apps/launchers/` — web apps and TUIs (`.desktop` files plus their icons).
-  `Claude Code.desktop` opens the CLI in a terminal in `~/Work`; it's named so
+  `Claude Code.desktop` opens the CLI in a terminal in `~/Documents/Projects`; it's named so
   searching "claude" lists it before `Claude Web` (equal matches sort by name)
 - `apps/ignore` — kernel, driver, firmware and bootloader patterns; these depend
   on the hardware, so they are never recorded, or installed from the lists.
   Steam still brings the 32-bit driver for the PC's graphics card
 
-Commands. Run each as `APPS_DIR=<checkout>/apps <checkout>/bin/apps-sync ...`, so
-neither the list nor the script is an older copy
-([why](../apps/README.md#apps)):
-
-- `apps-sync` — show what `apply` would install
-- `apps-sync save` — record this machine's apps (then commit and push). It shows
-  every row it would add or drop and asks before it writes; a no writes nothing.
-  It leaves out what `apps/manifest` marks `excluded`, the old Disk Usage
-  launcher, and packages from Omarchy's own lists that aren't listed yet (it
-  names those, so you can add one yourself). It keeps the rows for Ollama, its
-  add-ons, DaVinci Resolve, `electron45-bin` and `nano` even if this machine
-  doesn't have them. To drop one of those, take it out of the list yourself
-- `apps-sync apply` — install what's missing. Asks once first. Never removes
-  anything: uninstall an app you no longer want yourself. Launchers and icons already
-  there are kept as they are, even if the list has a different version.
-  It skips the Ollama add-ons for other graphics cards, and DaVinci Resolve until
-  its zip and OpenCL driver are there (it says what to do). An AUR app that won't
-  install is named at the end and doesn't stop the rest; Ctrl-C stops everything.
-
-`save` and `apply` refuse to run on a machine with the `headless` profile.
-
-`apps-sync` and `apply` stop with an error if a list is missing or empty, so `save`
-stops too, keeping the old lists, on a machine with no AUR packages or no web apps/TUIs.
-
-After installing or removing apps, run `apps-sync save`, make the same change in
-`apps/manifest` (`save` never writes it) and commit. On the other
-machine, `git pull` in the checkout, then
-`APPS_DIR=<checkout>/apps <checkout>/bin/apps-sync apply`. Re-running
-`install.sh` doesn't do this: it uses `~/.config/apps`.
+The legacy installer used `apps-sync` to save a list from one machine and
+offer missing packages on another. That workflow is retired. See the
+[current package and tool installer](../apps/README.md#installation)
+for profile selection, preview and owner commands.
 
 ## Menu Web Search
 
@@ -260,7 +239,7 @@ The clone doesn't pick up Omarchy's later changes to `omarchy.idle`. After an
 
 ## Dev Toolchains
 
-`dev-tools` installs what `~/Work/Syrinx-app` and `~/Work/Terra` build with, at
+`dev-tools` installs what `~/Documents/Projects/Syrinx-app` and `~/Documents/Projects/Terra` build with, at
 the versions those repos pin. Re-run it after changing a pin; `dev-tools status`
 shows what's installed.
 
@@ -277,7 +256,7 @@ shows what's installed.
   `~/.bashrc` sources `~/.cargo/env`.
 - **Godot 4.7.2**, the official build (not Arch's `godot`, which moves past
   Terra's pin on update), checked against Godot's SHA-512 list, unpacked to
-  `~/.local/share/godot/4.7.2/` and linked as `~/.local/bin/godot`.
+  `~/Tools/Godot/4.7.2/` and linked as `~/.local/bin/godot`.
 
 To bump a version, edit `RUST_VERSION` / `RUST_DEFAULT` / `GODOT_VERSION` in `dev-tools` to match
 the repo's new pin, then run `dev-tools`.

@@ -4,7 +4,7 @@
 #   dev-tools          install what's missing
 #   dev-tools status   show what's installed
 #
-# Everything here is per user (~/.cargo, ~/.rustup, ~/.local) except the Arch
+# Everything here is per user (~/.cargo, ~/.rustup, ~/.local, ~/Tools) except the Arch
 # packages, which `omarchy pkg add` installs only when missing (sudo asks then).
 
 set -euo pipefail
@@ -12,7 +12,7 @@ set -euo pipefail
 RUST_VERSION="1.97.1"   # Syrinx (.github/actions/setup-rust) and Terra (rust/rust-toolchain.toml)
 RUST_DEFAULT="1.99.1"   # The default everywhere else; Terra's rust-toolchain.toml still selects RUST_VERSION
 GODOT_VERSION="4.7.2"   # Terra (godot-game/project.godot, terra/engine/godot_version)
-GODOT_DIR="$HOME/.local/share/godot/$GODOT_VERSION"
+GODOT_DIR="$HOME/Tools/Godot/$GODOT_VERSION"
 GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
 GODOT_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
 

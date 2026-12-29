@@ -1,5 +1,13 @@
 #!/bin/bash
-
-# Record the theme in the dotfiles so other machines can apply the same one:
-#   omarchy theme set "$(cat ~/.config/omarchy/theme)"
-printf '%s\n' "$1" >"$HOME/.config/omarchy/theme"
+# Keep just this machine's choice. Never write through the legacy checkout links.
+set -eu
+[[ -n ${1:-} && $1 != *[[:cntrl:]]* ]] || exit 1
+dir=$HOME/.config/omarchy
+[[ ! -L $HOME/.config && ! -L $dir ]] || exit 1
+cd -P -- "$dir"
+[[ $PWD == "$dir" && ! -L theme && ( ! -e theme || -f theme ) ]] || exit 1
+tmp=$(mktemp .theme.XXXXXXXX)
+trap 'unlink -- "$tmp"' EXIT
+printf '%s\n' "$1" >"$tmp"
+mv -fT --no-copy -- "$tmp" theme
+trap - EXIT

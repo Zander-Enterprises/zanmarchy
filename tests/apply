@@ -63,6 +63,7 @@ zm() {
 source "$REPO/tests/checkout.sh"
 copy_checkout "$REPO" "$work/checkout" || exit 1
 REPO=$work/checkout
+enable_test_exchange "$REPO" || exit 1
 # Apply runs only in the home folder the user database names, so in the sandbox that is the
 # fake one.
 printf 'tester:x:%s:%s::%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$fake/home" >"$work/passwd"
@@ -171,7 +172,7 @@ check "doctor: no Omarchy version is a warning, not a failure" "0 True warn None
   "$(echo "$rc" "$(json 'd["ok"], d["data"]["checks"][1]["status"], d["data"]["omarchy_version"]' | tr -d "(),'")")"
 
 # A checkout under /tmp, which the sandbox empties, still runs.
-cp -a "$REPO"/{bin,lib,config,apps,agents} "$intmp/" && git -C "$intmp" init -q && git -C "$intmp" add -A
+cp -a "$REPO"/{bin,lib,config,apps,agents,maintenance} "$intmp/" && git -C "$intmp" init -q && git -C "$intmp" add -A
 saved=$REPO REPO=$intmp
 make_sandbox
 zm doctor --json

@@ -32,6 +32,35 @@ zm_find_repo() {
   (CDPATH='' cd -- "$candidate" >/dev/null && pwd)
 }
 
+# Inspect old install locations, including retired commands and service aliases. Resolve
+# indirect and dangling links without opening any target files.
+zm_dotfiles_links() {
+  local dotfiles item target
+  local -a paths=(
+    .config/{hypr,omarchy,alacritty,foot,ghostty,git,lazygit,default-apps,apps,mise,xdg-desktop-portal,fontconfig,starship.toml}
+    .config/autostart/megasync.desktop
+    .config/systemd/user/{claude-supervisor.service,claude-keep-sessions.service,claude-keep-sessions.timer}
+    .config/systemd/user/{default.target.wants/claude-supervisor.service,timers.target.wants/claude-keep-sessions.timer}
+    .config/systemd/user/xdg-desktop-portal.service.d/omarchy-wallpaper.conf
+    .local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.omarchy.service
+    .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .qwen/QWEN.md
+  )
+  # Include retired commands as well as today's helpers. Never run a link.
+  for item in "$HOME"/.local/bin/*; do
+    [[ -L $item ]] && paths+=("${item#"$HOME/"}")
+  done
+  ZM_DOTFILES_LINKS=()
+  dotfiles=$(readlink -m -- "$HOME/dotfiles") || return 1
+  for item in "${paths[@]}"; do
+    [[ -L $HOME/$item ]] || continue
+    target=$(readlink -m -- "$HOME/$item") || return 1
+    if [[ $target == "$dotfiles" || $target == "$dotfiles"/* ]]; then
+      ZM_DOTFILES_LINKS+=("~/$item")
+    fi
+  done
+  return 0
+}
+
 # --- never-manage list. Sets ZM_NEVER from config/apply.d/never-manage.list.
 zm_load_never_list() {
   local file=$1/config/apply.d/never-manage.list
@@ -231,9 +260,12 @@ zm_real_source() {
   [[ -f $path ]] || { ZM_SOURCE_PROBLEM="not a file"; return 1; }
 }
 
-# zm_entry_applies PROFILES PROFILE. Never `zm_entry_profiles | grep -q`: grep stops reading at
-# its match, the writer is then killed, and with pipefail the match is lost now and then.
-zm_entry_applies() { [[ $'\n'$(zm_entry_profiles "$1")$'\n' == *$'\n'"$2"$'\n'* ]]; }
+# Match complete profile names from an already validated manifest row.
+zm_entry_applies() {
+  # Pinned skills expand into many entries. Avoid a subprocess per profile and file.
+  if [[ $1 == all ]]; then [[ " ${ZM_PROFILES[*]} " == *" $2 "* ]]; return; fi
+  [[ ,$1, == *",$2,"* ]]
+}
 
 # Profiles an entry applies to, one per line.
 zm_entry_profiles() {

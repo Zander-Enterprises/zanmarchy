@@ -63,7 +63,7 @@ for change in edited deleted added; do
   undo "$(newest)"
   check "undo, a file $change since: says the whole folder stays" "1 1" "$rc $(grep -c '^kept  ~/.config/hypr/zanmarchy: .* so the whole folder stays' <<<"$out")"
   untouched "... and it does"
-  reset_home one; mkdir "$h/zanmarchy-hypr-old"; change_folder
+  reset_home one; mkdir "$h/.config/zanmarchy-hypr-old"; change_folder
   ap apply --profile laptop
   untouched "apply, a file $change since: the folder and the line are left alone"
   if [[ $change == deleted ]]; then
@@ -81,7 +81,7 @@ for change in edited deleted added; do
   start_over
   check "... the command it prints installs all of set 2" "0 in $hash_two" "$rc $(line_is) $(folder)"
   check "... and moves the edited folder to a free name, not into a folder" "$edited 0" \
-    "$(zm_folder_hash "$h/zanmarchy-hypr-old-2") $(ls -A "$h/zanmarchy-hypr-old" | wc -l)"
+    "$(zm_folder_hash "$h/.config/zanmarchy-hypr-old-2") $(ls -A "$h/.config/zanmarchy-hypr-old" | wc -l)"
 done
 reset_home one; change=added; change_folder
 ap apply --profile laptop --json
@@ -136,7 +136,7 @@ check "one file edited and one deleted: apply stops, and names the deleted one" 
 has "... it says when it needn't be put back" "a file that a newer version dropped needn't be" "$out"
 untouched "... and changes nothing"
 
-# The folder is behind a linked ~/.config/hypr, which stays a link until #46. So apply can't be
+# The folder is behind a linked ~/.config/hypr, which stays a link until the laptop pilot. So apply can't be
 # told to start over with it, and there is something to do when init.lua is the missing one.
 reset_home two
 mkdir "$h/dotfiles"; mv "$h/.config/hypr" "$h/dotfiles/hypr"; ln -s "$h/dotfiles/hypr" "$h/.config/hypr"
@@ -151,7 +151,7 @@ rm "$zl/init.lua"
 before=$(tree "$h")
 ap apply --profile laptop
 check "... without init.lua it says what to do, not that there is nothing to do" "1 1 0" \
-  "$rc $(grep -c 'It stays one until #46. Take out the line that names hypr.zanmarchy yourself' <<<"$out") $(grep -c 'nothing for you to do' <<<"$out")"
+  "$rc $(grep -c 'It stays in place pending the laptop pilot. Take out the line that names hypr.zanmarchy yourself' <<<"$out") $(grep -c 'nothing for you to do' <<<"$out")"
 untouched "... and changes nothing"
 replace_hypr=1
 
