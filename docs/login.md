@@ -101,8 +101,14 @@ fresh Omarchy installation, apply keeps the main loader in place and adds
 folder entry in the apply journal identify an active installation (#46, #49).
 The installed guard is separate from the checkout and from `zanmarchy install`.
 
-On a clean `hyprctl configerrors` result, the new guard saves just the six shared
-Lua files under `~/.local/state/login-guard/zanmarchy/<folder hash>/`. It checks
+At the end of a successful module load, Lua marks the Hyprland instance's
+runtime directory. The guard requires that marker to be at least as recent as
+the module and loader changes. Both the loader and module need public journal
+entries. The guard asks that same instance for config errors.
+Without an instance signature or runtime marker it waits. The marker establishes
+load order by timestamps, so clock changes or a concurrent edit warrant a fresh
+check. On a clean result the guard saves just the six shared Lua files under
+`~/.local/state/login-guard/zanmarchy/<module run>-<loader run>-<folder hash>/`. It checks
 their names, contents and modes against the journal before publishing the copy.
 Keep the guard's file list in sync with the manifest. A private journal entry,
 a changed public file or a failed check cannot produce a new recovery copy.
@@ -116,7 +122,13 @@ even an empty one, stays as it is. The guard never backs up the personal
 loader, monitor layout or private override on this path. Keep a separate
 private backup for those edits. A damaged file with content needs manual repair.
 
-A disabled loader stays disabled. Rollback selects the earlier journal version.
+Tracking both runs keeps an earlier copy from activating an identical module
+staged beside legacy settings. Rollback selects the earlier journal version. If an edited
+or rebuilt loader still needs the programs rollback would remove, rollback stops
+first. Review the saved loader before using the printed `--put-back-hyprland`
+command. That command preserves the current loader beside the restored one.
+Check the desktop again before retrying rollback.
+
 Before the first verified snapshot of each version, the guard cannot restore that
 version's shared files. A missing snapshot, a changed stock loader or missing
 system defaults can prevent repair. The service manager ignores guard failures
@@ -155,14 +167,12 @@ for the applied version before relying on recovery.
 Run `tests/login-guard` and `tests/hypr` in development. They use temporary homes
 inside the test wall. Neither test exercises a real login or upgrades a PC.
 
-## Repeat the isolated checks
+See the [laptop rehearsal and record sheet](laptop-pilot.md) for the remaining gates.
 
-Run this Bash block from the repo root on Omarchy (tested with
-Hyprland 0.56.2-4 and uwsm 0.27.1-1; not re-tested on Omarchy 4.6.1's
-Hyprland 0.57.2, so the codes below may differ there). It tests each link on its own,
-with three separate copies standing in for the shared agent rules.
-Only Hyprland gets real config files. The empty monitor file avoids
-hardware settings.
+## Historical results from the linked layout
+
+These observations from #5 used the old top-level loader on Hyprland 0.56.2-4
+and uwsm 0.27.1-1. Use the walled tests above for the current module layout.
 
 The first check on an unchanged copy exited 139 even with a dummy
 session signature. We don't know why. Setting the pending flag to false
@@ -183,67 +193,3 @@ The codes are for the config check. With `-c`, Hyprland rejects both
 missing paths before it tries to make a default config. The separate
 `mkdir` check shows why it could not make the folder. We did not test
 the fallback without `-c`.
-
-```bash
-(
-set -eu
-t=$(mktemp -d "$PWD/.login.XXXXXXXX")
-trap 'find "$t" -depth -delete' EXIT
-h=$t/home
-c=$h/.config
-d=$h/dotfiles
-mkdir -p "$c" "$d/.config" "$t"/{run,data,state,cache}
-chmod 700 "$t/run"
-cp -R config/hypr "$d/.config/"
-: > "$d/.config/hypr/monitors.lua"
-paths=()
-add() {
-  paths+=("$1")
-  mkdir -p "$(dirname "$h/$1")" "$(dirname "$d/$1")"
-  if [[ $2 == dir ]]; then mkdir -p "$d/$1"; else touch "$d/$1"; fi
-  ln -s "$d/$1" "$h/$1"
-}
-for p in hypr omarchy alacritty foot ghostty git lazygit default-apps apps mise xdg-desktop-portal fontconfig; do
-  add ".config/$p" dir
-done
-for p in .config/starship.toml .local/bin/{default-app,apps-sync,zans-skills,hypr-errors-ai,claude-keep-sessions,dev-tools,agent-activity,google-search,boot-branding,login-guard,close-app} \
-  .config/autostart/megasync.desktop .claude/CLAUDE.md .codex/AGENTS.md .qwen/QWEN.md \
-  .local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.omarchy.service \
-  .config/systemd/user/{xdg-desktop-portal.service.d/omarchy-wallpaper.conf,claude-supervisor.service,claude-keep-sessions.service,claude-keep-sessions.timer}; do
-  add "$p" file
-done
-f=$c/hypr/hyprland.lua
-check() {
-  rc=0
-  env -i HYPRLAND_INSTANCE_SIGNATURE=fixture OMARCHY_PATH=/usr/share/omarchy PATH=/usr/bin HOME="$h" XDG_CONFIG_HOME="$c" XDG_RUNTIME_DIR="$t/run" \
-    XDG_DATA_HOME="$t/data" XDG_STATE_HOME="$t/state" XDG_CACHE_HOME="$t/cache" \
-    Hyprland --verify-config -c "$f" >"$t/log" 2>&1 || rc=$?
-  echo "$1 $rc"
-  grep -E "config ok|error|Error|not found|eof|invalid" "$t/log" | head -2 || true
-}
-sed -i '1i omarchy_startup_cursor_pending = false' "$f"
-check baseline
-[[ $rc == 0 ]] || { tail -5 "$t/log"; exit 1; }
-for p in "${paths[@]}"; do
-  mv "$d/$p" "$t/away"
-  [[ -L $h/$p && ! -e $h/$p ]]
-  if [[ $p == .config/hypr ]]; then
-    mkdir -p "$c/hypr" || echo "mkdir failed"
-  fi
-  check "$p"
-  mv "$t/away" "$d/$p"
-done
-for p in monitors workspaces input bindings looknfeel autostart; do
-  mv "$c/hypr/$p.lua" "$t/away"
-  check "$p"
-  mv "$t/away" "$c/hypr/$p.lua"
-done
-: >"$f"
-check empty
-echo 'require(' >"$f"
-check truncated
-unlink "$c/hypr"
-mkdir -p "$c/hypr"
-check missing
-)
-```

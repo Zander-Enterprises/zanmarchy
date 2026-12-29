@@ -94,18 +94,25 @@ SNAPSHOTS=$STATE/zanmarchy
 JOURNAL=${XDG_STATE_HOME:-$HOME/.local/state}/zanmarchy/journal
 MODULE_FILES=(autostart.lua bindings.lua init.lua input.lua looknfeel.lua workspaces.lua)
 
+# A folder hash may recur after undo, even on a PC that kept legacy bindings.
+# Select only the snapshot taken for this installation of that version.
 applied_version() {
-  local digest
+  local row run loader
   [[ -f $JOURNAL && ! -L $JOURNAL ]] || return 1
-  digest=$(awk '
+  row=$(awk '
     NR == 1 && $0 != "# zanmarchy journal 1" { exit 1 }
+    $1 == "#" && $2 == "run" { run = $3 }
     /^#/ || NF == 0 { next }
     NF < 3 || $1 !~ /^[0-9a-f]{64}$/ || ($2 != "-" && $2 != "private") || $3 !~ /^~[/]/ { exit 1 }
-    NF == 3 && $3 == "~/.config/hypr/zanmarchy" { version = ($2 == "-" ? $1 : "") }
-    END { print version }
+    NF == 3 && $3 == "~/.config/hypr/zanmarchy" { version = ($2 == "-" ? run " " $1 : "") }
+    NF == 3 && $3 == "~/.config/hypr/hyprland.lua" { loader = ($2 == "-" ? run : "") }
+    END { print version, loader }
   ' "$JOURNAL") || return 1
-  [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
-  printf '%s' "$digest"
+  read -r run digest loader <<<"$row"
+  [[ $run =~ ^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ && $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+  # The loader can have been enabled in a later, marker-only run.
+  [[ $loader =~ ^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$ ]] || return 1
+  saved=$SNAPSHOTS/$run-$loader-$digest
 }
 
 # Match zm_folder_hash in lib/zanmarchy/swap.sh for this flat, fixed set.
@@ -132,20 +139,34 @@ active_module() {
 
 healthy_session() {
   local errors
-  errors=$(timeout 5 hyprctl -i 0 configerrors 2>/dev/null) || return 1
+  errors=$(timeout 5 hyprctl -i "${1:-0}" configerrors 2>/dev/null) || return 1
   [[ -z ${errors//[[:space:]]/} || $errors == "no errors" ]]
 }
 
-# Publish an immutable copy for this version. Rollback selects the old digest.
+# The timer can run between an apply and a reload. Require the active instance
+# to have reached the end of init.lua since these files were last changed.
+loaded_module() {
+  local instance=${HYPRLAND_INSTANCE_SIGNATURE:-} runtime=${XDG_RUNTIME_DIR:-}
+  local receipt loaded changes newest
+  [[ $runtime == /* && $instance =~ ^[a-zA-Z0-9_-]+$ ]] || return 1
+  receipt=$runtime/hypr/$instance/zanmarchy-loaded
+  [[ -f $receipt && ! -L $receipt && -O $receipt ]] || return 1
+  loaded=$(TZ=UTC stat -c %y -- "$receipt") || return 1
+  changes=$(TZ=UTC stat -c %z -- "$HYPR/hyprland.lua" "$MODULE" "${MODULE_FILES[@]/#/$MODULE/}") || return 1
+  newest=$(LC_ALL=C sort <<<"$changes" | tail -1) || return 1
+  [[ $loaded > $newest || $loaded == "$newest" ]] && healthy_session "$instance"
+}
+
+# Only a healthy, active instance can publish a new snapshot.
 save_module() (
-  local digest temp name
-  active_module && digest=$(applied_version) || return 0
+  local digest saved temp name
+  active_module && applied_version || return 0
   [[ $(readlink -m -- "$SNAPSHOTS") == "$SNAPSHOTS" ]] || return 1
-  if [[ -e $SNAPSHOTS/$digest || -L $SNAPSHOTS/$digest ]]; then
-    matches_version "$SNAPSHOTS/$digest" "$digest" || tell "Recovery copy failed verification. Check login-guard status."
+  if [[ -e $saved || -L $saved ]]; then
+    matches_version "$saved" "$digest" || tell "Recovery copy failed verification. Check login-guard status."
     return 0
   fi
-  matches_version "$MODULE" "$digest" && healthy_session || return 0
+  matches_version "$MODULE" "$digest" && loaded_module || return 0
   mkdir -p -m 700 -- "$SNAPSHOTS" || return 1
   temp=$(mktemp -d "$SNAPSHOTS/.saving.XXXXXXXX") || return 1
   trap 'if [[ -d $temp ]]; then rm -rf -- "${temp:?}"; fi' EXIT
@@ -153,7 +174,7 @@ save_module() (
     cp -Pp -- "$MODULE/$name" "$temp/" || return 1
   done
   matches_version "$temp" "$digest" || return 1
-  mv -T --no-copy -- "$temp" "$SNAPSHOTS/$digest"
+  mv -T --no-copy -- "$temp" "$saved"
 )
 
 # Never follow links or replace content. Publish a complete file only.
@@ -207,8 +228,7 @@ restore_loader() (
 
 repair_module() {
   local digest saved name
-  digest=$(applied_version) || return 0
-  saved=$SNAPSHOTS/$digest
+  applied_version || return 0
   [[ $(readlink -m -- "$MODULE") == "$MODULE" && ! -L $HYPR/hyprland.lua ]] || return 0
   # Leave an intentionally disabled module disabled, including after undo.
   if [[ -s $HYPR/hyprland.lua ]]; then
@@ -285,6 +305,27 @@ WantedBy=timers.target
 UNIT
 }
 
+# A leaf link is replaced atomically. A linked parent would redirect the install.
+independent_paths() {
+  local dir
+  for dir in "$LIB" "$UNITS" "$UNITS/wayland-wm@.service.d" "$UNITS/timers.target.wants"; do
+    [[ $(readlink -m -- "$dir") == "$dir" ]] || return 1
+  done
+}
+
+installed() {
+  local file
+  independent_paths && [[ -x $LIB/login-guard ]] || return 1
+  for file in "$LIB/login-guard" "$UNITS/wayland-wm@.service.d/10-login-guard.conf" \
+    "$UNITS/login-guard.service" "$UNITS/login-guard.timer"; do
+    [[ -s $file && -f $file && ! -L $file ]] || return 1
+  done
+}
+
+if [[ ${1:-status} == install ]] && ! independent_paths; then
+  say "A linked parent would put the guard or its units outside their installed folders. Installation stopped."
+  exit 1
+fi
 [[ $(readlink -m -- "$STATE") == "$STATE" && ! -L $STATE/lock && ! -L $STATE/notice ]] || exit 1
 mkdir -p -m 700 "$STATE" || exit 1
 exec 9>>"$STATE/lock" || exit 1
@@ -328,7 +369,7 @@ case "${1:-status}" in
   status)
     if [[ ! -L $HYPR ]]; then
       echo "layout     real files"
-      digest=$(applied_version) || digest=''
+      applied_version || digest=''
       if ! active_module; then
         echo "module     disabled or loader missing"
       elif [[ -z $digest ]]; then
@@ -338,15 +379,15 @@ case "${1:-status}" in
       else
         echo "module     missing or edited files"
       fi
-      [[ -n $digest ]] && matches_version "$SNAPSHOTS/$digest" "$digest" &&
+      [[ -n $digest ]] && matches_version "$saved" "$digest" &&
         echo "good copy  yes (Zanmarchy)" || echo "good copy  none for current module"
     else
       echo "dotfiles   $(readlink -f "$DOT" 2>/dev/null || echo MISSING)$(on_fallback && echo "  (fallback copy)")"
       echo "good copy  $([[ -s $GOOD/.config/hypr/hyprland.lua ]] && date -r "$GOOD/.config/hypr/hyprland.lua" '+yes (config from %F %T)' || echo none yet)"
     fi
     echo "hyprland   $([[ -s $HYPR/hyprland.lua ]] && echo ok || echo MISSING)"
-    echo "installed  $([[ -x $LIB/login-guard && -f $UNITS/wayland-wm@.service.d/10-login-guard.conf ]] && echo yes || echo NO)"
-    echo "up to date $(cmp -s "$(readlink -f "${BASH_SOURCE[0]}")" "$LIB/login-guard" && echo yes || echo "NO, run: login-guard install")"
+    echo "installed  $(installed && echo yes || echo NO)"
+    echo "up to date $(installed && cmp -s "$(readlink -f "${BASH_SOURCE[0]}")" "$LIB/login-guard" && echo yes || echo "NO, run: login-guard install")"
     ;;
   *)
     sed -n '8,11s/^# \{0,1\}//p' "$0"

@@ -23,6 +23,15 @@ zm_link_in() {
   return 1
 }
 
+# Commands that the shared Hyprland bindings and autostart need.
+zm_hypr_command() {
+  case $1 in
+    '~/.local/bin/default-app' | '~/.local/bin/close-app' | '~/.local/bin/hypr-errors-ai' | \
+    '~/.local/lib/zanmarchy/emergency-launcher') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Where a step's new content waits: next to the file it replaces, so a rename is enough.
 zm_temp() { printf '%s/.%s.zanmarchy-%s' "${1%/*}" "${1##*/}" "$2"; }
 

@@ -71,11 +71,9 @@ zm_into_dotfiles() {
   [[ $real == "$dotfiles"/* ]] && printf '%s' "$real"
 }
 
-# True if LINK is ~/.config/hypr or a folder above it, which stays a link until the laptop pilot: ZM_GUARDED
-# says why. Only the tests, inside their wall, set ZANMARCHY_TEST_REPLACE_HYPR; that switch
-# stays confined to the test suite.
+# Linked desktop folders stay protected until the owner approves a switch.
 ZM_GUARDED='The installed Login Guard may still need the dotfiles link. It stays in place pending the laptop pilot; nothing for you to do.'
-zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* && ${ZANMARCHY_TEST_REPLACE_HYPR:-} != 1 ]]; }
+zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* ]]; }
 
 # zm_check_link LINK: sets ZM_LINK_PROBLEM to why a real copy can't take the link's place,
 # or to nothing. Never opens a file: only names, types and link targets are read.
@@ -634,12 +632,36 @@ zm_folder_compare() {
 zm_legacy_hypr() {
   local file
   for file in "$HOME/.config/hypr/"{hyprland,bindings,autostart,workspaces}.lua; do
-    [[ ! -L $file && -f $file ]] || continue
+    [[ ! -L $file ]] || return 0
+    [[ -e $file ]] || continue
+    [[ -f $file && -r $file ]] || return 0
     LC_ALL=C awk '
       /^[[:space:]]*--/ { next }
       /hypr[.]workspaces|zanmarchy\/super-space[.]lua|default-app launch|close-app|hypr-errors-ai|o[.]workspaces[.]reconcile|MEGAsync/ { found = 1 }
       END { exit !found }
     ' "$file" && return 0
+  done
+  return 1
+}
+
+# On fresh setups, do not unbind the stock shortcuts if a required helper
+# was skipped or will be installed without execute permission.
+zm_missing_helper() {
+  local record outcome class dest source mode rest path
+  for record in "${ZM_PLAN[@]}"; do
+    IFS=$ZM_SEP read -r outcome class dest source mode rest <<<"$record"
+    if [[ $dest == '~/.config/default-apps/apps.conf' ]]; then
+      [[ $outcome == leave ]] || continue
+      path=$(zm_home_path "$dest")
+      if ! zm_link_in "$dest" >/dev/null && [[ -f $path && -s $path && -r $path ]]; then continue; fi
+    elif ! zm_hypr_command "$dest"; then continue
+    elif [[ $outcome == leave ]]; then
+      path=$(zm_home_path "$dest")
+      if ! zm_link_in "$dest" >/dev/null && [[ -f $path && -s $path && -x $path ]]; then continue; fi
+    elif ((8#$mode & 0100)); then continue
+    fi
+    printf '%s' "$dest"
+    return 0
   done
   return 1
 }
@@ -650,7 +672,7 @@ zm_legacy_hypr() {
 # ZM_FOLDER_STOP to why apply can't run at all: the line loads something that is missing,
 # and apply can neither bring that back nor take the line out.
 zm_decide_line() {
-  local home init outcome=leave reason='' loads='' marked='' link
+  local home init outcome=leave reason='' loads='' marked='' link helper
   ZM_FOLDER_STOP=''
   home=$(zm_home_path "$ZM_HYPR_DEST") init=$(zm_home_path "$ZM_INIT_DEST")
   zm_mark "$ZM_HYPR_DEST"
@@ -689,6 +711,8 @@ zm_decide_line() {
     reason="nothing installs the module it loads ($ZM_INIT_DEST)"
   elif zm_legacy_hypr; then
     reason="legacy Hyprland settings detected. Reconcile the existing bindings and autostart before enabling the shared module"
+  elif helper=$(zm_missing_helper); then
+    reason="$helper is unavailable. Keep Omarchy's shortcuts until the helper can be installed"
   elif [[ $ZM_FOLDER_OUTCOME == leave ]]; then
     reason="$ZM_FOLDER can't be put in place, and the line comes last"
   else

@@ -31,11 +31,17 @@ real_home=$(readlink -e -- "$HOME") && [[ $run == "$real_home"/*/backups/"$id" &
 source "$run/swap.sh" || stop "$run/swap.sh can't be read"
 exec 9>>"$state/lock" && flock -n 9 || stop "zanmarchy apply is running"
 # What the run did to hyprland.lua: nothing, line or unline, and the old file's hash.
-hypr=$HOME/.config/hypr/hyprland.lua hypr_kind='' hypr_old=''
+hypr=$HOME/.config/hypr/hyprland.lua hypr_kind='' hypr_old='' hypr_new='' hypr_mode='' needs_helpers=''
 mapfile -t rows <"$run/actions"
 for row in "${rows[@]}"; do
   IFS=$'\t' read -r kind old new mode flag dest <<<"$row"
-  [[ $kind == @(line|unline) && $dest == '~/.config/hypr/hyprland.lua' ]] && hypr_kind=$kind hypr_old=$old
+  if [[ $kind == @(line|unline) && $dest == '~/.config/hypr/hyprland.lua' ]]; then
+    hypr_kind=$kind hypr_old=$old hypr_new=$new hypr_mode=$mode
+  fi
+  if [[ $kind == create ]] && { zm_hypr_command "$dest" ||
+    [[ $dest == '~/.config/default-apps/apps.conf' || $dest == '~/.local/lib/zanmarchy/'@(super-space.lua|launcher-foot.ini) ]]; }; then
+    needs_helpers=1
+  fi
 done
 if [[ $# == 0 && -e $run/restored ]]; then
   echo "Run $id is already undone, and a file it kept stays as it is. The old files are in $run/files."
@@ -87,6 +93,23 @@ put_back_hyprland() {
   echo "back  ~/.config/hypr/hyprland.lua${saved:+. Yours is now $saved}"
 }
 if (($#)); then put_back_hyprland; exit 0; fi
+# If the loader was rebuilt or edited, normal undo would keep the module but
+# remove the programs bound to its keys. Leave this run intact until resolved.
+check_loader() {
+  [[ -n $needs_helpers && -e $hypr ]] || return 0
+  zm_loads_folder "$hypr"
+  (($? != 1)) || return 0
+  if zm_link_in '~/.config/hypr/hyprland.lua' >/dev/null; then
+    stop "hyprland.lua is behind a link. Check its target before removing any shortcut helpers"
+  fi
+  [[ $hypr_kind == line ]] || stop "hyprland.lua still needs shortcuts from this run. Review the active module before rollback"
+  if ! is "$hypr" "$hypr_new" || ! zm_mode_was "$hypr" "$hypr_mode" ||
+    ! is "$run/files/.config/hypr/hyprland.lua" "$hypr_old"; then
+    stop "hyprland.lua still needs shortcuts from this run. Review its backup. To restore it and keep the current file beside it, run $put_back then retry rollback"
+  fi
+}
+check_loader
+
 
 # While this is there without "restored", apply refuses to run.
 : >"$run/undoing" && sync -- "$run/undoing" "$run" || stop "$run can't be written"

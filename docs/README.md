@@ -2,6 +2,7 @@
 
 How Zanmarchy is put together and how to install, update and roll back.
 
+- [laptop-pilot.md](laptop-pilot.md) covers the owner checkpoints and rollback rehearsal.
 - [home.md](home.md) covers the terminal installer and home directory layout.
 - [rook-memory.md](rook-memory.md): the notes Rook remembers, and what they may hold.
 - [rook-storage.md](rook-storage.md): the Storage page, what it measures and what its numbers can't say.

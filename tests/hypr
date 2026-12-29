@@ -45,25 +45,47 @@ verify_hypr() {
   echo "ok    Hyprland accepts the loader"
 }
 verify_hypr
+export XDG_RUNTIME_DIR=/tmp/runtime HYPRLAND_INSTANCE_SIGNATURE=pilot-1
+mkdir -p "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE"
 lua tests/hypr-reload.lua
+[[ -f $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/zanmarchy-loaded ]]
+unset HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR
 printf '#!/bin/bash\nexit 0\n' >/tmp/stubs/hyprctl
 cp /tmp/stubs/{hyprctl,notify-send}
 chmod +x /tmp/stubs/*
 guard=maintenance/bin/login-guard
-"$guard" watch
+XDG_RUNTIME_DIR=/tmp/runtime HYPRLAND_INSTANCE_SIGNATURE=pilot-1 "$guard" watch
 "$guard" status | grep -Fx 'good copy  yes (Zanmarchy)'
 unlink "$hypr/zanmarchy/input.lua"
 "$guard" pre-login
 cmp config/hypr/zanmarchy/input.lua "$hypr/zanmarchy/input.lua"
 echo "ok    the guard reads the actual apply journal and repairs the active module"
-# Check a complete recovery independently. Keep the original for rollback.
+# A link introduced after apply would prevent the original loader going back.
+mv "$hypr" /tmp/relinked
+ln -s /tmp/relinked /tmp/pilot/.config/hypr
+if bin/zanmarchy rollback --json >/tmp/relinked-result; then exit 1; fi
+[[ -x $HOME/.local/bin/default-app ]]
+unlink /tmp/pilot/.config/hypr
+mv /tmp/relinked "$hypr"
+echo "ok    a newly linked parent blocks removal of live helpers"
+
+# Losing the loader also loses private additions. Rollback must stop before
+# removing the helper programs until the original loader is back.
 mv "$hypr" /tmp/pilot-original
 "$guard" pre-login
 verify_hypr
 diff -r config/hypr/zanmarchy "$hypr/zanmarchy"
-mv "$hypr" /tmp/pilot-recovered
-mv /tmp/pilot-original "$hypr"
-echo "ok    the rebuilt loader works with stock files and the saved module"
+if bin/zanmarchy rollback --json >/tmp/blocked; then exit 1; fi
+jq -e '.data.finished == false and (.data.output | contains("--put-back-hyprland"))' /tmp/blocked >/dev/null
+[[ -x $HOME/.local/bin/default-app && -x $HOME/.local/bin/close-app ]]
+"$guard" status | grep -Fx 'good copy  yes (Zanmarchy)'
+# The owner can put the pre-apply loader back, retaining the rebuilt one.
+run=$(jq -r .data.run /tmp/blocked)
+bash "$run/restore.sh" --put-back-hyprland
+cmp "$main" /tmp/before
+grep -Fxq "$marker" "$main.zanmarchy-${run##*/}"
+cp /tmp/pilot-original/monitors.lua "$hypr/monitors.lua"
+echo "ok    a rebuilt loader keeps its helpers and recovery journal until resolved"
 rc=0
 bin/zanmarchy rollback --json >/tmp/undo || rc=$?
 [[ $rc == 1 ]]
@@ -84,3 +106,29 @@ cmp "$main" /tmp/legacy
 cmp "$hypr/monitors.lua" /tmp/monitor
 grep -q 'legacy Hyprland' /tmp/report
 echo "ok    a legacy desktop gets no second set of bindings"
+# The same folder version was active in an earlier run only.
+unlink "$main"
+"$guard" pre-login
+[[ ! -e $main ]]
+echo "ok    a prior run cannot reactivate a staged module"
+
+cp /tmp/before "$main"
+mv "$hypr/bindings.lua" /tmp/legacy-bindings
+ln -s /tmp/legacy-bindings "$hypr/bindings.lua"
+bin/zanmarchy plan --profile laptop --json >/tmp/linked
+jq -e '.data.line.outcome == "leave" and (.data.line.reason | contains("legacy Hyprland"))' /tmp/linked >/dev/null
+echo "ok    an existing linked binding file blocks activation"
+unlink "$hypr/bindings.lua"
+mv /tmp/legacy-bindings "$hypr/bindings.lua"
+mv "$HOME/.local/bin/default-app" /tmp/parked-helper
+ln -s /tmp/absent "$HOME/.local/bin/default-app"
+bin/zanmarchy plan --profile laptop --json >/tmp/helper
+jq -e '.data.line.outcome == "leave" and (.data.line.reason | contains("default-app"))' /tmp/helper >/dev/null
+echo "ok    a missing shortcut helper leaves the original bindings active"
+unlink "$HOME/.local/bin/default-app"
+mv /tmp/parked-helper "$HOME/.local/bin/default-app"
+mv "$HOME/.config/default-apps/apps.conf" /tmp/parked-mapping
+ln -s /tmp/absent /tmp/pilot/.config/default-apps/apps.conf
+bin/zanmarchy plan --profile laptop --json >/tmp/mapping
+jq -e '.data.line.outcome == "leave" and (.data.line.reason | contains("apps.conf"))' /tmp/mapping >/dev/null
+echo "ok    a missing app mapping leaves the original bindings active"

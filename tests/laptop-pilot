@@ -1,0 +1,104 @@
+#!/bin/bash
+# Rehearse a linked laptop and rollback with real manifests in a disposable home.
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$repo/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+source "$repo/tests/checkout.sh"
+copy_checkout "$repo" /tmp/checkout
+cp -a /tmp/checkout /tmp/shipping
+enable_test_exchange /tmp/checkout
+cd /tmp/checkout
+trap 'echo "FAIL  laptop rehearsal at line $LINENO" >&2' ERR
+
+export HOME=/tmp/laptop OMARCHY_PATH=/usr/share/omarchy PATH=/tmp/stubs:/usr/bin
+export XDG_RUNTIME_DIR=/tmp/runtime HYPRLAND_INSTANCE_SIGNATURE=pilot-1
+dot=$HOME/dotfiles
+hypr=$HOME/.config/hypr
+units=$HOME/.config/systemd/user
+guard=$HOME/.local/lib/login-guard/login-guard
+mkdir -p /tmp/stubs "$HOME/.config" "$HOME/.local/state/omarchy" "$dot"/{.git,.local,.config} \
+  "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE"
+touch "$dot/install.sh"
+printf '#!/bin/bash\necho "tester:x:$EUID:1000::$HOME:/bin/bash"\n' >/tmp/stubs/getent
+printf '#!/bin/bash\necho 4.6.1\n' >/tmp/stubs/omarchy-version
+printf '#!/bin/bash\nexit 0\n' >/tmp/stubs/notify-send
+cat >/tmp/stubs/systemctl <<'STUB'
+#!/bin/bash
+case $* in
+  '--user daemon-reload'|'--user enable -q --now login-guard.timer') echo "$*" >>/tmp/guard-calls ;;
+  'is-active --quiet ckb-next-daemon.service') [[ ${KEYBOARD:-} == yes ]] ;;
+  *) echo unexpected >>/tmp/forbidden; exit 1 ;;
+esac
+STUB
+cat >/tmp/stubs/hyprctl <<'STUB'
+#!/bin/bash
+[[ $* == '-i 0 configerrors' || $* == '-i pilot-1 configerrors' ]] && exit 0
+echo unexpected >>/tmp/forbidden
+exit 1
+STUB
+for command in sudo omarchy limine-update sysctl; do
+  printf '#!/bin/bash\necho unexpected >>/tmp/forbidden\nexit 1\n' >"/tmp/stubs/$command"
+done
+chmod +x /tmp/stubs/*
+cp -r "$OMARCHY_PATH/config/hypr" "$dot/.config/hypr"
+echo '-- personal display' >>"$dot/.config/hypr/monitors.lua"
+echo '-- personal loader' >>"$dot/.config/hypr/hyprland.lua"
+cp -a "$dot" /tmp/original
+ln -s ../dotfiles/.config/hypr /tmp/laptop/.config/hypr
+maintenance/bin/login-guard install
+cp -a "$units" /tmp/units
+cp /tmp/guard-calls /tmp/before
+unchanged() {
+  diff -r --no-dereference /tmp/original "$dot"
+  cmp maintenance/bin/login-guard "$guard"
+  cmp /tmp/before /tmp/guard-calls
+  diff -r /tmp/units "$units" --exclude=shell-watchdog.service --exclude='update-safety-check.*'
+  [[ ! -e /tmp/forbidden ]]
+}
+legacy() {
+  [[ $(readlink "$hypr") == ../dotfiles/.config/hypr ]]
+  "$guard" pre-login
+  "$guard" status | grep -F 'good copy  yes (config from'
+  unchanged
+}
+legacy
+options=(--profile laptop --replace-links --json)
+# The shipping CLI must refuse the switch even with the obsolete test variable.
+ZANMARCHY_TEST_REPLACE_HYPR=1 /tmp/shipping/bin/zanmarchy plan "${options[@]}" >/tmp/protected
+jq -e '.ok and (.data.links | index("~/.config/hypr") == null) and .data.line.outcome == "leave"' /tmp/protected >/dev/null
+legacy
+echo "ok    shipped CLI keeps the linked desktop protected"
+
+# Only this private test checkout permits exchanging the link. The fixture
+# represents a reviewed loader with no overlapping dotfiles bindings.
+export ZANMARCHY_TEST_REPLACE_HYPR=1
+bin/zanmarchy plan "${options[@]}" >/tmp/plan
+jq -e '.ok and .data.links == ["~/.config/hypr"] and .data.line.outcome == "create"' /tmp/plan >/dev/null
+legacy
+exercise() {
+  bin/zanmarchy apply "${options[@]}" >/tmp/result
+  jq -e '.ok and .data.changed and .data.backup != null' /tmp/result >/dev/null
+  [[ ! -L $hypr && -d $hypr/zanmarchy ]]
+  cmp "$dot/.config/hypr/monitors.lua" "$hypr/monitors.lua"
+  grep -Fxq -- '-- personal loader' "$hypr/hyprland.lua"
+  "$HOME/.local/bin/zanmarchy" verify >/tmp/verification
+  mkdir -p "$HOME/.config/zanmarchy"
+  lua tests/hypr-reload.lua
+  "$guard" watch
+  "$guard" status | grep -Fx 'good copy  yes (Zanmarchy)'
+  "$guard" pre-login
+  unchanged
+}
+exercise
+bin/zanmarchy apply "${options[@]}" >/tmp/repeat
+jq -e '.ok and (.data.changed | not) and .data.backup == null' /tmp/repeat >/dev/null
+unchanged
+echo "ok    pilot verification, active guard and second apply with no writes"
+bin/zanmarchy rollback --json >/tmp/rollback
+jq -e '.ok and .data.finished and .data.kept == []' /tmp/rollback >/dev/null
+legacy
+echo "ok    rollback recovered the original link with legacy protection"
+exercise
+echo "ok    reapply recovered the module without changing dotfiles or guard units"

@@ -5,7 +5,7 @@
 #   emergency-launcher if-frozen   open only if the shell doesn't answer (Super+Space runs this)
 #   emergency-launcher open        open now (Super+Ctrl+Alt+Space)
 #   emergency-launcher list        the apps it offers, as NAME<tab>FILE
-#   emergency-launcher install     copy it out of the repo and bind the keys
+#   emergency-launcher install     copy launcher files only
 
 set -uo pipefail
 
@@ -114,28 +114,19 @@ open() {
 }
 
 install_launcher() {
-  local src hypr="$HOME/.config/hypr/hyprland.lua" file
+  local src file
   src=$(dirname "$(dirname "$SELF")")
   if [[ ! -f $src/hypr/super-space.lua ]]; then
     echo "Run install from the Zanmarchy repo: maintenance/bin/emergency-launcher install" >&2
     return 1
   fi
   luac -p "$src/hypr/super-space.lua" || return 1
-  mkdir -p "$LIB"
+  mkdir -p "$LIB" || return 1
   # Real copies, swapped in whole: moving the repo can't break the key.
   for file in bin/emergency-launcher bin/launcher-foot.ini hypr/super-space.lua; do
-    install -m "$([[ $file == bin/emergency-launcher ]] && echo 755 || echo 644)" "$src/$file" "$LIB/${file##*/}.new"
-    mv -f "$LIB/${file##*/}.new" "$LIB/${file##*/}"
+    install -m "$([[ $file == bin/emergency-launcher ]] && echo 755 || echo 644)" "$src/$file" "$LIB/${file##*/}.new" || return 1
+    mv -f "$LIB/${file##*/}.new" "$LIB/${file##*/}" || return 1
   done
-  if [[ -s $hypr ]] && ! grep -Eq 'zanmarchy/super-space[.]lua|hypr[.]zanmarchy[.]init' "$hypr"; then
-    cat >>"$hypr" <<'LUA'
-
--- Zanmarchy: Super+Space falls back to a launcher that doesn't need the Omarchy
--- shell. pcall, so a problem in it leaves the normal binding in place.
-pcall(dofile, (os.getenv("HOME") or "") .. "/.local/lib/zanmarchy/super-space.lua")
-LUA
-  fi
-  hyprctl reload >/dev/null 2>&1
   echo "installed"
 }
 

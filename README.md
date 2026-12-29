@@ -40,7 +40,7 @@ checkout, so moving or deleting the checkout can't break a login. Private values
 
 ## Status
 
-`maintenance/install` works on its own on any Omarchy PC.
+The [laptop pilot](docs/laptop-pilot.md) is in rehearsal. `maintenance/install` prints the remaining owner steps.
 
 The [shared Hyprland module](docs/apply.md#where-shared-hyprland-settings-live)
 and [Login Guard recovery](docs/login.md#real-file-recovery) have isolated tests.

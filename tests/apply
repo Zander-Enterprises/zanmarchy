@@ -63,6 +63,7 @@ zm() {
 source "$REPO/tests/checkout.sh"
 copy_checkout "$REPO" "$work/checkout" || exit 1
 REPO=$work/checkout
+enable_test_exchange "$REPO" || exit 1
 # Apply runs only in the home folder the user database names, so in the sandbox that is the
 # fake one.
 printf 'tester:x:%s:%s::%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$fake/home" >"$work/passwd"

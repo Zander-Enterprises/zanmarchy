@@ -1,0 +1,11 @@
+# User files only. Service activation and system changes are owner steps.
+own | maintenance/bin/shell-watchdog | ~/.local/lib/shell-watchdog/shell-watchdog | 0755 | copy | laptop,desktop
+own | maintenance/bin/shell-watchdog | ~/.local/bin/shell-watchdog | 0755 | copy | laptop,desktop
+own | maintenance/bin/update-safety-check | ~/.local/bin/update-safety-check | 0755 | copy | laptop,desktop
+own | maintenance/bin/crash-log | ~/.local/bin/crash-log | 0755 | copy | laptop,desktop
+own | maintenance/systemd/shell-watchdog.service | ~/.config/systemd/user/shell-watchdog.service | 0644 | copy | laptop,desktop
+own | maintenance/systemd/update-safety-check.service | ~/.config/systemd/user/update-safety-check.service | 0644 | copy | laptop,desktop
+own | maintenance/systemd/update-safety-check.timer | ~/.config/systemd/user/update-safety-check.timer | 0644 | copy | laptop,desktop
+own  | maintenance/hypr/super-space.lua | ~/.local/lib/zanmarchy/super-space.lua | 0644 | copy | laptop,desktop
+own  | maintenance/bin/emergency-launcher | ~/.local/lib/zanmarchy/emergency-launcher | 0755 | copy | laptop,desktop
+own  | maintenance/bin/launcher-foot.ini | ~/.local/lib/zanmarchy/launcher-foot.ini | 0644 | copy | laptop,desktop

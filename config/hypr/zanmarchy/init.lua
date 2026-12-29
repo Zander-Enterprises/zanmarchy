@@ -22,3 +22,15 @@ if file then
     print("Zanmarchy could not load ~/.config/zanmarchy/hypr.lua. Check your local settings.")
   end
 end
+
+-- Mark this instance only after all required imports returned. A missing
+-- runtime directory disables snapshot updates without interrupting startup.
+pcall(function()
+  local runtime = os.getenv("XDG_RUNTIME_DIR")
+  local instance = os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+  if not runtime or not instance or not instance:match("^[%w_-]+$") then return end
+  local path = runtime .. "/hypr/" .. instance .. "/zanmarchy-loaded"
+  local temp = path .. "." .. math.random(0x7fffffff)
+  local marker = io.open(temp, "w")
+  if marker and marker:close() then os.rename(temp, path) end
+end)

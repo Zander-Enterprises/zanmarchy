@@ -278,8 +278,9 @@ for every profile. The manifests `apps` and `profiles` hold the commands and
 `lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
 `shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
 the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
-The `hypr` manifest installs the shared Lua module and emergency launcher for those
-profiles. It seeds a missing `monitors.lua` once. The user owns that file from then on.
+The `maintenance` manifest supplies the launcher, watchdog, crash reporter,
+safety check and user units. Service activation stays separate. The `hypr`
+manifest installs the shared Lua module for these profiles. It seeds a missing `monitors.lua` once. The user owns that file from then on.
 If Omarchy's main loader is missing, apply leaves the module inactive. The headless
 profile gets only `zanmarchy`, its library, `editor.bash` and the global rules.
 

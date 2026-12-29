@@ -78,6 +78,14 @@ echo "ok    moved legacy checkout is found"
 export HOME=/tmp/applied-home
 printf '#!/bin/bash\necho "$*" >>/tmp/systemctl.calls\n' >/tmp/stand-ins/systemctl
 chmod +x /tmp/stand-ins/systemctl
+for path in .local/lib/login-guard .config .config/systemd/user/wayland-wm@.service.d; do
+  export HOME=/tmp/linked-${path##*/}
+  mkdir -p "$(dirname "$HOME/$path")" "$HOME/dotfiles"
+  ln -s "$HOME/dotfiles" "$HOME/$path"
+  if "$guard" install; then echo "FAIL  installer followed $path"; exit 1; fi
+  [[ -z $(ls -A "$HOME/dotfiles") && ! -e /tmp/systemctl.calls ]]
+done
+export HOME=/tmp/applied-home
 "$guard" install
 grep -Fq 'enable -q --now login-guard.timer' /tmp/systemctl.calls
 grep -Fxq 'ExecStartPre=-/usr/bin/timeout 8 %h/.local/lib/login-guard/login-guard pre-login' \
@@ -127,26 +135,42 @@ echo '-- private fixture' >"$hypr/monitors.lua"
 echo '-- private fixture' >"$HOME/.config/zanmarchy/hypr.lua"
 echo '-- private fixture' >"$module/untracked.lua"
 digest=$(zm_folder_hash "$repo/config/hypr/zanmarchy")
-printf '# zanmarchy journal 1\n%s  -  ~/.config/hypr/zanmarchy\n' "$digest" >"$journal"
+printf '# zanmarchy journal 1\n# run 20260101T000000Z omarchy test profile laptop\n%s  -  ~/.config/hypr/zanmarchy\n' "$digest" >"$journal"
+loader_hash=$(sha256sum <"$hypr/hyprland.lua")
+printf '%s  -  ~/.config/hypr/hyprland.lua\n' "${loader_hash%% *}" >>"$journal"
+export XDG_RUNTIME_DIR=/tmp/runtime HYPRLAND_INSTANCE_SIGNATURE=pilot-1
+receipt=$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/zanmarchy-loaded
+mkdir -p "${receipt%/*}"
+"$guard" watch
+[[ ! -d $state/zanmarchy ]]
+touch "$receipt"
 printf '%s  private  ~/.config/hypr/zanmarchy\n' "$digest" >>"$journal"
 "$guard" watch
-[[ ! -e $state/zanmarchy/$digest ]]
+[[ ! -d $state/zanmarchy ]]
 printf '%s  -  ~/.config/hypr/zanmarchy\n' "$digest" >>"$journal"
 cp "$module/input.lua" /tmp/input
 echo '-- private fixture' >>"$module/input.lua"
+touch "$receipt"
 "$guard" watch
-[[ ! -e $state/zanmarchy/$digest ]]
+[[ ! -d $state/zanmarchy ]]
 cp /tmp/input "$module/input.lua"
+touch "$receipt"
 mv /tmp/stand-ins/hyprctl /tmp/stand-ins/real-stub
 printf '#!/bin/bash\nexit 1\n' >/tmp/stand-ins/hyprctl
 chmod +x /tmp/stand-ins/hyprctl
 "$guard" watch
-[[ ! -e $state/zanmarchy/$digest ]]
+[[ ! -d $state/zanmarchy ]]
 mv /tmp/stand-ins/real-stub /tmp/stand-ins/hyprctl
-CONFIG_ERRORS='invalid config' "$guard" watch
-[[ ! -e $state/zanmarchy/$digest ]]
+touch -d yesterday "$receipt"
 "$guard" watch
-good=$state/zanmarchy/$digest
+[[ ! -d $state/zanmarchy ]]
+touch "$receipt"
+HYPRLAND_INSTANCE_SIGNATURE=other "$guard" watch
+[[ ! -d $state/zanmarchy ]]
+CONFIG_ERRORS='invalid config' "$guard" watch
+[[ ! -d $state/zanmarchy ]]
+"$guard" watch
+good=$state/zanmarchy/20260101T000000Z-20260101T000000Z-$digest
 cmp "$module/init.lua" "$good/init.lua"
 if grep -rFq 'private fixture' "$state"; then exit 1; fi
 echo "ok    only healthy public module files are saved"
@@ -154,6 +178,28 @@ echo "ok    only healthy public module files are saved"
 # A newer revision cannot borrow the earlier snapshot, and undo selects the
 # earlier snapshot even if a more recent healthy revision exists.
 cp "$journal" /tmp/previous-journal
+sed -i 's/# run 20260101T000000Z /# run 20260102T000000Z /' "$journal"
+mv "$hypr/hyprland.lua" /tmp/parked
+"$guard" pre-login
+[[ ! -e $hypr/hyprland.lua ]]
+mv /tmp/parked "$hypr/hyprland.lua"
+cp /tmp/previous-journal "$journal"
+echo "ok    a stale snapshot cannot activate an unrelated installation"
+# With the same folder, a later run added only the loader marker. Undo
+# removes that line from the journal. The earlier staged folder stays inert.
+grep -v 'hyprland.lua' /tmp/previous-journal >/tmp/staged
+cp /tmp/staged "$journal"
+printf '# run 20260103T000000Z omarchy test profile laptop\n%s  -  ~/.config/hypr/hyprland.lua\n' "${loader_hash%% *}" >>"$journal"
+touch "$receipt"
+"$guard" watch
+"$guard" status | grep -Fx 'good copy  yes (Zanmarchy)'
+cp /tmp/staged "$journal"
+mv "$hypr/hyprland.lua" /tmp/parked
+"$guard" pre-login
+[[ ! -e $hypr/hyprland.lua ]]
+mv /tmp/parked "$hypr/hyprland.lua"
+cp /tmp/previous-journal "$journal"
+echo "ok    undo of a marker-only apply does not reactivate the staged folder"
 cp -r "$good" /tmp/next
 echo '-- revision two' >>/tmp/next/input.lua
 next=$(zm_folder_hash /tmp/next)
@@ -162,8 +208,9 @@ unlink "$module/input.lua"
 "$guard" pre-login
 [[ ! -e $module/input.lua ]]
 cp /tmp/next/input.lua "$module/input.lua"
+touch "$receipt"
 "$guard" watch
-cmp /tmp/next/input.lua "$state/zanmarchy/$next/input.lua"
+cmp /tmp/next/input.lua "$state/zanmarchy/20260101T000000Z-20260101T000000Z-$next/input.lua"
 cp /tmp/previous-journal "$journal"
 unlink "$module/input.lua"
 "$guard" pre-login

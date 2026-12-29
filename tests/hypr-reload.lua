@@ -8,23 +8,28 @@ local function reload(override)
   file:write(override)
   file:close()
   local bindings, rules, starts = {}, 0, 0
+  for _, key in ipairs({ "RETURN", "SHIFT + RETURN", "SHIFT + B", "SHIFT + ALT + B",
+      "SHIFT + N", "SHIFT + F", "SPACE", "W", "Q", "L" }) do
+    bindings["SUPER + " .. key] = "stock"
+  end
+  local function unbind(keys) bindings[keys] = nil end
   local function bind(keys, _, action)
     assert(not bindings[keys], keys)
     bindings[keys] = action
   end
   hl = {
-    config = function() end, unbind = function() end, get_monitors = function() return {} end,
+    config = function() end, unbind = unbind, get_monitors = function() return {} end,
     dsp = { focus = identity, window = { move = identity }, global = identity },
   }
   o = {
-    bind = bind, rebind = bind, bind_commands = {},
+    bind = bind, rebind = function(keys, name, action) unbind(keys); bind(keys, name, action) end, bind_commands = {},
     window = function() rules = rules + 1 end,
     launch_on_start = function(name) assert(name == "hypr-errors-ai"); starts = starts + 1 end,
   }
   package.preload["default.hypr.omarchy"] = function() end
   package.preload["default.hypr.toggles"] = function() o.finished = true end
   dofile(entry)
-  assert(o.finished and starts == 1 and rules == 2)
+  assert(o.finished and starts == 1 and rules == 2 and not bindings["SUPER + L"])
   assert(type(bindings["SUPER + SPACE"]) == "function")
   assert(bindings["SUPER + W"]:match("/close%-app$"))
   assert(bindings["SUPER + RETURN"]:match("default%-app launch terminal$"))

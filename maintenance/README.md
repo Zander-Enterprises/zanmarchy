@@ -1,16 +1,27 @@
 # Stability
 
 ```bash
-maintenance/install   # this PC, this user; safe to re-run
+maintenance/install   # print owner steps only
+tests/maintenance     # isolated file, permission and service checks
 tests/launcher        # logic tests: no windows, no keypresses
 tests/keyboard-guard  # logic tests: fake USB devices, touches no real one
 tests/no-wide-kills   # static: no wide kills, session commands or unguarded deletes
 tests/crash-log       # logic tests: fake sysfs and systemctl, reads no real pstore
 ```
 
-Everything is installed as real copies outside the repo, so moving the repo or
-switching branches can't take a safeguard away. Re-run `maintenance/install`
-after changing anything here.
+On a fresh Omarchy desktop or laptop, `zanmarchy plan` previews
+`config/apply.d/maintenance`. Apply writes real user files for the watchdog,
+launcher, crash reporter and weekly safety check. The Hyprland module loads the
+launcher. Its standalone installer only copies files. Neither step reloads
+Hyprland or activates a service. The [pilot sheet](../docs/laptop-pilot.md)
+covers linked installations.
+
+`maintenance/install` now prints the separate owner steps. Review the package
+list and previous unit state before enabling anything. Only a running
+ckb-next daemon gets the optional keyboard service instructions. Review boot
+and lockup settings separately with `./maintenance/bin/crash-log commands`.
+File rollback cannot undo system changes or service activation. Leave them
+until after the rollback rehearsal. Login Guard remains a separate owner step.
 
 ## The freeze
 

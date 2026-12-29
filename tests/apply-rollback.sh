@@ -198,8 +198,8 @@ refuses "a journal naming what the record does not" "and the record does not" 'p
 refuses "a newer run whose record is gone" "the record of the newer run" 'mv "$run" "$state/gone"'
 refuses "a newer run folder without a record, taking no older one instead" "actions is missing" 'mkdir "$state/backups/99990101T000000Z"'
 refuses "a run that is a link" "it is not a folder" 'mv "$run" "$state/moved" && ln -s ../moved "$run"'
-# A restore.sh from before modes counted.
-refuses "a new mode that an old restore.sh would undo" "too old to keep it" 'sed -i "/zm_mode_was/d" "$run/restore.sh"; chmod 0600 "$h/.config/p/f"'
+# Simulate the old script accepting any mode. Keep multiline conditions valid.
+refuses "a new mode that an old restore.sh would undo" "too old to keep it" 'sed -i "s/zm_mode_was/true/g" "$run/restore.sh"; chmod 0600 "$h/.config/p/f"'
 base=first
 refuses "a damaged listing of a folder apply created" "folder.new is missing" 'echo x >>"$run/folder.new"'
 refuses "a first run whose journal is gone" "the journal is missing" 'rm "$state/journal"'
