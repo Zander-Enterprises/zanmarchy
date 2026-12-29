@@ -191,6 +191,11 @@ zm_plan_json() {
     "$( [[ -n $diff ]] && zm_json_str "$diff" || echo null)"
 }
 
+zm_private_text() {
+  ((ZM_CREATE_PRIVATE)) && echo 'create     ~/.config/zanmarchy/ (0700)'
+  return 0
+}
+
 # The decisions as the inside of a JSON object, for `plan` and `apply`.
 zm_plan_data() {
   if [[ $ZM_ACTION == install ]]; then zm_install_data; fi
@@ -202,6 +207,9 @@ zm_plan_data() {
     "$([[ -n $ZM_ONLY ]] && zm_json_str "$ZM_ONLY" || echo null)"
   printf '"links":[%s],"files":[%s],"line":%s,"editor_line":%s,' \
     "$links" "$list" "$(zm_plan_json "$ZM_LINE")" "$(zm_plan_json "$ZM_EDITOR_LINE")"
+  local hints=''
+  for r in "${ZM_PRIVATE_NOTES[@]}"; do hints+="${hints:+,}$(zm_json_str "$r")"; done
+  printf '"create_private_directory":%s,"private_notes":[%s],' "$(((ZM_CREATE_PRIVATE)) && echo true || echo false)" "$hints"
   printf '"package_note":%s,' "$([[ -n $ZM_PACKAGE_NOTE ]] && zm_json_str "$ZM_PACKAGE_NOTE" || echo null)"
   printf '"summary":{"create":%d,"update":%d,"unchanged":%d,"leave":%d}' "$create" "$update" "$unchanged" "$leave"
 }
@@ -235,6 +243,8 @@ zm_plan_command() {
   read -r create update unchanged leave < <(zm_plan_counts)
   echo
   echo "$create to create, $update to update, $unchanged unchanged, $leave left alone."
+  zm_private_text
+  for r in "${ZM_PRIVATE_NOTES[@]}"; do echo "$r"; done
   [[ -z $ZM_PACKAGE_NOTE ]] || echo "$ZM_PACKAGE_NOTE"
   return 0
 }

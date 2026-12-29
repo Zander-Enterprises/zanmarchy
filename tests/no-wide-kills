@@ -106,8 +106,6 @@ ALLOW = [
      "the uninstaller turns off its own audit timer"),
     ("rook/security/bin/install-zempire", "wide-delete", "c7272bc51cfb",
      "text the uninstaller prints for the owner to run, not a command"),
-    ("config/omarchy/hooks/theme-set.d/remember-theme.hook", "desktop-config", "a26a74604cbf",
-     "omarchy's own theme hook records the theme the owner just chose"),
     ("os/omarchy/legacy-install.sh", "desktop-config", "bb3052ab661d",
      "the owner's installer keeps this PC's monitor layout from its backup, only when missing"),
     ("os/omarchy/legacy-install.sh", "desktop-config", "a9288cb7b088",

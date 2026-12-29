@@ -145,13 +145,58 @@ zm_load_journal() {
 
 # ~/.config/zanmarchy/values: name=value lines, never run as code.
 zm_load_values() {
-  local file=$HOME/.config/zanmarchy/values line
+  local file=$HOME/.config/zanmarchy/values line name value
   ZM_VALUES=()
+  zm_link_in '~/.config/zanmarchy/values' >/dev/null && return 0
   [[ -f $file && -r $file ]] || return 0
   while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ ^[[:space:]]*(#|$) || $line != *=* ]] && continue
-    ZM_VALUES[$(zm_trim "${line%%=*}")]=${line#*=}
+    name=$(zm_trim "${line%%=*}") value=${line#*=}
+    [[ $name =~ ^[A-Za-z0-9_-]+$ && $value =~ [^[:space:]] ]] || continue
+    ZM_VALUES[$name]=$value
   done <"$file"
+}
+
+# Don't add a Git include that Git could follow into a link, block on, or fail to parse.
+zm_identity_safe() {
+  local file=$HOME/.config/zanmarchy/gitconfig
+  zm_link_in '~/.config/zanmarchy/gitconfig' >/dev/null && return 1
+  [[ -e $file ]] || return 0
+  [[ -f $file && -r $file ]] &&
+    git config --no-includes --file "$file" --list >/dev/null 2>&1 || return 1
+  local rc=0
+  git config --no-includes --file "$file" --get-regexp '^(include|includeif\..*)\.path$' >/dev/null 2>&1 || rc=$?
+  [[ $rc == 1 ]]
+}
+
+# The private directory has no manifest children. Report paths only.
+zm_private_setup() {
+  local dir=$HOME/.config/zanmarchy gitfile=$HOME/.config/git/config
+  local dest='~/.config/zanmarchy' include='~/.config/zanmarchy/gitconfig'
+  if zm_link_in "$dest" >/dev/null || [[ -e $dir && ! -d $dir ]]; then
+    ZM_PRIVATE_NOTES+=("$dest needs a real directory. Private setup skipped.")
+    return 0
+  fi
+  if [[ ! -d $dir ]]; then
+    if [[ ! -e $HOME/.config || -d $HOME/.config ]] && ! zm_off_limits "$dest"; then
+      ZM_CREATE_PRIVATE=1
+    fi
+  elif [[ $(stat -c %a -- "$dir") != 700 ]]; then
+    ZM_PRIVATE_NOTES+=("Check permissions on $dest. Recommended mode is 0700.")
+  fi
+  if ! zm_identity_safe; then
+    ZM_PRIVATE_NOTES+=("Check $include. Expected a readable regular Git configuration without nested includes.")
+    return 0
+  fi
+  if [[ ! -s $dir/gitconfig ]]; then
+    ZM_PRIVATE_NOTES+=("Optional Git identity goes in $include. See profiles/examples/gitconfig.")
+  fi
+  if ! zm_link_in '~/.config/git/config' >/dev/null && [[ -f $gitfile ]] &&
+    ! git config --file "$gitfile" --no-includes --get-all include.path 2>/dev/null |
+      grep -Fx -e "$include" -e "$dir/gitconfig" >/dev/null; then
+    ZM_PRIVATE_NOTES+=("For private identity, add once to ~/.config/git/config:"$'\n[include]\n    path = '"$include")
+  fi
+  return 0
 }
 
 # The hashes of the package's files, by their path below the checkout.
@@ -308,6 +353,11 @@ zm_plan() {
     for target in "${!win[@]}"; do zm_from_manifest "${win[$target]}" "$ZM_ONLY" || unset 'win[$target]'; done
   fi
   zm_decide_package
+  ZM_PRIVATE_NOTES=() ZM_CREATE_PRIVATE=0
+  local git_dest='~/.config/git/config'
+  if [[ -z $ZM_ONLY && -n ${win[$git_dest]:-} ]] && zm_from_manifest "${win[$git_dest]}" private; then
+    zm_private_setup
+  fi
 
   for target in "${!win[@]}"; do
     IFS='|' read -r where class source dest mode method profiles <<<"${ZM_ENTRIES[${win[$target]}]}"
@@ -442,6 +492,11 @@ zm_decide() {
   if [[ -e $home && ! -r $home ]]; then
     skipped=1
     zm_decided leave "it can't be read, so it is not compared"
+    return
+  fi
+  if [[ $dest == '~/.config/git/config' ]] && ! zm_identity_safe; then
+    skipped=1
+    zm_decided leave "check ~/.config/zanmarchy/gitconfig before enabling the identity include"
     return
   fi
   if ! zm_usable; then

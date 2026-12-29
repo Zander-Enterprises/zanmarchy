@@ -32,7 +32,7 @@ zm_find_repo() {
   (CDPATH='' cd -- "$candidate" >/dev/null && pwd)
 }
 
-# Inspect only the old installer's link locations and service aliases. Resolve
+# Inspect old install locations, including retired commands and service aliases. Resolve
 # indirect and dangling links without opening any target files.
 zm_dotfiles_links() {
   local dotfiles item target
@@ -43,9 +43,12 @@ zm_dotfiles_links() {
     .config/systemd/user/{default.target.wants/claude-supervisor.service,timers.target.wants/claude-keep-sessions.timer}
     .config/systemd/user/xdg-desktop-portal.service.d/omarchy-wallpaper.conf
     .local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.omarchy.service
-    .local/bin/{default-app,apps-sync,zans-skills,hypr-errors-ai,claude-keep-sessions,dev-tools,agent-activity,google-search,login-guard,close-app,boot-branding}
     .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .qwen/QWEN.md
   )
+  # Include retired commands as well as today's helpers. Never run a link.
+  for item in "$HOME"/.local/bin/*; do
+    [[ -L $item ]] && paths+=("${item#"$HOME/"}")
+  done
   ZM_DOTFILES_LINKS=()
   dotfiles=$(readlink -m -- "$HOME/dotfiles") || return 1
   for item in "${paths[@]}"; do

@@ -1,0 +1,2 @@
+-- Optional machine-specific overrides for ~/.config/zanmarchy/hypr.lua.
+-- Keep display layouts in ~/.config/hypr/monitors.lua.

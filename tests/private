@@ -1,0 +1,101 @@
+#!/bin/bash
+# Check private setup, theme persistence and undo inside the project wall.
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$repo/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+source "$repo/tests/checkout.sh"
+copy_checkout "$repo" /tmp/checkout
+cd /tmp/checkout
+trap 'echo "FAIL  private setup at line $LINENO" >&2' ERR
+export HOME=/tmp/pilot PATH=/tmp/stubs:/usr/bin
+mkdir /tmp/stubs "$HOME"
+printf '#!/bin/bash\necho "tester:x:$EUID:1000::$HOME:/bin/bash"\n' >/tmp/stubs/getent
+printf '#!/bin/bash\necho 4.6.1\n' >/tmp/stubs/omarchy-version
+chmod +x /tmp/stubs/*
+private=$HOME/.config/zanmarchy
+gitfile=$HOME/.config/git/config
+theme=$HOME/.config/omarchy/theme
+hook=$HOME/.config/omarchy/hooks/theme-set.d/remember-theme.hook
+run() {
+  bin/zanmarchy "$1" --profile laptop --json >/tmp/result || { jq .errors /tmp/result; return 1; }
+  if grep -q test-private-marker /tmp/result; then return 1; fi
+}
+for state in "$HOME/.config" "$private/state"; do
+  if XDG_STATE_HOME=$state bin/zanmarchy apply --profile headless --json >/tmp/result; then exit 1; fi
+  jq -e '.errors[0].message | contains("overlaps private")' /tmp/result >/dev/null
+  [[ ! -e $HOME/.config ]]
+done
+run plan
+jq -e '.data.create_private_directory' /tmp/result >/dev/null
+[[ ! -e $HOME/.config ]]
+run apply
+[[ $(stat -c %a "$private") == 700 && -z $(ls -A "$private") ]]
+cmp "$gitfile" config/git/config
+cmp "$theme" config/omarchy/theme
+[[ -x $hook && ! -e $HOME/.config/omarchy/hooks/post-update.d ]]
+cp config/apply.d/never-manage.list /tmp/original-list
+echo '~/.config/zanmarchy' >>config/apply.d/never-manage.list
+if bin/zanmarchy rollback --json >/tmp/result; then exit 1; fi
+jq -e '.errors[0].message | contains("zanmarchy")' /tmp/result >/dev/null
+[[ -d $private && -f $theme ]]
+cp /tmp/original-list config/apply.d/never-manage.list
+bin/zanmarchy rollback >/tmp/undo
+[[ ! -e $private && ! -e $theme ]]
+echo 'ok    private directory, fresh Git and theme seeds, rollback'
+run apply
+printf '[user]\n    name = test-private-marker\n' >"$private/gitconfig"
+[[ $(git config --global --includes user.name) == test-private-marker ]]
+"$hook" new-theme
+run apply
+[[ $(<"$theme") == new-theme ]]
+jq -e '(.data.changed | not) and (.data.private_notes == [])' /tmp/result >/dev/null
+echo 'ok    private identity loads and the chosen theme survives reapply'
+printf '[core]\n    editor = test-private-marker\n' >"$gitfile"
+cp "$gitfile" /tmp/git.before
+run apply
+cmp /tmp/git.before "$gitfile"
+jq -e '.data.next_steps | any(contains("[include]"))' /tmp/result >/dev/null
+if grep -rqs test-private-marker "$HOME/.local/state/zanmarchy"; then exit 1; fi
+echo 'ok    keeps existing Git config, prints only the include hint'
+mv "$theme" /tmp/real
+ln -s /tmp/real "$theme"
+if "$hook" forbidden; then exit 1; fi
+[[ $(</tmp/real) == new-theme ]]
+unlink "$theme"
+mv /tmp/pilot/.config/omarchy /tmp/old
+ln -s /tmp/old /tmp/pilot/.config/omarchy
+if "$hook" forbidden; then exit 1; fi
+[[ ! -e /tmp/old/theme ]]
+mv "$private" /tmp/linked
+ln -s /tmp/linked "$private"
+sed 's/=$/=test-private-marker/' profiles/examples/values >/tmp/linked/values
+run plan
+jq -e '(.data.create_private_directory | not) and
+       ([.data.files[] | select(.method == "render" and .outcome == "leave")] | length == 4)' /tmp/result >/dev/null
+echo 'ok    linked theme, legacy folder and private values refused'
+
+export HOME=/tmp/bad-identity
+private=$HOME/.config/zanmarchy
+mkdir -pm 700 "$private"
+for kind in linked fifo invalid nested; do
+  case $kind in
+    linked) ln -s /tmp/missing "$private/gitconfig" ;;
+    fifo) mkfifo "$private/gitconfig" ;;
+    invalid) echo '[test-private-marker' >"$private/gitconfig" ;;
+    nested) printf '[include]\npath = /tmp/test-private-marker\n' >"$private/gitconfig" ;;
+  esac
+  run plan
+  jq -e 'any(.data.files[]; .source=="config/git/config" and .outcome=="leave") and
+         all(.data.private_notes[]; contains("[include]") | not)' /tmp/result >/dev/null
+  unlink "$private/gitconfig"
+done
+echo 'ok    linked, blocking, malformed and indirect identity files block the Git seed'
+export HOME=/tmp/populated
+mkdir "$HOME"
+run apply
+echo keep >"$HOME/.config/zanmarchy/values"
+bin/zanmarchy rollback >/tmp/undo
+[[ $(<"$HOME/.config/zanmarchy/values") == keep ]]
+echo 'ok    rollback keeps private files added after setup'

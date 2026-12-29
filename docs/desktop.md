@@ -39,7 +39,6 @@ All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
 │   ├── login-guard      # Keeps logins working if ~/dotfiles is moved, deleted or broken
 │   ├── close-app       # Super+W/Q: closing an app's last window ends the whole app (nothing left running unseen)
 │   ├── google-search   # Opens a Google search in the browser; the menu's web fallback runs it
-│   └── boot-branding   # Custom logo on the disk-unlock (Plymouth) and SDDM screens
 ├── zans-skills/        # Submodule: github.com/Zander-Enterprises/zans-skills
 ├── .local/share/dbus-1/services/  # D-Bus activation for the wallpaper backend
 ├── install.sh          # Links everything and applies it (new machine / after pull)
@@ -131,7 +130,6 @@ git -C ~/dotfiles pull
 | `omarchy/theme` | Active theme name; kept current by `hooks/theme-set.d/remember-theme.hook` |
 | `omarchy/backgrounds/vantablack/` | User backgrounds for Vantablack (listed first, so the default) |
 | `xdg-desktop-portal/omarchy-wallpaper-portal` | Wallpaper portal backend: copies the image into `omarchy/backgrounds/<theme>/` and runs `omarchy-theme-bg-set` |
-| `omarchy/branding/boot-logo.png` | Custom logo on the disk-unlock and login screens. Applied by `boot-branding` (from `install.sh`, and again after each `omarchy update` by `hooks/post-update.d/boot-branding.hook`, since the update can restore Omarchy's). To change it, replace the PNG and run `boot-branding --force`; `omarchy plymouth reset` restores the stock logo |
 | `default-apps/apps.conf` | Default terminal, browser, editor, file manager, image/video/PDF viewers |
 
 ## Login Guard

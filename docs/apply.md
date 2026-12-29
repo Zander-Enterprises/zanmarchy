@@ -158,7 +158,9 @@ touchpad: Omarchy's `omarchy-hw-touchpad` reads the devices with `hyprctl device
 answer never decides the profile; the battery tells a laptop from a desktop.
 
 **The private folder.** No entry may install into `~/.config/zanmarchy/`, so the
-values file and `override/` can never be compared or shown.
+values file and `override/` can never be compared or shown. JSON reports
+`create_private_directory` separately from file counts. `private_notes` lists
+configuration hints without including values.
 
 For each file, after the overlap rules pick its entry and a machine override in
 `~/.config/zanmarchy/override/<path below ~>` replaces the source, there is one outcome:
@@ -758,11 +760,11 @@ plan doesn't settle that, so there are none for now.
 | Omarchy `shell.toml` | None, but Omarchy lays it over the theme's own | This file | Seeded |
 | `shell.json`, `omarchy-menu.jsonc`, `hyprland-portals.conf`, `starship.toml`, lazygit, `.conf` files in `hypr/` | None used | | Never touched |
 
-git, alacritty and ghostty need a line in a file Omarchy seeds, and only `hyprland.lua`
-and `~/.bashrc` may be edited. So when that file already exists, apply **prints the line
-for the owner to add once**. When it is missing, the seeded copy includes it. Only git needs this today. **Not written yet** (#43): apply prints no
-such line. The git config in the repository includes `~/.config/zanmarchy/gitconfig` (your name and
-email), and apply does not install it yet.
+Git gets a seed with an optional include for `~/.config/zanmarchy/gitconfig`.
+An existing `~/.config/git/config` stays intact. A linked, invalid or unreadable
+identity file or one with nested includes blocks the seed until corrected. Plan and apply show the include
+to add if it is missing. Check [the private examples](../profiles/examples/)
+before adding local values. Keep display layouts in `~/.config/hypr/monitors.lua`.
 
 Fonts need no include. `omarchy font set` rewrites the font in the alacritty, ghostty
 and foot files and replaces `fontconfig/fonts.conf`, so Zanmarchy uses that command.
@@ -785,7 +787,7 @@ The class describes the file's own path in `~/.config` unless the note names ano
 | `hypr/.luarc.json` | never | Same as Omarchy's |
 | `hypr/hyprsunset.conf` | never | Same as Omarchy's |
 | `hypr/xdph.conf` | never | Same as Omarchy's |
-| `git/config` | seed | Not before the identity leaves it (#43) |
+| `git/config` | seed | Optional local identity include (#43) |
 | `alacritty/alacritty.toml` | seed | Differs from Omarchy's only in the font |
 | `ghostty/config` | seed | Differs from Omarchy's only in the font |
 | `foot/foot.ini` | seed | Differs in the font and `workers` |
@@ -806,7 +808,7 @@ The class describes the file's own path in `~/.config` unless the note names ano
 | `omarchy/extensions/omarchy-menu.jsonc` | never | Omarchy's; only comments here, so nothing is lost |
 | `omarchy/plugins/*` | own | |
 | `omarchy/hooks/*.sample` | never | Omarchy's |
-| `omarchy/hooks/post-update.d/*` | never | Older copies of hooks Omarchy installs itself; #44 reviews them |
+| `omarchy/hooks/post-update.d/*` | never | Leave dictation, default agent and fingerprint invitations to Omarchy (#44) |
 | `omarchy/hooks/*` | own | `missing-default-apps` and `remember-theme` |
 <!-- classes:end -->
 
@@ -852,8 +854,9 @@ Claude, Codex and Qwen settings files, whose hooks start session-guard.
 
 `~/.config/zanmarchy` is not on it, because apply reads it. Apply installs no file there,
 and never backs up, prints or journals its content. What it builds from it is covered
-[above](#private-content-outside-the-private-folder). Creating the folder with mode `0700` is
-**not written yet** (#43): until then the owner makes it, and apply doesn't check its mode.
+[above](#private-content-outside-the-private-folder). Full apply creates the empty directory with mode 0700 and
+warns about other modes without changing them. Rollback removes it only while empty.
+The values file is data. Linked files and blank assignments are ignored.
 
 ## The security installer
 

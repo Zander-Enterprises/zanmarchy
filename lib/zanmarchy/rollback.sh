@@ -298,7 +298,9 @@ zm_check_rows() {
   while IFS= read -r row; do
     tabs=${row//[!$'\t']/}
     IFS=$'\t' read -r kind old new mode flag dest <<<"$row"
-    ((${#tabs} == 5)) && zm_row_is_sound "$kind" "$old" "$new" "$mode" "$flag" && zm_recorded_dest "$dest" ||
+    ((${#tabs} == 5)) && zm_row_is_sound "$kind" "$old" "$new" "$mode" "$flag" &&
+      { zm_recorded_dest "$dest" ||
+        [[ $kind == dir && $mode == dir && $flag == - && $dest == '~/.config/zanmarchy' ]] && ! zm_off_limits "$dest"; } ||
       { zm_problem "the record has a line that can't be trusted: ${dest:-$row}"; return; }
     zm_check_saved "$kind" "$mode" "$flag" "$old" "$new" "$dest" && zm_check_mode "$kind" "$new" "$mode" "$dest" || return
     # A seed's note writes nothing, so it names no hash and vouches for no backup.

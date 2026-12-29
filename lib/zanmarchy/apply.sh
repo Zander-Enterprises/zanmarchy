@@ -47,6 +47,7 @@ zm_open_state() {
     zm_problem "the state folder $ZM_STATE is not below HOME"
     return
   fi
+  if zm_private_folder "$below"; then zm_problem "the state folder overlaps private configuration"; return; fi
   if link=$(zm_link_in "$below/backups"); then zm_problem "the state folder is behind a link, $link"; return; fi
   if zm_off_limits "$below"; then zm_problem "the state folder $ZM_STATE is on the never-manage list"; return; fi
   old_umask=$(umask)
@@ -183,6 +184,13 @@ zm_collect_dirs() {
       ZM_NEW_DIRS[$dir]=1
     done
   done
+  if ((ZM_CREATE_PRIVATE)); then
+    dir='~/.config'
+    if [[ ! -d $HOME/.config && -z ${ZM_NEW_DIRS[$dir]:-} ]]; then
+      zm_add dir - - - - "$dir"
+    fi
+    zm_add dir - - dir - '~/.config/zanmarchy'
+  fi
   return 0
 }
 
@@ -217,6 +225,9 @@ zm_still() {
   fi
   if link=$(zm_link_in "$dest"); then
     [[ $when == before && ${ZM_LINK_STATE[$link]-no} == '' && $'\n'$(printf '%s\n' "${ZM_LINKS[@]}")$'\n' == *$'\n'"$link"$'\n'* ]] || return 1
+  fi
+  if [[ $kind == create && $dest == '~/.config/git/config' ]]; then
+    zm_identity_safe || return 1
   fi
   case $kind in
     create) [[ ! -e $home && ! -L $home ]] ;;
@@ -361,7 +372,13 @@ zm_stage() {
     fi
     case $kind in
       adopt | seed) continue ;;
-      dir) (umask "$ZM_UMASK" && mkdir -- "$home") || { zm_problem "can't make $dest"; return; } ;;
+      dir)
+        if [[ $dest == '~/.config/zanmarchy' ]]; then
+          ! zm_link_in "$dest" >/dev/null && mkdir -m 0700 -- "$home"
+        else
+          (umask "$ZM_UMASK" && mkdir -- "$home")
+        fi || { zm_problem "can't make $dest"; return; }
+        ;;
       link)
         real=$(zm_into_dotfiles "$dest") || { zm_problem "$dest changed while apply was running"; return; }
         if [[ $mode == dir ]]; then
@@ -596,7 +613,7 @@ zm_apply_command() {
   fi
   # An --only run installs no zanmarchy command, so it records no checkout for one.
   if [[ $ok == true && -z $ZM_ONLY ]] && ! zm_save_repo; then ok=false errors+=("apply|$ZM_PROBLEM"); fi
-  next=("${ZM_NOTES[@]}" "${ZM_KEPT[@]}")
+  next=("${ZM_PRIVATE_NOTES[@]}" "${ZM_NOTES[@]}" "${ZM_KEPT[@]}")
   if [[ -d $ZM_RUN ]]; then
     undo="bash $(printf '%q' "$ZM_RUN/restore.sh")"
     [[ " $ZM_DONE" != *" unline "* ]] ||
@@ -632,6 +649,7 @@ zm_apply_text() {
   local undo=$1 partial=$2 r
   echo "zanmarchy $ZM_ACTION${ZM_ONLY:+ --only $ZM_ONLY}, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE)."
   if [[ $ZM_ACTION == install ]]; then zm_install_text; fi
+  zm_private_text
   [[ -z $partial ]] || echo "Planned, but the run stopped partway, so not all of this was done:"
   for r in "${ZM_LINKS[@]}"; do
     printf 'replace    %s, a link, with a real copy. Edits in ~/dotfiles no longer reach it\n' "$r"

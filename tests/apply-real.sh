@@ -42,7 +42,7 @@ clear_home
 printf '%s\n' "$bash_anchor" >"$h/.bashrc"
 zm ZANMARCHY_REPO="$REPO" apply --profile laptop --json
 check "this checkout, no values file: only the four rules files are left out, and say why" "0 4 4" \
-  "$rc $(json 'd["data"]["summary"]["leave"]') $(json 'sum(f["source"] == "agents/AGENTS.md" and f["reason"].startswith("no value for ") for f in d["data"]["files"])')"
+  "$rc $(json 'sum(f["outcome"] == "leave" and f["class"] != "never" for f in d["data"]["files"])') $(json 'sum(f["source"] == "agents/AGENTS.md" and f["reason"].startswith("no value for ") for f in d["data"]["files"])')"
 # Each value is its own placeholder, so a rendered file equals its source and not_as_in can compare them.
 rule_values=$(grep -ohE '@@[A-Za-z0-9_-]+@@' "$REPO/agents/AGENTS.md" | sort -u | sed -E 's/^@@(.*)@@$/\1=&/')
 
@@ -53,7 +53,7 @@ for profile in laptop desktop headless; do
   printf '%s\n' "$rule_values" >"$h/.config/zanmarchy/values"
   start=$(tree "$h")
   zm ZANMARCHY_REPO="$REPO" apply --profile "$profile" --json
-  check "this checkout, $profile: apply on an empty home" "0 True 0" "$rc $(json 'd["data"]["changed"]') $(json 'd["data"]["summary"]["leave"]')"
+  check "this checkout, $profile: apply on an empty home" "0 True 0" "$rc $(json 'd["data"]["changed"]') $(json 'sum(f["outcome"] == "leave" and f["class"] != "never" for f in d["data"]["files"])')"
   check "... puts every file in place, with its mode" "some " \
     "$([[ $(json 'len(d["data"]["files"]) > 10') == True ]] && echo some) $(not_as_in "$REPO")"
   check "... and the marked line in ~/.bashrc" "$bash_anchor"$'\n'"$bash_line" "$(<"$h/.bashrc")"

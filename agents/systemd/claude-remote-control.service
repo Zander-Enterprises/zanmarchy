@@ -9,7 +9,9 @@ StartLimitIntervalSec=0
 # fail with folder_taken. This always-on server uses its own folder instead.
 # It must be a trusted folder: Claude Code never saves trust for the home directory.
 WorkingDirectory=%h/Tools/Claude/remote
-ExecStart=/bin/bash -lc "exec claude remote-control --name %H"
+Environment=ZANMARCHY_REMOTE_NAME=%H
+EnvironmentFile=-%h/.config/zanmarchy/remote-control
+ExecStart=/bin/bash -lc 'exec claude remote-control --name "$$ZANMARCHY_REMOTE_NAME"'
 Restart=always
 RestartSec=15
 
