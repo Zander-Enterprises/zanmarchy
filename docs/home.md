@@ -15,7 +15,15 @@ configuration and CLI. The installed command is `~/.local/bin/zanmarchy`.
 Run `zanmarchy verify` to compare installed files with the journal.
 `zanmarchy rollback` undoes the latest run and keeps edited files and folders
 that gained contents. `zanmarchy apps plan` compares packages.
-`zanmarchy apps install` prints package commands for the owner to review.
+`zanmarchy apps install` installs missing per-user development tools and prints
+package commands for the owner to review. [Application setup](../apps/README.md#installation)
+lists which managers can run. Shared skills have a separate preview and install.
+
+Full apply creates `~/.config/zanmarchy/` with mode 0700 when missing.
+[Example files](../profiles/examples/) show optional local values. Only the
+owner supplies these files. The local theme choice stays in `~/.config/omarchy/theme`.
+Only the missing-default-apps and remember-theme hooks are managed.
+Omarchy retains the samples and setup prompts, including fingerprints.
 
 This is the first part of setup. It installs the available manifests, including
 terminal defaults, launchers, default app helpers and editor settings. The

@@ -33,6 +33,8 @@ Commands:
             --replace-links turns links into ~/dotfiles that are in the way into real
             copies; without it, what is behind them is left alone. ~/.config/hypr stays a
             link until login-guard keeps good copies of a real folder there (#46).
+  plan --only skills, apply --only skills
+            Preview or copy the pinned agent skills. Never enables services.
   plan --only rook, apply --only rook
             Only that built program's files: nothing else of Zanmarchy. It fails
             if nothing usable is packaged. Takes --profile, not --replace-links.
@@ -41,7 +43,7 @@ Commands:
   rollback  Undo the last apply that isn't undone. A file edited since is kept and named.
   apps plan [--profile laptop|desktop|headless]  Compare packages without changes.
   apps install [--profile laptop|desktop|headless]
-            Print the commands that add the missing packages. Installs nothing.
+            Install missing per-user tools and print package commands for the owner.
   models    status | verify | install --all --dry-run (offline estimates)
             install --all downloads the listed models that fit, one at a time.
   help      Show this help.

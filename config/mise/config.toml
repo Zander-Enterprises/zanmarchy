@@ -1,7 +1,4 @@
 [tools]
-claude = "latest"
-codex = "latest"
-gh = "latest"
 java = "latest"
 node = "26.12.0"
 

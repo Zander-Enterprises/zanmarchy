@@ -247,7 +247,7 @@ zm_content() {
   if [[ $1 == pkg:* ]]; then cat -- "$ZANMARCHY_REPO_DIR/${1#pkg:}"; return; fi
   if [[ $1 != git:* ]]; then cat -- "$1"; return; fi
   # Run in the file's own folder, so a submodule's file is read from the submodule.
-  git -C "$(dirname -- "$ZANMARCHY_REPO_DIR/$file")" cat-file blob "${ZM_BLOBS[$file]:-none}"
+  git -C "$(dirname -- "$ZANMARCHY_REPO_DIR/$file")" --no-replace-objects cat-file blob "${ZM_BLOBS[$file]:-none}"
 }
 
 # zm_render SOURCE: sets ZM_RENDERED, or returns 1 with the missing names in ZM_MISSING.
@@ -352,6 +352,7 @@ zm_plan() {
   if [[ -n $ZM_ONLY ]]; then
     for target in "${!win[@]}"; do zm_from_manifest "${win[$target]}" "$ZM_ONLY" || unset 'win[$target]'; done
   fi
+  if [[ $ZM_ONLY == skills ]]; then zm_preflight_skills; fi
   zm_decide_package
   ZM_PRIVATE_NOTES=() ZM_CREATE_PRIVATE=0
   local git_dest='~/.config/git/config'
@@ -378,6 +379,7 @@ zm_plan() {
     ZM_PLAN+=("$ZM_RECORD")
   done
   ((${#ZM_PLAN[@]})) && mapfile -t ZM_PLAN < <(printf '%s\n' "${ZM_PLAN[@]}" | LC_ALL=C sort -t "$ZM_SEP" -k3,3)
+  if [[ $ZM_ONLY == skills ]]; then zm_order_skills; fi
   ZM_LINE='' ZM_EDITOR_LINE='' ZM_FOLDER_STOP=''
   if [[ -z $ZM_ONLY ]]; then
     zm_decide_line
@@ -464,13 +466,18 @@ zm_decide() {
     ZM_PLAN+=("$ZM_RECORD")
   }
 
+  if [[ $ZM_ONLY == skills && -n ${ZM_SKILL_KEEP[$dest]:-} ]]; then
+    skipped=1
+    zm_decided leave "existing or previously seeded directory kept as a whole"
+    return
+  fi
   # Behind a link apply will replace, the reads below see what the copy will hold.
   if zm_link_blocks "$dest" || zm_in_the_way "$dest"; then
     skipped=1
     zm_decided leave "$ZM_BLOCKED"
     return
   fi
-  if ! zm_override "$dest"; then
+  if [[ $ZM_ONLY != skills ]] && ! zm_override "$dest"; then
     skipped=1
     zm_decided leave "$ZM_WHY"
     return

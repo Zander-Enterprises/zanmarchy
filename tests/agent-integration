@@ -1,0 +1,135 @@
+#!/bin/bash
+# Prove the offline skill and session setup against a throwaway submodule.
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$repo/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+source "$repo/tests/checkout.sh"
+copy_checkout "$repo" /tmp/checkout
+cd /tmp/checkout
+trap 'echo "FAIL  agent integration at line $LINENO" >&2' ERR
+export HOME=/tmp/pilot PATH=/tmp/stubs:/usr/bin
+mkdir /tmp/stubs "$HOME"
+printf '#!/bin/bash\necho "tester:x:$EUID:1000::$HOME:/bin/bash"\n' >/tmp/stubs/getent
+printf '#!/bin/bash\necho 4.6.1\n' >/tmp/stubs/omarchy-version
+for tool in claude systemctl loginctl curl sudo; do
+  printf '#!/bin/bash\ntouch /tmp/unexpected\nexit 9\n' >"/tmp/stubs/$tool"
+done
+chmod +x /tmp/stubs/*
+skills() { bin/zanmarchy "$1" --only skills --profile headless --json >/tmp/result; }
+if skills apply; then exit 1; fi
+[[ ! -e $HOME/.local ]]
+module=agents/zans-skills
+git init -q "$module"
+mkdir -p "$module/group/review/scripts"
+echo '# Review' >"$module/group/review/SKILL.md"
+printf '#!/bin/bash\ntouch /tmp/unexpected\n' >"$module/group/review/scripts/helper"
+chmod 755 "$module/group/review/scripts/helper"
+cp "$module/group/review/scripts/helper" "$module/install.sh"
+# Synthetic Git objects live only in the wall's /tmp, with no remote.
+pin_fixture() {
+  git -C "$module" add .
+  git -C "$module" -c user.name=Fixture -c user.email=fixture@example.org commit -qm fixture
+  git add -- "$module" 2>/dev/null
+}
+pin_fixture
+echo local >"$module/group/review/untracked"
+skills plan
+jq -e '.ok and (.data.files | length == 6) and all(.data.files[]; .diff == null)' /tmp/result >/dev/null
+[[ ! -e $HOME/.agents ]]
+skills apply
+for agent in .agents .claude .qwen; do
+  dir=$HOME/$agent/skills/review
+  [[ -x $dir/scripts/helper && ! -L $dir/SKILL.md && ! -e $dir/untracked ]]
+  cmp "$module/group/review/SKILL.md" "$dir/SKILL.md"
+done
+echo local >"$dir/SKILL.md"
+skills apply
+jq -e '.ok and (.data.changed | not)' /tmp/result >/dev/null
+[[ $(<"$dir/SKILL.md") == local && ! -e $HOME/.config/zanmarchy ]]
+echo 'ok    pinned skills copied with executable bits, no scripts run, local edits kept'
+(
+  export HOME=/tmp/mixed
+  mkdir -p "$HOME/.agents/skills/review/scripts" "$HOME/.claude" /tmp/other
+  ln -s /tmp/other "$HOME/.claude/skills"
+  echo local >"$HOME/.agents/skills/review/scripts/helper"
+  mkdir -p "$HOME/.config/zanmarchy/override/.qwen/skills/review"
+  echo local >"$HOME/.config/zanmarchy/override/.qwen/skills/review/SKILL.md"
+  skills apply
+  [[ ! -e $HOME/.agents/skills/review/SKILL.md && ! -e /tmp/other/review ]]
+  [[ $(<"$HOME/.agents/skills/review/scripts/helper") == local ]]
+  cmp "$module/group/review/SKILL.md" "$HOME/.qwen/skills/review/SKILL.md"
+  jq -e '[.data.files[] | select(.outcome=="create") | .destination] ==
+    ["~/.qwen/skills/review/scripts/helper","~/.qwen/skills/review/SKILL.md"]' /tmp/result >/dev/null
+)
+echo 'ok    linked and local directories kept whole, pinned instructions published last'
+echo changed >>"$module/group/review/SKILL.md"
+if skills plan; then exit 1; fi
+ln -s SKILL.md "$module/group/review/link"
+pin_fixture
+if skills apply; then exit 1; fi
+jq -e '.errors[0].message | contains("unsafe")' /tmp/result >/dev/null
+echo 'ok    missing, dirty and linked sources for skills refused'
+mkdir -p "$HOME/.claude" "$HOME/.config/zanmarchy"
+printf 'local\n' >"$HOME/.claude/settings.json"
+sed 's/=$/=fixture/' profiles/examples/values >"$HOME/.config/zanmarchy/values"
+bin/zanmarchy apply --profile headless --json >/tmp/result
+for unit in claude-keep-sessions.service claude-keep-sessions.timer claude-supervisor.service; do
+  cmp "agents/systemd/$unit" "$HOME/.config/systemd/user/$unit"
+done
+for rules in .claude/CLAUDE.md .codex/AGENTS.md .qwen/QWEN.md; do
+  cmp "$HOME/.config/agents/AGENTS.md" "$HOME/$rules"
+done
+[[ -x $HOME/.local/bin/claude-keep-sessions && -x $HOME/.local/bin/forgejo-api ]]
+[[ ! -e /tmp/unexpected && $(<"$HOME/.claude/settings.json") == local ]]
+[[ ! -e $HOME/.config/systemd/user/claude-remote-control.service ]]
+echo 'ok    headless rules and session helpers, settings and services untouched'
+
+jobs=$HOME/.claude/jobs
+mkdir -p "$jobs/demo"
+echo '{}' >"$jobs/demo/state.json"
+keeper=$HOME/.local/bin/claude-keep-sessions
+for invalid in '{' '["test",9]' '{"test":1}'; do
+  echo "$invalid" >"$jobs/pins.json"
+  if "$keeper" >/tmp/result 2>&1; then exit 1; fi
+  [[ $(<"$jobs/pins.json") == "$invalid" && ! -e $jobs/pins.json.lock ]]
+done
+unlink "$jobs/pins.json"
+echo keep >"$jobs/pins.json.tmp"
+"$keeper"
+jq -e '. == ["demo"]' "$jobs/pins.json" >/dev/null
+[[ $(<"$jobs/pins.json.tmp") == keep ]]
+grep -Fxq 'ExecStart=%h/.local/bin/claude-keep-sessions' agents/systemd/claude-keep-sessions.service
+grep -q '^ExecStartPost=-/usr/bin/timeout 45 .*%h/.local/bin/claude-keep-sessions$' agents/systemd/claude-supervisor.service
+echo '{"state":"stopped"}' >"$jobs/demo/state.json"
+# A busy lock must never permit the optional respawn step to start Claude.
+python3 - "$keeper" <<'CHECK'
+import runpy, sys
+from unittest.mock import patch
+main = runpy.run_path(sys.argv[1])["main"]
+with patch.dict(main.__globals__, acquire_lock=lambda: False), patch.object(sys, "argv", ["keeper", "--respawn"]):
+    try:
+        main()
+    except SystemExit as exc:
+        assert exc.code
+    else:
+        raise AssertionError("busy lock ignored")
+CHECK
+[[ ! -e /tmp/unexpected ]]
+echo 'ok    invalid pins preserved, unique temporary file and explicit helper paths'
+mkdir -p "$HOME/.config/forgejo"
+printf 'fixture\n' >"$HOME/.config/forgejo/token"
+chmod 600 "$HOME/.config/forgejo/token"
+cat >/tmp/stubs/curl <<'STUB'
+#!/bin/bash
+[[ $1 == -q && $2 == --proto && $3 == =https && $4 == --globoff && $* != *fixture* ]] || exit 1
+[[ ${*: -2} == "-- https://example.org/api/v1/version" ]] || exit 1
+grep -q 'Authorization: token fixture' <&3 || exit 1
+printf 'ok\n200'
+STUB
+api=$HOME/.local/bin/forgejo-api
+[[ $(FORGEJO_URL=https://example.org "$api" GET version) == ok ]]
+if FORGEJO_URL=http://example.org "$api" GET version >/tmp/result 2>&1; then exit 1; fi
+grep -q 'HTTPS required' /tmp/result
+echo 'ok    API helper refuses plaintext and ignores curl configuration'

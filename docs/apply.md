@@ -211,7 +211,14 @@ string, or `null`); `line` and `editor_line`, the same shape with class `line`, 
 `summary`, the counts `create`, `update`, `unchanged` and `leave` for `files`. The diff for
 `~/.bashrc` shows only the new line, because people keep tokens in that file.
 
-### Only one program: `--only`
+### Selecting a single module with `--only`
+
+`plan --only skills` and `apply --only skills` select [shared agent skills](../agents/README.md#shared-skills)
+from the pinned submodule. The manifest contains comments only. At runtime
+the planner expands the tracked files into seed entries. The preview lists
+files without repeating their contents for each agent. JSON diff fields
+are null for this module. Ordinary apply
+does not include them. The following rules describe packaged programs.
 
 `plan --only rook` and `apply --only rook` look at and install the files of the
 manifest `config/apply.d/rook`, and nothing else of Zanmarchy. There is no second
@@ -219,7 +226,7 @@ installer: the same code decides and writes, with the same checks, backups, jour
 and undo. All manifests are still read and checked, so an error in any of them stops
 the run.
 
-- **The name** is a manifest's, and only one whose entries are all `package` ones can
+- **The name** is a manifest's. A program whose entries are all `package` ones can
   be installed alone: the Hyprland folder and the marked lines need all of
   Zanmarchy's files. A name that is missing, unknown or has other than small letters,
   digits and hyphens is refused, as is `--replace-links`.
@@ -274,17 +281,16 @@ written, and the next `apply` finishes the work. After one, run `apply` from the
 `~/.local/state/zanmarchy/repo`. The installed command may then be
 [part old and part new](#limits).
 
-**What it installs today.** The manifest `rook` holds [the Rook program](#rook-the-built-program),
-for laptops and desktops. The manifest `agents` holds [the global rules](#the-global-rules-check-agents-global),
-for every profile. The manifests `apps` and `profiles` hold the commands and
-`lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
-`shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
-the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
-The `maintenance` manifest supplies the launcher, watchdog, crash reporter,
-safety check and user units. Service activation stays separate. The `hypr`
-manifest installs the shared Lua module for these profiles. It seeds a missing `monitors.lua` once. The user owns that file from then on.
-If Omarchy's main loader is missing, apply leaves the module inactive. The headless
-profile gets only `zanmarchy`, its library, `editor.bash` and the global rules.
+**What it installs today.** Every profile gets the CLI, library, shell editor,
+Git and mise seeds, [agent rules](#the-global-rules-check-agents-global) when
+values are available, and [inactive session helpers](../agents/README.md).
+The skills step is optional. Service activation stays separate.
+
+Laptops and desktops also get terminal settings, Omarchy shell and theme
+seeds, the two custom hooks, default apps, [launchers](../apps/README.md#launchers),
+maintenance tools and user units, and [Rook](#rook-the-built-program) if packaged.
+The shared Hyprland module stays inactive if Omarchy’s main loader is missing.
+A missing monitors.lua is seeded once. The owner controls later changes.
 
 **Two shell files also run at login or in a new shell**
 
@@ -793,7 +799,8 @@ The class describes the file's own path in `~/.config` unless the note names ano
 | `foot/foot.ini` | seed | Differs in the font and `workers` |
 | `lazygit/config.yml` | never | Same as Omarchy's (empty) |
 | `starship.toml` | never | Same as Omarchy's |
-| `mise/config.toml` | own | Installed as `~/.config/mise/conf.d/zanmarchy.toml`; `config.toml` stays the user's |
+| `mise/headless.toml` | seed | Additional CLI tools on the headless profile |
+| `mise/config.toml` | seed | Installed as `~/.config/mise/conf.d/zanmarchy.toml`; `config.toml` stays the user's |
 | `autostart/megasync.desktop` | own | |
 | `fontconfig/conf.d/*` | own | |
 | `fontconfig/fonts.conf` | seed | `omarchy font set` rewrites it |

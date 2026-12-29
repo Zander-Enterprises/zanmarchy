@@ -3,7 +3,8 @@ Description=Claude Code session supervisor (keeps background sessions running)
 
 [Service]
 ExecStart=/bin/bash -lc "exec claude daemon run"
-ExecStartPost=/bin/bash -lc "sleep 10; claude-keep-sessions --respawn"
+ExecStartPost=/usr/bin/sleep 10
+ExecStartPost=-/usr/bin/timeout 45 /bin/bash -lc 'exec "$$1" --respawn' -- %h/.local/bin/claude-keep-sessions
 Restart=always
 RestartSec=5
 

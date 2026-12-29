@@ -1,7 +1,8 @@
 # Legacy dotfiles setup
 
 This page describes the old linked setup. For a fresh Omarchy installation
-see [First install and home folders](home.md).
+see [First install and home folders](home.md). The old command examples below
+are historical. For agent setup see [the current instructions](../agents/README.md).
 
 This repo manages configuration for an **Omarchy** system (Arch Linux + Hyprland).
 All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
@@ -179,35 +180,10 @@ it is missing. Omarchy defaults that were uninstalled here stay on the other mac
   on the hardware, so they are never recorded, or installed from the lists.
   Steam still brings the 32-bit driver for the PC's graphics card
 
-Commands. Run each as `APPS_DIR=<checkout>/apps <checkout>/bin/apps-sync ...`, so
-neither the list nor the script is an older copy
-([why](../apps/README.md#apps)):
-
-- `apps-sync` — show what `apply` would install
-- `apps-sync save` — record this machine's apps (then commit and push). It shows
-  every row it would add or drop and asks before it writes; a no writes nothing.
-  It leaves out what `apps/manifest` marks `excluded`, the old Disk Usage
-  launcher, and packages from Omarchy's own lists that aren't listed yet (it
-  names those, so you can add one yourself). It keeps the rows for Ollama, its
-  add-ons, DaVinci Resolve, `electron45-bin` and `nano` even if this machine
-  doesn't have them. To drop one of those, take it out of the list yourself
-- `apps-sync apply` — install what's missing. Asks once first. Never removes
-  anything: uninstall an app you no longer want yourself. Launchers and icons already
-  there are kept as they are, even if the list has a different version.
-  It skips the Ollama add-ons for other graphics cards, and DaVinci Resolve until
-  its zip and OpenCL driver are there (it says what to do). An AUR app that won't
-  install is named at the end and doesn't stop the rest; Ctrl-C stops everything.
-
-`save` and `apply` refuse to run on a machine with the `headless` profile.
-
-`apps-sync` and `apply` stop with an error if a list is missing or empty, so `save`
-stops too, keeping the old lists, on a machine with no AUR packages or no web apps/TUIs.
-
-After installing or removing apps, run `apps-sync save`, make the same change in
-`apps/manifest` (`save` never writes it) and commit. On the other
-machine, `git pull` in the checkout, then
-`APPS_DIR=<checkout>/apps <checkout>/bin/apps-sync apply`. Re-running
-`install.sh` doesn't do this: it uses `~/.config/apps`.
+The legacy installer used `apps-sync` to save a list from one machine and
+offer missing packages on another. That workflow is retired. See the
+[current package and tool installer](../apps/README.md#installation)
+for profile selection, preview and owner commands.
 
 ## Menu Web Search
 

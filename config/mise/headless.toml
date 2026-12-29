@@ -1,0 +1,4 @@
+# Desktop profiles already select repository packages for these tools.
+[tools]
+codex = "latest"
+gh = "latest"

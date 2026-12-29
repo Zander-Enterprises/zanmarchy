@@ -21,9 +21,9 @@ repository at `agents/AGENTS.md`; edit it there, and `zanmarchy apply` installs 
   it unless they told you to promote.
 - **Forgejo API (PRs: open, review, merge, close):** use `forgejo-api METHOD PATH`
   (body on stdin with a trailing `-`), e.g.
-  `forgejo-api GET "repos/<owner>/<repo>/pulls?state=open"`. It tunnels over SSH
-  to the server, so the hub password gate is not in the way. The token is in
-  `~/.config/forgejo/token` (repository and issue scopes only); never print it.
+  `forgejo-api GET "repos/<owner>/<repo>/pulls?state=open"`. It uses curl with
+  the URL from `~/.config/forgejo/url` or `FORGEJO_URL`. Keep the token in
+  `~/.config/forgejo/token` with mode 0600 and never print it.
   Merge PRs on Forgejo (`POST .../pulls/<n>/merge` with `{"Do":"squash"}`), never
   by squashing locally and pushing main. One PR per piece of work: push fixes to
   the same branch instead of opening a new PR.

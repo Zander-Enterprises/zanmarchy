@@ -1,4 +1,4 @@
-# Repo packages, written by apps-sync save. Edit freely; apply installs these.
+# Package inventory for the audit. Keep in sync with apps/manifest.
 aether
 alsa-utils
 asdcontrol
@@ -12,6 +12,7 @@ bluez-utils
 bolt
 brightnessctl
 btop
+bubblewrap
 chezmoi
 chromium
 ckb-next
@@ -52,7 +53,11 @@ gnome-keyring
 gnome-themes-extra
 gpu-screen-recorder
 grim
+gst-libav
 gst-plugin-pipewire
+gst-plugins-bad
+gst-plugins-good
+gtk3
 gvfs-mtp
 gvfs-nfs
 gvfs-smb
@@ -74,6 +79,7 @@ lazydocker
 lazygit
 less
 libpulse
+libsoup3
 libvips
 libyaml
 llvm
@@ -100,6 +106,7 @@ omacalc
 omacut
 omarchy
 omarchy-keyring
+omarchy-power-profiles-daemon
 omarchy-settings
 omarchy-task-manager
 omasnap
@@ -116,9 +123,9 @@ pipewire
 pipewire-alsa
 pipewire-jack
 pipewire-pulse
+pkgconf
 plocate
 postgresql-libs
-omarchy-power-profiles-daemon
 python-gobject
 python-poetry-core
 qemu-user-static-binfmt
@@ -158,10 +165,12 @@ tzupdate
 udiskie
 ufw
 ufw-docker
+unzip
 usage
 uwsm
 vlc
 vlc-plugins-all
+webkit2gtk-4.1
 whois
 wimlib
 wireless-regdb

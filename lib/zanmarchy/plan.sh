@@ -39,9 +39,104 @@ zm_is_program() {
 # with why in ZM_PROBLEM, if so.
 zm_only_problem() {
   [[ -n $ZM_ONLY ]] || return 1
-  if [[ -n $ZM_PACKAGE_NOTE ]]; then ZM_PROBLEM=$ZM_PACKAGE_NOTE
+  if [[ $ZM_ONLY == skills && -n ${ZM_SKILL_ERROR:-} ]]; then ZM_PROBLEM=$ZM_SKILL_ERROR
+  elif [[ -n $ZM_PACKAGE_NOTE ]]; then ZM_PROBLEM=$ZM_PACKAGE_NOTE
   elif ((!${#ZM_PLAN[@]})); then ZM_PROBLEM="config/apply.d/$ZM_ONLY has nothing for the $ZM_PLAN_PROFILE profile"
   else return 1; fi
+}
+
+# Skills are a separate owner-selected step. Only the Git objects at the recorded
+# commit are eligible. No checkout script, untracked file or network access.
+zm_skill_entries() {
+  local repo=$1 prefix=agents/zans-skills where=config/apply.d/skills:1
+  local tree=$repo/$prefix pin listing path dir name mode blob source target root line
+  local -A skills=() files=()
+  declare -gA ZM_SKILL_DIRS=()
+  local -a roots=('~/.claude/skills' '~/.agents/skills' '~/.qwen/skills')
+  if [[ -L $repo/agents || -L $tree || ! -e $tree/.git || -L $tree/.git ]] ||
+    ! pin=$(git -C "$repo" rev-parse --verify ":$prefix" 2>/dev/null) ||
+    [[ $(git -C "$tree" rev-parse --verify HEAD 2>/dev/null) != "$pin" ]] ||
+    ! git -C "$tree" diff --quiet "$pin" -- ||
+    ! listing=$(git -C "$tree" --no-replace-objects -c core.quotepath=false ls-tree -r "$pin"); then
+    zm_err "$where" "need a clean $prefix checkout at its recorded commit"
+    return 1
+  fi
+  # Flatten each group into the skill name agents discover.
+  while IFS= read -r line; do
+    path=${line#*$'\t'}
+    [[ $path == */SKILL.md ]] || continue
+    dir=${path%/*} name=${dir##*/}
+    if [[ ! $name =~ ^[A-Za-z0-9_-]+$ || -n ${skills[$name]:-} ]]; then
+      zm_err "$where" "invalid or duplicate directory in the skills tree"
+      return 1
+    fi
+    skills[$name]=$dir
+  done <<<"$listing"
+  ((${#skills[@]})) || { zm_err "$where" "the pinned tree contains no skills"; return 1; }
+  while IFS= read -r line; do
+    path=${line#*$'\t'}
+    [[ $path != '"'* ]] || { zm_err "$where" "unsupported name in pinned tree"; return 1; }
+    for name in "${!skills[@]}"; do
+      dir=${skills[$name]}
+      [[ $path == "$dir/"* ]] || continue
+      mode=${line%% *} blob=${line#* blob } blob=${blob%%$'\t'*}
+      source=$prefix/$path
+      if [[ $mode != @(100644|100755) || $path == *'|'* || -n ${files[$path]:-} ]] ||
+        ! zm_real_source "$repo" "$source"; then
+        zm_err "$where" "unsafe, nested or missing file in the skills tree"
+        return 1
+      fi
+      files[$path]=1 ZM_BLOBS[$source]=$blob
+      for root in "${roots[@]}"; do
+        target=$root/$name/${path#"$dir/"}
+        if ! zm_plain_dest "$target" || zm_off_limits "$target"; then
+          zm_err "$where" "destination protected from skills installation"
+          return 1
+        fi
+        ZM_SKILL_DIRS[$target]=$root/$name
+        ZM_FILES+=("${#ZM_ENTRIES[@]}|$target")
+        ZM_ENTRIES+=("$where|seed|$source|$target|${mode#10}|copy|all")
+      done
+    done
+  done <<<"$listing"
+}
+
+# Keep a local directory intact even if it only contains a helper. Never combine
+# local and pinned sources. Rollback can remove files from an interrupted seed.
+zm_preflight_skills() {
+  local dest dir
+  local -A existing=()
+  declare -gA ZM_SKILL_KEEP=()
+  ZM_SKILL_ERROR=''
+  for dest in "${!ZM_SKILL_DIRS[@]}"; do
+    dir=${ZM_SKILL_DIRS[$dest]}
+    if [[ -z ${existing[$dir]:-} ]]; then
+      if zm_link_in "$dir" >/dev/null || [[ -e $(zm_home_path "$dir") ]]; then
+        existing[$dir]=keep
+      else
+        existing[$dir]=new
+      fi
+    fi
+    [[ -z ${ZM_JOURNAL[$dest]:-}${ZM_SEEDED[$dest]:-} ]] || existing[$dir]=keep
+  done
+  for dest in "${!ZM_SKILL_DIRS[@]}"; do
+    dir=${ZM_SKILL_DIRS[$dest]}
+    [[ ${existing[$dir]} != keep ]] || ZM_SKILL_KEEP[$dest]=1
+  done
+}
+
+# An interrupted copy must never advertise an incomplete set of support files.
+zm_order_skills() {
+  local row outcome dest
+  local -a helpers=() markers=()
+  for row in "${ZM_PLAN[@]}"; do
+    IFS=$ZM_SEP read -r outcome _ dest _ <<<"$row"
+    if [[ $outcome != create && -z ${ZM_SKILL_KEEP[$dest]:-} ]]; then
+      ZM_SKILL_ERROR="Cannot install a complete set of files for ${ZM_SKILL_DIRS[$dest]}."
+    fi
+    if [[ $dest == */SKILL.md ]]; then markers+=("$row"); else helpers+=("$row"); fi
+  done
+  ZM_PLAN=("${helpers[@]}" "${markers[@]}")
 }
 
 # zm_prepare COMMAND JSON ARGS...: what `plan` and `apply` share before a file is decided.
@@ -86,8 +181,16 @@ zm_prepare() {
     errors+=("never-manage|config/apply.d/never-manage.list is missing, unreadable or empty")
   else
     zm_read_manifests "$repo"
+    if [[ $ZM_ONLY == skills ]]; then
+      # Only generated entries belong in this explicitly selected module.
+      if grep -qE '^[[:space:]]*[^#[:space:]]' "$repo/config/apply.d/skills"; then
+        zm_err config/apply.d/skills "expected only the pinned skills"
+      elif zm_skill_entries "$repo"; then
+        zm_check_overlaps
+      fi
+    fi
     for r in "${ZM_ERRORS[@]}"; do errors+=("manifest|$r"); done
-    if [[ -n $ZM_ONLY ]] && ((!${#errors[@]})) && ! zm_is_program "$ZM_ONLY"; then
+    if [[ -n $ZM_ONLY && $ZM_ONLY != skills ]] && ((!${#errors[@]})) && ! zm_is_program "$ZM_ONLY"; then
       errors+=("only|--only takes the manifest of a built program, such as rook, and config/apply.d/$ZM_ONLY is not one")
     fi
   fi
@@ -128,6 +231,9 @@ zm_folder_diff() {
 # zm_plan_diff RECORD: the diff for a record, or nothing. Never for private content, and
 # never for a file apply leaves alone without having compared it.
 zm_plan_diff() {
+  # The pinned skills are seed-only. Listing every destination is sufficient
+  # without embedding the same multi-megabyte datasets for each agent.
+  [[ $ZM_ONLY != skills ]] || return 0
   local outcome class dest source mode method private skipped reason path home now
   IFS=$ZM_SEP read -r outcome class dest source mode method private skipped reason path <<<"$1"
   home=$(zm_home_path "$dest")

@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 import time
+import tempfile
+import stat
 
 JOBS = os.path.expanduser("~/.claude/jobs")
 PINS = os.path.join(JOBS, "pins.json")
@@ -46,22 +48,40 @@ def session_ids():
     return ids
 
 
+def read_pins():
+    try:
+        descriptor = os.open(PINS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return set()
+    with os.fdopen(descriptor) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError
+        pins = json.load(stream)
+    if not isinstance(pins, list) or any(not isinstance(item, str) for item in pins):
+        raise ValueError
+    return set(pins)
+
+
+def replace_pins(wanted):
+    fd, path = tempfile.mkstemp(dir=JOBS)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(sorted(wanted), stream, indent=2)
+        os.replace(path, PINS)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
 def pin_all():
     sessions = session_ids()
     if not acquire_lock():
-        return sessions
+        raise OSError("Session pins are busy")
     try:
-        try:
-            with open(PINS) as f:
-                pins = set(x for x in json.load(f) if isinstance(x, str))
-        except (OSError, ValueError):
-            pins = set()
+        pins = read_pins()
         wanted = pins & set(os.listdir(JOBS)) | set(sessions)
         if wanted != pins:
-            tmp = PINS + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(sorted(wanted), f, indent=2)
-            os.replace(tmp, PINS)
+            replace_pins(wanted)
     finally:
         os.rmdir(LOCK)
     return sessions
@@ -70,7 +90,12 @@ def pin_all():
 def main():
     if not os.path.isdir(JOBS):
         return
-    sessions = pin_all()
+    if os.path.realpath(JOBS) != JOBS:
+        sys.exit("Refusing a linked jobs directory.")
+    try:
+        sessions = pin_all()
+    except (OSError, ValueError):
+        sys.exit("Cannot safely read or write session pins.")
     if "--respawn" in sys.argv:
         for sid, state in sessions.items():
             if state in ("stopped", "failed"):

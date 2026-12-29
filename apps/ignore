@@ -1,4 +1,4 @@
-# Hardware-specific packages: apps-sync never records these or installs them from
+# Hardware-specific packages: Zanmarchy never installs these from
 # the lists, so each machine keeps the kernel, drivers and firmware Omarchy picked
 # for it. Apps can still bring one: Steam gets the 32-bit driver for the PC's card.
 # Shell glob patterns, one per line.

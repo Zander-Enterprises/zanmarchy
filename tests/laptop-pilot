@@ -49,12 +49,17 @@ cp -a "$dot" /tmp/original
 ln -s ../dotfiles/.config/hypr /tmp/laptop/.config/hypr
 maintenance/bin/login-guard install
 cp -a "$units" /tmp/units
+cp -a /tmp/units /tmp/applied-units
+cp maintenance/systemd/{shell-watchdog.service,update-safety-check.service,update-safety-check.timer} /tmp/applied-units/
+cp agents/systemd/{claude-keep-sessions.service,claude-keep-sessions.timer,claude-supervisor.service} /tmp/applied-units/
 cp /tmp/guard-calls /tmp/before
 unchanged() {
   diff -r --no-dereference /tmp/original "$dot"
   cmp maintenance/bin/login-guard "$guard"
   cmp /tmp/before /tmp/guard-calls
-  diff -r /tmp/units "$units" --exclude=shell-watchdog.service --exclude='update-safety-check.*'
+  # Only inactive unit definitions may appear. Verify every file and enablement link.
+  if [[ -L $hypr ]]; then diff -r --no-dereference /tmp/units "$units"
+  else diff -r --no-dereference /tmp/applied-units "$units"; fi
   [[ ! -e /tmp/forbidden ]]
 }
 legacy() {

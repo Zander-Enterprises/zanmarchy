@@ -12,13 +12,14 @@ conf="${XDG_CONFIG_HOME:-$HOME/.config}/forgejo"
 method=${1^^}; path=${2#/}
 url=${FORGEJO_URL:-$(cat "$conf/url" 2>/dev/null || true)}
 [[ -n $url ]] || { echo "forgejo-api: put the server address in $conf/url" >&2; exit 2; }
-[[ -r $conf/token ]] || { echo "forgejo-api: no token at $conf/token" >&2; exit 2; }
+[[ $url == https://?* ]] || { echo "forgejo-api: HTTPS required" >&2; exit 2; }
+[[ -f $conf/token && ! -L $conf/token && -r $conf/token ]] || { echo "forgejo-api: no token at $conf/token" >&2; exit 2; }
 [[ $(stat -c %a "$conf/token") == 600 ]] || { echo "forgejo-api: $conf/token must be mode 600" >&2; exit 2; }
 
 # Header comes from a file descriptor, so the token never appears in ps or logs.
 args=(-sS -m 30 -X "$method" -H "@/dev/fd/3" -H "Accept: application/json" -w '\n%{http_code}')
 [[ ${3:-} == - ]] && args+=(-H "Content-Type: application/json" --data-binary @-)
-out=$(curl "${args[@]}" "${url%/}/api/v1/$path" 3< <(printf 'Authorization: token %s\n' "$(tr -d '[:space:]' <"$conf/token")"))
+out=$(curl -q --proto '=https' --globoff "${args[@]}" -- "${url%/}/api/v1/$path" 3< <(printf 'Authorization: token %s\n' "$(tr -d '[:space:]' <"$conf/token")"))
 code=${out##*$'\n'}; body=${out%$'\n'*}
 printf '%s\n' "$body"
 [[ $code == 2* ]] || { echo "forgejo-api: HTTP $code" >&2; exit 1; }

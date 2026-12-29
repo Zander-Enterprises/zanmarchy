@@ -260,9 +260,12 @@ zm_real_source() {
   [[ -f $path ]] || { ZM_SOURCE_PROBLEM="not a file"; return 1; }
 }
 
-# zm_entry_applies PROFILES PROFILE. Never `zm_entry_profiles | grep -q`: grep stops reading at
-# its match, the writer is then killed, and with pipefail the match is lost now and then.
-zm_entry_applies() { [[ $'\n'$(zm_entry_profiles "$1")$'\n' == *$'\n'"$2"$'\n'* ]]; }
+# Match complete profile names from an already validated manifest row.
+zm_entry_applies() {
+  # Pinned skills expand into many entries. Avoid a subprocess per profile and file.
+  if [[ $1 == all ]]; then [[ " ${ZM_PROFILES[*]} " == *" $2 "* ]]; return; fi
+  [[ ,$1, == *",$2,"* ]]
+}
 
 # Profiles an entry applies to, one per line.
 zm_entry_profiles() {
