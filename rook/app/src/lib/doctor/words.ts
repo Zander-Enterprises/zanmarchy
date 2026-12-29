@@ -123,7 +123,7 @@ const INSTALL: Partial<Record<Program, { next: string; command: string | null }>
   ollama: { next: "Install it, then check again.", command: "sudo pacman -S ollama" },
   opencode: { next: "Install it, then check again.", command: "sudo pacman -S opencode" },
   comfyui: {
-    next: "Rook starts it from ~/ComfyUI, or the folder ROOK_COMFYUI_DIR names, with Python in its .venv. Set it up there, then check again.",
+    next: "Rook starts it from ~/Tools/ComfyUI, or the folder ROOK_COMFYUI_DIR names, with Python in its .venv. Set it up there, then check again.",
     command: null,
   },
   gh: {

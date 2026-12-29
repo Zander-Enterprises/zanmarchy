@@ -17,7 +17,8 @@ web app. The security audit accepts an excluded package that is installed.
 Hardware globs in `ignore` win. Unlisted packages are left alone: taking a
 row out never uninstalls anything.
 JSON returns `data.profile` and `data.apps` with package, class, source,
-status (present, missing or excluded) and reason.
+status (present, missing or excluded), reason and a suggested `folder` for
+user-visible files. Excluded packages have a null folder. See [home folders](../docs/home.md).
 
 `zanmarchy apps install [--profile laptop|desktop|headless] [--json]` installs
 nothing and never calls `sudo`. It prints the commands for you to run: `sudo

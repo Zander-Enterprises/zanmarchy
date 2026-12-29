@@ -503,9 +503,9 @@ zm_decide() {
 # in ~/dotfiles. In a record, which is one line, zm_one_line joins the two.
 zm_one_line() { printf '%s' "${1//$'\n'  / }"; }
 zm_start_over() {
-  local name='~/zanmarchy-hypr-old' n=1 command=zanmarchy link
+  local name='~/.config/zanmarchy-hypr-old' n=1 command=zanmarchy link
   if link=$(zm_link_in "$ZM_FOLDER"); then printf '%s' "put a real folder in the place of the link $link first"; return; fi
-  while [[ -e $(zm_home_path "$name") || -L $(zm_home_path "$name") ]]; do n=$((n + 1)) name="~/zanmarchy-hypr-old-$n"; done
+  while [[ -e $(zm_home_path "$name") || -L $(zm_home_path "$name") ]]; do n=$((n + 1)) name="~/.config/zanmarchy-hypr-old-$n"; done
   command -v zanmarchy >/dev/null || printf -v command %q "${here:-.}/zanmarchy"
   command+=" apply"
   [[ ${ZM_PLAN_PROFILE_SOURCE:-} != given ]] || command+=" --profile $ZM_PLAN_PROFILE"

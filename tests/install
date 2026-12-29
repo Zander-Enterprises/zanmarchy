@@ -1,0 +1,95 @@
+#!/bin/bash
+# Exercise first install and its undo with a private home and an indexed checkout.
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$repo/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+source "$repo/tests/checkout.sh"
+copy_checkout "$repo" /tmp/checkout
+cd /tmp/checkout
+diagnose() {
+  echo "FAIL  install test at line $1" >&2
+  jq '{command,ok,errors,dirs:.data.directories,changed:.data.changed}' /tmp/result 2>/dev/null || :
+  find "$HOME" -maxdepth 2 -printf '%p %y\n'
+}
+trap 'diagnose "$LINENO"' ERR
+mkdir /tmp/stubs
+export PATH=/tmp/stubs:/usr/bin
+printf '#!/bin/bash\necho "tester:x:$EUID:1000::$HOME:/bin/bash"\n' >/tmp/stubs/getent
+printf '#!/bin/bash\necho 4.6.1\n' >/tmp/stubs/omarchy-version
+chmod +x /tmp/stubs/*
+export HOME=/tmp/new
+mkdir "$HOME"
+
+refused() {
+  if bin/zanmarchy install --json "$@" >/tmp/result 2>/tmp/error; then return 1; fi
+  jq -e '.command == "install" and (.ok | not)' /tmp/result >/dev/null
+  [[ ! -e $HOME/.local ]]
+}
+
+refused --replace-links
+grep -q 'only --dry-run' /tmp/error
+refused --only rook
+refused --profile headless
+printf '#!/bin/bash\nexit 1\n' >/tmp/stubs/omarchy-version
+refused --profile desktop
+jq -e '.errors[0].message | contains("Omarchy")' /tmp/result >/dev/null
+printf '#!/bin/bash\necho 4.6.1\n' >/tmp/stubs/omarchy-version
+mkdir "$HOME/dotfiles"
+refused --profile desktop
+rmdir "$HOME/dotfiles"
+mkdir "$HOME/.config"
+ln -s ../dotfiles/.config/foot /tmp/new/.config/foot
+ln -s foot /tmp/new/.config/ghostty
+ln -s ../dotfiles-backup /tmp/new/.config/git
+bin/zanmarchy doctor --json >/tmp/result
+jq -e '.data.checks[] | select(.id == "dotfiles") |
+  .status == "warn" and (.message | contains("2 known links") and contains("ghostty") and (contains(".config/git") | not))' /tmp/result >/dev/null
+refused --profile desktop
+unlink /tmp/new/.config/foot
+unlink /tmp/new/.config/ghostty
+unlink /tmp/new/.config/git
+ln -s /tmp/missing /tmp/new/.config/hypr
+refused --profile laptop
+unlink /tmp/new/.config/hypr
+ln -s /tmp "$HOME/Documents"
+refused --profile desktop
+unlink "$HOME/Documents"
+touch "$HOME/Games"
+refused --profile desktop
+unlink "$HOME/Games"
+echo "ok    legacy, linked and obstructed homes unchanged"
+
+bin/zanmarchy install --dry-run --profile desktop --json >/tmp/plan
+jq -e '.ok and .command == "install" and .data.dry_run and
+       (.data.directories | index("~/Documents/Projects") != null and index("~/Games/Steam") != null)' /tmp/plan >/dev/null
+[[ $(ls -A "$HOME") == .config ]]
+echo "ok    preview writes nothing"
+
+bin/zanmarchy install --profile desktop --json >/tmp/result
+jq -e '.ok and .command == "install" and .data.changed and (.data.dry_run | not)' /tmp/result >/dev/null
+for dir in Documents/Projects Games/Steam Tools; do
+  [[ -d $HOME/$dir && ! -L $HOME/$dir ]]
+done
+[[ ! -e $HOME/Work && -x $HOME/.local/bin/zanmarchy ]]
+launcher="$HOME/.local/share/applications/Claude Code.desktop"
+grep -qF 'cd ~/Documents/Projects && exec claude' "$launcher"
+echo "ok    fresh desktop and launcher"
+
+echo keep >"$HOME/Games/Steam/save"
+"$HOME/.local/bin/zanmarchy" install --profile desktop --json >/tmp/result
+jq -e '.ok and (.data.changed | not) and .data.directories == []' /tmp/result >/dev/null
+"$HOME/.local/bin/zanmarchy" rollback --json >/tmp/result
+jq -e '.ok' /tmp/result >/dev/null
+[[ $(<"$HOME/Games/Steam/save") == keep && ! -e $HOME/Documents && ! -e $HOME/Tools ]]
+echo "ok    repeated install and rollback keep new game files"
+
+export HOME=/tmp/laptop
+mkdir -p "$HOME/Documents/Projects" "$HOME/Tools"
+echo keep >"$HOME/Documents/Projects/note"
+bin/zanmarchy install --profile laptop >/tmp/result
+[[ -d $HOME/Games/Steam && ! -e $HOME/Work ]]
+bin/zanmarchy rollback >/tmp/result
+[[ $(<"$HOME/Documents/Projects/note") == keep && -d $HOME/Tools && ! -e $HOME/Games ]]
+echo "ok    laptop keeps pre-existing directories and files"

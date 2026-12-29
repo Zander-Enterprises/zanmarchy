@@ -40,7 +40,7 @@ zm_models_fail() {
   return 1
 }
 
-zm_comfy_root() { echo "${COMFYUI_MODELS:-$HOME/ComfyUI/models}"; }
+zm_comfy_root() { echo "${COMFYUI_MODELS:-${ROOK_COMFYUI_DIR:-$HOME/Tools/ComfyUI}/models}"; }
 
 zm_ollama_root() {
   local settings user home path item

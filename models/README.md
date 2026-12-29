@@ -16,7 +16,7 @@ Ollama models. It never uses sudo and never removes a model.
 - A model that already passes `verify` is skipped. Anything else already there
   (another version, a damaged or unpinned file) is left alone and reported.
 - Skipped without failing: a model too big for this machine, and a ComfyUI model
-  while the ComfyUI models folder (`COMFYUI_MODELS`, default `~/ComfyUI/models`)
+  while the ComfyUI models folder (`COMFYUI_MODELS`, default `~/Tools/ComfyUI/models`)
   does not exist ("waiting for ComfyUI").
 - Refused: a cloud model, a source with no pin, a fit that is unknown (set
   `ZANMARCHY_GPU_MIB`), an address that is not https (loopback http serves the tests).
@@ -87,7 +87,7 @@ distinguished from corruption by file hash alone.
   extra layer, under `manifests/` for downgrades. Only when `manifests-v2/` has
   no match, as with older Ollama, look under `manifests/*/library/<model>/<tag>`.
   Blobs are `blobs/sha256-<hex>`.
-- COMFYUI_MODELS defaults to `~/ComfyUI/models`.
+- `COMFYUI_MODELS` defaults to `models` under `ROOK_COMFYUI_DIR`, normally `~/Tools/ComfyUI/models`.
 - Cases for #13 include a local tag with ordinary config (allowed), a nonempty
   remote_host in the config, remote_model in the installed manifest or catalog,
   and tags `tiny:cloud` and `tiny:v1-cloud` (all rejected). Check nested metadata

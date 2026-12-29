@@ -2,7 +2,7 @@
 Version=1.0
 Name=Claude Code
 Comment=Claude Code CLI
-Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Work && exec claude"
+Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Documents/Projects && exec claude"
 Terminal=false
 Type=Application
 Icon=claude-code

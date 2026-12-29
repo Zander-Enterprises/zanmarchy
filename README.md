@@ -15,7 +15,7 @@ The creator's own setup is the default: a fresh install looks and behaves like i
 | [`apps/`](apps/README.md) | The app list (user and system apps), web apps, defaults, what's never touched |
 | [`agents/`](agents/README.md) | Shared rules and skills for coding agents, the Claude session keeper |
 | [`rook/`](rook/README.md) | Rook, the on-device assistant. [`rook/security/`](rook/security/README.md) is the Security Protocol (Zempire) |
-| [`bin/`](bin/README.md) | Small desktop helpers, and later the `zanmarchy` command |
+| [`bin/`](bin/README.md) | Small desktop helpers and the `zanmarchy` command |
 | `profiles/` | What differs on laptops, desktops and headless machines |
 | `models/` | Model list and lockfile (weights are never stored here) |
 | `os/omarchy/` | Hooks and plugins that plug into Omarchy |
@@ -25,6 +25,13 @@ The creator's own setup is the default: a fresh install looks and behaves like i
 | `docs/` | How it all fits together |
 
 ## How it installs
+
+On a **fresh Omarchy** desktop or laptop, preview the first install from the
+checkout with `./bin/zanmarchy install --dry-run`. The first install sets up
+the home folders and currently supported configuration. See
+[First install and home folders](docs/home.md) for what remains manual.
+On an existing dotfiles machine, keep the checkout in place and use
+`./bin/zanmarchy doctor` to see which known links still depend on it.
 
 Installs write real files into `~/.config` and `~/.local`, never links into this
 checkout, so moving or deleting the checkout can't break a login. Private values

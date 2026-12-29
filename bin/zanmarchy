@@ -22,6 +22,9 @@ Usage: zanmarchy <command> [--json]
 Commands:
   doctor    Check that zanmarchy can run here. Reports; changes nothing.
   profile   Show the resolved profile and reasons.
+  install [--dry-run] [--profile laptop|desktop]
+            Set up a fresh Omarchy home with real config files and folders.
+            Preview with --dry-run. Leaves packages and existing dotfiles alone.
   plan [--profile laptop|desktop|headless] [--replace-links]
             Show what apply would change, file by file with diffs. Changes nothing.
             Without --profile it uses the detected profile.
@@ -116,6 +119,15 @@ doctor() {
   source "$here/../lib/zanmarchy/agents.sh" || exit 1
   zm_agents_checks
 
+  local -a ZM_DOTFILES_LINKS
+  if ! zm_dotfiles_links; then
+    checks+=("dotfiles|warn|Could not resolve all legacy link locations. Keep ~/dotfiles in place.")
+  elif ((${#ZM_DOTFILES_LINKS[@]})); then
+    checks+=("dotfiles|warn|Keep ~/dotfiles in place. ${#ZM_DOTFILES_LINKS[@]} known links depend on it: ${ZM_DOTFILES_LINKS[*]}")
+  else
+    checks+=("dotfiles|ok|No links into ~/dotfiles at the known legacy locations.")
+  fi
+
   for c in "${checks[@]}"; do
     IFS='|' read -r _ status _ <<<"$c"
     [[ $status == fail ]] && errors+=("${c%%|*}|${c#*|*|}")
@@ -141,6 +153,8 @@ doctor() {
 # Runs zm_<command>_command. Every file is loaded first: apply and rollback may replace
 # the installed copies of this command while they run.
 decide() {
+  local ZM_ACTION=$1
+  local -a ZM_INSTALL_DIRS=()
   # shellcheck source=../lib/zanmarchy/engine.sh
   source "$here/../lib/zanmarchy/engine.sh" || exit 1
   # shellcheck source=../lib/zanmarchy/plan.sh
@@ -148,6 +162,10 @@ decide() {
   if [[ $1 != plan ]]; then
     # shellcheck source=../lib/zanmarchy/apply.sh
     source "$here/../lib/zanmarchy/apply.sh" || exit 1
+  fi
+  if [[ $1 == install ]]; then
+    # shellcheck source=../lib/zanmarchy/install.sh
+    source "$here/../lib/zanmarchy/install.sh" || exit 1
   fi
   if [[ $1 == @(verify|rollback) ]]; then
     # shellcheck source=../lib/zanmarchy/rollback.sh
@@ -165,13 +183,13 @@ case $command in
     ((${#args[@]} == 0)) || usage_error "profile takes no arguments"
     zm_profile "$json"
     ;;
-  plan | apply | verify | rollback) decide "$command" ;;
+  install | plan | apply | verify | rollback) decide "$command" ;;
   apps) source "$here/../lib/zanmarchy/apps.sh" && zm_apps "${args[@]}" ;;
   models) source "$here/../lib/zanmarchy/models.sh" && zm_models "${args[@]}" ;;
   help)
     ((${#args[@]} == 0)) || usage_error "help takes no arguments"
     if ((json)); then
-      zm_envelope help true "{\"commands\":[\"doctor\",\"plan\",\"apply\",\"verify\",\"rollback\",\"profile\",\"apps\",\"models\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
+      zm_envelope help true "{\"commands\":[\"doctor\",\"install\",\"plan\",\"apply\",\"verify\",\"rollback\",\"profile\",\"apps\",\"models\",\"help\"],\"usage\":$(zm_json_str "$(usage)")}"
     else
       usage
     fi

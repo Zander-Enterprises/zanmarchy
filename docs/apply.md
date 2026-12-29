@@ -57,6 +57,7 @@ the user and refuses to run as root, so it never uses sudo.
 
 | Subcommand | Does |
 |---|---|
+| `install [--dry-run] [--profile laptop or desktop]` | [First install](home.md) on Omarchy. Uses the plan and apply engine and refuses legacy dotfiles setups. |
 | `doctor` | Reports and changes nothing: the checkout it found, the Omarchy version (from `omarchy-version`), the never-manage list, every manifest checked against the rules above, and [whether each coding agent has the global rules](#the-global-rules-check-agents-global). No manifests yet is not an error. A missing Omarchy version is a warning |
 | `plan [--profile P]` | Shows what `apply` would do on this PC, file by file, and changes nothing. The profile is the detected one (see `profile`) unless `--profile` gives `laptop`, `desktop` or `headless`. [Below](#plan) |
 | `apply [--profile P] [--replace-links]` | Does what `plan` with the same options shows: backs up, then writes each file whole. [Below](#apply) |
@@ -94,6 +95,20 @@ there. Every subcommand uses this envelope; a later Rust rewrite must keep it.
 `manifests` and `entries` (counts), and `checks`, a list of `id`, `status` (`ok`,
 `warn` or `fail`) and `message`. Each `fail` is also in `errors`.
 
+### First install
+
+`install --dry-run` uses the planner. `install` records new home directories
+in the same backup as the file changes. An intentional empty directory gets
+a `dir` step with mode `dir` so successful cleanup keeps it. Rollback removes
+it only while empty. Existing directories retain their permissions.
+Both JSON responses use command `install` and add `dry_run` and `directories`
+(the missing folders in parent-first order) to the corresponding plan or
+apply data. File counts exclude those folders.
+
+The `dotfiles` doctor check resolves the known links left by the legacy
+installer. It warns when they lead into dotfiles, including dangling paths.
+It does not inspect target contents or search the whole home directory.
+
 ### The global rules check (`agents-global`)
 
 The manifest `config/apply.d/agents` renders `agents/AGENTS.md` to four real files, on
@@ -124,8 +139,7 @@ link into `~/dotfiles` a real file only when the text behind it is the same as
 
 The files are [private](#private-content-outside-the-private-folder), as every rendered
 file is: no backup is kept, so `rollback` removes one that apply created and keeps one
-that apply updated. `agents/AGENTS.md` in this repository has no "Downloads" section
-that the owner's own copy has; compare the two before switching a PC over.
+that apply updated. Compare the rendered rules with local ones before switching a PC over.
 
 ### `plan`
 

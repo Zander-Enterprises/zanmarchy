@@ -56,6 +56,28 @@ zm_apps_wanted() {
   zm_fits_card "$name"
 }
 
+# Suggested home for files a person works with. Never move package or account data.
+zm_apps_folder() {
+  local name=$1 kind=$2
+  case $name in
+    steam) ZM_APP_FOLDER='~/Games/Steam' ;;
+    curseforge) ZM_APP_FOLDER='~/Games/CurseForge' ;;
+    moonlight-qt) ZM_APP_FOLDER='~/Games/Moonlight' ;;
+    sunshine) ZM_APP_FOLDER='~/Games/Sunshine' ;;
+    claude-code) ZM_APP_FOLDER='~/Tools/Claude' ;;
+    davinci-resolve) ZM_APP_FOLDER='~/Documents/DaVinci Resolve' ;;
+    obs-studio) ZM_APP_FOLDER='~/Documents/OBS Studio' ;;
+    sublime-text-4) ZM_APP_FOLDER='~/Documents/Sublime Text' ;;
+    openai-codex-desktop) ZM_APP_FOLDER='~/Documents/Codex' ;;
+    claude-desktop) ZM_APP_FOLDER='~/Documents/Claude' ;;
+    *)
+      name=${name%-bin}
+      if [[ $kind == system ]]; then ZM_APP_FOLDER="~/Tools/${name^}"
+      else ZM_APP_FOLDER="~/Documents/${name^}"; fi
+      ;;
+  esac
+}
+
 # Adds one row's status to rows (text) or list (JSON), and a missing name to its source.
 zm_apps_add() {
   local name=$1 kind=$2 source=$3 reason=$4 status=missing
@@ -68,9 +90,14 @@ zm_apps_add() {
     rows+="$status $kind $name${reason:+ — $reason}"$'\n'
     return
   fi
-  # Only free-form reasons need escaping after field validation.
+  # Folder names use only checked package names and literal strings.
+  local ZM_APP_FOLDER folder=null
+  if [[ $status != excluded ]]; then
+    zm_apps_folder "$name" "$kind"
+    folder="\"$ZM_APP_FOLDER\""
+  fi
   [[ -z $reason ]] && reason=null || reason=$(zm_json_str "$reason")
-  list+="${list:+,}{\"package\":\"$name\",\"class\":\"$kind\",\"source\":\"$source\",\"status\":\"$status\",\"reason\":$reason}"
+  list+="${list:+,}{\"package\":\"$name\",\"class\":\"$kind\",\"source\":\"$source\",\"status\":\"$status\",\"reason\":$reason,\"folder\":$folder}"
 }
 
 # Checks every manifest row and adds those this profile wants.
@@ -136,6 +163,7 @@ zm_apps_install() {
   if [[ " ${repo[*]} " == *" steam "* ]]; then
     zm_apps_say "Steam needs the 32-bit driver for this PC's graphics card, so that comes first."
     zm_apps_run omarchy-install-gaming-gpu-lib32
+    zm_apps_say "In Steam Storage, use ~/Games/Steam as the default game library."
   fi
   [[ $no_card == false ]] ||
     zm_apps_say "Left out: steam. No known graphics card was found; install the right 32-bit driver first."

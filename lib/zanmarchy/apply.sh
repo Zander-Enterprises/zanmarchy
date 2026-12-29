@@ -9,7 +9,7 @@
 #   link    a link into ~/dotfiles becomes a real copy; old is its target, mode dir or file
 #   adopt   already the same as Zanmarchy's; only journaled
 #   seed    a seed, written by this run or found there; only noted in the journal
-#   dir     a folder made for a new file
+#   dir     an empty first-install folder or a parent of a new file
 #   create, update   a file, with the hashes before and after; or, with mode dir, ZM_FOLDER
 #   unline  the marked line is taken out of hyprland.lua, as init.lua is missing
 #   line    a marked line is added
@@ -165,6 +165,11 @@ zm_collect_seeds() {
 # Adds the folders the new files need.
 zm_collect_dirs() {
   local r parent dir outcome class dest _
+  for dir in "${ZM_INSTALL_DIRS[@]}"; do
+    # Mode dir marks a requested directory, which may stay empty.
+    zm_add dir - - dir - "$dir"
+    ZM_NEW_DIRS[$dir]=1
+  done
   local -a missing
   for r in "${ZM_PLAN[@]}"; do
     IFS=$ZM_SEP read -r outcome class dest _ <<<"$r"
@@ -417,7 +422,7 @@ zm_commit() {
 
 # zm_clean_staged (swap.sh), with what it found put into words.
 zm_clean() {
-  zm_clean_staged "$1" || { zm_problem "$ZM_LEFTOVER, which the run ${1##*/} left, could not be removed; look at it, then move it away"; return; }
+  zm_clean_staged "$@" || { zm_problem "$ZM_LEFTOVER, which the run ${1##*/} left, could not be removed; look at it, then move it away"; return; }
   [[ -z $ZM_EDIT ]] || ZM_NOTES+=("An edit made in $ZM_FOLDER while apply replaced it is in $ZM_EDIT now.")
 }
 
@@ -436,7 +441,7 @@ zm_reconcile() {
   local run=$1 info kind old new mode flag dest lines=''
   zm_read_record "$run" || return
   info=$ZM_RUN_INFO
-  zm_clean "$run" || return
+  zm_clean "$run" keep-install-dirs || return
   # What is journaled already. A damaged journal is reported where apply reads it next.
   zm_load_journal || :
   while IFS=$'\t' read -r kind old new mode flag dest; do
@@ -565,7 +570,7 @@ zm_audit_outdated() {
 }
 
 # zm_apply_refuse JSON ERROR: prints why apply didn't run, with every note, and returns 1.
-zm_apply_refuse() { zm_refuse apply "$1" "$2" "${ZM_NOTES[@]/#/note|}"; return 1; }
+zm_apply_refuse() { zm_refuse "$ZM_ACTION" "$1" "$2" "${ZM_NOTES[@]/#/note|}"; return 1; }
 
 # zm_apply_command JSON ARGS...: the `apply` subcommand. Returns 2 with ZM_USAGE set for a
 # usage error.
@@ -573,7 +578,7 @@ zm_apply_command() {
   local json=$1 data='' ok=true partial='' r undo='' message
   local -a errors=() next=()
   ZM_PROBLEM='' ZM_RUN='' ZM_STEPS=0 ZM_DONE='' ZM_VERSION='' ZM_NOTES=()
-  zm_prepare apply "$@" || return
+  zm_prepare "$ZM_ACTION" "$@" || return
   zm_check_home && zm_open_state && zm_finish_interrupted || { zm_apply_refuse "$json" "apply|$ZM_PROBLEM"; return; }
   zm_load_journal || { zm_apply_refuse "$json" "journal|$ZM_JOURNAL_ERROR"; return; }
   zm_plan "$ZM_PLAN_PROFILE"
@@ -612,10 +617,10 @@ zm_apply_command() {
     data+=",\"omarchy_version\":$( [[ -n $ZM_VERSION ]] && zm_json_str "$ZM_VERSION" || echo null)"
     data+=",\"backup\":$( [[ -d $ZM_RUN ]] && zm_json_str "$ZM_RUN" || echo null)"
     data+=",\"undo\":$( [[ -n $undo ]] && zm_json_str "$undo" || echo null),\"next_steps\":[$list]}"
-    zm_envelope apply "$ok" "$data" "${errors[@]}"
+    zm_envelope "$ZM_ACTION" "$ok" "$data" "${errors[@]}"
   else
     zm_apply_text "$undo" "$partial"
-    for r in "${errors[@]}"; do echo "zanmarchy apply: ${r#*|}"; done
+    for r in "${errors[@]}"; do echo "zanmarchy $ZM_ACTION: ${r#*|}"; done
     for r in "${next[@]}"; do echo "$r"; done
   fi
   [[ $ok == true ]]
@@ -625,7 +630,8 @@ zm_apply_command() {
 # it. PARTIAL is set when the run stopped before it had done all of that.
 zm_apply_text() {
   local undo=$1 partial=$2 r
-  echo "zanmarchy apply${ZM_ONLY:+ --only $ZM_ONLY}, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE)."
+  echo "zanmarchy $ZM_ACTION${ZM_ONLY:+ --only $ZM_ONLY}, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE)."
+  if [[ $ZM_ACTION == install ]]; then zm_install_text; fi
   [[ -z $partial ]] || echo "Planned, but the run stopped partway, so not all of this was done:"
   for r in "${ZM_LINKS[@]}"; do
     printf 'replace    %s, a link, with a real copy. Edits in ~/dotfiles no longer reach it\n' "$r"

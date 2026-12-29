@@ -50,6 +50,18 @@ summary() {
 
 }
 
+# Mirror the runtime's default, and let a models-only override take precedence.
+comfy_path() (
+  unset ROOK_COMFYUI_DIR COMFYUI_MODELS
+  source "$REPO/lib/zanmarchy/models.sh"
+  if [[ $# -ge 1 ]]; then ROOK_COMFYUI_DIR=$1; fi
+  if [[ $# -ge 2 ]]; then COMFYUI_MODELS=$2; fi
+  zm_comfy_root
+)
+check "tool directory for ComfyUI" "$HOME/Tools/ComfyUI/models" "$(comfy_path)"
+check "custom runtime directory" "/tmp/my tool/models" "$(comfy_path "/tmp/my tool")"
+check "explicit model store" "/tmp/store" "$(comfy_path /tmp/tool /tmp/store)"
+
 dir=$repo/models
 mkdir -p "$repo/config/apply.d" "$dir" "$home/images"
 echo 'MemTotal: 31457280 kB' >"$home/memory"

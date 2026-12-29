@@ -1,0 +1,55 @@
+#!/bin/bash
+# Keep legacy recovery working during the transition to real config files (#46).
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$repo/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+
+# Run the repository script only. The fake home is on the wall's private /tmp.
+guard=$repo/maintenance/bin/login-guard
+export HOME=/tmp/legacy-home OMARCHY_PATH=/tmp/stock PATH=/tmp/stand-ins:/usr/bin
+checkout=$HOME/dotfiles
+hypr=$checkout/.config/hypr
+good=$HOME/.local/state/login-guard/last-good/.config/hypr
+mkdir -p /tmp/stand-ins "$HOME/.config" "$checkout"/{.git,.local} "$hypr"
+printf '#!/bin/bash\necho "${CONFIG_ERRORS:-}"\n' >/tmp/stand-ins/hyprctl
+printf '#!/bin/bash\nexit 0\n' >/tmp/stand-ins/notify-send
+chmod +x /tmp/stand-ins/*
+touch "$checkout/install.sh"
+ln -s "$hypr" /tmp/legacy-home/.config/hypr
+printf 'require("hypr.input")\n' >"$hypr/hyprland.lua"
+echo 'first' >"$hypr/input.lua"
+"$guard" watch
+cmp "$hypr/input.lua" "$good/input.lua"
+echo 'broken' >"$hypr/input.lua"
+CONFIG_ERRORS='bad configuration' "$guard" watch
+grep -qx first "$good/input.lua"
+echo 'second' >"$hypr/input.lua"
+"$guard" watch
+grep -qx second "$good/input.lua"
+echo "ok    only healthy configurations refresh the legacy recovery copy"
+
+# A missing module must not cost the owner their changes in another file.
+echo 'local' >"$hypr/other.lua"
+unlink "$hypr/input.lua"
+"$guard" pre-login
+grep -qx second "$hypr/input.lua"
+grep -qx local "$hypr/other.lua"
+echo 'edited' >"$hypr/input.lua"
+: >"$hypr/hyprland.lua"
+"$guard" pre-login
+cmp "$hypr/hyprland.lua" "$good/hyprland.lua"
+grep -qx edited "$hypr/input.lua"
+echo "ok    required modules and empty entry files recover without replacing edits"
+
+# A second fake home starts with a dangling link and a saved copy only.
+export HOME=/tmp/fallback-home
+recovery=$HOME/.local/state/login-guard/last-good
+mkdir -p "$HOME/.config" "$recovery/.config"
+cp -a "$good" "$recovery/.config/hypr"
+ln -s ../dotfiles/.config/hypr /tmp/fallback-home/.config/hypr
+"$guard" pre-login
+[[ $(readlink -e "$HOME/dotfiles") == "$recovery" ]]
+cmp /tmp/fallback-home/.config/hypr/hyprland.lua "$good/hyprland.lua"
+echo "ok    a dangling desktop link recovers from the saved copy"

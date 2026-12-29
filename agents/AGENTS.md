@@ -32,6 +32,19 @@ repository at `agents/AGENTS.md`; edit it there, and `zanmarchy apply` installs 
 - Commit as `@@git_name@@ <@@git_email@@>`.
   Never put a Gmail or other personal address in a commit; `promote` refuses it.
 
+## Home folders
+
+- Always create and clone repositories in `~/Documents/Projects/<name>`.
+  Keep the existing login-critical dotfiles checkout where it is.
+- Keep tools in `~/Tools/<tool>`, user-facing app files in
+  `~/Documents/<app>`, and games, Steam libraries and mods in `~/Games`.
+  Use hidden configuration and data directories for internal files.
+  Never create another visible app folder at the top of the home directory.
+
+## Downloads
+
+- Save requested downloads in `~/Downloads` and link directly to that copy.
+
 ## Never break a login
 
 - `~/dotfiles` must stay at `~/dotfiles`. `~/.config/hypr` and others are links

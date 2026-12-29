@@ -115,7 +115,9 @@ zm_clean_staged() {
     zm_link_in "${dest%/*}" >/dev/null && continue
     home=$(zm_home_path "$dest") temp=$(zm_temp "$(zm_home_path "$dest")" "$kind")
     if [[ $kind == dir ]]; then
-      dirs+=("$home")
+      # A first install requests some empty directories. Undo and failed staging
+      # still remove them when empty, just like other new directories.
+      [[ $mode == dir && ${2:-} == keep-install-dirs ]] || dirs+=("$home")
     elif [[ $kind == link && -L $temp ]]; then
       # The old link, after the folder took its place, or after an undo put the link back.
       if [[ $(readlink -- "$temp") == "$old" ]] && [[ (! -L $home && -d $home) || $(readlink -- "$home") == "$old" ]]; then

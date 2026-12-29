@@ -12,7 +12,7 @@ the [plan](plans/zanmarchy.md)).
 | Name | What | Address | Who starts it |
 | --- | --- | --- | --- |
 | `ollama` | Ollama, chat models | `127.0.0.1:11434`, or `OLLAMA_HOST` | Rook at startup: `ollama serve` on its loopback address, unless something answers there already; an Ollama already running is left alone and never stopped |
-| `comfyui` | ComfyUI, image models | `127.0.0.1:8188` | Rook, on demand: `~/ComfyUI/.venv/bin/python main.py --listen 127.0.0.1 --port 8188` in `~/ComfyUI` (`ROOK_COMFYUI_DIR` moves the folder) |
+| `comfyui` | ComfyUI, image models | `127.0.0.1:8188` | Rook, on demand: `~/Tools/ComfyUI/.venv/bin/python main.py --listen 127.0.0.1 --port 8188` in `~/Tools/ComfyUI` (`ROOK_COMFYUI_DIR` moves the folder) |
 | `opencode` | OpenCode's server | `127.0.0.1:4096` | Rook, on demand: `opencode serve --hostname 127.0.0.1 --port 4096` |
 
 `OLLAMA_HOST` is read the way the `ollama` command reads it (`host`,

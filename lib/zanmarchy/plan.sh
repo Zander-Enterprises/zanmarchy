@@ -99,6 +99,10 @@ zm_prepare() {
   if ((${#errors[@]})); then zm_refuse "$command" "$json" "${errors[@]}"; return 1; fi
   declare -gA ZM_VALUES=()
   ZANMARCHY_REPO_DIR=$repo ZM_PLAN_PROFILE=$profile ZM_PLAN_PROFILE_SOURCE=$profile_source
+  if [[ $command == install ]] && ! zm_install_check; then
+    zm_refuse install "$json" "install|$ZM_PROBLEM"
+    return 1
+  fi
 }
 
 # zm_folder_diff HOME: the diff of every file that differs between the folder and the new
@@ -189,6 +193,7 @@ zm_plan_json() {
 
 # The decisions as the inside of a JSON object, for `plan` and `apply`.
 zm_plan_data() {
+  if [[ $ZM_ACTION == install ]]; then zm_install_data; fi
   local r list='' links='' create update unchanged leave
   for r in "${ZM_PLAN[@]}"; do list+="${list:+,}$(zm_plan_json "$r")"; done
   for r in "${ZM_LINKS[@]}"; do links+="${links:+,}$(zm_json_str "$r")"; done
@@ -205,13 +210,18 @@ zm_plan_data() {
 # usage error.
 zm_plan_command() {
   local json=$1 r private _ create update unchanged leave
-  zm_prepare plan "$@" || return
-  if ! zm_load_journal; then zm_refuse plan "$json" "journal|$ZM_JOURNAL_ERROR"; return 1; fi
+  zm_prepare "$ZM_ACTION" "$@" || return
+  if ! zm_load_journal; then zm_refuse "$ZM_ACTION" "$json" "journal|$ZM_JOURNAL_ERROR"; return 1; fi
   zm_plan "$ZM_PLAN_PROFILE"
-  if zm_only_problem; then zm_refuse plan "$json" "only|$ZM_PROBLEM"; return 1; fi
-  if ((json)); then zm_envelope plan true "{$(zm_plan_data)}"; return 0; fi
+  if zm_only_problem; then zm_refuse "$ZM_ACTION" "$json" "only|$ZM_PROBLEM"; return 1; fi
+  if ((json)); then zm_envelope "$ZM_ACTION" true "{$(zm_plan_data)}"; return 0; fi
 
-  echo "zanmarchy plan, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE). This changes nothing; zanmarchy apply${ZM_ONLY:+ --only $ZM_ONLY} would do this:"
+  if [[ $ZM_ACTION == install ]]; then
+    echo "zanmarchy install preview, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE). This changes nothing."
+    zm_install_text
+  else
+    echo "zanmarchy plan, profile $ZM_PLAN_PROFILE ($ZM_PLAN_PROFILE_SOURCE). This changes nothing; zanmarchy apply${ZM_ONLY:+ --only $ZM_ONLY} would do this:"
+  fi
   for r in "${ZM_LINKS[@]}"; do
     printf '\nreplace    %s, a link, with a real copy of what it leads to. ~/dotfiles keeps its own\n' "$r"
   done

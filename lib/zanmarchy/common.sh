@@ -32,6 +32,32 @@ zm_find_repo() {
   (CDPATH='' cd -- "$candidate" >/dev/null && pwd)
 }
 
+# Inspect only the old installer's link locations and service aliases. Resolve
+# indirect and dangling links without opening any target files.
+zm_dotfiles_links() {
+  local dotfiles item target
+  local -a paths=(
+    .config/{hypr,omarchy,alacritty,foot,ghostty,git,lazygit,default-apps,apps,mise,xdg-desktop-portal,fontconfig,starship.toml}
+    .config/autostart/megasync.desktop
+    .config/systemd/user/{claude-supervisor.service,claude-keep-sessions.service,claude-keep-sessions.timer}
+    .config/systemd/user/{default.target.wants/claude-supervisor.service,timers.target.wants/claude-keep-sessions.timer}
+    .config/systemd/user/xdg-desktop-portal.service.d/omarchy-wallpaper.conf
+    .local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.omarchy.service
+    .local/bin/{default-app,apps-sync,zans-skills,hypr-errors-ai,claude-keep-sessions,dev-tools,agent-activity,google-search,login-guard,close-app,boot-branding}
+    .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .qwen/QWEN.md
+  )
+  ZM_DOTFILES_LINKS=()
+  dotfiles=$(readlink -m -- "$HOME/dotfiles") || return 1
+  for item in "${paths[@]}"; do
+    [[ -L $HOME/$item ]] || continue
+    target=$(readlink -m -- "$HOME/$item") || return 1
+    if [[ $target == "$dotfiles" || $target == "$dotfiles"/* ]]; then
+      ZM_DOTFILES_LINKS+=("~/$item")
+    fi
+  done
+  return 0
+}
+
 # --- never-manage list. Sets ZM_NEVER from config/apply.d/never-manage.list.
 zm_load_never_list() {
   local file=$1/config/apply.d/never-manage.list

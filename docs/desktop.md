@@ -1,4 +1,7 @@
-# Dotfiles — Agent Setup Guide
+# Legacy dotfiles setup
+
+This page describes the old linked setup. For a fresh Omarchy installation
+see [First install and home folders](home.md).
 
 This repo manages configuration for an **Omarchy** system (Arch Linux + Hyprland).
 All configs live in `~/dotfiles/.config/` and are symlinked into `~/.config/`.
@@ -170,7 +173,7 @@ it is missing. Omarchy defaults that were uninstalled here stay on the other mac
 - `apps/packages` — explicitly installed repo packages
 - `apps/aur` — explicitly installed AUR packages
 - `apps/launchers/` — web apps and TUIs (`.desktop` files plus their icons).
-  `Claude Code.desktop` opens the CLI in a terminal in `~/Work`; it's named so
+  `Claude Code.desktop` opens the CLI in a terminal in `~/Documents/Projects`; it's named so
   searching "claude" lists it before `Claude Web` (equal matches sort by name)
 - `apps/ignore` — kernel, driver, firmware and bootloader patterns; these depend
   on the hardware, so they are never recorded, or installed from the lists.
@@ -260,7 +263,7 @@ The clone doesn't pick up Omarchy's later changes to `omarchy.idle`. After an
 
 ## Dev Toolchains
 
-`dev-tools` installs what `~/Work/Syrinx-app` and `~/Work/Terra` build with, at
+`dev-tools` installs what `~/Documents/Projects/Syrinx-app` and `~/Documents/Projects/Terra` build with, at
 the versions those repos pin. Re-run it after changing a pin; `dev-tools status`
 shows what's installed.
 
@@ -277,7 +280,7 @@ shows what's installed.
   `~/.bashrc` sources `~/.cargo/env`.
 - **Godot 4.7.2**, the official build (not Arch's `godot`, which moves past
   Terra's pin on update), checked against Godot's SHA-512 list, unpacked to
-  `~/.local/share/godot/4.7.2/` and linked as `~/.local/bin/godot`.
+  `~/Tools/Godot/4.7.2/` and linked as `~/.local/bin/godot`.
 
 To bump a version, edit `RUST_VERSION` / `RUST_DEFAULT` / `GODOT_VERSION` in `dev-tools` to match
 the repo's new pin, then run `dev-tools`.

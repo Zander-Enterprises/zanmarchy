@@ -61,7 +61,7 @@ check "no launcher doubles one that Omarchy ships" "" "$doubled"
 # Only reviewed commands ship: an address that names an account or a private space must
 # not (`apps-sync save` copies a PC's launchers here). Failures show no value.
 cat >/tmp/reviewed <<'EOF'
-Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Work && exec claude"
+Exec=xdg-terminal-exec --app-id=TUI.tile -e bash -c "cd ~/Documents/Projects && exec claude"
 Exec=omarchy-launch-webapp "https://claude.ai/"
 Exec=omarchy-launch-webapp https://discord.com/channels/@me
 Exec=xdg-terminal-exec --app-id=TUI.tile -e omarchy-launch-docker-tui
@@ -180,6 +180,8 @@ def field(name, key='status'):
     return apps.get(name, {}).get(key)
 
 check('git', 'present', field('git'))
+check('tool folder', '~/Tools/Git', field('git', 'folder'))
+check('excluded folders', None, field('notion', 'folder'))
 check('nano', 'missing', field('nano'))
 check('ignored packages', set(), {'linux','test-firmware','unlisted'}.intersection(apps))
 for name in ('obsidian','omarchy-nvim','omawrite','notion','fantasi','flowtunes','gliff',
@@ -198,6 +200,10 @@ else:
     for name in sorted(screen_apps):
         check(name, 'missing', field(name))
     check('firefox', 'present', field('firefox'))
+    check('app folder', '~/Documents/Firefox', field('firefox', 'folder'))
+    check('app folder with spaces', '~/Documents/DaVinci Resolve', field('davinci-resolve', 'folder'))
+    check('Steam library', '~/Games/Steam', field('steam', 'folder'))
+    check('game manager', '~/Games/CurseForge', field('curseforge', 'folder'))
     check('firefox class', 'user', field('firefox', 'class'))
     check('hyprland class', 'system', field('hyprland', 'class'))
     check('Sublime', 'missing', field('sublime-text-4'))
@@ -269,6 +275,7 @@ printf '%s\n' 'steam user repo all' >manifest || exit 1
 with_driver="${head}First: login-guard status
 Steam needs the 32-bit driver for this PC's graphics card, so that comes first.
   omarchy-install-gaming-gpu-lib32
+In Steam Storage, use ~/Games/Steam as the default game library.
   sudo pacman -S --needed -- steam$after"
 cards() { # which check answers yes: a PCI vendor, gsp, without-gsp or none
   stub omarchy-hw-pci "[[ \$* == '--class 03 $1:*' ]]"

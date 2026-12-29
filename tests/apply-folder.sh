@@ -63,7 +63,7 @@ for change in edited deleted added; do
   undo "$(newest)"
   check "undo, a file $change since: says the whole folder stays" "1 1" "$rc $(grep -c '^kept  ~/.config/hypr/zanmarchy: .* so the whole folder stays' <<<"$out")"
   untouched "... and it does"
-  reset_home one; mkdir "$h/zanmarchy-hypr-old"; change_folder
+  reset_home one; mkdir "$h/.config/zanmarchy-hypr-old"; change_folder
   ap apply --profile laptop
   untouched "apply, a file $change since: the folder and the line are left alone"
   if [[ $change == deleted ]]; then
@@ -81,7 +81,7 @@ for change in edited deleted added; do
   start_over
   check "... the command it prints installs all of set 2" "0 in $hash_two" "$rc $(line_is) $(folder)"
   check "... and moves the edited folder to a free name, not into a folder" "$edited 0" \
-    "$(zm_folder_hash "$h/zanmarchy-hypr-old-2") $(ls -A "$h/zanmarchy-hypr-old" | wc -l)"
+    "$(zm_folder_hash "$h/.config/zanmarchy-hypr-old-2") $(ls -A "$h/.config/zanmarchy-hypr-old" | wc -l)"
 done
 reset_home one; change=added; change_folder
 ap apply --profile laptop --json
