@@ -127,7 +127,7 @@ install_launcher() {
     install -m "$([[ $file == bin/emergency-launcher ]] && echo 755 || echo 644)" "$src/$file" "$LIB/${file##*/}.new"
     mv -f "$LIB/${file##*/}.new" "$LIB/${file##*/}"
   done
-  if [[ -s $hypr ]] && ! grep -q 'zanmarchy/super-space.lua' "$hypr"; then
+  if [[ -s $hypr ]] && ! grep -Eq 'zanmarchy/super-space[.]lua|hypr[.]zanmarchy[.]init' "$hypr"; then
     cat >>"$hypr" <<'LUA'
 
 -- Zanmarchy: Super+Space falls back to a launcher that doesn't need the Omarchy

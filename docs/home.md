@@ -19,8 +19,9 @@ that gained contents. `zanmarchy apps plan` compares packages.
 
 This is the first part of setup. It installs the available manifests, including
 terminal defaults, launchers, default app helpers and editor settings. The
-[agent rules](../agents/README.md) need local values. The full Hyprland module,
-Login Guard migration and automated package installation are still pending.
+[agent rules](../agents/README.md) need local values. With Omarchy's standard
+loader, the laptop and desktop profiles load the [shared Hyprland module](apply.md#where-shared-hyprland-settings-live).
+The installer leaves Login Guard installation and package changes to the owner.
 No install command moves existing files between folders or migrates a PC
 from dotfiles.
 
@@ -61,6 +62,8 @@ and cannot authorize removing a checkout.
 
 Before switching, preserve per-machine display and idle choices, file picker,
 theme hooks, app defaults, shell layout, skills and agent hooks (#3).
-Finish recovery for real files (#46) and the Hyprland module (#49).
+Review the [Login Guard pilot](login.md#laptop-pilot) (#46) and the Hyprland
+module (#49). Both have isolated tests. Existing links remain protected even
+with `--replace-links` for the Hyprland folder and its parents.
 Rehearse install, verification, login checks and rollback on the laptop
 (#57, #66). Review rollout on each remaining machine separately (#79).

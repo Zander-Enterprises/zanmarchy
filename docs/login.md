@@ -78,7 +78,7 @@ that one missing file alone crashes a real login.
   * **Tested** — `looknfeel.lua`
   * **Tested** — `autostart.lua`
 
-`config/hypr/hyprland.lua` loads the system bootstrap and defaults,
+The legacy `hyprland.lua` loads the system bootstrap and defaults,
 then asks for those six modules. Omarchy's `default/hypr/bootstrap.lua`
 looks in local state first, then user config, then system defaults.
 Another copy of a module could change the result.
@@ -93,16 +93,67 @@ the current theme as optional. The last launcher override uses `pcall`.
 different. Apps, services or helpers may fail to start. We tested no
 real login, VM, session, service or app.
 
-## How to protect the files
+## Real-file recovery
 
-Installing real files and folders lets each one work without the checkout.
-Files can still be deleted, lose access or be left half written. System
-defaults can still break. The old `maintenance/bin/login-guard:51–86`
-can restore the link to the checkout, replace a missing or empty main
-file and fill in missing modules. For real files, check the installed
-copy and keep a working backup apart from the checkout. Check both size
-and Lua syntax before replacing a file. A partial file can pass the
-guard's size check.
+A broken link once made the entire desktop configuration inaccessible. On a
+fresh Omarchy installation, apply keeps the main loader in place and adds
+`require("hypr.zanmarchy.init") -- zanmarchy:apply`. That line and a public
+folder entry in the apply journal identify an active installation (#46, #49).
+The installed guard is separate from the checkout and from `zanmarchy install`.
+
+On a clean `hyprctl configerrors` result, the new guard saves just the six shared
+Lua files under `~/.local/state/login-guard/zanmarchy/<folder hash>/`. It checks
+their names, contents and modes against the journal before publishing the copy.
+Keep the guard's file list in sync with the manifest. A private journal entry,
+a changed public file or a failed check cannot produce a new recovery copy.
+The legacy guard path continues to protect the linked dotfiles checkout separately.
+
+Before login, the guard can restore missing or empty shared files for the
+journaled version, even if the whole Hyprland folder disappeared. It rebuilds a
+lost or empty loader from the shipped Omarchy loader and the marked line.
+Missing required Omarchy files come from Omarchy. An existing monitor file,
+even an empty one, stays as it is. The guard never backs up the personal
+loader, monitor layout or private override on this path. Keep a separate
+private backup for those edits. A damaged file with content needs manual repair.
+
+A disabled loader stays disabled. Rollback selects the earlier journal version.
+Before the first verified snapshot of each version, the guard cannot restore that
+version's shared files. A missing snapshot, a changed stock loader or missing
+system defaults can prevent repair. The service manager ignores guard failures
+and limits the pre-login command to eight seconds.
+
+## Laptop pilot
+
+**Owner only, after independent review and explicit approval on the pilot laptop.**
+Keep `~/dotfiles` in place and the current guard enabled. From a clean checkout
+of the reviewed revision, check the existing recovery copy and configuration.
+
+```bash
+cd ~/Documents/Projects/zanmarchy
+login-guard status
+hyprctl configerrors
+```
+
+Stop if a good copy is missing or the config has errors. For the guard upgrade
+alone, run the following in that same checkout.
+
+```bash
+./maintenance/bin/login-guard install && ./maintenance/bin/login-guard status
+~/.local/lib/login-guard/login-guard status
+systemctl --user is-active login-guard.timer
+login-guard status
+hyprctl configerrors
+```
+
+The short command may still resolve to dotfiles. Compare the checkout script to
+the installed copy using the first status above. Require an up-to-date installed
+guard, an active timer, a good legacy copy and no config errors. Stop here.
+Replacing the Hyprland link and testing login and rollback are separate pilot
+steps (#57, #66). After an authorized switch, require `good copy  yes (Zanmarchy)`
+for the applied version before relying on recovery.
+
+Run `tests/login-guard` and `tests/hypr` in development. They use temporary homes
+inside the test wall. Neither test exercises a real login or upgrades a PC.
 
 ## Repeat the isolated checks
 

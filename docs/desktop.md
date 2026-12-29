@@ -136,6 +136,9 @@ git -C ~/dotfiles pull
 
 ## Login Guard
 
+This section describes the legacy desktop. For Zanmarchy's shared module and
+the owner-only guard upgrade, see [real-file recovery](login.md#real-file-recovery).
+
 On 2026-11-24 `~/dotfiles` was moved into `~/Documents`. `~/.config/hypr` led
 nowhere, so Hyprland crashed at every login. `login-guard` covers that:
 
@@ -148,8 +151,7 @@ nowhere, so Hyprland crashed at every login. `login-guard` covers that:
   `~/.local/state/login-guard/last-good` when Hyprland is running without errors.
 
 `login-guard install` copies the script and units out of the repo as real files,
-so they work when the repo is gone. Re-run it after changing the script or pulling
-a new one. `login-guard status` shows whether a login is safe. A failing guard
+so they work when the repo is gone. Keep the installed guard in place during migration. `login-guard status` shows whether a login is safe. A failing guard
 can't block a login. It doesn't cover driver, kernel or Omarchy package faults.
 
 ## Default Apps

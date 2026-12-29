@@ -1,9 +1,9 @@
 #!/bin/bash
-# Keep this machine able to log in even if ~/dotfiles is moved, deleted or broken.
+# Recover linked dotfiles and real Zanmarchy modules before Hyprland starts.
 #
-# The Hyprland config is a symlink into ~/dotfiles, and Hyprland crashes at
-# login when that link leads nowhere. Everything this installs is a real copy
-# outside the repo, so it still works when the repo is gone.
+# Keep this guard independent of the checkout. A missing or broken link
+# must never stop the service manager from trying to start Hyprland.
+# The two layouts have separate recovery copies.
 #
 #   login-guard install    copy the guard out of the repo and turn it on
 #   login-guard status     what it would use, and whether login is safe
@@ -86,13 +86,150 @@ fix_hypr() {
   done < <(grep -oP '^\s*require\("hypr\.\K\w+' "$dir/hyprland.lua")
 }
 
+# The marked loader and the public folder hash in apply's journal identify a
+# real-file install. Never put private overrides or unrelated config in state.
+MARKER='require("hypr.zanmarchy.init") -- zanmarchy:apply'
+MODULE=$HYPR/zanmarchy
+SNAPSHOTS=$STATE/zanmarchy
+JOURNAL=${XDG_STATE_HOME:-$HOME/.local/state}/zanmarchy/journal
+MODULE_FILES=(autostart.lua bindings.lua init.lua input.lua looknfeel.lua workspaces.lua)
+
+applied_version() {
+  local digest
+  [[ -f $JOURNAL && ! -L $JOURNAL ]] || return 1
+  digest=$(awk '
+    NR == 1 && $0 != "# zanmarchy journal 1" { exit 1 }
+    /^#/ || NF == 0 { next }
+    NF < 3 || $1 !~ /^[0-9a-f]{64}$/ || ($2 != "-" && $2 != "private") || $3 !~ /^~[/]/ { exit 1 }
+    NF == 3 && $3 == "~/.config/hypr/zanmarchy" { version = ($2 == "-" ? $1 : "") }
+    END { print version }
+  ' "$JOURNAL") || return 1
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$digest"
+}
+
+# Match zm_folder_hash in lib/zanmarchy/swap.sh for this flat, fixed set.
+# Only the named regular files are opened, even if another file appeared.
+module_digest() {
+  local dir=$1 name hash mode
+  [[ -d $dir && $(readlink -e -- "$dir") == "$dir" ]] || return 1
+  for name in "${MODULE_FILES[@]}"; do
+    [[ -f $dir/$name && ! -L $dir/$name && -s $dir/$name ]] || return 1
+    hash=$(sha256sum <"$dir/$name") && mode=$(stat -c %a -- "$dir/$name") || return 1
+    printf '%s\t%s\t%s\n' "${hash%% *}" "$mode" "$name"
+  done | LC_ALL=C sort | sha256sum | cut -d' ' -f1
+}
+
+matches_version() {
+  local actual
+  actual=$(module_digest "$1") && [[ $actual == "$2" ]]
+}
+
+active_module() {
+  [[ -f $HYPR/hyprland.lua && ! -L $HYPR/hyprland.lua ]] &&
+    grep -Fxq -- "$MARKER" "$HYPR/hyprland.lua"
+}
+
+healthy_session() {
+  local errors
+  errors=$(timeout 5 hyprctl -i 0 configerrors 2>/dev/null) || return 1
+  [[ -z ${errors//[[:space:]]/} || $errors == "no errors" ]]
+}
+
+# Publish an immutable copy for this version. Rollback selects the old digest.
+save_module() (
+  local digest temp name
+  active_module && digest=$(applied_version) || return 0
+  [[ $(readlink -m -- "$SNAPSHOTS") == "$SNAPSHOTS" ]] || return 1
+  if [[ -e $SNAPSHOTS/$digest || -L $SNAPSHOTS/$digest ]]; then
+    matches_version "$SNAPSHOTS/$digest" "$digest" || tell "Recovery copy failed verification. Check login-guard status."
+    return 0
+  fi
+  matches_version "$MODULE" "$digest" && healthy_session || return 0
+  mkdir -p -m 700 -- "$SNAPSHOTS" || return 1
+  temp=$(mktemp -d "$SNAPSHOTS/.saving.XXXXXXXX") || return 1
+  trap 'if [[ -d $temp ]]; then rm -rf -- "${temp:?}"; fi' EXIT
+  for name in "${MODULE_FILES[@]}"; do
+    cp -Pp -- "$MODULE/$name" "$temp/" || return 1
+  done
+  matches_version "$temp" "$digest" || return 1
+  mv -T --no-copy -- "$temp" "$SNAPSHOTS/$digest"
+)
+
+# Never follow links or replace content. Publish a complete file only.
+restore_missing() (
+  local source=$1 target=$2 temp backup
+  [[ -f $source && -s $source && ! -L $source && ! -L $target ]] || return 1
+  [[ ! -e $target || -f $target ]] || return 1
+  [[ ! -s $target ]] || return 0
+  [[ $(readlink -e -- "${target%/*}") == "${target%/*}" ]] || return 1
+  temp=$(mktemp "${target%/*}/.guard.XXXXXXXX") || return 1
+  trap 'rm -f -- "$temp"' EXIT
+  cp -p -- "$source" "$temp" || return 1
+  if [[ -f $target && ! -L $target && ! -s $target ]]; then
+    # An editor can still have the old file open. Keep it outside the managed folder.
+    backup="$HYPR/.${target##*/}.bak.$(date +%s%N)"
+    mv -T --no-copy --no-clobber -- "$target" "$backup" || return 1
+    if [[ -s $backup ]]; then
+      mv -T --no-copy --no-clobber -- "$backup" "$target"
+      return 1
+    fi
+  fi
+  ln -T -- "$temp" "$target" || return 1
+  tell "Restored missing or empty ${target#"$HOME"/}."
+)
+
+# Omarchy loads these after the shared module. Even an empty local file is valid.
+restore_defaults() {
+  local loader=$1 name
+  for name in monitors input bindings looknfeel autostart; do
+    [[ ! -e $HYPR/$name.lua ]] || continue
+    grep -Fxq "require(\"hypr.$name\")" "$loader" || continue
+    restore_missing "$STOCK/$name.lua" "$HYPR/$name.lua" || return 1
+  done
+}
+
+# Rebuild a missing entry point from Omarchy's shipped loader. It can hold
+# personal text, so the recovery copy never stores the user's loader.
+restore_loader() (
+  local temp
+  [[ -s $STOCK/hyprland.lua ]] || return 1
+  temp=$(mktemp "$STATE/.loader.XXXXXXXX") || return 1
+  trap 'rm -f -- "$temp"' EXIT
+  awk -v marked="$MARKER" '
+    { print }
+    $0 == "require(\"default.hypr.omarchy\")" { print marked; count++ }
+    END { if (count != 1) exit 1 }
+  ' "$STOCK/hyprland.lua" >"$temp" || return 1
+  restore_defaults "$temp" || return 1
+  restore_missing "$temp" "$HYPR/hyprland.lua"
+)
+
+repair_module() {
+  local digest saved name
+  digest=$(applied_version) || return 0
+  saved=$SNAPSHOTS/$digest
+  [[ $(readlink -m -- "$MODULE") == "$MODULE" && ! -L $HYPR/hyprland.lua ]] || return 0
+  # Leave an intentionally disabled module disabled, including after undo.
+  if [[ -s $HYPR/hyprland.lua ]]; then
+    active_module || return 0
+    restore_defaults "$HYPR/hyprland.lua" || return 1
+  fi
+  # Never activate a staged folder that hasn't had a healthy, marked login.
+  matches_version "$saved" "$digest" || return 0
+  mkdir -p -- "$MODULE" || return 1
+  for name in "${MODULE_FILES[@]}"; do
+    restore_missing "$saved/$name" "$MODULE/$name" || return 1
+  done
+  if [[ ! -s $HYPR/hyprland.lua ]]; then restore_loader; fi
+}
+
 # Copy the config that is running without errors right now.
 save_good() {
-  local errors
+  if [[ ! -L $HYPR ]]; then save_module; return; fi
   [[ -d $DOT ]] && ! on_fallback && [[ -s $HYPR/hyprland.lua && $(readlink -f "$HYPR") == "$(readlink -f "$DOT")"/* ]] || return 0
   stat -Lc %d:%i "$DOT" >"$STATE/repo-id"
-  errors=$(timeout 5 hyprctl -i 0 configerrors 2>/dev/null) || return 0
-  [[ -z ${errors//[[:space:]]/} || $errors == *"no errors"* ]] || return 0
+  healthy_session || return 0
   if [[ -d $GOOD ]] && diff -rq --no-dereference "$DOT/.config" "$GOOD/.config" >/dev/null &&
     diff -rq --no-dereference "$DOT/.local" "$GOOD/.local" >/dev/null; then return 0; fi
 
@@ -109,17 +246,25 @@ save_good() {
 
 show_notice() {
   [[ -s $STATE/notice ]] || return 0
-  timeout 5 notify-send -u critical -a "Login guard" "Your dotfiles needed repair" "$(tail -n 3 "$STATE/notice")" 2>/dev/null && rm -f "$STATE/notice"
+  timeout 5 notify-send -u critical -a "Login guard" "Login configuration needs attention" "$(tail -n 3 "$STATE/notice")" 2>/dev/null && rm -f "$STATE/notice"
 }
+
+# Replace each unit in one rename. A failed write leaves the previous hook usable.
+write_unit() (
+  local target=$1 temp
+  temp=$(mktemp "${target%/*}/.unit.XXXXXXXX") || return 1
+  trap 'rm -f -- "$temp"' EXIT
+  cat >"$temp" && chmod 644 "$temp" && mv -T -- "$temp" "$target"
+)
 
 write_units() {
   mkdir -p "$UNITS/wayland-wm@.service.d" || return
   # The leading "-" means a guard that fails or is missing can't block a login.
-  cat >"$UNITS/wayland-wm@.service.d/10-login-guard.conf" <<UNIT
+  write_unit "$UNITS/wayland-wm@.service.d/10-login-guard.conf" <<UNIT || return 1
 [Service]
 ExecStartPre=-/usr/bin/timeout 8 %h/.local/lib/login-guard/login-guard pre-login
 UNIT
-  cat >"$UNITS/login-guard.service" <<UNIT
+  write_unit "$UNITS/login-guard.service" <<UNIT || return 1
 [Unit]
 Description=Keep the login config safe
 
@@ -127,7 +272,7 @@ Description=Keep the login config safe
 Type=oneshot
 ExecStart=%h/.local/lib/login-guard/login-guard watch
 UNIT
-  cat >"$UNITS/login-guard.timer" <<UNIT
+  write_unit "$UNITS/login-guard.timer" <<UNIT || return 1
 [Unit]
 Description=Keep the login config safe, every minute
 
@@ -140,39 +285,66 @@ WantedBy=timers.target
 UNIT
 }
 
-mkdir -p -m 700 "$STATE"
-exec 9>"$STATE/lock"
-flock -w 3 9 || exit 0
+[[ $(readlink -m -- "$STATE") == "$STATE" && ! -L $STATE/lock && ! -L $STATE/notice ]] || exit 1
+mkdir -p -m 700 "$STATE" || exit 1
+exec 9>>"$STATE/lock" || exit 1
+if ! flock -w 3 9; then
+  [[ ${1:-status} == watch ]] && exit 0
+  say "busy, could not acquire the guard lock"
+  exit 1
+fi
 # Power lost while swapping copies.
 [[ -d $GOOD || ! -d $GOOD.old ]] || mv -T "$GOOD.old" "$GOOD"
 
 case "${1:-status}" in
   install)
-    mkdir -p "$LIB"
-    cp "$(readlink -f "${BASH_SOURCE[0]}")" "$LIB/login-guard.new"
-    chmod 755 "$LIB/login-guard.new"
-    mv "$LIB/login-guard.new" "$LIB/login-guard"
+    mkdir -p "$LIB" || exit 1
+    temp=$(mktemp "$LIB/.install.XXXXXXXX") || exit 1
+    trap 'rm -f -- "$temp"' EXIT
+    install -m 755 -- "$(readlink -f "${BASH_SOURCE[0]}")" "$temp" || exit 1
+    mv -T -- "$temp" "$LIB/login-guard" || exit 1
     # Real files, never links into the repo.
-    rm -f "$UNITS/login-guard.service" "$UNITS/login-guard.timer" "$UNITS/wayland-wm@.service.d/10-login-guard.conf"
     write_units || exit 1
-    systemctl --user daemon-reload
-    systemctl --user enable -q --now login-guard.timer
-    save_good
+    systemctl --user daemon-reload || exit 1
+    systemctl --user enable -q --now login-guard.timer || exit 1
+    save_good || exit 1
     say "installed"
     ;;
   pre-login)
     fix_dotfiles
-    fix_hypr
+    if [[ -L $HYPR ]]; then
+      if [[ $(readlink -m "$HYPR") == "$(readlink -m "$DOT")"/.config/hypr ]]; then
+        fix_hypr
+      fi
+    else
+      repair_module
+    fi
     ;;
   watch)
     fix_dotfiles
-    save_good
+    save_good || exit 1
     show_notice
     ;;
   status)
-    echo "dotfiles   $(readlink -f "$DOT" 2>/dev/null || echo MISSING)$(on_fallback && echo "  (fallback copy)")"
+    if [[ ! -L $HYPR ]]; then
+      echo "layout     real files"
+      digest=$(applied_version) || digest=''
+      if ! active_module; then
+        echo "module     disabled or loader missing"
+      elif [[ -z $digest ]]; then
+        echo "module     no public version in journal"
+      elif matches_version "$MODULE" "$digest"; then
+        echo "module     enabled"
+      else
+        echo "module     missing or edited files"
+      fi
+      [[ -n $digest ]] && matches_version "$SNAPSHOTS/$digest" "$digest" &&
+        echo "good copy  yes (Zanmarchy)" || echo "good copy  none for current module"
+    else
+      echo "dotfiles   $(readlink -f "$DOT" 2>/dev/null || echo MISSING)$(on_fallback && echo "  (fallback copy)")"
+      echo "good copy  $([[ -s $GOOD/.config/hypr/hyprland.lua ]] && date -r "$GOOD/.config/hypr/hyprland.lua" '+yes (config from %F %T)' || echo none yet)"
+    fi
     echo "hyprland   $([[ -s $HYPR/hyprland.lua ]] && echo ok || echo MISSING)"
-    echo "good copy  $([[ -s $GOOD/.config/hypr/hyprland.lua ]] && date -r "$GOOD/.config/hypr/hyprland.lua" '+yes (config from %F %T)' || echo none yet)"
     echo "installed  $([[ -x $LIB/login-guard && -f $UNITS/wayland-wm@.service.d/10-login-guard.conf ]] && echo yes || echo NO)"
     echo "up to date $(cmp -s "$(readlink -f "${BASH_SOURCE[0]}")" "$LIB/login-guard" && echo yes || echo "NO, run: login-guard install")"
     ;;

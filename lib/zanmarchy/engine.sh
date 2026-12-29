@@ -71,10 +71,10 @@ zm_into_dotfiles() {
   [[ $real == "$dotfiles"/* ]] && printf '%s' "$real"
 }
 
-# True if LINK is ~/.config/hypr or a folder above it, which stays a link until #46: ZM_GUARDED
+# True if LINK is ~/.config/hypr or a folder above it, which stays a link until the laptop pilot: ZM_GUARDED
 # says why. Only the tests, inside their wall, set ZANMARCHY_TEST_REPLACE_HYPR; that switch
-# goes away with this check in #46.
-ZM_GUARDED='login-guard saves new good copies of ~/.config/hypr only while it is a link. It stays one until #46; nothing for you to do.'
+# stays confined to the test suite.
+ZM_GUARDED='The installed Login Guard may still need the dotfiles link. It stays in place pending the laptop pilot; nothing for you to do.'
 zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* && ${ZANMARCHY_TEST_REPLACE_HYPR:-} != 1 ]]; }
 
 # zm_check_link LINK: sets ZM_LINK_PROBLEM to why a real copy can't take the link's place,
@@ -630,6 +630,20 @@ zm_folder_compare() {
   [[ -n $ZM_FOLDER_DIFFS ]] || ZM_FOLDER_DIFFS="it is another version than the one apply wrote last"
 }
 
+# A former linked setup can also be a plain copy. Do not register its keys twice.
+zm_legacy_hypr() {
+  local file
+  for file in "$HOME/.config/hypr/"{hyprland,bindings,autostart,workspaces}.lua; do
+    [[ ! -L $file && -f $file ]] || continue
+    LC_ALL=C awk '
+      /^[[:space:]]*--/ { next }
+      /hypr[.]workspaces|zanmarchy\/super-space[.]lua|default-app launch|close-app|hypr-errors-ai|o[.]workspaces[.]reconcile|MEGAsync/ { found = 1 }
+      END { exit !found }
+    ' "$file" && return 0
+  done
+  return 1
+}
+
 # The marked line in hyprland.lua. It comes last, once the folder it loads is whole and
 # Zanmarchy's. If it is there but init.lua isn't, it comes out. A line counts as there when
 # it loads the folder, also without the mark (zm_loads_folder). Sets ZM_LINE, and
@@ -673,6 +687,8 @@ zm_decide_line() {
     reason="no $ZM_ANCHOR line to put it after"
   elif [[ -z $ZM_FOLDER_OUTCOME ]]; then
     reason="nothing installs the module it loads ($ZM_INIT_DEST)"
+  elif zm_legacy_hypr; then
+    reason="legacy Hyprland settings detected. Reconcile the existing bindings and autostart before enabling the shared module"
   elif [[ $ZM_FOLDER_OUTCOME == leave ]]; then
     reason="$ZM_FOLDER can't be put in place, and the line comes last"
   else

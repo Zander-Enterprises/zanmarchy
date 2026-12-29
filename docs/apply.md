@@ -278,12 +278,12 @@ for every profile. The manifests `apps` and `profiles` hold the commands and
 `lib/zanmarchy/`, the default-apps list, the editor settings, and four seeds: Omarchy's
 `shell.toml` and the settings of Alacritty, Ghostty and Foot. The manifest `launchers` seeds
 the [web app and terminal launchers](../apps/README.md#launchers) on laptops and desktops.
-A headless PC gets only
-`zanmarchy`, its library, `editor.bash` and the global rules. No manifest has a file in
-`~/.config/hypr/zanmarchy/` yet, so until #49 apply adds no line to `hyprland.lua` and swaps
-no folder, on any PC. What this page says about them is for then.
+The `hypr` manifest installs the shared Lua module and emergency launcher for those
+profiles. It seeds a missing `monitors.lua` once. The user owns that file from then on.
+If Omarchy's main loader is missing, apply leaves the module inactive. The headless
+profile gets only `zanmarchy`, its library, `editor.bash` and the global rules.
 
-**Two of these files run at a login or in a new shell:**
+**Two shell files also run at login or in a new shell**
 
 - `~/.config/uwsm/env.d/50-zanmarchy-editor`: uwsm reads it when the desktop starts. It skips
   a file with a syntax error, but one that exits or hangs would stop the login.
@@ -384,10 +384,10 @@ PCs set up by the old installer use links into `~/dotfiles`: whole folders such 
 `~/.config/hypr`, and single files such as `~/.local/bin/close-app`. Without an option,
 whatever is a link or behind one is left alone, and apply says so.
 
-**A linked `~/.config/hypr` stays a link until #46**, also with `--replace-links`, and so does
-a linked `~/.config`. login-guard saves new good copies of that folder only while it is a
-link, so its rescue copy would age. Apply says so and does the rest. What this page says about
-replacing that link is for later: a switch allows it, and only the tests set it.
+**A linked `~/.config/hypr` stays a link**, including with `--replace-links`. The
+same holds for a linked `~/.config`. A PC may still have a guard that can only back
+up dotfiles. The [laptop pilot](login.md#laptop-pilot) must verify real-file recovery
+before the switch. Only isolated tests exercise replacing that link.
 
 With `--replace-links`, any other such link becomes a real copy of what it leads to, and then the
 usual rules decide each file in it. From then on, edits in `~/dotfiles` no longer reach it.
@@ -714,28 +714,20 @@ that way:**
   with `o.rebind`: Zanmarchy over Omarchy, the user over Zanmarchy.
 - Hyprland rejects a second gesture on the same fingers and direction. The later file
   must unset the first one.
-- On a PC whose `~/.config/hypr/*.lua` already hold today's settings, adding the line
-  would double every binding. Apply must not add it there until those files no longer
-  repeat what moved. The plan doesn't say how they are cleaned up; #49 has to settle it.
+- Apply checks the existing loader, workspace, binding and autostart files for
+  known dotfiles settings. If it finds them, it leaves the new module inactive
+  and reports why. This check catches known patterns only. Review custom Lua for
+  duplicates before enabling the module. Keep personal settings in the later files.
 
 Where a format can load other files, layers 2 to 4 are loaded in that order. A file
 that can't be layered comes whole from the highest layer that has it; the machine's
 copy is `~/.config/zanmarchy/override/<path below ~>`.
 
-Zanmarchy's `~/.config/hypr/zanmarchy/init.lua` loads the Hyprland machine override,
-which stays in the private folder, like this, last. A missing
-file is normal, and a broken one can't stop the user's files from loading. `dofile` reads
-it again on every reload; `require` might not. How the error reaches the user is up to #49.
-
-```lua
-local path = (os.getenv("HOME") or "") .. "/.config/zanmarchy/hypr.lua"
-local file = io.open(path)
-if file then
-  file:close()
-  local ok, err = pcall(dofile, path)
-  if not ok then print("zanmarchy: " .. tostring(err)) end
-end
-```
+`~/.config/hypr/zanmarchy/init.lua` loads workspaces before key bindings, then
+sets the MEGAsync rule and loads the optional Super+Space fallback. Its last step
+reads `~/.config/zanmarchy/hypr.lua` with `dofile` on every reload. A missing override
+is normal. On an error, a generic message identifies the file without printing private
+values. Omarchy then loads the user's own files, including the monitor layout.
 
 ### Private content outside the private folder
 
@@ -787,8 +779,8 @@ The class describes the file's own path in `~/.config` unless the note names ano
 | `apply.d/*` | repo | The manifests |
 | `bash/zanmarchy/editor.bash` | own | Editor selection after Omarchy’s Bash rc |
 | `uwsm/env.d/50-zanmarchy-editor` | own | Desktop editor after 10-omarchy |
-| `hypr/hyprland.lua` | never | Omarchy's; gets the one marked line. Its additions move to owned files (#49) |
-| `hypr/*.lua` | never | Omarchy's or the user's path. The content moves to owned files (#49) |
+| `hypr/zanmarchy/*.lua` | own | Shared module loaded after Omarchy defaults |
+| `hypr/monitor-default.lua` | seed | Creates monitors.lua only if missing on first apply |
 | `hypr/.luarc.json` | never | Same as Omarchy's |
 | `hypr/hyprsunset.conf` | never | Same as Omarchy's |
 | `hypr/xdph.conf` | never | Same as Omarchy's |
@@ -896,5 +888,6 @@ turn it into a real folder (#46): `hyprland.lua` is behind the same link.
 Checked with plain `lua` and Omarchy's real `bootstrap.lua`: both names lead where this
 says, and within one Lua state only the `hypr.` one loads again. An Omarchy comment says
 Hyprland starts a fresh Lua state on each reload, which would close the reload gap in B,
-C and E. Not tested in a running Hyprland. Today's `login-guard` reads option A's line as
-a file called `zanmarchy.lua`, finds none and carries on; #46 should teach it the folder.
+C and E. The isolated `tests/hypr` checks the loader, a simulated reload, recovery
+and rollback. It also runs Hyprland's config verifier when available. See
+[Login Guard](login.md#real-file-recovery) for the recovery boundary and pilot.

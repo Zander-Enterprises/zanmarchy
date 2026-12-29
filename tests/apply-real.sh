@@ -28,8 +28,12 @@ not_as_in() {
   local source dest mode
   # Split at tabs: launcher names hold spaces.
   while IFS=$'\t' read -r source dest mode; do
+    if [[ $dest == '~/.config/hypr/zanmarchy' ]]; then
+      diff -rq "$1/config/hypr/zanmarchy" "$h/${dest#\~/}" || echo "$dest"
+      continue
+    fi
     cmp -s "$1/$source" "$h/${dest#\~/}" && [[ $(stat -c %a "$h/${dest#\~/}") == "${mode#0}" ]] || echo "$dest"
-  done < <(json '"\n".join("\t".join([f["source"], f["destination"], f["mode"]]) for f in d["data"]["files"] if f["class"] != "never")')
+  done < <(json '"\n".join("\t".join([f["source"] or "-", f["destination"], f["mode"] or "-"]) for f in d["data"]["files"] if f["class"] != "never")')
 }
 
 # The rules are a template filled from ~/.config/zanmarchy/values. A home without that file gets

@@ -42,6 +42,10 @@ echo 'edited' >"$hypr/input.lua"
 cmp "$hypr/hyprland.lua" "$good/hyprland.lua"
 grep -qx edited "$hypr/input.lua"
 echo "ok    required modules and empty entry files recover without replacing edits"
+mv "$hypr" "$checkout/.config/missing"
+"$guard" pre-login
+cmp "$hypr/hyprland.lua" "$good/hyprland.lua"
+echo "ok    legacy recovery still works when the link target disappears"
 
 # A second fake home starts with a dangling link and a saved copy only.
 export HOME=/tmp/fallback-home
@@ -53,3 +57,185 @@ ln -s ../dotfiles/.config/hypr /tmp/fallback-home/.config/hypr
 [[ $(readlink -e "$HOME/dotfiles") == "$recovery" ]]
 cmp /tmp/fallback-home/.config/hypr/hyprland.lua "$good/hyprland.lua"
 echo "ok    a dangling desktop link recovers from the saved copy"
+
+# A moved legacy checkout is found by identity. Simulate the move with a new
+# folder in the private home and the old inode recorded by the guard.
+export HOME=/tmp/moved-home
+moved=$HOME/other
+state=$HOME/.local/state/login-guard
+mkdir -p "$HOME/.config" "$moved"/{.git,.config/hypr} "$state"
+touch "$moved/install.sh"
+mkdir -p "$OMARCHY_PATH/config/hypr"
+echo "-- stock" >"$OMARCHY_PATH/config/hypr/hyprland.lua"
+echo '-- moved' >"$moved/.config/hypr/hyprland.lua"
+stat -Lc %d:%i "$moved" >"$state/repo-id"
+ln -s ../dotfiles/.config/hypr /tmp/moved-home/.config/hypr
+"$guard" pre-login
+[[ $(readlink -e "$HOME/dotfiles") == "$moved" ]]
+echo "ok    moved legacy checkout is found"
+
+# Exercise the guard's own installer only within the wall.
+export HOME=/tmp/applied-home
+printf '#!/bin/bash\necho "$*" >>/tmp/systemctl.calls\n' >/tmp/stand-ins/systemctl
+chmod +x /tmp/stand-ins/systemctl
+"$guard" install
+grep -Fq 'enable -q --now login-guard.timer' /tmp/systemctl.calls
+grep -Fxq 'ExecStartPre=-/usr/bin/timeout 8 %h/.local/lib/login-guard/login-guard pre-login' \
+  "$HOME/.config/systemd/user/wayland-wm@.service.d/10-login-guard.conf"
+# A failed upgrade must leave the existing pre-login hook in place.
+hook=$HOME/.config/systemd/user/wayland-wm@.service.d/10-login-guard.conf
+cp "$hook" /tmp/hook
+printf '#!/bin/bash\nexit 1\n' >/tmp/stand-ins/install
+chmod +x /tmp/stand-ins/install
+if "$guard" install; then echo "FAIL  a failed installation reported success"; exit 1; fi
+unlink /tmp/stand-ins/install
+cmp /tmp/hook "$hook"
+# Also fail while writing the new hook, after the script was installed.
+printf '#!/bin/bash\nexit 1\n' >/tmp/stand-ins/cat
+chmod +x /tmp/stand-ins/cat
+if "$guard" install; then echo "FAIL  a failed unit write reported success"; exit 1; fi
+unlink /tmp/stand-ins/cat
+cmp /tmp/hook "$hook"
+cmp "$guard" "$HOME/.local/lib/login-guard/login-guard"
+# Replace a legacy symlink without changing the file behind it.
+mv "$hook" /tmp/previous-hook
+ln -s /tmp/previous-hook "$hook"
+echo '# legacy' >>/tmp/previous-hook
+"$guard" install
+[[ ! -L $hook ]]
+cmp /tmp/hook "$hook"
+grep -Fxq '# legacy' /tmp/previous-hook
+guard=$HOME/.local/lib/login-guard/login-guard
+echo "ok    systemd ignores repair errors and caps pre-login time"
+
+# Record the folder exactly as apply does. Nothing else should enter the snapshot.
+source "$repo/lib/zanmarchy/swap.sh"
+state=$HOME/.local/state/login-guard
+hypr=$HOME/.config/hypr
+module=$hypr/zanmarchy
+stock=$OMARCHY_PATH/config/hypr
+journal=$HOME/.local/state/zanmarchy/journal
+mkdir -p "$stock" "$hypr" "${journal%/*}" "$HOME/.config/zanmarchy"
+cp -r "$repo/config/hypr/zanmarchy" "$module"
+printf 'require("default.hypr.omarchy")\nrequire("hypr.monitors")\n' >"$stock/hyprland.lua"
+echo '-- default' >"$stock/monitors.lua"
+marker='require("hypr.zanmarchy.init") -- zanmarchy:apply'
+printf 'require("default.hypr.omarchy")\n%s\nrequire("hypr.monitors")\n' "$marker" >"$hypr/hyprland.lua"
+cp "$hypr/hyprland.lua" /tmp/expected
+echo '-- private fixture' >>"$hypr/hyprland.lua"
+echo '-- private fixture' >"$hypr/monitors.lua"
+echo '-- private fixture' >"$HOME/.config/zanmarchy/hypr.lua"
+echo '-- private fixture' >"$module/untracked.lua"
+digest=$(zm_folder_hash "$repo/config/hypr/zanmarchy")
+printf '# zanmarchy journal 1\n%s  -  ~/.config/hypr/zanmarchy\n' "$digest" >"$journal"
+printf '%s  private  ~/.config/hypr/zanmarchy\n' "$digest" >>"$journal"
+"$guard" watch
+[[ ! -e $state/zanmarchy/$digest ]]
+printf '%s  -  ~/.config/hypr/zanmarchy\n' "$digest" >>"$journal"
+cp "$module/input.lua" /tmp/input
+echo '-- private fixture' >>"$module/input.lua"
+"$guard" watch
+[[ ! -e $state/zanmarchy/$digest ]]
+cp /tmp/input "$module/input.lua"
+mv /tmp/stand-ins/hyprctl /tmp/stand-ins/real-stub
+printf '#!/bin/bash\nexit 1\n' >/tmp/stand-ins/hyprctl
+chmod +x /tmp/stand-ins/hyprctl
+"$guard" watch
+[[ ! -e $state/zanmarchy/$digest ]]
+mv /tmp/stand-ins/real-stub /tmp/stand-ins/hyprctl
+CONFIG_ERRORS='invalid config' "$guard" watch
+[[ ! -e $state/zanmarchy/$digest ]]
+"$guard" watch
+good=$state/zanmarchy/$digest
+cmp "$module/init.lua" "$good/init.lua"
+if grep -rFq 'private fixture' "$state"; then exit 1; fi
+echo "ok    only healthy public module files are saved"
+
+# A newer revision cannot borrow the earlier snapshot, and undo selects the
+# earlier snapshot even if a more recent healthy revision exists.
+cp "$journal" /tmp/previous-journal
+cp -r "$good" /tmp/next
+echo '-- revision two' >>/tmp/next/input.lua
+next=$(zm_folder_hash /tmp/next)
+printf '%s  -  ~/.config/hypr/zanmarchy\n' "$next" >>"$journal"
+unlink "$module/input.lua"
+"$guard" pre-login
+[[ ! -e $module/input.lua ]]
+cp /tmp/next/input.lua "$module/input.lua"
+"$guard" watch
+cmp /tmp/next/input.lua "$state/zanmarchy/$next/input.lua"
+cp /tmp/previous-journal "$journal"
+unlink "$module/input.lua"
+"$guard" pre-login
+cmp "$good/input.lua" "$module/input.lua"
+echo "ok    recovery follows the journal through an upgrade and rollback"
+
+# A private or unrecognized journal must leave missing modules missing.
+unlink "$module/input.lua"
+for entry in "$digest  private  ~/.config/hypr/zanmarchy" "invalid"; do
+  echo "$entry" >>"$journal"
+  "$guard" pre-login
+  [[ ! -e $module/input.lua ]]
+  cp /tmp/previous-journal "$journal"
+done
+mv "$module" /tmp/linked-target
+ln -s /tmp/linked-target "$module"
+"$guard" pre-login
+[[ ! -e /tmp/linked-target/input.lua ]]
+unlink "$module"
+mv /tmp/linked-target "$module"
+"$guard" pre-login
+cmp "$module/input.lua" "$good/input.lua"
+echo "ok    the guard refuses private or damaged journals and linked folders"
+echo '-- edited' >"$module/input.lua"
+unlink "$module/bindings.lua"
+"$guard" pre-login
+cmp "$good/bindings.lua" "$module/bindings.lua"
+grep -Fxq -- '-- edited' "$module/input.lua"
+grep -Fxq -- '-- private fixture' "$hypr/monitors.lua"
+grep -Fxq -- '-- private fixture' "$hypr/hyprland.lua"
+[[ ! -e $hypr/zanmarchy.lua ]]
+echo "ok    restore a required module and keep files with content"
+: >"$hypr/hyprland.lua"
+unlink "$module/init.lua"
+"$guard" pre-login
+cmp /tmp/expected "$hypr/hyprland.lua"
+cmp "$good/init.lua" "$module/init.lua"
+unlink "$hypr/hyprland.lua"
+"$guard" pre-login
+cmp /tmp/expected "$hypr/hyprland.lua"
+echo "ok    empty and missing loaders recover without copying private text"
+
+unlink "$hypr/monitors.lua"
+"$guard" pre-login
+cmp "$stock/monitors.lua" "$hypr/monitors.lua"
+: >"$hypr/monitors.lua"
+"$guard" pre-login
+[[ ! -s $hypr/monitors.lua ]]
+mv "$hypr" "$HOME/.config/before"
+"$guard" pre-login
+cmp /tmp/expected "$hypr/hyprland.lua"
+cmp "$stock/monitors.lua" "$hypr/monitors.lua"
+diff -r "$good" "$module"
+echo "ok    a missing required stock file and a whole missing folder recover"
+: >"$module/autostart.lua"
+"$guard" status | grep -Fx 'module     missing or edited files'
+"$guard" pre-login
+"$guard" status | grep -Fx 'module     enabled'
+diff -r "$good" "$module"
+echo "ok    empty module recovery leaves the managed folder clean"
+
+unlink "$module/bindings.lua"
+echo '-- corrupt' >>"$good/input.lua"
+"$guard" pre-login
+[[ ! -e $module/bindings.lua ]]
+cp /tmp/input "$good/input.lua"
+ln -s /tmp/absent "$module/bindings.lua"
+if "$guard" pre-login; then echo "FAIL  dangling module link accepted"; exit 1; fi
+[[ ! -e /tmp/absent && -L $module/bindings.lua ]]
+unlink "$module/bindings.lua"
+cp "$stock/hyprland.lua" "$hypr/hyprland.lua"
+"$guard" pre-login
+[[ ! -e $module/bindings.lua ]]
+cmp "$stock/hyprland.lua" "$hypr/hyprland.lua"
+echo "ok    guard never writes through a link or reactivates a disabled module"

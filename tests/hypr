@@ -1,0 +1,86 @@
+#!/bin/bash
+# Exercise the shipped manifests against an Omarchy home inside the project wall.
+set -euo pipefail
+repo=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$repo/tests/pidns.sh"
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+pidns_require
+source "$repo/tests/checkout.sh"
+copy_checkout "$repo" /tmp/checkout
+cd /tmp/checkout
+trap 'echo "FAIL  Hyprland test at line $LINENO" >&2' ERR
+export HOME=/tmp/pilot OMARCHY_PATH=/usr/share/omarchy PATH=/tmp/stubs:/usr/bin
+mkdir -p /tmp/stubs "$HOME/.config" "$HOME/.local/state/omarchy"
+printf '#!/bin/bash\necho "tester:x:$EUID:1000::$HOME:/bin/bash"\n' >/tmp/stubs/getent
+printf '#!/bin/bash\necho 4.6.1\n' >/tmp/stubs/omarchy-version
+chmod +x /tmp/stubs/*
+hypr=$HOME/.config/hypr
+cp -r "$OMARCHY_PATH/config/hypr" "$hypr"
+main=$hypr/hyprland.lua
+marker='require("hypr.zanmarchy.init") -- zanmarchy:apply'
+echo '-- keep my addition' >>"$main"
+cp "$main" /tmp/before
+unlink "$hypr/monitors.lua"
+apply() { bin/zanmarchy apply --profile laptop >/tmp/report || { tail /tmp/report; return 1; }; }
+bin/zanmarchy install --profile laptop >/tmp/report
+"$HOME/.local/bin/zanmarchy" verify >/tmp/verification || { tail /tmp/verification; exit 1; }
+[[ -d $HOME/Documents/Projects && -d $HOME/Games/Steam && ! -e $HOME/Work ]]
+grep -Fxq "$marker" "$main"
+[[ -s $hypr/monitors.lua && -x $HOME/.local/lib/zanmarchy/emergency-launcher ]]
+grep -Fvx "$marker" "$main" | cmp - /tmp/before
+for file in "$hypr"/*.lua "$hypr"/zanmarchy/*.lua; do luac -p "$file"; done
+echo "ok    stock loader, added text, monitor seed and Lua syntax"
+echo '-- local monitor layout' >"$hypr/monitors.lua"
+apply
+[[ $(grep -Fxc "$marker" "$main") == 1 ]]
+grep -Fxq 'Nothing to do: everything apply can put in place is there.' /tmp/report
+grep -Fxq -- '-- local monitor layout' "$hypr/monitors.lua"
+echo "ok    second apply leaves local monitors and one marked line"
+mkdir -p "$HOME/.config/zanmarchy"
+# Use the actual compositor parser only inside the wall.
+verify_hypr() {
+  command -v Hyprland >/dev/null || { echo "skip  Hyprland unavailable"; return 0; }
+  mkdir -pm 700 /tmp/runtime
+  XDG_RUNTIME_DIR=/tmp/runtime Hyprland --verify-config -c "$main" >/tmp/verify.log 2>&1 || { tail -15 /tmp/verify.log; exit 1; }
+  echo "ok    Hyprland accepts the loader"
+}
+verify_hypr
+lua tests/hypr-reload.lua
+printf '#!/bin/bash\nexit 0\n' >/tmp/stubs/hyprctl
+cp /tmp/stubs/{hyprctl,notify-send}
+chmod +x /tmp/stubs/*
+guard=maintenance/bin/login-guard
+"$guard" watch
+"$guard" status | grep -Fx 'good copy  yes (Zanmarchy)'
+unlink "$hypr/zanmarchy/input.lua"
+"$guard" pre-login
+cmp config/hypr/zanmarchy/input.lua "$hypr/zanmarchy/input.lua"
+echo "ok    the guard reads the actual apply journal and repairs the active module"
+# Check a complete recovery independently. Keep the original for rollback.
+mv "$hypr" /tmp/pilot-original
+"$guard" pre-login
+verify_hypr
+diff -r config/hypr/zanmarchy "$hypr/zanmarchy"
+mv "$hypr" /tmp/pilot-recovered
+mv /tmp/pilot-original "$hypr"
+echo "ok    the rebuilt loader works with stock files and the saved module"
+rc=0
+bin/zanmarchy rollback --json >/tmp/undo || rc=$?
+[[ $rc == 1 ]]
+jq -e '.data.finished and (.data.kept | length == 1) and (.data.kept[0] | contains("hypr/monitors.lua"))' /tmp/undo >/dev/null || { cat /tmp/undo; exit 1; }
+"$guard" watch
+"$guard" pre-login
+cmp "$main" /tmp/before
+grep -Fxq -- '-- local monitor layout' "$hypr/monitors.lua"
+[[ ! -e $hypr/zanmarchy ]]
+echo "ok    rollback leaves the loader and local monitor edits intact"
+
+# A prior dotfiles install may have been copied as real files.
+echo 'require("hypr.workspaces")' >>"$main"
+cp "$main" /tmp/legacy
+cp "$hypr/monitors.lua" /tmp/monitor
+apply
+cmp "$main" /tmp/legacy
+cmp "$hypr/monitors.lua" /tmp/monitor
+grep -q 'legacy Hyprland' /tmp/report
+echo "ok    a legacy desktop gets no second set of bindings"

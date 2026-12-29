@@ -42,6 +42,10 @@ checkout, so moving or deleting the checkout can't break a login. Private values
 
 `maintenance/install` works on its own on any Omarchy PC.
 
+The [shared Hyprland module](docs/apply.md#where-shared-hyprland-settings-live)
+and [Login Guard recovery](docs/login.md#real-file-recovery) have isolated tests.
+The laptop pilot still needs owner approval.
+
 **No PC is switched over yet.** `zanmarchy apply` is written but has run only in tests on a
 fake home folder. PCs still run from `~/dotfiles`, which
 `login-guard` protects. `config/`, `apps/`, `agents/` and `bin/` were imported from

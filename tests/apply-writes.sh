@@ -237,7 +237,7 @@ link_home
 start=$(tree "$h") dotfiles=$(cd "$h/dotfiles" && find . -printf '%p %y %m %s %T@ %l\n' | sort)
 same_dotfiles() { [[ $(cd "$h/dotfiles" && find . -printf '%p %y %m %s %T@ %l\n' | sort) == "$dotfiles" ]] && echo same || echo changed; }
 ap apply --profile laptop --json
-guarded='login-guard saves new good copies of ~/.config/hypr only while it is a link. It stays one until #46; nothing for you to do.'
+guarded='The installed Login Guard may still need the dotfiles link. It stays in place pending the laptop pilot; nothing for you to do.'
 check "a linked folder: left alone, and it says why" "leave ~/.config/hypr is a link; apply never writes through one. $guarded" "$(hypr_outcome)"
 check "... and a linked file too, with the way out" \
   "leave ~/.local/bin/x is a link; apply never writes through one. --replace-links first makes it a real copy" "$(outcome '~/.local/bin/x')"
@@ -245,13 +245,13 @@ check "... the link stays and ~/dotfiles is untouched" "$h/dotfiles/.config/hypr
 undo "$(newest)"
 rm -rf "${state:?}"
 ap apply --profile laptop --replace-links --json
-check "--replace-links leaves a linked ~/.config/hypr alone until #46, and replaces another link" "0 $h/dotfiles/.config/hypr regular file same" \
+check "--replace-links leaves a linked ~/.config/hypr alone until the laptop pilot, and replaces another link" "0 $h/dotfiles/.config/hypr regular file same" \
   "$rc $(readlink "$h/.config/hypr") $(stat -c %F "$h/.local/bin/x") $(same_dotfiles)"
 check "... and says why" "leave ~/.config/hypr is a link that can't be replaced: $guarded" "$(hypr_outcome)"
 rm -r "${h:?}/.config"; ln -s "$h/dotfiles/.config" "$h/.config"
 ap apply --profile laptop --replace-links --json
 check "... the same for a linked ~/.config, which it is in" "$h/dotfiles/.config same" "$(readlink "$h/.config") $(same_dotfiles)"
-has "... and says why" "~/.config is a link that can't be replaced: login-guard saves" "$(hypr_outcome)"
+has "... and says why" "~/.config is a link that can't be replaced: $guarded" "$(hypr_outcome)"
 # From here on the tests replace that link too: the code has to be right when #46 allows it.
 replace_hypr=1
 link_home
