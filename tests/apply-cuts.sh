@@ -71,8 +71,8 @@ printf 'mon\n' >"$h/dotfiles/.config/hypr/monitors.lua"
 printf 'old\n' >"$h/.config/p/u"; printf 'tool\n' >"$h/dotfiles/.local/bin/t"; chmod 0755 "$h/dotfiles/.local/bin/t"
 printf '%s\n' "$bash_anchor" >"$h/.bashrc"
 ln -s "$h/dotfiles/.config/hypr" "$h/.config/hypr"; ln -s "$h/dotfiles/.local/bin/t" "$h/.local/bin/t"
-printf '# zanmarchy journal 1\n%s  -  ~/.config/hypr/zanmarchy\n%s  -  ~/.config/p/u\n' \
-  "$(folder)" "$(sha "$h/.config/p/u")" >"$state/journal"
+printf '# zanmarchy journal 1\n# run 20260101T000000Z omarchy 9.9.9 profile laptop\n%s  -  ~/.config/hypr/zanmarchy\n%s  -  ~/.config/hypr/hyprland.lua\n%s  -  ~/.config/p/u\n' \
+  "$(folder)" "$(sha "$h/.config/hypr/hyprland.lua")" "$(sha "$h/.config/p/u")" >"$state/journal"
 chmod 0700 "$state"
 save_home update
 # The same without the links, and with the files in place.

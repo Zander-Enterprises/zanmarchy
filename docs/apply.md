@@ -48,7 +48,7 @@ error, never an empty folder.
 `~`, the file itself included. If any part is a link, even one that leads nowhere, apply
 skips that file, says so and carries on. A dangling link is not "missing" to `seed`. On a
 PC that still runs from the dotfiles, `~/.config/hypr` leads into that checkout, so
-nothing in it is written until that is [a real folder](#links-into-dotfiles) (#46).
+only an explicit [link replacement](#links-into-dotfiles) can change it.
 
 ## The `zanmarchy` command
 
@@ -185,8 +185,7 @@ readable file is never read. The file is left alone, with a reason naming the ov
 and the repository's copy is not used in its place.
 
 **Links.** A destination that is, or sits below, a link is `leave` with the reason
-naming the link, such as `~/.config/hypr is a link; apply never writes through one`. For
-that one it adds why [it stays a link until #46](#links-into-dotfiles).
+naming the link, such as `~/.config/hypr is a link; apply never writes through one`.
 `plan` never looks behind it, except with `--replace-links` at a link that `apply` would
 [replace with a real copy](#links-into-dotfiles).
 
@@ -393,15 +392,22 @@ PCs set up by the old installer use links into `~/dotfiles`: whole folders such 
 `~/.config/hypr`, and single files such as `~/.local/bin/close-app`. Without an option,
 whatever is a link or behind one is left alone, and apply says so.
 
-**A linked `~/.config/hypr` stays a link**, including with `--replace-links`. The
-same holds for a linked `~/.config`. A PC may still have a guard that can only back
-up dotfiles. The [laptop pilot](login.md#laptop-pilot) must verify real-file recovery
-before the switch. Only isolated tests exercise replacing that link.
+**Before switching a linked `~/.config/hypr`**, the owner
+must [upgrade and verify Login Guard](login.md#laptop-pilot) on the approved pilot
+laptop. Apply never checks or changes the installed guard. Keep it running and
+leave `~/dotfiles` in place. Follow the [pilot checks](laptop-pilot.md) before
+and after the exchange. A successful preview cannot confirm a working login.
 
-With `--replace-links`, any other such link becomes a real copy of what it leads to, and then the
+With `--replace-links`, an eligible link becomes a real copy of its target. The
 usual rules decide each file in it. From then on, edits in `~/dotfiles` no longer reach it.
 
 - Only a link that a file is about to be written or adopted behind is replaced.
+- A linked desktop stays linked if the shared module would be private or the
+  marked loader cannot be activated. A missing shortcut helper or conflicting
+  binding can prevent the switch.
+- If `~/.config` itself is linked and contains a desktop, it stays linked.
+  Login Guard refuses to install its service files through a linked parent.
+  A linked `~/.config` containing private `zanmarchy` settings also stays linked.
 - The copy is made beside the link and compared with the original. Then the two trade
   places in one step, so there is no moment without a working `~/.config/hypr`.
 - `~/dotfiles` is only read. It is never moved, changed or deleted.
@@ -679,7 +685,7 @@ every name, content and mode in it. The owner's own changes go in `~/.config/zan
 | lacks a file other than `init.lua` | Apply stops with an error that names it | Folder left alone, no line |
 | lacks `init.lua`, or is absent and can't be installed | The line comes out; the folder is left alone. If `hyprland.lua` is a link or behind one, or the line lacks its marker, apply stops with an error | Folder left alone, no line |
 | can't be built: a missing value, a bad override, a Lua syntax error, no `init.lua` | The whole folder waits; the line stays | The whole folder waits, no line |
-| is a link or behind one | Left alone, until [#46](#links-into-dotfiles) also with `--replace-links` | The same |
+| is a link or behind one | Left alone unless [explicitly replaced](#links-into-dotfiles) | The same |
 
 | Undo of a run that | The folder is as that run wrote it | Anything else |
 |---|---|---|
@@ -723,10 +729,14 @@ that way:**
   with `o.rebind`: Zanmarchy over Omarchy, the user over Zanmarchy.
 - Hyprland rejects a second gesture on the same fingers and direction. The later file
   must unset the first one.
-- Apply checks the existing loader, workspace, binding and autostart files for
-  known dotfiles settings. If it finds them, it leaves the new module inactive
-  and reports why. This check catches known patterns only. Review custom Lua for
-  duplicates before enabling the module. Keep personal settings in the later files.
+- Before activating the shared module, plan and apply scan the Omarchy user
+  Lua files, `workspaces.lua` and the private `~/.config/zanmarchy/hypr.lua` as
+  text. They leave the loader alone for known legacy settings, overlapping
+  `o.bind` or `hl.bind` calls, ambiguous physical keycodes, computed chords, or a linked
+  or unreadable settings file. The check never executes Lua or shows private
+  contents. Use `o.rebind` with key names for intentional overrides after the shared module.
+  Review aliases, additional imported files and custom Lua manually. A static
+  check cannot follow every Lua expression or detect later edits.
 
 Where a format can load other files, layers 2 to 4 are loaded in that order. A file
 that can't be layered comes whole from the highest layer that has it; the machine's
@@ -892,9 +902,9 @@ side. These were the options:
 | **E. Move the private values elsewhere** | The agreed line stays | Changes the README, `tests/privacy-check`, the security files and several issues. Same reload gap |
 
 **Chosen: A.** It needs no exception to the secrets rule and reloads with Omarchy's
-own rules. The machine override stays private in `~/.config/zanmarchy`. Nothing can be
-installed on a PC where `~/.config/hypr` is still a link until `apply --replace-links` may
-turn it into a real folder (#46): `hyprland.lua` is behind the same link.
+own rules. The machine override stays private in `~/.config/zanmarchy`. By default a linked
+`~/.config/hypr` stays intact, including its loader. See the [link exchange
+rules](#links-into-dotfiles) for a migration.
 
 Checked with plain `lua` and Omarchy's real `bootstrap.lua`: both names lead where this
 says, and within one Lua state only the `hypr.` one loads again. An Omarchy comment says

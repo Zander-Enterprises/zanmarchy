@@ -7,8 +7,6 @@ pidns_enter "${BASH_SOURCE[0]}" "$@"
 pidns_require
 source "$repo/tests/checkout.sh"
 copy_checkout "$repo" /tmp/checkout
-cp -a /tmp/checkout /tmp/shipping
-enable_test_exchange /tmp/checkout
 cd /tmp/checkout
 trap 'echo "FAIL  laptop rehearsal at line $LINENO" >&2' ERR
 
@@ -70,15 +68,13 @@ legacy() {
 }
 legacy
 options=(--profile laptop --replace-links --json)
-# The shipping CLI must refuse the switch even with the obsolete test variable.
-ZANMARCHY_TEST_REPLACE_HYPR=1 /tmp/shipping/bin/zanmarchy plan "${options[@]}" >/tmp/protected
+# A preview without the explicit migration flag must keep the desktop linked.
+bin/zanmarchy plan --profile laptop --json >/tmp/protected
 jq -e '.ok and (.data.links | index("~/.config/hypr") == null) and .data.line.outcome == "leave"' /tmp/protected >/dev/null
 legacy
-echo "ok    shipped CLI keeps the linked desktop protected"
+echo "ok    default plan keeps the linked desktop protected"
 
-# Only this private test checkout permits exchanging the link. The fixture
-# represents a reviewed loader with no overlapping dotfiles bindings.
-export ZANMARCHY_TEST_REPLACE_HYPR=1
+# Rehearse the shipped option with a reconciled loader and the upgraded guard.
 bin/zanmarchy plan "${options[@]}" >/tmp/plan
 jq -e '.ok and .data.links == ["~/.config/hypr"] and .data.line.outcome == "create"' /tmp/plan >/dev/null
 legacy

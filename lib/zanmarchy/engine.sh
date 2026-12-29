@@ -46,10 +46,19 @@ zm_link_blocks() {
   local link nested
   ZM_BLOCKED=''
   link=$(zm_link_in "$1") || return 1
+  # Login Guard requires real parent directories for its systemd user units.
+  if [[ $link == '~/.config' && ( -e $HOME/.config/hypr || -L $HOME/.config/hypr ) ]]; then
+    ZM_BLOCKED="Login Guard cannot install its units below a linked ~/.config. Keep the desktop linked"
+    return 0
+  fi
   if ((!${ZM_REPLACE_LINKS:-0})); then
     ZM_BLOCKED="$link is a link; apply never writes through one"
     if ! zm_into_dotfiles "$link" >/dev/null; then return 0; fi
-    if zm_guarded_link "$link"; then ZM_BLOCKED+=". $ZM_GUARDED"; else ZM_BLOCKED+=". --replace-links first makes it a real copy"; fi
+    if [[ $link == '~/.config/hypr' ]]; then
+      ZM_BLOCKED+=". Upgrade and verify Login Guard before using --replace-links. See docs/laptop-pilot.md"
+    else
+      ZM_BLOCKED+=". --replace-links first makes it a real copy"
+    fi
     return 0
   fi
   if [[ -z ${ZM_LINK_STATE[$link]+set} ]]; then
@@ -71,24 +80,19 @@ zm_into_dotfiles() {
   [[ $real == "$dotfiles"/* ]] && printf '%s' "$real"
 }
 
-# Linked desktop folders stay protected until the owner approves a switch.
-ZM_GUARDED='The installed Login Guard may still need the dotfiles link. It stays in place pending the laptop pilot; nothing for you to do.'
-zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* ]]; }
-
 # zm_check_link LINK: sets ZM_LINK_PROBLEM to why a real copy can't take the link's place,
 # or to nothing. Never opens a file: only names, types and link targets are read.
 zm_check_link() {
   local link=$1 real type rel target
   ZM_LINK_PROBLEM=''
   if ! real=$(zm_into_dotfiles "$link"); then ZM_LINK_PROBLEM="it doesn't lead to something in ~/dotfiles"; return; fi
-  if zm_guarded_link "$link"; then ZM_LINK_PROBLEM=$ZM_GUARDED; return; fi
   if [[ $real$(readlink -- "$(zm_home_path "$link")") == *[[:cntrl:]]* ]]; then ZM_LINK_PROBLEM="its target has a control character"; return; fi
   if [[ ${real,,} == *login-guard* ]]; then ZM_LINK_PROBLEM="it leads to login-guard's emergency copy; repair ~/dotfiles first"; return; fi
   if zm_off_limits "$link" || zm_off_limits "~/${real##*/}"; then ZM_LINK_PROBLEM="it is on the never-manage list"; return; fi
   [[ -f $real ]] && return
   if [[ ! -d $real ]]; then ZM_LINK_PROBLEM="it leads to neither a file nor a folder"; return; fi
   while IFS= read -r -d '' type && IFS= read -r -d '' rel && IFS= read -r -d '' target; do
-    if zm_off_limits "$link/$rel"; then
+    if zm_private_folder "$link/$rel" || zm_off_limits "$link/$rel"; then
       ZM_LINK_PROBLEM="$link/$rel is on the never-manage list, so the folder can't be copied"
       return
     fi
@@ -328,11 +332,38 @@ ZM_ONLY=''
 # True if the entry ZM_ENTRIES[INDEX] is in the manifest NAME: zm_from_manifest INDEX NAME.
 zm_from_manifest() { [[ ${ZM_ENTRIES[$1]} == "config/apply.d/$2:"* ]]; }
 zm_plan() {
+  local link reason
+  ZM_LINK_STATE=()
+  zm_plan_files "$1"
+  # Even a monitor seed can trigger the exchange.
+  # Keep the legacy link if the new public module and loader cannot go in together.
+  for link in "${ZM_LINKS[@]}"; do
+    [[ $link == '~/.config/hypr' ]] || continue
+    if zm_public_loader && [[ -z $ZM_FOLDER_PRIVATE ]]; then continue; fi
+    IFS=$ZM_SEP read -r _ _ _ _ _ _ _ _ reason _ <<<"$ZM_LINE"
+    if [[ $ZM_LINE == unchanged* ]]; then reason="Login Guard needs a marked loader in the apply journal"; fi
+    [[ -z $ZM_FOLDER_PRIVATE ]] || reason="Login Guard cannot back up a private module"
+    ZM_LINK_STATE[$link]="the desktop needs a public module and active loader. $reason"
+    zm_plan_files "$1"
+    break
+  done
+}
+
+# A preexisting line alone cannot identify the version Login Guard should restore.
+zm_public_loader() {
+  [[ $ZM_LINE == create* ]] && return 0
+  [[ $ZM_LINE == unchanged* && $ZM_FOLDER_OUTCOME == @(unchanged|update) ]] || return 1
+  [[ ${ZM_JOURNAL_PRIVATE[$ZM_HYPR_DEST]:-} == - ]] || return 1
+  zm_mark "$ZM_HYPR_DEST"
+  grep -Fxq -- "$ZM_MARK_LINE" "$HOME/.config/hypr/hyprland.lua"
+}
+
+zm_plan_files() {
   local p=$1 line idx target rank best i class source dest mode method profiles where
   local -a f
   local -A win=() winrank=()
   local -a unit=()
-  ZM_PLAN=() ZM_LINK_STATE=() ZM_KEPT=()
+  ZM_PLAN=() ZM_KEPT=()
   zm_load_values
 
   # Which entry decides each file: a file entry beats a folder entry, a deeper folder
@@ -690,20 +721,20 @@ zm_folder_compare() {
   [[ -n $ZM_FOLDER_DIFFS ]] || ZM_FOLDER_DIFFS="it is another version than the one apply wrote last"
 }
 
-# A former linked setup can also be a plain copy. Do not register its keys twice.
+# Check local Lua as text only. Never follow a nested link or print private Lua.
+ZM_HYPR_CONFLICT="legacy Hyprland settings or conflicting bindings detected. Reconcile bindings and autostart first. Use o.rebind with key names for intentional overrides"
 zm_legacy_hypr() {
-  local file
-  for file in "$HOME/.config/hypr/"{hyprland,bindings,autostart,workspaces}.lua; do
-    [[ ! -L $file ]] || return 0
+  local file dest
+  local -a files=()
+  for dest in '~/.config/hypr/'{hyprland,bindings,autostart,workspaces,input,looknfeel,monitors}.lua '~/.config/zanmarchy/hypr.lua'; do
+    zm_link_in "$dest" "${1:-}" >/dev/null && return 0
+    file=$(zm_home_path "$dest")
     [[ -e $file ]] || continue
     [[ -f $file && -r $file ]] || return 0
-    LC_ALL=C awk '
-      /^[[:space:]]*--/ { next }
-      /hypr[.]workspaces|zanmarchy\/super-space[.]lua|default-app launch|close-app|hypr-errors-ai|o[.]workspaces[.]reconcile|MEGAsync/ { found = 1 }
-      END { exit !found }
-    ' "$file" && return 0
+    files+=("$file")
   done
-  return 1
+  ((${#files[@]})) || return 1
+  ! LC_ALL=C awk -f "${BASH_SOURCE[0]%/*}/hypr-bindings.awk" "${files[@]}"
 }
 
 # On fresh setups, do not unbind the stock shortcuts if a required helper
@@ -734,7 +765,7 @@ zm_missing_helper() {
 # ZM_FOLDER_STOP to why apply can't run at all: the line loads something that is missing,
 # and apply can neither bring that back nor take the line out.
 zm_decide_line() {
-  local home init outcome=leave reason='' loads='' marked='' link helper
+  local home init outcome=leave reason='' loads='' marked='' helper
   ZM_FOLDER_STOP=''
   home=$(zm_home_path "$ZM_HYPR_DEST") init=$(zm_home_path "$ZM_INIT_DEST")
   zm_mark "$ZM_HYPR_DEST"
@@ -744,8 +775,7 @@ zm_decide_line() {
   fi
   if [[ -n $loads && $ZM_FOLDER_OUTCOME != create && ! (-f $init && -r $init) ]]; then
     if zm_link_blocks "$ZM_HYPR_DEST"; then
-      # Here there is something to do.
-      reason=${ZM_BLOCKED%; nothing for you to do.}
+      reason=$ZM_BLOCKED
     elif zm_loads_folder <(zm_without_line "$home" "$ZM_HYPR_DEST"); then
       reason="it doesn't end in '$ZM_MARK'"
     else
@@ -756,7 +786,7 @@ zm_decide_line() {
   elif [[ -n $loads && -n $ZM_FOLDER_GONE ]]; then
     ZM_FOLDER_STOP="$ZM_FOLDER_GONE: missing, and hyprland.lua loads that folder. Put it back (a file that a newer version dropped needn't be)"
     # Starting over only helps when apply has a whole new folder to install, and may do so.
-    if link=$(zm_link_in "$ZM_FOLDER") && zm_guarded_link "$link"; then :
+    if zm_link_in "$ZM_FOLDER" >/dev/null; then :
     elif [[ -n $ZM_FOLDER_NEW ]]; then ZM_FOLDER_STOP+=". Or start over: $(zm_start_over)"; else ZM_FOLDER_STOP+=". $ZM_FOLDER_REASON"; fi
   elif zm_link_blocks "$ZM_HYPR_DEST"; then
     reason=$ZM_BLOCKED
@@ -771,8 +801,8 @@ zm_decide_line() {
     reason="no $ZM_ANCHOR line to put it after"
   elif [[ -z $ZM_FOLDER_OUTCOME ]]; then
     reason="nothing installs the module it loads ($ZM_INIT_DEST)"
-  elif zm_legacy_hypr; then
-    reason="legacy Hyprland settings detected. Reconcile the existing bindings and autostart before enabling the shared module"
+  elif zm_legacy_hypr "$(zm_link_in '~/.config/hypr' || :)"; then
+    reason=$ZM_HYPR_CONFLICT
   elif helper=$(zm_missing_helper); then
     reason="$helper is unavailable. Keep Omarchy's shortcuts until the helper can be installed"
   elif [[ $ZM_FOLDER_OUTCOME == leave ]]; then

@@ -6,10 +6,12 @@ run to the backup path recorded below first. If there is any doubt, use the
 exact `bash …/restore.sh` command that apply printed for that run. Never undo a
 previous installation because a preview, refusal or second apply made no changes.
 
-**Current stop point** — The shipped CLI protects the Hyprland link even with
-`--replace-links`. This revision is for review and isolated rehearsal only.
+**Owner approval required.** The shipped CLI can exchange the link with
+`--replace-links`. Approval for isolated testing covers no live changes.
 Do not apply the rest of a plan that leaves the linked desktop behind.
 Keep `~/dotfiles` where it is and Login Guard enabled at every step.
+If `~/.config` itself is a link, stop. The guard cannot install its units
+through a linked parent. This pilot covers a linked `~/.config/hypr` only.
 
 ## What can be rehearsed now
 
@@ -26,7 +28,7 @@ tests/laptop-pilot
 
 The laptop fixture starts with an Omarchy loader behind a dotfiles link,
 personal additions and a local display file. It checks that the shipping CLI
-keeps the link. Only a disposable checkout exercises the future exchange.
+keeps the link by default and exchanges it with `--replace-links` in the fake home.
 Its loader represents a machine whose conflicting legacy settings have already
 been reconciled. The fixture checks plan, apply, verify, a second apply, undo
 and reapply. It compares the original dotfiles and guard files after each
@@ -45,17 +47,15 @@ independent condition coverage remain unverified.
 | A previous installation or another session appears healthy | `tests/login-guard` checks both journal run IDs, a fresh load marker and a matching Hyprland instance. |
 | An upgrade writes the guard through a directory link | `tests/login-guard` checks parent links, leaf links and failed writes. |
 | Rollback removes commands needed by an active loader | `tests/hypr` exercises a rebuilt loader and a relinked parent before removing helpers. |
-| Two sets of bindings load or the default shortcuts stop working | `tests/hypr` checks linked settings, missing commands and the app mapping. |
-| Test options permit an unintended live switch | `tests/laptop-pilot` verifies that the shipped CLI keeps the link. |
+| Two sets of bindings load or the default shortcuts stop working | `tests/hypr` checks overlapping shortcuts, linked settings, missing commands and the app mapping. |
+| An ordinary apply switches the desktop | `tests/laptop-pilot` verifies that the default plan keeps the link. `tests/apply` checks the write path. |
 | Installing stability tools changes a running desktop | `tests/maintenance` checks the unprivileged files and detects service, package and reload commands. |
 
 ## Before a real switch
 
-The remaining work includes private values (#43), theme and hooks (#44),
-the maintenance module (#45), guard recovery (#46) and the desktop module
-(#49). Review the full candidate, its tests and outstanding issues. The
-laptop needs a reviewed migration path that explicitly permits exchanging
-its Hyprland link. Never use test code to switch a PC.
+Review the candidate and outstanding issues. Confirm the guard upgrade (#46)
+and reconcile any local shortcut conflicts (#49) before considering a switch.
+The owner must approve the pilot separately. Never use test code to switch a PC.
 
 The following is the **future owner procedure on the pilot laptop only**.
 Make a separate private backup of machine changes first. Do not paste diffs,
@@ -112,7 +112,7 @@ If the plan would change agent files or replace their links, stop. The normal
 apply path can include agent rules when private values are available.
 Do not enable services, run printed system commands or change the boot path.
 
-**Stop on this revision.** The steps below require a separately approved
+**Stop until the owner authorizes the switch.** The steps below require a separately approved
 candidate that has passed both checkpoints above.
 
 ### 3. Apply once and prove recovery

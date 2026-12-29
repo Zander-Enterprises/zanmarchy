@@ -41,15 +41,11 @@ mkdir -p "$fake"/{home,tmp,run} "$work/bin" "$work/broken"
 printf '#!/bin/bash\necho 9.9.9\n' >"$work/bin/omarchy-version"
 printf '#!/bin/bash\nexit 1\n' >"$work/broken/omarchy-version"
 chmod +x "$work/bin/omarchy-version" "$work/broken/omarchy-version"
-# zm_line [ENV=VALUE...] ARGS...: puts the command that runs bin/zanmarchy in $line. With
-# replace_hypr=1, --replace-links also replaces a linked ~/.config/hypr, which it refuses
-# otherwise (zm_guarded_link in engine.sh).
-replace_hypr=''
+# zm_line [ENV=VALUE...] ARGS...: puts the command that runs bin/zanmarchy in $line.
 zm_line() {
   local -a env=(HOME="$fake/home" XDG_CONFIG_HOME="$fake/home/.config" XDG_DATA_HOME="$fake/home/.local/share"
     XDG_STATE_HOME="$fake/home/.local/state" XDG_CACHE_HOME="$fake/home/.cache" XDG_RUNTIME_DIR="$fake/run"
     TMPDIR="$fake/tmp" PATH="$work/bin:/usr/bin" ZANMARCHY_SKEL_DIR="$work/skel" ZANMARCHY_OMARCHY_CONFIG="$work/shipped")
-  [[ -z $replace_hypr ]] || env+=(ZANMARCHY_TEST_REPLACE_HYPR=1)
   while [[ ${1:-} == *=* ]]; do env+=("$1"); shift; done
   line=("${sandbox[@]}" env -i "${env[@]}" "$REPO/bin/zanmarchy" "$@")
 }
@@ -63,7 +59,6 @@ zm() {
 source "$REPO/tests/checkout.sh"
 copy_checkout "$REPO" "$work/checkout" || exit 1
 REPO=$work/checkout
-enable_test_exchange "$REPO" || exit 1
 # Apply runs only in the home folder the user database names, so in the sandbox that is the
 # fake one.
 printf 'tester:x:%s:%s::%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$fake/home" >"$work/passwd"

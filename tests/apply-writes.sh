@@ -237,23 +237,39 @@ link_home
 start=$(tree "$h") dotfiles=$(cd "$h/dotfiles" && find . -printf '%p %y %m %s %T@ %l\n' | sort)
 same_dotfiles() { [[ $(cd "$h/dotfiles" && find . -printf '%p %y %m %s %T@ %l\n' | sort) == "$dotfiles" ]] && echo same || echo changed; }
 ap apply --profile laptop --json
-guarded='The installed Login Guard may still need the dotfiles link. It stays in place pending the laptop pilot; nothing for you to do.'
-check "a linked folder: left alone, and it says why" "leave ~/.config/hypr is a link; apply never writes through one. $guarded" "$(hypr_outcome)"
+check "a linked folder: left alone, and it says why" "leave ~/.config/hypr is a link; apply never writes through one. Upgrade and verify Login Guard before using --replace-links. See docs/laptop-pilot.md" "$(hypr_outcome)"
 check "... and a linked file too, with the way out" \
   "leave ~/.local/bin/x is a link; apply never writes through one. --replace-links first makes it a real copy" "$(outcome '~/.local/bin/x')"
 check "... the link stays and ~/dotfiles is untouched" "$h/dotfiles/.config/hypr same" "$(readlink "$h/.config/hypr") $(same_dotfiles)"
 undo "$(newest)"
 rm -rf "${state:?}"
-ap apply --profile laptop --replace-links --json
-check "--replace-links leaves a linked ~/.config/hypr alone until the laptop pilot, and replaces another link" "0 $h/dotfiles/.config/hypr regular file same" \
-  "$rc $(readlink "$h/.config/hypr") $(stat -c %F "$h/.local/bin/x") $(same_dotfiles)"
-check "... and says why" "leave ~/.config/hypr is a link that can't be replaced: $guarded" "$(hypr_outcome)"
 rm -r "${h:?}/.config"; ln -s "$h/dotfiles/.config" "$h/.config"
 ap apply --profile laptop --replace-links --json
-check "... the same for a linked ~/.config, which it is in" "$h/dotfiles/.config same" "$(readlink "$h/.config") $(same_dotfiles)"
-has "... and says why" "~/.config is a link that can't be replaced: $guarded" "$(hypr_outcome)"
-# From here on the tests replace that link too: the code has to be right when #46 allows it.
-replace_hypr=1
+check "a desktop behind a linked .config stays protected" "0 $h/dotfiles/.config same" \
+  "$rc $(readlink "$h/.config") $(same_dotfiles)"
+has "... and explains why the guard cannot be upgraded" "Login Guard cannot install its units below a linked ~/.config" "$(hypr_outcome)"
+link_home
+rm -r "${h:?}/.config"; ln -s "$h/dotfiles/.config" "$h/.config"
+mv "$h/dotfiles/.config/hypr" "$h/dotfiles/unused"
+mkdir "$h/dotfiles/.config/zanmarchy"
+echo PRIVATE >"$h/dotfiles/.config/zanmarchy/hypr.lua"
+ap apply --profile laptop --replace-links --json
+check "a linked .config containing private settings stays linked" "$h/dotfiles/.config" "$(readlink "$h/.config")"
+has "... and names only the private folder" "~/.config/zanmarchy is on the never-manage list" "$(hypr_outcome)"
+link_home
+echo 'o.bind("SUPER + SHIFT + 2", "Mine", "local")' >"$h/dotfiles/.config/hypr/bindings.lua"
+ap apply --profile laptop --replace-links --json
+check "a shortcut collision keeps the old desktop linked" "$h/dotfiles/.config/hypr" "$(readlink "$h/.config/hypr")"
+has "... and explains the conflict" "binding" "$(hypr_outcome)"
+link_home
+echo "$hypr_line" >>"$h/dotfiles/.config/hypr/hyprland.lua"
+ap plan --profile laptop --replace-links --json
+has "a marker without a journal cannot authorize the exchange" "marked loader in the apply journal" "$(hypr_outcome)"
+link_home
+mkdir -p "$h/.config/zanmarchy/override/.config/hypr/zanmarchy"
+echo '-- private' >"$h/.config/zanmarchy/override/.config/hypr/zanmarchy/init.lua"
+ap plan --profile laptop --replace-links --json
+has "a private module keeps the legacy desktop linked" "Login Guard cannot back up a private module" "$(hypr_outcome)"
 link_home
 start=$(tree "$h") dotfiles=$(cd "$h/dotfiles" && find . -printf '%p %y %m %s %T@ %l\n' | sort)
 ap plan --profile laptop --replace-links --json

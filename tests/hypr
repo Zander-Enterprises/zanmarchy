@@ -22,6 +22,65 @@ echo '-- keep my addition' >>"$main"
 cp "$main" /tmp/before
 unlink "$hypr/monitors.lua"
 apply() { bin/zanmarchy apply --profile laptop >/tmp/report || { tail /tmp/report; return 1; }; }
+# Direct and computed bindings, nested expressions and private values stay inert.
+check_chord() {
+  local rc=0
+  LC_ALL=C awk -f lib/zanmarchy/hypr-bindings.awk <<<"$2" || rc=$?
+  [[ $rc == "$1" ]] || { echo "FAIL  wrong decision for $2"; return 1; }
+}
+check_chord 0 'o.bind("SUPER + R", "Run", "run")'
+check_chord 0 'o.rebind("SUPER + Q", "Quit", "quit")'
+check_chord 0 '-- o.bind("SUPER + SHIFT + B", "Browser", "example")'
+check_chord 1 'o.bind("SUPER + code:24", nil, action)'
+check_chord 1 'o.rebind("SUPER + code:25", nil, action)'
+check_chord 1 "hl.bind('shift + Mod4 + alt + code:19', action)"
+check_chord 1 'o.bind("SUPER + R", nil, run); hl.bind("SUPER+1", action)'
+check_chord 1 'o.bind("SUPER + " .. key, nil, action)'
+check_chord 1 'o.bind(keys, nil, action)'
+check_chord 1 'hl.bind('
+check_chord 1 'o.bind("Control + ALT + super + space", nil, action)'
+echo "ok    custom shortcut forms, overrides, unrelated keys and comments"
+
+# Check every Omarchy user file, including display and layout overrides.
+(
+  source lib/zanmarchy/common.sh
+  source lib/zanmarchy/engine.sh
+  export HOME=/tmp/scan-home
+  mkdir -p /tmp/scan-home/.config/hypr
+  for file in hyprland bindings autostart workspaces input looknfeel monitors; do
+    path=$HOME/.config/hypr/$file.lua
+    echo 'hl.bind("SUPER + SPACE", action)' >"$path"
+    zm_legacy_hypr || { echo "FAIL  missed shortcut in $file.lua"; exit 1; }
+    echo '-- hl.bind("SUPER + SPACE", action)' >"$path"
+    if zm_legacy_hypr; then echo "FAIL  matched a comment in $file.lua"; exit 1; fi
+  done
+)
+echo "ok    shortcuts and comments in every standard user file"
+
+# Keep the conflict case in a separate home, including its journal.
+(
+  export HOME=/tmp/conflict-home
+  mkdir -p "$HOME/.config/zanmarchy" "$HOME/.local/state/omarchy"
+  cp -r "$hypr" "$HOME/.config/"
+  hypr=$HOME/.config/hypr
+  main=$hypr/hyprland.lua
+  echo 'o.bind("SUPER + RETURN", "Local terminal", "my-terminal")' >>"$hypr/bindings.lua"
+  bin/zanmarchy plan --profile laptop --json >/tmp/conflict
+  jq -e '.data.line.outcome == "leave" and (.data.line.reason | contains("binding"))' /tmp/conflict >/dev/null
+  apply
+  cmp "$main" /tmp/before
+  grep -Fq 'my-terminal' "$hypr/bindings.lua"
+  cp "$OMARCHY_PATH/config/hypr/bindings.lua" "$hypr/bindings.lua"
+  # The installed command needs the scanner too, before it has enabled the loader.
+  cmp lib/zanmarchy/hypr-bindings.awk "$HOME/.local/lib/zanmarchy/hypr-bindings.awk"
+  "$HOME/.local/bin/zanmarchy" plan --profile laptop --json >/tmp/installed-plan
+  jq -e '.data.line.outcome == "create"' /tmp/installed-plan >/dev/null
+  echo 'o.bind("SUPER + Q", nil, "private-value")' >"$HOME/.config/zanmarchy/hypr.lua"
+  bin/zanmarchy plan --profile laptop --json >/tmp/conflict
+  jq -e '.data.line.outcome == "leave" and (.data.line.reason | contains("binding"))' /tmp/conflict >/dev/null
+  if grep -q 'private-value' /tmp/conflict; then exit 1; fi
+)
+echo "ok    a local shortcut blocks activation without disclosing private settings"
 bin/zanmarchy install --profile laptop >/tmp/report
 "$HOME/.local/bin/zanmarchy" verify >/tmp/verification || { tail /tmp/verification; exit 1; }
 [[ -d $HOME/Documents/Projects && -d $HOME/Games/Steam && ! -e $HOME/Work ]]

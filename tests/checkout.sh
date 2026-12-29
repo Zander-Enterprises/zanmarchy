@@ -17,14 +17,3 @@ copy_checkout() (
   done || exit 1
   git -C "$dest" init -q && git -C "$dest" add -A
 )
-
-# Exercise the future exchange inside disposable checkouts only. The shipped
-# engine has no environment switch for overriding the login protection.
-enable_test_exchange() {
-  pidns_require || return 1
-  [[ $1 == /tmp/* && ! -L $1 && -w $1/lib/zanmarchy/engine.sh ]] || return 1
-  cat >>"$1/lib/zanmarchy/engine.sh" <<'TEST'
-zm_guarded_link() { [[ '~/.config/hypr/' == "$1"/* && ${ZANMARCHY_TEST_REPLACE_HYPR:-} != 1 ]]; }
-TEST
-  git -C "$1" add lib/zanmarchy/engine.sh
-}

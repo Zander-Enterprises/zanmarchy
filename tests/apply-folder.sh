@@ -136,11 +136,9 @@ check "one file edited and one deleted: apply stops, and names the deleted one" 
 has "... it says when it needn't be put back" "a file that a newer version dropped needn't be" "$out"
 untouched "... and changes nothing"
 
-# The folder is behind a linked ~/.config/hypr, which stays a link until the laptop pilot. So apply can't be
-# told to start over with it, and there is something to do when init.lua is the missing one.
+# Never suggest starting over by editing the original dotfiles behind a link.
 reset_home two
 mkdir "$h/dotfiles"; mv "$h/.config/hypr" "$h/dotfiles/hypr"; ln -s "$h/dotfiles/hypr" "$h/.config/hypr"
-replace_hypr=''
 rm "$zl/b.lua"
 before=$(tree "$h")
 ap apply --profile laptop
@@ -151,9 +149,8 @@ rm "$zl/init.lua"
 before=$(tree "$h")
 ap apply --profile laptop
 check "... without init.lua it says what to do, not that there is nothing to do" "1 1 0" \
-  "$rc $(grep -c 'It stays in place pending the laptop pilot. Take out the line that names hypr.zanmarchy yourself' <<<"$out") $(grep -c 'nothing for you to do' <<<"$out")"
+  "$rc $(grep -c 'Take out the line that names hypr.zanmarchy yourself' <<<"$out") $(grep -c 'nothing for you to do' <<<"$out")"
 untouched "... and changes nothing"
-replace_hypr=1
 
 # The deleted file's source can't be used either.
 reset_home one

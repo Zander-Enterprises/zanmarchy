@@ -31,8 +31,8 @@ Commands:
   apply [--profile laptop|desktop|headless] [--replace-links]
             Back up, then write those files, each whole or not at all. Run plan first.
             --replace-links turns links into ~/dotfiles that are in the way into real
-            copies; without it, what is behind them is left alone. ~/.config/hypr stays a
-            link until login-guard keeps good copies of a real folder there (#46).
+            copies. Without it, linked files stay untouched. Before switching Hyprland,
+            upgrade Login Guard and follow the owner checks in docs/laptop-pilot.md.
   plan --only skills, apply --only skills
             Preview or copy the pinned agent skills. Never enables services.
   plan --only rook, apply --only rook
