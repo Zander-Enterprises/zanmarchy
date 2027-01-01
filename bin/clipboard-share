@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Keeps the text clipboard of this PC and the other PCs the same, over SSH.
+# Runs on one PC only; the others need nothing but wl-clipboard and an SSH login from it.
+set -u
+
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}
+
+state=$XDG_RUNTIME_DIR/clipboard-share
+max_bytes=1048576
+
+usage() {
+  cat >&2 <<'EOF'
+usage: clipboard-share run [peer...]   share with these SSH hosts, or with every PC `on-pc hosts` lists
+       clipboard-share push            send stdin to every peer (wl-paste --watch calls this)
+
+Text only, up to 1 MiB a copy. Everything copied is sent, passwords included.
+EOF
+  exit 2
+}
+
+ssh_base=(-o BatchMode=yes -o ConnectTimeout=3)
+# Pushes reuse one connection a peer, so a copy arrives in milliseconds.
+ssh_push=("${ssh_base[@]}" -o ControlMaster=auto -o "ControlPath=$state/ssh-%C" -o ControlPersist=10m)
+# The watcher on a peer gets a terminal, so it ends when the connection does.
+ssh_pull=("${ssh_base[@]}" -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -tt)
+
+# Run on a peer: point at its desktop session, whatever its socket is called.
+remote_session='export XDG_RUNTIME_DIR=/run/user/$(id -u); export WAYLAND_DISPLAY=$(ls "$XDG_RUNTIME_DIR" | grep -m1 -E "^wayland-[0-9]+$");'
+
+digest() { sha256sum <"$1" | cut -d" " -f1; }
+
+fits() { [[ -s $1 && $(stat -c %s "$1") -le $max_bytes ]]; }
+
+# Send stdin to each peer that does not have it yet. last.<peer> holds the digest
+# of what that peer is known to hold, which stops a copy bouncing back and forth.
+push() {
+  local copy sum peer
+  copy=$(mktemp "$state/push.XXXXXX") || return 1
+  cat >"$copy"
+  if fits "$copy"; then
+    sum=$(digest "$copy")
+    for peer in ${CLIPBOARD_SHARE_PEERS:-}; do
+      [[ $(cat "$state/last.$peer" 2>/dev/null) == "$sum" ]] && continue
+      send_to_peer "$peer" "$copy" "$sum" &
+    done
+    wait
+  fi
+  rm -f "$copy"
+}
+
+send_to_peer() {
+  local peer=$1 copy=$2 sum=$3
+  ssh "${ssh_push[@]}" "$peer" "$remote_session wl-copy >/dev/null 2>&1" <"$copy" || return 1
+  echo "$sum" >"$state/last.$peer"
+}
+
+# Take one copy a peer reported, as a base64 line, and make it this PC's clipboard.
+# The first line after connecting is what the peer already held: note it, but
+# do not let a stale clipboard replace this PC's.
+take_from_peer() {
+  local peer=$1 line=$2 is_first=$3 copy
+  copy=$(mktemp "$state/pull.XXXXXX") || return 1
+  if printf %s "$line" | base64 -d >"$copy" 2>/dev/null && fits "$copy"; then
+    digest "$copy" >"$state/last.$peer"
+    if [[ $is_first == no ]] && ! wl-paste -n --type text 2>/dev/null | cmp -s - "$copy"; then
+      wl-copy <"$copy"
+    fi
+  fi
+  rm -f "$copy"
+}
+
+# Hold one connection to a peer, which prints a base64 line each time its
+# clipboard changes. Reconnect for as long as the service runs.
+pull() {
+  local peer=$1 line is_first
+  while true; do
+    is_first=yes
+    while IFS= read -r line; do
+      line=${line%$'\r'}
+      [[ -n $line ]] || continue
+      take_from_peer "$peer" "$line" "$is_first"
+      is_first=no
+    done < <(ssh "${ssh_pull[@]}" "$peer" "$remote_session exec wl-paste --type text --watch sh -c 'base64 -w0; echo'" </dev/null 2>/dev/null)
+    rm -f "$state/last.$peer"
+    sleep 10
+  done
+}
+
+run() {
+  local peer peers=("$@")
+  [[ ${#peers[@]} -gt 0 ]] || mapfile -t peers < <(on-pc hosts | cut -f1)
+  if [[ ${#peers[@]} -eq 0 ]]; then
+    echo "clipboard-share: no other PCs are listed, so there is nothing to share with" >&2
+    return 0
+  fi
+  mkdir -p "$state" && chmod 700 "$state" || return 1
+  rm -f "$state"/last.* "$state"/push.* "$state"/pull.*
+  export CLIPBOARD_SHARE_PEERS="${peers[*]}"
+  for peer in "${peers[@]}"; do pull "$peer" & done
+  exec wl-paste --type text --watch "$0" push
+}
+
+case ${1:-} in
+  run) shift; run "$@" ;;
+  push) push ;;
+  *) usage ;;
+esac

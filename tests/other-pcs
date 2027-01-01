@@ -1,0 +1,152 @@
+#!/bin/bash
+# Exercise on-pc and clipboard-share with stand-ins for SSH, waypipe and the desktop.
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+source "$REPO/tests/pidns.sh" || exit 1
+pidns_enter "${BASH_SOURCE[0]}" "$@"
+source "$REPO/tests/apps-home.sh" || exit 1
+cd "$HOME" || exit 1
+
+hosts_file=$HOME/.config/zanmarchy/other-pcs
+cache=$HOME/.cache/on-pc
+mkdir -p "${hosts_file%/*}" || exit 1
+
+# Stand-ins: nothing here reaches a network, a compositor or a notification.
+stub notify-send 'echo "notify $*" >>/tmp/calls'
+stub hyprctl 'echo "[]"'
+stub waypipe 'echo "waypipe $*" >>/tmp/calls; exit "$(cat /tmp/waypipe-exit 2>/dev/null || echo 0)"'
+stub ssh 'echo "ssh $*" >>/tmp/calls; cat /tmp/ssh-out 2>/dev/null; exit "$(cat /tmp/ssh-exit 2>/dev/null || echo 0)"'
+# Each pick is the next line of /tmp/answers; the rows it was offered are kept.
+stub omarchy-menu-select 'pick=$(( $(cat /tmp/picks 2>/dev/null || echo 0) + 1 )); echo "$pick" >/tmp/picks
+cut -f2- >"/tmp/rows-$pick"; sed -n "${pick}p" /tmp/answers'
+
+count_calls() { grep -c "^$1" /tmp/calls; }
+
+# --- the list of PCs
+check "no file means no PCs" "" "$(on-pc hosts)"
+printf '%s\n' '# the other PCs' '' 'box-a  Study' 'box-b # no name given' >"$hosts_file"
+check "PCs, with a name made up for the one without" $'box-a\tStudy\nbox-b\tBOX-B' "$(on-pc hosts)"
+
+# --- reading a PC's app entries
+entry() {
+  echo "@@ENTRY $1"
+  printf '%s\n' "${@:2}" ""
+}
+{
+  entry /usr/share/applications/files.desktop '[Desktop Entry]' 'Type=Application' 'Name=Files' 'Exec=files %U' \
+    '[Desktop Action new]' 'Name=New Window' 'Exec=files --new'
+  entry /usr/share/applications/hidden.desktop '[Desktop Entry]' 'Name=Hidden' 'Exec=hidden' 'NoDisplay=true'
+  entry /usr/share/applications/shell.desktop '[Desktop Entry]' 'Name=Shell Tool' 'Exec=shell-tool' 'Terminal=true'
+  entry /usr/share/applications/link.desktop '[Desktop Entry]' 'Type=Link' 'Name=Link' 'Exec=link'
+  entry /usr/share/applications/editor.desktop '[Desktop Entry]' 'Name=Editor' 'Exec=editor --old %F'
+  entry /usr/share/applications/no-command.desktop '[Desktop Entry]' 'Name=No Command'
+  entry /home/user/.local/share/applications/editor.desktop '[Desktop Entry]' 'Name=Editor' \
+    'Exec="/opt/my editor/run" --zoom=100%% %f'
+} >/tmp/listing
+apps=$'editor.desktop\tEditor\t"/opt/my editor/run" --zoom=100%\nfiles.desktop\tFiles\tfiles'
+check "only apps with a window, the user's entry over the system's" "$apps" "$(on-pc parse-entries </tmp/listing)"
+
+cp /tmp/listing /tmp/ssh-out
+on-pc refresh box-a 2>/dev/null
+check "refresh keeps the list" "$apps" "$(cat "$cache/box-a.tsv")"
+
+# An unreachable PC, or one that answers with nothing, keeps the list from last time.
+echo 255 >/tmp/ssh-exit
+on-pc refresh box-a 2>/tmp/said
+check "unreachable keeps the old list" "$apps" "$(cat "$cache/box-a.tsv")"
+check "unreachable is said" 1 "$(grep -c 'Study: not reachable' /tmp/said)"
+echo 0 >/tmp/ssh-exit
+: >/tmp/ssh-out
+on-pc refresh box-a 2>/dev/null
+check "an empty answer keeps the old list" "$apps" "$(cat "$cache/box-a.tsv")"
+
+# --- opening an app
+: >/tmp/calls
+on-pc app box-a missing.desktop 2>/tmp/said
+check "unknown app: exit" 2 "$?"
+check "unknown app: nothing started" 0 "$(count_calls waypipe)"
+check "unknown app: said" 1 "$(grep -c 'missing.desktop is not in the app list of Study' /tmp/said)"
+
+# The stand-in waypipe returns at once, which is the "no window" case: one retry, then say so.
+: >/tmp/calls
+on-pc app box-a files.desktop 2>/tmp/said
+check "gone at once: exit" 0 "$?"
+check "gone at once: tried twice" 2 "$(count_calls waypipe)"
+check "gone at once: said" 1 "$(grep -c 'Files on Study did not stay open' /tmp/said)"
+check "the other PC's name leads the window title, and the app draws with Wayland" \
+  "waypipe --title-prefix [Study]  ssh -o BatchMode=yes -o ConnectTimeout=5 box-a env ELECTRON_OZONE_PLATFORM_HINT=wayland GDK_BACKEND=wayland files" \
+  "$(head -1 /tmp/calls)"
+
+# 127 from the other PC means the program is not there; trying again cannot help.
+: >/tmp/calls
+echo 127 >/tmp/waypipe-exit
+on-pc box-a "Paint" paint --new 2>/tmp/said
+check "not installed: exit" 127 "$?"
+check "not installed: tried once" 1 "$(count_calls waypipe)"
+check "not installed: said" 1 "$(grep -c "'paint' is not installed on Study" /tmp/said)"
+echo 0 >/tmp/waypipe-exit
+
+# --- the picker
+pick() {
+  rm -f /tmp/picks /tmp/rows-*
+  printf '%s\n' "$@" >/tmp/answers
+  : >/tmp/calls
+  on-pc menu 2>/dev/null
+}
+pick $'Study\tbox-a' $'Files\tfiles.desktop'
+check "picker offers the PCs and a refresh" $'Study\tbox-a\nBOX-B\tbox-b\nRefresh app lists' "$(cat /tmp/rows-1)"
+check "picker offers that PC's apps" $'Editor\teditor.desktop\nFiles\tfiles.desktop' "$(cat /tmp/rows-2)"
+check "picking an app opens it" 1 "$(grep -m1 -c 'box-a env .* files$' /tmp/calls)"
+
+pick ""
+check "closing the picker opens nothing" 0 "$(count_calls waypipe)"
+pick $'Study\tbox-a' ""
+check "closing the app list opens nothing" 0 "$(count_calls waypipe)"
+
+cp /tmp/listing /tmp/ssh-out
+pick "Refresh app lists"
+check "refresh reads every PC" 2 "$(count_calls ssh)"
+check "refresh opens nothing" 0 "$(count_calls waypipe)"
+
+# A PC whose apps were never read is read when it is picked.
+rm "$cache/box-b.tsv"
+pick $'BOX-B\tbox-b' $'Files\tfiles.desktop'
+check "first pick of a PC reads its apps" 1 "$(count_calls ssh)"
+check "then opens the app" 1 "$(grep -m1 -c 'box-b env .* files$' /tmp/calls)"
+
+mv "$hosts_file" /tmp/other-pcs
+on-pc menu 2>/tmp/said
+check "no PCs set up: exit" 1 "$?"
+check "no PCs set up: said" 1 "$(grep -c 'No other PCs are set up' /tmp/said)"
+
+# --- one clipboard
+export XDG_RUNTIME_DIR=/tmp/run
+mkdir -p /tmp/run/clipboard-share || exit 1
+# The peer is the argument before the command; a peer with a "down" file refuses.
+stub ssh 'peer=${*: -2:1}; [[ ! -e /tmp/down-$peer ]] || exit 255
+printf "%s=%s\n" "$peer" "$(head -c 40)" >>/tmp/sent'
+share() {
+  : >/tmp/sent
+  CLIPBOARD_SHARE_PEERS="box-a box-b" clipboard-share push
+  sort /tmp/sent
+}
+check "a copy goes to every peer" $'box-a=hello\nbox-b=hello' "$(printf hello | share)"
+check "the same copy is not sent again" "" "$(printf hello | share)"
+check "an empty clipboard is not sent" "" "$(printf '' | share)"
+check "more than 1 MiB is not sent" "" "$(head -c 1048577 /dev/zero | tr '\0' x | share)"
+check "exactly 1 MiB is sent" 2 "$(head -c 1048576 /dev/zero | tr '\0' x | share | wc -l)"
+
+# A peer that refused is sent the copy the next time, and only that peer.
+touch /tmp/down-box-b
+check "a peer that is down is skipped" "box-a=world" "$(printf world | share)"
+rm /tmp/down-box-b
+check "and gets the copy once it is back" "box-b=world" "$(printf world | share)"
+
+stub wl-paste 'echo "wl-paste $*" >>/tmp/calls'
+: >/tmp/calls
+clipboard-share run 2>/tmp/said
+check "no peers: exit" 0 "$?"
+check "no peers: said" 1 "$(grep -c 'no other PCs are listed' /tmp/said)"
+check "no peers: nothing watched" 0 "$(count_calls wl-paste)"
+
+exit "$failed"

@@ -1,0 +1,12 @@
+[Unit]
+Description=Share the clipboard with the other PCs
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/clipboard-share run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

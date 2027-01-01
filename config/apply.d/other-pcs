@@ -1,0 +1,5 @@
+# Open another PC's apps here (on-pc) and share one clipboard with the other PCs.
+# The unit is installed but not enabled: clipboard-share runs on one PC only.
+own | bin/on-pc | ~/.local/bin/on-pc | 0755 | copy | laptop,desktop
+own | bin/clipboard-share | ~/.local/bin/clipboard-share | 0755 | copy | laptop,desktop
+own | config/systemd/user/clipboard-share.service | ~/.config/systemd/user/clipboard-share.service | 0644 | copy | laptop,desktop

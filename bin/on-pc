@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Opens an app from another PC as a window on this one, carried by waypipe over SSH.
+# `on-pc menu` is the picker behind the "Other PCs" row of the Omarchy menu.
+set -u
+
+hosts_file=${XDG_CONFIG_HOME:-$HOME/.config}/zanmarchy/other-pcs
+cache_dir=${XDG_CACHE_HOME:-$HOME/.cache}/on-pc
+
+icon_pc=$'\uf108' icon_app=$'\uf2d0' icon_refresh=$'\uf021'
+refresh_label="Refresh app lists"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: on-pc menu                          pick a PC, then one of its apps
+       on-pc app <host> <entry>            open one of that PC's apps, e.g. folio.desktop
+       on-pc <host> <label> <command...>   open the window of any command
+       on-pc refresh [host...]             read again which apps each PC has
+       on-pc hosts                         list the PCs as "<host><TAB><name>"
+
+The PCs are listed in ~/.config/zanmarchy/other-pcs, one per line:
+"<ssh host> <name>". That file is private to each PC and never in a repository.
+EOF
+  exit 2
+}
+
+# Say it in the terminal and, because a menu has none, in a notification too.
+tell() {
+  echo "on-pc: $1: $2" >&2
+  command -v notify-send >/dev/null && notify-send --app-name="on-pc" "$1" "$2"
+}
+
+# Each PC as "<host><TAB><name>". The name defaults to the host in capitals.
+list_hosts() {
+  [[ -r $hosts_file ]] || return 0
+  awk '{ sub(/#.*/, "") } NF { print $1 "\t" (NF > 1 ? $2 : toupper($1)) }' "$hosts_file"
+}
+
+pc_name() {
+  local name
+  name=$(list_hosts | awk -F'\t' -v host="$1" '$1 == host { print $2; exit }')
+  echo "${name:-${1^^}}"
+}
+
+# Run on the other PC: print every app entry, each after a line naming its file.
+# The user's own folder comes last, so its entries replace the system's.
+list_entries='for f in /usr/share/applications/*.desktop "$HOME"/.local/share/applications/*.desktop; do [ -f "$f" ] && { echo "@@ENTRY $f"; cat "$f"; echo; }; done'
+
+# That listing -> "<entry><TAB><name><TAB><command>" for each app that has a window.
+parse_entries() {
+  awk '
+    function finish(   parts, count) {
+      if (file != "" && name != "" && command != "" && !hidden && (kind == "" || kind == "Application")) {
+        gsub(/%[a-zA-Z]/, "", command); gsub(/%%/, "%", command); sub(/[ \t]+$/, "", command)
+        count = split(file, parts, "/")
+        print parts[count] "\t" name "\t" command
+      }
+      kind = name = command = ""; hidden = 0; in_main = 0
+    }
+    { sub(/\r$/, "") }
+    /^@@ENTRY / { finish(); file = substr($0, 9); next }
+    /^\[/ { in_main = ($0 == "[Desktop Entry]"); next }
+    !in_main { next }
+    /^Type=/ && kind == "" { kind = substr($0, 6) }
+    /^Name=/ && name == "" { name = substr($0, 6) }
+    /^Exec=/ && command == "" { command = substr($0, 6) }
+    /^(NoDisplay|Hidden|Terminal)=true/ { hidden = 1 }
+    END { finish() }
+  ' | tac | awk -F'\t' '!seen[$1]++' | sort -t$'\t' -f -k2,2
+}
+
+# Read one PC's apps into its cache file. Fails, leaving the old list, if the PC is unreachable.
+refresh_host() {
+  local host=$1 listing
+  listing=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" "$list_entries" 2>/dev/null) || return 1
+  [[ $listing == *"@@ENTRY "* ]] || return 1
+  mkdir -p "$cache_dir"
+  parse_entries <<<"$listing" >"$cache_dir/$host.tsv"
+}
+
+refresh() {
+  local hosts=("$@") host summary=""
+  [[ ${#hosts[@]} -gt 0 ]] || mapfile -t hosts < <(list_hosts | cut -f1)
+  for host in "${hosts[@]}"; do
+    if refresh_host "$host"; then
+      summary+="$(pc_name "$host"): $(wc -l <"$cache_dir/$host.tsv") apps. "
+    else
+      summary+="$(pc_name "$host"): not reachable. "
+    fi
+  done
+  tell "App lists read again" "${summary:-No PCs are listed in $hosts_file.}"
+}
+
+# A new window does not take focus while another window on its workspace is
+# fullscreen, so it would open out of sight. Find the window this launch makes
+# and focus it, which applies the desktop's own rule for that case.
+bring_forward() {
+  local known=$1 waypipe_pid=$2 address pid
+  for _ in $(seq 40); do
+    sleep 0.5
+    [[ -d /proc/$waypipe_pid ]] || return
+    while read -r address pid; do
+      [[ -n $address ]] || continue
+      grep -q -x -F "$address" <<<"$known" && continue
+      [[ $(cat "/proc/$pid/comm" 2>/dev/null) == waypipe ]] || continue
+      hyprctl dispatch focuswindow "address:$address" >/dev/null 2>&1
+      return
+    done < <(hyprctl clients -j 2>/dev/null | jq -r '.[] | "\(.address) \(.pid)"')
+  done
+}
+
+# Run the command on the other PC until its window closes. Sets status and started.
+launch() {
+  local host=$1 pc=$2 command=$3 known waypipe_pid
+  known=$(hyprctl clients -j 2>/dev/null | jq -r '.[].address')
+  started=$(date +%s)
+  # A login over SSH does not say to draw with Wayland, the only thing waypipe carries.
+  waypipe --title-prefix "[$pc] " ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" \
+    "env ELECTRON_OZONE_PLATFORM_HINT=wayland GDK_BACKEND=wayland $command" &
+  waypipe_pid=$!
+  bring_forward "$known" "$waypipe_pid" >/dev/null 2>&1 &
+  wait "$waypipe_pid"
+  status=$?
+}
+
+open_window() {
+  local host=$1 label=$2 command=$3 pc program
+  pc=$(pc_name "$host")
+  program=${command%% *}
+  launch "$host" "$pc" "$command"
+  # Now and then an app exits at once with no error and no window; the cause
+  # is not known. One more try usually opens it.
+  if [[ $status -eq 0 && $(( $(date +%s) - started )) -lt 3 ]]; then
+    launch "$host" "$pc" "$command"
+  fi
+  # 127 is the other PC saying there is no such program.
+  if [[ $status -eq 127 ]]; then
+    tell "$label could not start" "'$program' is not installed on $pc."
+  elif [[ $(( $(date +%s) - started )) -lt 8 ]]; then
+    tell "$label did not stay open" "If it is already open on $pc, quit it there first. Otherwise check that $pc is on and awake."
+  fi
+  return "$status"
+}
+
+open_app() {
+  local host=$1 entry=$2 row pc
+  pc=$(pc_name "$host")
+  row=$(awk -F'\t' -v entry="$entry" '$1 == entry { print; exit }' "$cache_dir/$host.tsv" 2>/dev/null)
+  if [[ -z $row ]]; then
+    tell "$entry is not in the app list of $pc" "Read the lists again with: on-pc refresh"
+    return 2
+  fi
+  open_window "$host" "$(cut -f2 <<<"$row") on $pc" "$(cut -f3- <<<"$row")"
+}
+
+# Menu rows are "<icon><TAB><label><TAB><key>"; a pick comes back as "<label><TAB><key>".
+pc_rows() {
+  list_hosts | awk -F'\t' -v icon="$icon_pc" '{ print icon "\t" $2 "\t" $1 }'
+  printf '%s\t%s\n' "$icon_refresh" "$refresh_label"
+}
+
+app_rows() {
+  awk -F'\t' -v icon="$icon_app" '{ print icon "\t" $2 "\t" $1 }' "$cache_dir/$1.tsv"
+}
+
+menu() {
+  local picked host pc entry
+  if [[ -z $(list_hosts) ]]; then
+    tell "No other PCs are set up" "List them in $hosts_file, one per line: <ssh host> <name>"
+    return 1
+  fi
+  picked=$(pc_rows | omarchy-menu-select "Other PCs") || return 0
+  [[ -n $picked ]] || return 0
+  if [[ $picked == "$refresh_label" ]]; then
+    refresh
+    return
+  fi
+  pc=$(cut -f1 <<<"$picked") host=$(cut -f2 <<<"$picked")
+  if [[ ! -s $cache_dir/$host.tsv ]] && ! refresh_host "$host"; then
+    tell "$pc is not reachable" "Its apps have not been read yet. Check that it is on and awake."
+    return 1
+  fi
+  picked=$(app_rows "$host" | omarchy-menu-select "$pc") || return 0
+  entry=$(cut -f2 <<<"$picked")
+  [[ -n $entry ]] || return 0
+  open_app "$host" "$entry"
+}
+
+case ${1:-} in
+  menu) menu ;;
+  hosts) list_hosts ;;
+  refresh) shift; refresh "$@" ;;
+  app) [[ $# -eq 3 ]] || usage; open_app "$2" "$3" ;;
+  parse-entries) parse_entries ;;
+  "" | -h | --help) usage ;;
+  *) [[ $# -ge 3 ]] || usage; host=$1 label=$2; shift 2; open_window "$host" "$label" "$*" ;;
+esac
